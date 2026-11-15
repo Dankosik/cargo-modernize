@@ -6,6 +6,7 @@ mod msrvs;
 mod normalize;
 mod releases_md;
 mod std_returns;
+mod stress_ui;
 
 use cargo_renew_core::inventory::{
     EntryKind, InventoryEntry, InventoryFile, ReleasesMdStatus, RustMinorVersion,
@@ -40,6 +41,10 @@ fn run() -> Result<(), String> {
 
     match args[0].as_str() {
         "inventory" => cmd_inventory(&args[1..]),
+        "stress-ui" => {
+            let workspace_root = locate_workspace_root()?;
+            stress_ui::cmd_stress_ui(&args[1..], &workspace_root)
+        }
         other => Err(format!(
             "unknown xtask subcommand `{other}` (run `cargo xtask --help`)"
         )),
@@ -53,18 +58,28 @@ cargo xtask — internal maintainer tooling for cargo-renew
 
 USAGE:
     cargo xtask inventory <TARGET> [OPTIONS]
+    cargo xtask stress-ui [OPTIONS]
 
-TARGETS:
+SUBCOMMANDS:
+    inventory    Extract versioned Rust release & edition inventories from rust-lang/rust
+    stress-ui    Stress-test cargo-renew-core on rustc tests/ui, tests/rustdoc-ui, and tests/crashes
+
+INVENTORY TARGETS:
     1.NN            Generate catalog/inventory/1.NN.toml (with 1.(NN-1).0 -> 1.NN.0 AST diff)
     1.56..=1.100    Generate all release inventories in the inclusive range
     --all           Alias for 1.56..=1.100 --editions --std-returns
     beta            Generate inventory for the current origin/beta branch
 
-OPTIONS:
+INVENTORY OPTIONS:
     --rust-repo <PATH>      Path to a rust-lang/rust git repository (default: target/rust-inventory-repo)
     --out-dir <PATH>        Output directory (default: catalog/inventory)
     --editions              Also generate edition-2021.toml and edition-2024.toml
-    --std-returns           Also generate and verify std-return-types.toml"
+    --std-returns           Also generate and verify std-return-types.toml
+
+STRESS-UI OPTIONS:
+    --rust-repo <PATH>      Path to cached rust-lang/rust repo (default: target/rust-inventory-repo)
+    --ref <GIT_REF>         Tag or commit to check out (default: 1.100.0)
+    --max-ms <MS>           Max wall-clock milliseconds per file <= 2 MiB (default: 200)"
     );
 }
 

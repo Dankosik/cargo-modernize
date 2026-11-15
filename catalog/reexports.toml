@@ -1,0 +1,332 @@
+# One-way canonical path & re-export table for `resolves_to(...)` in `cargo-renew`.
+#
+# Re-exports are mapped ONE-WAY to their canonical lowest-tier definition path (`core::`,
+# `alloc::`, or `std::`). Items that share a leaf name across crates without being the same
+# type (notably `std::panic::PanicInfo` == `std::panic::PanicHookInfo` vs
+# `core::panic::PanicInfo`) are explicitly excluded from `std` -> `core` mapping.
+
+schema_version = 1
+
+# Exact or prefix paths in `std::` / `alloc::` that MUST NOT be rewritten by module-level
+# rules below because they live in a higher crate tier or denote a distinct item.
+exceptions = [
+    # `std::panic::PanicInfo` is a deprecated alias for `std::panic::PanicHookInfo`,
+    # NOT `core::panic::PanicInfo` (`#[panic_handler]`).
+    "std::panic::PanicInfo",
+    "std::panic::PanicHookInfo",
+    "std::panic::catch_unwind",
+    "std::panic::resume_unwind",
+    "std::panic::set_hook",
+    "std::panic::take_hook",
+    "std::panic::update_hook",
+    "std::panic::panic_any",
+    "std::panic::always_abort",
+    # `std::hash` items not in `core::hash`
+    "std::hash::RandomState",
+    "std::hash::DefaultHasher",
+    # `std::fmt::format` / `alloc::fmt::format` require `alloc`, unlike `core::fmt`
+    "std::fmt::format",
+    "alloc::fmt::format",
+    # `alloc::slice` / `std::slice` items that require `alloc`
+    "std::slice::Concat",
+    "std::slice::Join",
+    "alloc::slice::Concat",
+    "alloc::slice::Join",
+]
+
+# Whole modules re-exported verbatim from `core::` in `std::` (and `alloc::` where applicable).
+std_to_core_modules = [
+    "any",
+    "array",
+    "ascii",
+    "async_iter",
+    "cell",
+    "char",
+    "clone",
+    "cmp",
+    "convert",
+    "default",
+    "f16",
+    "f32",
+    "f64",
+    "f128",
+    "fmt",
+    "future",
+    "hash",
+    "hint",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "intrinsics",
+    "isize",
+    "iter",
+    "marker",
+    "mem",
+    "num",
+    "ops",
+    "option",
+    "pin",
+    "ptr",
+    "range",
+    "result",
+    "slice",
+    "str",
+    "task",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+]
+
+alloc_to_core_modules = [
+    "fmt",
+    "slice",
+    "str",
+]
+
+# Whole modules re-exported verbatim from `alloc::` in `std::`.
+std_to_alloc_modules = [
+    "borrow",
+    "boxed",
+    "bstr",
+    "rc",
+    "string",
+    "vec",
+]
+
+# Specific submodule/item prefixes in `std::` that re-export `core::` or `alloc::` items
+# inside partially-`std` modules (`error`, `ffi`, `net`, `panic`, `sync`, `time`, `collections`).
+[[prefix_map]]
+from = "std::error::Error"
+to = "core::error::Error"
+
+[[prefix_map]]
+from = "std::error::Request"
+to = "core::error::Request"
+
+[[prefix_map]]
+from = "std::error::request_ref"
+to = "core::error::request_ref"
+
+[[prefix_map]]
+from = "std::error::request_value"
+to = "core::error::request_value"
+
+[[prefix_map]]
+from = "std::ffi::CStr"
+to = "core::ffi::CStr"
+
+[[prefix_map]]
+from = "std::ffi::FromBytesUntilNulError"
+to = "core::ffi::FromBytesUntilNulError"
+
+[[prefix_map]]
+from = "std::ffi::FromBytesWithNulError"
+to = "core::ffi::FromBytesWithNulError"
+
+[[prefix_map]]
+from = "std::ffi::c_void"
+to = "core::ffi::c_void"
+
+[[prefix_map]]
+from = "std::ffi::CString"
+to = "alloc::ffi::CString"
+
+[[prefix_map]]
+from = "std::ffi::NulError"
+to = "alloc::ffi::NulError"
+
+[[prefix_map]]
+from = "std::ffi::IntoStringError"
+to = "alloc::ffi::IntoStringError"
+
+[[prefix_map]]
+from = "std::ffi::FromVecWithNulError"
+to = "alloc::ffi::FromVecWithNulError"
+
+[[prefix_map]]
+from = "std::fmt::format"
+to = "alloc::fmt::format"
+
+[[prefix_map]]
+from = "std::slice::Concat"
+to = "alloc::slice::Concat"
+
+[[prefix_map]]
+from = "std::slice::Join"
+to = "alloc::slice::Join"
+
+[[prefix_map]]
+from = "std::str::FromStr"
+to = "core::str::FromStr"
+
+[[prefix_map]]
+from = "alloc::str::FromStr"
+to = "core::str::FromStr"
+
+[[prefix_map]]
+from = "std::net::IpAddr"
+to = "core::net::IpAddr"
+
+[[prefix_map]]
+from = "std::net::Ipv4Addr"
+to = "core::net::Ipv4Addr"
+
+[[prefix_map]]
+from = "std::net::Ipv6Addr"
+to = "core::net::Ipv6Addr"
+
+[[prefix_map]]
+from = "std::net::SocketAddr"
+to = "core::net::SocketAddr"
+
+[[prefix_map]]
+from = "std::net::SocketAddrV4"
+to = "core::net::SocketAddrV4"
+
+[[prefix_map]]
+from = "std::net::SocketAddrV6"
+to = "core::net::SocketAddrV6"
+
+[[prefix_map]]
+from = "std::net::AddrParseError"
+to = "core::net::AddrParseError"
+
+[[prefix_map]]
+from = "std::panic::Location"
+to = "core::panic::Location"
+
+[[prefix_map]]
+from = "std::panic::AssertUnwindSafe"
+to = "core::panic::AssertUnwindSafe"
+
+[[prefix_map]]
+from = "std::panic::UnwindSafe"
+to = "core::panic::UnwindSafe"
+
+[[prefix_map]]
+from = "std::panic::RefUnwindSafe"
+to = "core::panic::RefUnwindSafe"
+
+[[prefix_map]]
+from = "std::panic::abort_on_unwind"
+to = "core::panic::abort_on_unwind"
+
+[[prefix_map]]
+from = "std::sync::atomic"
+to = "core::sync::atomic"
+
+[[prefix_map]]
+from = "std::sync::Arc"
+to = "alloc::sync::Arc"
+
+[[prefix_map]]
+from = "std::sync::Weak"
+to = "alloc::sync::Weak"
+
+[[prefix_map]]
+from = "std::time::Duration"
+to = "core::time::Duration"
+
+[[prefix_map]]
+from = "std::time::TryFromFloatSecsError"
+to = "core::time::TryFromFloatSecsError"
+
+[[prefix_map]]
+from = "std::collections::BTreeMap"
+to = "alloc::collections::BTreeMap"
+
+[[prefix_map]]
+from = "std::collections::BTreeSet"
+to = "alloc::collections::BTreeSet"
+
+[[prefix_map]]
+from = "std::collections::BinaryHeap"
+to = "alloc::collections::BinaryHeap"
+
+[[prefix_map]]
+from = "std::collections::LinkedList"
+to = "alloc::collections::LinkedList"
+
+[[prefix_map]]
+from = "std::collections::VecDeque"
+to = "alloc::collections::VecDeque"
+
+[[prefix_map]]
+from = "std::collections::TryReserveError"
+to = "alloc::collections::TryReserveError"
+
+[[prefix_map]]
+from = "std::collections::btree_map"
+to = "alloc::collections::btree_map"
+
+[[prefix_map]]
+from = "std::collections::btree_set"
+to = "alloc::collections::btree_set"
+
+[[prefix_map]]
+from = "std::collections::binary_heap"
+to = "alloc::collections::binary_heap"
+
+[[prefix_map]]
+from = "std::collections::linked_list"
+to = "alloc::collections::linked_list"
+
+[[prefix_map]]
+from = "std::collections::vec_deque"
+to = "alloc::collections::vec_deque"
+
+# Direct `pub use` re-exports of standard library types in major ecosystem crates
+# (strictly `TypeId`-identical `pub use` items, never wrapper structs).
+[[ecosystem_reexport]]
+from = "tokio::time::Duration"
+to = "core::time::Duration"
+
+[[ecosystem_reexport]]
+from = "tokio::io::SeekFrom"
+to = "std::io::SeekFrom"
+
+[[ecosystem_reexport]]
+from = "futures_core::task::Poll"
+to = "core::task::Poll"
+
+[[ecosystem_reexport]]
+from = "futures_util::task::Poll"
+to = "core::task::Poll"
+
+[[ecosystem_reexport]]
+from = "futures::task::Poll"
+to = "core::task::Poll"
+
+[[ecosystem_reexport]]
+from = "futures_core::task::Context"
+to = "core::task::Context"
+
+[[ecosystem_reexport]]
+from = "futures_util::task::Context"
+to = "core::task::Context"
+
+[[ecosystem_reexport]]
+from = "futures::task::Context"
+to = "core::task::Context"
+
+[[ecosystem_reexport]]
+from = "futures_core::task::Waker"
+to = "core::task::Waker"
+
+[[ecosystem_reexport]]
+from = "futures_core::future::Future"
+to = "core::future::Future"
+
+[[ecosystem_reexport]]
+from = "futures_util::future::Future"
+to = "core::future::Future"
+
+[[ecosystem_reexport]]
+from = "futures::future::Future"
+to = "core::future::Future"
+

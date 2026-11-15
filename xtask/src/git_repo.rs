@@ -92,6 +92,76 @@ pub fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<String, String> {
     Ok(sha.trim().to_string())
 }
 
+/// Ensures `tests/ui`, `tests/rustdoc-ui`, and `tests/crashes` are added to the sparse-checkout
+/// cone of `cache_dir` and checks out `git_ref` (e.g. `"1.100.0"`).
+pub fn ensure_sparse_ui_suite(cache_dir: &Path, git_ref: &str) -> Result<String, String> {
+    if !cache_dir.join(".git").exists() {
+        ensure_sparse_rust_repo(cache_dir, &[RustMinorVersion::new(1, 100)], false)?;
+    }
+
+    // If `git_ref` looks like a tag (`1.NN.0`) or `1.NN`, make sure that tag exists locally.
+    let normalized_ref = if let Ok(ver) = git_ref.parse::<RustMinorVersion>() {
+        let tag = ver.full_tag();
+        let existing_tags = git_stdout(cache_dir, &["tag", "-l"])?;
+        if !existing_tags.lines().any(|l| l.trim() == tag) {
+            run_git(
+                Some(cache_dir),
+                &[
+                    "fetch",
+                    "--depth",
+                    "1",
+                    "--filter=blob:none",
+                    "--no-tags",
+                    "origin",
+                    &format!("+refs/tags/{tag}:refs/tags/{tag}"),
+                ],
+            )?;
+        }
+        tag
+    } else {
+        let existing_tags = git_stdout(cache_dir, &["tag", "-l"])?;
+        if git_ref.ends_with(".0") && !existing_tags.lines().any(|l| l.trim() == git_ref) {
+            run_git(
+                Some(cache_dir),
+                &[
+                    "fetch",
+                    "--depth",
+                    "1",
+                    "--filter=blob:none",
+                    "--no-tags",
+                    "origin",
+                    &format!("+refs/tags/{git_ref}:refs/tags/{git_ref}"),
+                ],
+            )?;
+        }
+        git_ref.to_string()
+    };
+
+    // Fast path: if `tests/ui` is already materialized on disk and `HEAD` matches `normalized_ref`,
+    // skip `sparse-checkout add` and `checkout -f`.
+    if cache_dir.join("tests/ui").is_dir()
+        && let Ok(head_sha) = git_stdout(cache_dir, &["rev-parse", "--short=12", "HEAD"])
+        && let Ok(ref_sha) = git_stdout(cache_dir, &["rev-parse", "--short=12", &normalized_ref])
+        && head_sha.trim() == ref_sha.trim()
+    {
+        return Ok(head_sha.trim().to_string());
+    }
+
+    run_git(
+        Some(cache_dir),
+        &[
+            "sparse-checkout",
+            "add",
+            "--skip-checks",
+            "tests/ui",
+            "tests/rustdoc-ui",
+            "tests/crashes",
+        ],
+    )?;
+
+    checkout_ref(cache_dir, &normalized_ref)
+}
+
 /// Ensures we have an `edition-guide/src` directory with `SUMMARY.md`.
 /// In `rust-lang/rust`, `src/doc/edition-guide` is a git submodule, so if it is not populated
 /// inside `rust_repo`, we clone `https://github.com/rust-lang/edition-guide.git` (`--depth 1`)

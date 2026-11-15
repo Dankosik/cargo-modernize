@@ -14,6 +14,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 cargo-renew-core = { path = "crates/cargo-renew-core", version = "0.1.0" }
+proptest = "1.12.0"
 ra_ap_parser = "=0.0.352"
 ra_ap_syntax = "=0.0.352"
 serde = { version = "1.0.228", features = ["derive"] }
