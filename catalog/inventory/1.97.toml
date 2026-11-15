@@ -1,0 +1,567 @@
+schema_version = 1
+rust_version = "1.97"
+source_ref = "1.97.0"
+prev_ref = "1.96.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.97::lang::cfg_target_has_atomic_equal_alignment"
+kind = "lang"
+feature = "cfg_target_has_atomic_equal_alignment"
+since = "1.97"
+summary = 'Allows `cfg(target_has_atomic_primitive_alignment = "...")`.'
+pr_url = "https://github.com/rust-lang/rust/issues/93822"
+
+[[entry]]
+id = "1.97::lib::int_lowest_highest_one"
+kind = "lib"
+feature = "int_lowest_highest_one"
+since = "1.97"
+const_since = "1.97"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["ISOLATE_LOWEST_ONE"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::highest_one",
+    "u16::highest_one",
+    "u32::highest_one",
+    "u64::highest_one",
+    "u128::highest_one",
+    "usize::highest_one",
+]
+signature = "pub const fn highest_one(self) -> Option<u32>"
+body = "match NonZero::new(self){Some(v)=>Some(v.highest_one()),None=>None,}"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.u32.html#method.highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::lowest_one",
+    "u16::lowest_one",
+    "u32::lowest_one",
+    "u64::lowest_one",
+    "u128::lowest_one",
+    "usize::lowest_one",
+]
+signature = "pub const fn lowest_one(self) -> Option<u32>"
+body = "match NonZero::new(self){Some(v)=>Some(v.lowest_one()),None=>None,}"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.u32.html#method.lowest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::highest_one",
+    "i16::highest_one",
+    "i32::highest_one",
+    "i64::highest_one",
+    "i128::highest_one",
+    "isize::highest_one",
+]
+signature = "pub const fn highest_one(self) -> Option<u32>"
+body = "(self as u32).highest_one()"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.i32.html#method.highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::lowest_one",
+    "i16::lowest_one",
+    "i32::lowest_one",
+    "i64::lowest_one",
+    "i128::lowest_one",
+    "isize::lowest_one",
+]
+signature = "pub const fn lowest_one(self) -> Option<u32>"
+body = "(self as u32).lowest_one()"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.i32.html#method.lowest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::highest_one",
+    "core::num::NonZero<u16>::highest_one",
+    "core::num::NonZero<u32>::highest_one",
+    "core::num::NonZero<u64>::highest_one",
+    "core::num::NonZero<u128>::highest_one",
+    "core::num::NonZero<usize>::highest_one",
+]
+signature = "pub const fn highest_one(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::lowest_one",
+    "core::num::NonZero<u16>::lowest_one",
+    "core::num::NonZero<u32>::lowest_one",
+    "core::num::NonZero<u64>::lowest_one",
+    "core::num::NonZero<u128>::lowest_one",
+    "core::num::NonZero<usize>::lowest_one",
+]
+signature = "pub const fn lowest_one(self) -> u32"
+body = "self.trailing_zeros()"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.lowest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::highest_one",
+    "core::num::NonZero<i16>::highest_one",
+    "core::num::NonZero<i32>::highest_one",
+    "core::num::NonZero<i64>::highest_one",
+    "core::num::NonZero<i128>::highest_one",
+    "core::num::NonZero<isize>::highest_one",
+]
+signature = "pub const fn highest_one(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::lowest_one",
+    "core::num::NonZero<i16>::lowest_one",
+    "core::num::NonZero<i32>::lowest_one",
+    "core::num::NonZero<i64>::lowest_one",
+    "core::num::NonZero<i128>::lowest_one",
+    "core::num::NonZero<isize>::lowest_one",
+]
+signature = "pub const fn lowest_one(self) -> u32"
+body = "self.trailing_zeros()"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.lowest_one"
+
+[[entry]]
+id = "1.97::lib::isolate_most_least_significant_one"
+kind = "lib"
+feature = "isolate_most_least_significant_one"
+since = "1.97"
+const_since = "1.97"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["ISOLATE_LOWEST_ONE"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::isolate_highest_one",
+    "u16::isolate_highest_one",
+    "u32::isolate_highest_one",
+    "u64::isolate_highest_one",
+    "u128::isolate_highest_one",
+    "usize::isolate_highest_one",
+]
+signature = "pub const fn isolate_highest_one(self) -> Self"
+body = "self&(((1 as u32)<<(<u32>::BITS-1)).wrapping_shr(self.leading_zeros()))"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.u32.html#method.isolate_highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::isolate_lowest_one",
+    "u16::isolate_lowest_one",
+    "u32::isolate_lowest_one",
+    "u64::isolate_lowest_one",
+    "u128::isolate_lowest_one",
+    "usize::isolate_lowest_one",
+]
+signature = "pub const fn isolate_lowest_one(self) -> Self"
+body = "self&self.wrapping_neg()"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.u32.html#method.isolate_lowest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::isolate_highest_one",
+    "i16::isolate_highest_one",
+    "i32::isolate_highest_one",
+    "i64::isolate_highest_one",
+    "i128::isolate_highest_one",
+    "isize::isolate_highest_one",
+]
+signature = "pub const fn isolate_highest_one(self) -> Self"
+body = "self&(((1 as i32)<<(<i32>::BITS-1)).wrapping_shr(self.leading_zeros()))"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.i32.html#method.isolate_highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::isolate_lowest_one",
+    "i16::isolate_lowest_one",
+    "i32::isolate_lowest_one",
+    "i64::isolate_lowest_one",
+    "i128::isolate_lowest_one",
+    "isize::isolate_lowest_one",
+]
+signature = "pub const fn isolate_lowest_one(self) -> Self"
+body = "self&self.wrapping_neg()"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.i32.html#method.isolate_lowest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::isolate_highest_one",
+    "core::num::NonZero<u16>::isolate_highest_one",
+    "core::num::NonZero<u32>::isolate_highest_one",
+    "core::num::NonZero<u64>::isolate_highest_one",
+    "core::num::NonZero<u128>::isolate_highest_one",
+    "core::num::NonZero<usize>::isolate_highest_one",
+]
+signature = "pub const fn isolate_highest_one(self) -> Self"
+body = "unsafe{let bit=(((1 as u32)<<(<u32>::BITS-1)).unchecked_shr(self.leading_zeros()));NonZero::new_unchecked(bit as u32)}"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.isolate_highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::isolate_lowest_one",
+    "core::num::NonZero<u16>::isolate_lowest_one",
+    "core::num::NonZero<u32>::isolate_lowest_one",
+    "core::num::NonZero<u64>::isolate_lowest_one",
+    "core::num::NonZero<u128>::isolate_lowest_one",
+    "core::num::NonZero<usize>::isolate_lowest_one",
+]
+signature = "pub const fn isolate_lowest_one(self) -> Self"
+body = "let n=self.get();let n=n&n.wrapping_neg();unsafe{NonZero::new_unchecked(n)}"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.isolate_lowest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::isolate_highest_one",
+    "core::num::NonZero<i16>::isolate_highest_one",
+    "core::num::NonZero<i32>::isolate_highest_one",
+    "core::num::NonZero<i64>::isolate_highest_one",
+    "core::num::NonZero<i128>::isolate_highest_one",
+    "core::num::NonZero<isize>::isolate_highest_one",
+]
+signature = "pub const fn isolate_highest_one(self) -> Self"
+body = "unsafe{let bit=(((1 as u32)<<(<u32>::BITS-1)).unchecked_shr(self.leading_zeros()));NonZero::new_unchecked(bit as i32)}"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.isolate_highest_one"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::isolate_lowest_one",
+    "core::num::NonZero<i16>::isolate_lowest_one",
+    "core::num::NonZero<i32>::isolate_lowest_one",
+    "core::num::NonZero<i64>::isolate_lowest_one",
+    "core::num::NonZero<i128>::isolate_lowest_one",
+    "core::num::NonZero<isize>::isolate_lowest_one",
+]
+signature = "pub const fn isolate_lowest_one(self) -> Self"
+body = "let n=self.get();let n=n&n.wrapping_neg();unsafe{NonZero::new_unchecked(n)}"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.isolate_lowest_one"
+
+[[entry]]
+id = "1.97::lib::iter_repeat_n_default"
+kind = "lib"
+feature = "iter_repeat_n_default"
+since = "1.97"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A> Default for RepeatN<A>"
+methods = ["fn default() -> Self { RepeatN { inner: None } }"]
+docs_url = "https://doc.rust-lang.org/1.97.0/core/iter/sources/struct.RepeatN.html#impl-Default-for-RepeatN"
+
+[[entry]]
+id = "1.97::lib::uint_bit_width"
+kind = "lib"
+feature = "uint_bit_width"
+since = "1.97"
+const_since = "1.97"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["BIT_WIDTH"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::bit_width",
+    "u16::bit_width",
+    "u32::bit_width",
+    "u64::bit_width",
+    "u128::bit_width",
+    "usize::bit_width",
+]
+signature = "pub const fn bit_width(self) -> u32"
+body = "Self::BITS-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.u32.html#method.bit_width"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::bit_width",
+    "core::num::NonZero<u16>::bit_width",
+    "core::num::NonZero<u32>::bit_width",
+    "core::num::NonZero<u64>::bit_width",
+    "core::num::NonZero<u128>::bit_width",
+    "core::num::NonZero<usize>::bit_width",
+]
+signature = "pub const fn bit_width(self) -> NonZero<u32>"
+body = "unsafe{NonZero::new_unchecked(Self::BITS-self.leading_zeros())}"
+docs_url = "https://doc.rust-lang.org/1.97.0/core/num/struct.NonZero.html#method.bit_width"
+
+[[entry]]
+id = "1.97::const::const_is_control"
+kind = "const"
+feature = "const_is_control"
+since = "1.97"
+const_since = "1.97"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::is_control"]
+signature = "pub const fn is_control(self) -> bool"
+body = '''matches!(self, '\0'..='\x1f' | '\x7f'..='\u{9f}')'''
+docs_url = "https://doc.rust-lang.org/1.97.0/std/primitive.char.html#method.is_control"
+
+[[entry]]
+id = "1.97::note::cargo::pr16694"
+kind = "note"
+since = "1.97"
+section = "Cargo"
+summary = "Stabilize `resolver.lockfile-path` config. This allows specifying the path to the lockfile to use when resolving dependencies. Useful when working with read-only source directories. docs"
+pr_url = "https://github.com/rust-lang/cargo/pull/16694"
+
+[[entry]]
+id = "1.97::note::cargo::pr16712"
+kind = "note"
+since = "1.97"
+section = "Cargo"
+summary = "cargo-clean: Error when `--target-dir` doesn't look like a Cargo target directory. This prevents accidental deletion of non-target directories."
+pr_url = "https://github.com/rust-lang/cargo/pull/16712"
+
+[[entry]]
+id = "1.97::note::cargo::pr16796"
+kind = "note"
+since = "1.97"
+section = "Cargo"
+summary = "Stabilize `build.warnings` config. This controls how lint warnings from local packages are treated. Useful for enforcing a warning-free build in CI, replacing `-Dwarnings`. docs"
+pr_url = "https://github.com/rust-lang/cargo/pull/16796"
+
+[[entry]]
+id = "1.97::note::cargo::pr16858"
+kind = "note"
+since = "1.97"
+section = "Cargo"
+summary = "Add `-m` shorthand for `--manifest-path`"
+pr_url = "https://github.com/rust-lang/cargo/pull/16858"
+
+[[entry]]
+id = "1.97::note::cargo::pr16936"
+kind = "note"
+since = "1.97"
+section = "Cargo"
+summary = "Remove `curl` dependency from `crates-io` crate"
+pr_url = "https://github.com/rust-lang/cargo/pull/16936"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr139087"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Emit a future-compatibility warning when relying on `f32: From<{float}>` to constrain `{float}`"
+pr_url = "https://github.com/rust-lang/rust/pull/139087"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr151994"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Rust will use the v0 symbol mangling scheme by default. This may cause some tools (such as debuggers or profilers, especially with old versions) to fail to demangle symbols emitted by Rust. It may also cause the formatting of text in backtraces to change."
+pr_url = "https://github.com/rust-lang/rust/pull/151994"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr153457"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Prevent deref coercions in `pin!`, in order to prevent unsoundness. The most likely case where this might impact users is: writing `pin!(x)` where `x` has type `&mut T` will now always correctly produce a value of type `Pin<&mut &mut T>`, instead of sometimes allowing a coercion that produces a value of type `Pin<&mut T>`. This coercion was previously incorrectly allowed since Rust 1.88.0."
+pr_url = "https://github.com/rust-lang/rust/pull/153457"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr153873"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Deprecate `std::char` constants and functions"
+pr_url = "https://github.com/rust-lang/rust/pull/153873"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr153968"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Warn on linker output by default"
+pr_url = "https://github.com/rust-lang/rust/pull/153968"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr153975"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Remove hidden `f64` methods which have been deprecated since 1.0"
+pr_url = "https://github.com/rust-lang/rust/pull/153975"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr154599"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "report the `varargs_without_pattern` lint in deps"
+pr_url = "https://github.com/rust-lang/rust/pull/154599"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr154971"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Forbid passing generic arguments to module path segments even if the module reexports a generic enum variant"
+pr_url = "https://github.com/rust-lang/rust/pull/154971"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr155065"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Error on invalid macho `link_section` specifier"
+pr_url = "https://github.com/rust-lang/rust/pull/155065"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr155473"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "The encoding of certain `enum`s have changed. This is not a breaking change, as it only applies to `enum`s without layout guarantees, but is noted here as we've seen people impacted from having made assumptions about the layout algorithm."
+pr_url = "https://github.com/rust-lang/rust/pull/155473"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr155515"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = 'Error on `#[export_name = "..."]` where the name is empty'
+pr_url = "https://github.com/rust-lang/rust/pull/155515"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr155698"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "Syntactically reject tuple index shorthands in struct patterns"
+pr_url = "https://github.com/rust-lang/rust/pull/155698"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr155817"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = 'validate `#[link_name = "..."]` & `#[link(name = "...")]` parameters'
+pr_url = "https://github.com/rust-lang/rust/pull/155817"
+
+[[entry]]
+id = "1.97::note::compatibility_notes::pr156063"
+kind = "note"
+since = "1.97"
+section = "Compatibility Notes"
+summary = "On Windows, after calling `shutdown` on a socket to shut down the write side, attempting to write to the socket will now produce a `BrokenPipe` error rather than `Other`. Map `WSAESHUTDOWN` to `io::ErrorKind::BrokenPipe`"
+pr_url = "https://github.com/rust-lang/rust/pull/156063"
+
+[[entry]]
+id = "1.97::note::language::pr148214"
+kind = "note"
+since = "1.97"
+section = "Language"
+summary = "Consider `Result<T, Uninhabited>` and `ControlFlow<Uninhabited, T>` to be equivalent to `T` for must use lint"
+pr_url = "https://github.com/rust-lang/rust/pull/148214"
+
+[[entry]]
+id = "1.97::note::language::pr149509"
+kind = "note"
+since = "1.97"
+section = "Language"
+summary = "Add allow-by-default `dead_code_pub_in_binary` lint for unused pub items in binary crates"
+pr_url = "https://github.com/rust-lang/rust/pull/149509"
+
+[[entry]]
+id = "1.97::note::language::pr154510"
+kind = "note"
+since = "1.97"
+section = "Language"
+summary = "Stabilize the `div32`, `lam-bh`, `lamcas`, `ld-seq-sa` and `scq` target features"
+pr_url = "https://github.com/rust-lang/rust/pull/154510"
+
+[[entry]]
+id = "1.97::note::language::pr155006"
+kind = "note"
+since = "1.97"
+section = "Language"
+summary = "Stabilize `cfg(target_has_atomic_primitive_alignment)`"
+pr_url = "https://github.com/rust-lang/rust/pull/155006"
+
+[[entry]]
+id = "1.97::note::language::pr155137"
+kind = "note"
+since = "1.97"
+section = "Language"
+summary = "Allow trailing `self` in imports in more cases"
+pr_url = "https://github.com/rust-lang/rust/pull/155137"
+
+[[entry]]
+id = "1.97::note::rustdoc::pr146220"
+kind = "note"
+since = "1.97"
+section = "Rustdoc"
+summary = "Stabilize `--emit` flag"
+pr_url = "https://github.com/rust-lang/rust/pull/146220"
+
+[[entry]]
+id = "1.97::note::rustdoc::pr155307"
+kind = "note"
+since = "1.97"
+section = "Rustdoc"
+summary = "Stabilize `--remap-path-prefix`"
+pr_url = "https://github.com/rust-lang/rust/pull/155307"
+
+[[entry]]
+id = "1.97::note::stabilized_apis::1bdf0eae"
+kind = "note"
+since = "1.97"
+section = "Stabilized APIs"
+summary = "`Copy for ffi::FromBytesUntilNulError`"
+
+[[entry]]
+id = "1.97::note::stabilized_apis::pr154003"
+kind = "note"
+since = "1.97"
+section = "Stabilized APIs"
+summary = "`Send for std::fs::File` on UEFI"
+pr_url = "https://github.com/rust-lang/rust/pull/154003"

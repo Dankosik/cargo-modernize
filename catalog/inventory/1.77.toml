@@ -1,0 +1,1797 @@
+schema_version = 1
+rust_version = "1.77"
+source_ref = "1.77.0"
+prev_ref = "1.76.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.77::lang::c_str_literals"
+kind = "lang"
+feature = "c_str_literals"
+since = "1.77"
+clippy_msrvs = ["C_STR_LITERALS"]
+summary = 'Allows `c"foo"` literals.'
+pr_url = "https://github.com/rust-lang/rust/issues/105723"
+
+[[entry]]
+id = "1.77::lib::array_methods"
+kind = "lib"
+feature = "array_methods"
+since = "1.77"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T; N]::each_mut"]
+signature = "pub fn each_mut(&mut self) -> [&mut T; N]"
+body = "from_trusted_iterator(self.iter_mut())"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.array.html#method.each_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T; N]::each_ref"]
+signature = "pub fn each_ref(&self) -> [&T; N]"
+body = "from_trusted_iterator(self.iter())"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.array.html#method.each_ref"
+
+[[entry]]
+id = "1.77::lib::bound_map"
+kind = "lib"
+feature = "bound_map"
+since = "1.77"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::Bound::map"]
+signature = "pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Bound<U>"
+body = "match self { Unbounded => Unbounded, Included(x) => Included(f(x)), Excluded(x) => Excluded(f(x)), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/ops/enum.Bound.html#method.map"
+
+[[entry]]
+id = "1.77::lib::cow_from_array_ref"
+kind = "lib"
+feature = "cow_from_array_ref"
+since = "1.77"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&'a [T; N]>"
+self_types = ["alloc::borrow::Cow<'a, [T]>"]
+signature = "impl<'a, T: Clone, const N: usize> From<&'a [T; N]> for Cow<'a, [T]>"
+methods = ["fn from(s: &'a [T; N]) -> Cow<'a, [T]> { Cow::Borrowed(s as &[_]) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/alloc/borrow/enum.Cow.html#impl-From%3C%26'a+%5BT;+N%5D%3E-for-Cow%3C'a,+%5BT%5D%3E"
+
+[[entry]]
+id = "1.77::lib::file_create_new"
+kind = "lib"
+feature = "file_create_new"
+since = "1.77"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::create_new"]
+signature = "pub fn create_new<P: AsRef<Path>>(path: P) -> io::Result<File>"
+body = "OpenOptions::new().read(true).write(true).create_new(true).open(path.as_ref())"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/fs/struct.File.html#method.create_new"
+
+[[entry]]
+id = "1.77::lib::ip_in_core"
+kind = "lib"
+feature = "ip_in_core"
+since = "1.77"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv4Addr as BitAnd<&'_ Ipv4Addr>>"]
+trait_ref = "BitAnd<&'_ Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd<&'_ Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitand(self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitand_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitAnd%3C%26'_+Ipv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv4Addr as BitAnd<Ipv4Addr>>"]
+trait_ref = "BitAnd<Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd<Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitand(self, rhs:Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitand_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitAnd%3CIpv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv4Addr as BitOr<&'_ Ipv4Addr>>"]
+trait_ref = "BitOr<&'_ Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr<&'_ Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitor(self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitor_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitOr%3C%26'_+Ipv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv4Addr as BitOr<Ipv4Addr>>"]
+trait_ref = "BitOr<Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr<Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitor(self, rhs:Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitor_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitOr%3CIpv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv4Addr as Not>"]
+trait_ref = "Not"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl Not for &'_ Ipv4Addr"
+methods = ["fn not(self) -> Ipv4Addr { !*self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-Not-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv6Addr as BitAnd<&'_ Ipv6Addr>>"]
+trait_ref = "BitAnd<&'_ Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd<&'_ Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitand(self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitand_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitAnd%3C%26'_+Ipv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv6Addr as BitAnd<Ipv6Addr>>"]
+trait_ref = "BitAnd<Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd<Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitand(self, rhs:Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitand_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitAnd%3CIpv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv6Addr as BitOr<&'_ Ipv6Addr>>"]
+trait_ref = "BitOr<&'_ Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr<&'_ Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitor(self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitor_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitOr%3C%26'_+Ipv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv6Addr as BitOr<Ipv6Addr>>"]
+trait_ref = "BitOr<Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr<Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitor(self, rhs:Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitor_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-BitOr%3CIpv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'_ Ipv6Addr as Not>"]
+trait_ref = "Not"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl Not for &'_ Ipv6Addr"
+methods = ["fn not(self) -> Ipv6Addr { !*self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.reference.html#impl-Not-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::AddrParseError as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.4"
+signature = "impl Error for AddrParseError"
+methods = ['fn description(&self) -> &str { match self.0 { AddrKind::Ip => "invalid IP address syntax", AddrKind::Ipv4 => "invalid IPv4 address syntax", AddrKind::Ipv6 => "invalid IPv6 address syntax", AddrKind::Socket => "invalid socket address syntax", AddrKind::SocketV4 => "invalid IPv4 socket address syntax", AddrKind::SocketV6 => "invalid IPv6 socket address syntax", } }']
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.AddrParseError.html#impl-Error-for-AddrParseError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::AddrParseError as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.4"
+signature = "impl fmt::Display for AddrParseError"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt.write_str(self.description()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.AddrParseError.html#impl-Display-for-AddrParseError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as From<Ipv4Addr>>"]
+trait_ref = "From<Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl From<Ipv4Addr> for IpAddr"
+methods = ["fn from(ipv4: Ipv4Addr) -> IpAddr { IpAddr::V4(ipv4) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-From%3CIpv4Addr%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as From<Ipv6Addr>>"]
+trait_ref = "From<Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl From<Ipv6Addr> for IpAddr"
+methods = ["fn from(ipv6: Ipv6Addr) -> IpAddr { IpAddr::V6(ipv6) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-From%3CIpv6Addr%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as From<[u16; 8]>>"]
+trait_ref = "From<[u16; 8]>"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl From<[u16; 8]> for IpAddr"
+methods = ["fn from(segments: [u16; 8]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(segments)) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-From%3C%5Bu16;+8%5D%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as From<[u8; 16]>>"]
+trait_ref = "From<[u8; 16]>"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl From<[u8; 16]> for IpAddr"
+methods = ["fn from(octets: [u8; 16]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(octets)) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-From%3C%5Bu8;+16%5D%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as From<[u8; 4]>>"]
+trait_ref = "From<[u8; 4]>"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl From<[u8; 4]> for IpAddr"
+methods = ["fn from(octets: [u8; 4]) -> IpAddr { IpAddr::V4(Ipv4Addr::from(octets)) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-From%3C%5Bu8;+4%5D%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl FromStr for IpAddr"
+methods = ["fn from_str(s: &str) -> Result<IpAddr, AddrParseError> { Self::parse_ascii(s.as_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-FromStr-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as PartialEq<Ipv4Addr>>"]
+trait_ref = "PartialEq<Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialEq<Ipv4Addr> for IpAddr"
+methods = ["fn eq(&self, other: &Ipv4Addr) -> bool { match self { IpAddr::V4(v4) => v4 == other, IpAddr::V6(_) => false, } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-PartialEq%3CIpv4Addr%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as PartialEq<Ipv6Addr>>"]
+trait_ref = "PartialEq<Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialEq<Ipv6Addr> for IpAddr"
+methods = ["fn eq(&self, other: &Ipv6Addr) -> bool { match self { IpAddr::V4(_) => false, IpAddr::V6(v6) => v6 == other, } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-PartialEq%3CIpv6Addr%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as PartialOrd<Ipv4Addr>>"]
+trait_ref = "PartialOrd<Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialOrd<Ipv4Addr> for IpAddr"
+methods = ["fn partial_cmp(&self, other: &Ipv4Addr) -> Option<Ordering> { match self { IpAddr::V4(v4) => v4.partial_cmp(other), IpAddr::V6(_) => Some(Ordering::Greater), } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-PartialOrd%3CIpv4Addr%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as PartialOrd<Ipv6Addr>>"]
+trait_ref = "PartialOrd<Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialOrd<Ipv6Addr> for IpAddr"
+methods = ["fn partial_cmp(&self, other: &Ipv6Addr) -> Option<Ordering> { match self { IpAddr::V4(_) => Some(Ordering::Less), IpAddr::V6(v6) => v6.partial_cmp(other), } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-PartialOrd%3CIpv6Addr%3E-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl fmt::Debug for IpAddr"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, fmt) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-Debug-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::IpAddr as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl fmt::Display for IpAddr"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { match self { IpAddr::V4(ip) => ip.fmt(fmt), IpAddr::V6(ip) => ip.fmt(fmt), } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/enum.IpAddr.html#impl-Display-for-IpAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitAnd<&'_ Ipv4Addr>>"]
+trait_ref = "BitAnd<&'_ Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitand(mut self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { self.bitand_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitAnd%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitAnd>"]
+trait_ref = "BitAnd"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd for Ipv4Addr"
+methods = ["fn bitand(mut self, rhs:Ipv4Addr) -> Ipv4Addr { self.bitand_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitAnd-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitAndAssign<&'_ Ipv4Addr>>"]
+trait_ref = "BitAndAssign<&'_ Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAndAssign<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitand_assign(&mut self, rhs: &'_ Ipv4Addr) { self.bitand_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitAndAssign%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitAndAssign>"]
+trait_ref = "BitAndAssign"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAndAssign for Ipv4Addr"
+methods = ["fn bitand_assign(&mut self, rhs:Ipv4Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitand_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitAndAssign-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitOr<&'_ Ipv4Addr>>"]
+trait_ref = "BitOr<&'_ Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitor(mut self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { self.bitor_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitOr%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitOr>"]
+trait_ref = "BitOr"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr for Ipv4Addr"
+methods = ["fn bitor(mut self, rhs:Ipv4Addr) -> Ipv4Addr { self.bitor_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitOr-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitOrAssign<&'_ Ipv4Addr>>"]
+trait_ref = "BitOrAssign<&'_ Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOrAssign<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitor_assign(&mut self, rhs: &'_ Ipv4Addr) { self.bitor_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitOrAssign%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as BitOrAssign>"]
+trait_ref = "BitOrAssign"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOrAssign for Ipv4Addr"
+methods = ["fn bitor_assign(&mut self, rhs:Ipv4Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitor_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-BitOrAssign-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as From<[u8; 4]>>"]
+trait_ref = "From<[u8; 4]>"
+previously_in = "std"
+previous_since = "1.9"
+signature = "impl From<[u8; 4]> for Ipv4Addr"
+methods = ["fn from(octets: [u8; 4]) -> Ipv4Addr { Ipv4Addr { octets } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-From%3C%5Bu8;+4%5D%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as From<u32>>"]
+trait_ref = "From<u32>"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl From<u32> for Ipv4Addr"
+methods = ["fn from(ip: u32) -> Ipv4Addr { Ipv4Addr::from_bits(ip) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-From%3Cu32%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl FromStr for Ipv4Addr"
+methods = ["fn from_str(s: &str) -> Result<Ipv4Addr, AddrParseError> { Self::parse_ascii(s.as_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-FromStr-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as Not>"]
+trait_ref = "Not"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl Not for Ipv4Addr"
+methods = ["fn not(mut self) -> Ipv4Addr { for octet in &mut self.octets { *octet = !*octet; } self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-Not-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as Ord>"]
+trait_ref = "Ord"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Ord for Ipv4Addr"
+methods = ["fn cmp(&self, other: &Ipv4Addr) -> Ordering { self.octets.cmp(&other.octets) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-Ord-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as PartialEq<IpAddr>>"]
+trait_ref = "PartialEq<IpAddr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialEq<IpAddr> for Ipv4Addr"
+methods = ["fn eq(&self, other: &IpAddr) -> bool { match other { IpAddr::V4(v4) => self == v4, IpAddr::V6(_) => false, } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-PartialEq%3CIpAddr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as PartialOrd<IpAddr>>"]
+trait_ref = "PartialOrd<IpAddr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialOrd<IpAddr> for Ipv4Addr"
+methods = ["fn partial_cmp(&self, other: &IpAddr) -> Option<Ordering> { match other { IpAddr::V4(v4) => self.partial_cmp(v4), IpAddr::V6(_) => Some(Ordering::Less), } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-PartialOrd%3CIpAddr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as PartialOrd>"]
+trait_ref = "PartialOrd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialOrd for Ipv4Addr"
+methods = ["fn partial_cmp(&self, other: &Ipv4Addr) -> Option<Ordering> { Some(self.cmp(other)) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-PartialOrd-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for Ipv4Addr"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, fmt) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-Debug-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv4Addr as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Display for Ipv4Addr"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { let octets = self.octets(); if fmt.precision().is_none() && fmt.width().is_none() { write!(fmt, "{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]) } else { const LONGEST_IPV4_ADDR: &str = "255.255.255.255"; let mut buf = DisplayBuffer::<{ LONGEST_IPV4_ADDR.len() }>::new(); write!(buf, "{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]).unwrap(); fmt.pad(buf.as_str()) } }"""]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html#impl-Display-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitAnd<&'_ Ipv6Addr>>"]
+trait_ref = "BitAnd<&'_ Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitand(mut self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { self.bitand_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitAnd%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitAnd>"]
+trait_ref = "BitAnd"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAnd for Ipv6Addr"
+methods = ["fn bitand(mut self, rhs:Ipv6Addr) -> Ipv6Addr { self.bitand_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitAnd-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitAndAssign<&'_ Ipv6Addr>>"]
+trait_ref = "BitAndAssign<&'_ Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAndAssign<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitand_assign(&mut self, rhs: &'_ Ipv6Addr) { self.bitand_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitAndAssign%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitAndAssign>"]
+trait_ref = "BitAndAssign"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitAndAssign for Ipv6Addr"
+methods = ["fn bitand_assign(&mut self, rhs:Ipv6Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitand_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitAndAssign-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitOr<&'_ Ipv6Addr>>"]
+trait_ref = "BitOr<&'_ Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitor(mut self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { self.bitor_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitOr%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitOr>"]
+trait_ref = "BitOr"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOr for Ipv6Addr"
+methods = ["fn bitor(mut self, rhs:Ipv6Addr) -> Ipv6Addr { self.bitor_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitOr-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitOrAssign<&'_ Ipv6Addr>>"]
+trait_ref = "BitOrAssign<&'_ Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOrAssign<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitor_assign(&mut self, rhs: &'_ Ipv6Addr) { self.bitor_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitOrAssign%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as BitOrAssign>"]
+trait_ref = "BitOrAssign"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl BitOrAssign for Ipv6Addr"
+methods = ["fn bitor_assign(&mut self, rhs:Ipv6Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitor_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-BitOrAssign-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as From<[u16; 8]>>"]
+trait_ref = "From<[u16; 8]>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl From<[u16; 8]> for Ipv6Addr"
+methods = ["fn from(segments: [u16; 8]) -> Ipv6Addr { let [a, b, c, d, e, f, g, h] = segments; Ipv6Addr::new(a, b, c, d, e, f, g, h) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-From%3C%5Bu16;+8%5D%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as From<[u8; 16]>>"]
+trait_ref = "From<[u8; 16]>"
+previously_in = "std"
+previous_since = "1.9"
+signature = "impl From<[u8; 16]> for Ipv6Addr"
+methods = ["fn from(octets: [u8; 16]) -> Ipv6Addr { Ipv6Addr { octets } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-From%3C%5Bu8;+16%5D%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as From<u128>>"]
+trait_ref = "From<u128>"
+previously_in = "std"
+previous_since = "1.26"
+signature = "impl From<u128> for Ipv6Addr"
+methods = ["fn from(ip: u128) -> Ipv6Addr { Ipv6Addr::from_bits(ip) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-From%3Cu128%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl FromStr for Ipv6Addr"
+methods = ["fn from_str(s: &str) -> Result<Ipv6Addr, AddrParseError> { Self::parse_ascii(s.as_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-FromStr-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as Not>"]
+trait_ref = "Not"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl Not for Ipv6Addr"
+methods = ["fn not(mut self) -> Ipv6Addr { for octet in &mut self.octets { *octet = !*octet; } self }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-Not-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as Ord>"]
+trait_ref = "Ord"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Ord for Ipv6Addr"
+methods = ["fn cmp(&self, other: &Ipv6Addr) -> Ordering { self.segments().cmp(&other.segments()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-Ord-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as PartialEq<IpAddr>>"]
+trait_ref = "PartialEq<IpAddr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialEq<IpAddr> for Ipv6Addr"
+methods = ["fn eq(&self, other: &IpAddr) -> bool { match other { IpAddr::V4(_) => false, IpAddr::V6(v6) => self == v6, } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-PartialEq%3CIpAddr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as PartialOrd<IpAddr>>"]
+trait_ref = "PartialOrd<IpAddr>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl PartialOrd<IpAddr> for Ipv6Addr"
+methods = ["fn partial_cmp(&self, other: &IpAddr) -> Option<Ordering> { match other { IpAddr::V4(_) => Some(Ordering::Greater), IpAddr::V6(v6) => self.partial_cmp(v6), } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-PartialOrd%3CIpAddr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as PartialOrd>"]
+trait_ref = "PartialOrd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialOrd for Ipv6Addr"
+methods = ["fn partial_cmp(&self, other: &Ipv6Addr) -> Option<Ordering> { Some(self.cmp(other)) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-PartialOrd-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for Ipv6Addr"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, fmt) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-Debug-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::Ipv6Addr as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Display for Ipv6Addr"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html#impl-Display-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddr as From<(I, u16)>>"]
+trait_ref = "From<(I, u16)>"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl<I: Into<IpAddr>> From<(I, u16)> for SocketAddr"
+methods = ["fn from(pieces: (I, u16)) -> SocketAddr { SocketAddr::new(pieces.0.into(), pieces.1) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html#impl-From%3C(I,+u16)%3E-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddr as From<SocketAddrV4>>"]
+trait_ref = "From<SocketAddrV4>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl From<SocketAddrV4> for SocketAddr"
+methods = ["fn from(sock4: SocketAddrV4) -> SocketAddr { SocketAddr::V4(sock4) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html#impl-From%3CSocketAddrV4%3E-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddr as From<SocketAddrV6>>"]
+trait_ref = "From<SocketAddrV6>"
+previously_in = "std"
+previous_since = "1.16"
+signature = "impl From<SocketAddrV6> for SocketAddr"
+methods = ["fn from(sock6: SocketAddrV6) -> SocketAddr { SocketAddr::V6(sock6) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html#impl-From%3CSocketAddrV6%3E-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddr as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl FromStr for SocketAddr"
+methods = ["fn from_str(s: &str) -> Result<SocketAddr, AddrParseError> { Self::parse_ascii(s.as_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html#impl-FromStr-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddr as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for SocketAddr"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, fmt) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html#impl-Debug-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddr as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Display for SocketAddr"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match *self { SocketAddr::V4(ref a) => a.fmt(f), SocketAddr::V6(ref a) => a.fmt(f), } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html#impl-Display-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddrV4 as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.5"
+signature = "impl FromStr for SocketAddrV4"
+methods = ["fn from_str(s: &str) -> Result<SocketAddrV4, AddrParseError> { Self::parse_ascii(s.as_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV4.html#impl-FromStr-for-SocketAddrV4"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddrV4 as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for SocketAddrV4"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, fmt) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV4.html#impl-Debug-for-SocketAddrV4"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddrV4 as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Display for SocketAddrV4"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { if f.precision().is_none() && f.width().is_none() { write!(f, "{}:{}", self.ip(), self.port()) } else { const LONGEST_IPV4_SOCKET_ADDR: &str = "255.255.255.255:65536"; let mut buf = DisplayBuffer::<{ LONGEST_IPV4_SOCKET_ADDR.len() }>::new(); write!(buf, "{}:{}", self.ip(), self.port()).unwrap(); f.pad(buf.as_str()) } }"""]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV4.html#impl-Display-for-SocketAddrV4"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddrV6 as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.5"
+signature = "impl FromStr for SocketAddrV6"
+methods = ["fn from_str(s: &str) -> Result<SocketAddrV6, AddrParseError> { Self::parse_ascii(s.as_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV6.html#impl-FromStr-for-SocketAddrV6"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddrV6 as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for SocketAddrV6"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, fmt) }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV6.html#impl-Debug-for-SocketAddrV6"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::net::SocketAddrV6 as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Display for SocketAddrV6"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV6.html#impl-Display-for-SocketAddrV6"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<u128 as From<Ipv6Addr>>"]
+trait_ref = "From<Ipv6Addr>"
+previously_in = "std"
+previous_since = "1.26"
+signature = "impl From<Ipv6Addr> for u128"
+methods = ["fn from(ip: Ipv6Addr) -> u128 { ip.to_bits() }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.u128.html#impl-From%3CIpv6Addr%3E-for-u128"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<u32 as From<Ipv4Addr>>"]
+trait_ref = "From<Ipv4Addr>"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl From<Ipv4Addr> for u32"
+methods = ["fn from(ip: Ipv4Addr) -> u32 { ip.to_bits() }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.u32.html#impl-From%3CIpv4Addr%3E-for-u32"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::AddrParseError"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct AddrParseError"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/trait.AddrParseError.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub enum IpAddr"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.IpAddr.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr::is_ipv4"]
+previously_in = "std"
+previous_since = "1.16"
+signature = "pub fn is_ipv4(&self) -> bool"
+body = "matches!(self, IpAddr::V4(_))"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/IpAddr/struct.is_ipv4.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr::is_ipv6"]
+previously_in = "std"
+previous_since = "1.16"
+signature = "pub fn is_ipv6(&self) -> bool"
+body = "matches!(self, IpAddr::V6(_))"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/IpAddr/struct.is_ipv6.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr::is_loopback"]
+previously_in = "std"
+previous_since = "1.12"
+signature = "pub fn is_loopback(&self) -> bool"
+body = "match self { IpAddr::V4(ip) => ip.is_loopback(), IpAddr::V6(ip) => ip.is_loopback(), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/IpAddr/struct.is_loopback.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr::is_multicast"]
+previously_in = "std"
+previous_since = "1.12"
+signature = "pub fn is_multicast(&self) -> bool"
+body = "match self { IpAddr::V4(ip) => ip.is_multicast(), IpAddr::V6(ip) => ip.is_multicast(), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/IpAddr/struct.is_multicast.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr::is_unspecified"]
+previously_in = "std"
+previous_since = "1.12"
+signature = "pub fn is_unspecified(&self) -> bool"
+body = "match self { IpAddr::V4(ip) => ip.is_unspecified(), IpAddr::V6(ip) => ip.is_unspecified(), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/IpAddr/struct.is_unspecified.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::IpAddr::to_canonical"]
+previously_in = "std"
+previous_since = "1.75"
+signature = "pub const fn to_canonical(&self) -> IpAddr"
+body = "match self { IpAddr::V4(_) => *self, IpAddr::V6(v6) => v6.to_canonical(), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/IpAddr/struct.to_canonical.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct Ipv4Addr"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv4Addr.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::BROADCAST"]
+previously_in = "std"
+previous_since = "1.30"
+signature = "pub const BROADCAST: Self"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.BROADCAST.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::LOCALHOST"]
+previously_in = "std"
+previous_since = "1.30"
+signature = "pub const LOCALHOST: Self"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.LOCALHOST.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::UNSPECIFIED"]
+previously_in = "std"
+previous_since = "1.30"
+signature = "pub const UNSPECIFIED: Self"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.UNSPECIFIED.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_broadcast"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_broadcast(&self) -> bool"
+body = "u32::from_be_bytes(self.octets()) == u32::from_be_bytes(Self::BROADCAST.octets())"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_broadcast.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_documentation"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_documentation(&self) -> bool"
+body = "matches!(self.octets(), [192, 0, 2, _] | [198, 51, 100, _] | [203, 0, 113, _])"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_documentation.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_link_local"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_link_local(&self) -> bool"
+body = "matches!(self.octets(), [169, 254, ..])"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_link_local.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_loopback"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_loopback(&self) -> bool"
+body = "self.octets()[0] == 127"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_loopback.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_multicast"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_multicast(&self) -> bool"
+body = "self.octets()[0] >= 224 && self.octets()[0]<= 239"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_multicast.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_private"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_private(&self) -> bool"
+body = "match self.octets() { [10, ..] => true, [172, b, ..] if b >= 16 && b<= 31 => true, [192, 168, ..] => true, _ => false, }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_private.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::is_unspecified"]
+previously_in = "std"
+previous_since = "1.12"
+signature = "pub fn is_unspecified(&self) -> bool"
+body = "u32::from_be_bytes(self.octets) == 0"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.is_unspecified.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr"
+body = "Ipv4Addr { octets: [a, b, c, d] }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::octets"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn octets(&self) -> [u8; 4]"
+body = "self.octets"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.octets.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::to_ipv6_compatible"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn to_ipv6_compatible(&self) -> Ipv6Addr"
+body = "let [a, b, c, d] = self.octets(); Ipv6Addr { octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d] }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.to_ipv6_compatible.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv4Addr::to_ipv6_mapped"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn to_ipv6_mapped(&self) -> Ipv6Addr"
+body = "let [a, b, c, d] = self.octets(); Ipv6Addr { octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d] }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv4Addr/struct.to_ipv6_mapped.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct Ipv6Addr"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.Ipv6Addr.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::LOCALHOST"]
+previously_in = "std"
+previous_since = "1.30"
+signature = "pub const LOCALHOST: Self"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.LOCALHOST.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::UNSPECIFIED"]
+previously_in = "std"
+previous_since = "1.30"
+signature = "pub const UNSPECIFIED: Self"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.UNSPECIFIED.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::is_loopback"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_loopback(&self) -> bool"
+body = "u128::from_be_bytes(self.octets()) == u128::from_be_bytes(Ipv6Addr::LOCALHOST.octets())"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.is_loopback.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::is_multicast"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_multicast(&self) -> bool"
+body = "(self.segments()[0] & 0xff00) == 0xff00"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.is_multicast.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::is_unspecified"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn is_unspecified(&self) -> bool"
+body = "u128::from_be_bytes(self.octets()) == u128::from_be_bytes(Ipv6Addr::UNSPECIFIED.octets())"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.is_unspecified.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> Ipv6Addr"
+body = "let addr16 = [a.to_be(), b.to_be(), c.to_be(), d.to_be(), e.to_be(), f.to_be(), g.to_be(), h.to_be(),]; Ipv6Addr { octets: unsafe { transmute::<_, [u8; 16]>(addr16) }, }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::octets"]
+previously_in = "std"
+previous_since = "1.12"
+signature = "pub fn octets(&self) -> [u8; 16]"
+body = "self.octets"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.octets.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::segments"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn segments(&self) -> [u16; 8]"
+body = "let [a, b, c, d, e, f, g, h] = unsafe { transmute::<_, [u16; 8]>(self.octets) }; [u16::from_be(a), u16::from_be(b), u16::from_be(c), u16::from_be(d), u16::from_be(e), u16::from_be(f), u16::from_be(g), u16::from_be(h),]"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.segments.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::to_canonical"]
+previously_in = "std"
+previous_since = "1.75"
+signature = "pub const fn to_canonical(&self) -> IpAddr"
+body = "if let Some(mapped) = self.to_ipv4_mapped() { return IpAddr::V4(mapped); } IpAddr::V6(*self)"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.to_canonical.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::to_ipv4"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn to_ipv4(&self) -> Option<Ipv4Addr>"
+body = "if let [0, 0, 0, 0, 0, 0 | 0xffff, ab, cd] = self.segments() { let [a, b] = ab.to_be_bytes(); let [c, d] = cd.to_be_bytes(); Some(Ipv4Addr::new(a, b, c, d)) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.to_ipv4.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::Ipv6Addr::to_ipv4_mapped"]
+previously_in = "std"
+previous_since = "1.63"
+signature = "pub fn to_ipv4_mapped(&self) -> Option<Ipv4Addr>"
+body = "match self.octets() { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d] => { Some(Ipv4Addr::new(a, b, c, d)) } _ => None, }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/Ipv6Addr/struct.to_ipv4_mapped.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub enum SocketAddr"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddr.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::ip"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn ip(&self) -> IpAddr"
+body = "match *self { SocketAddr::V4(ref a) => IpAddr::V4(*a.ip()), SocketAddr::V6(ref a) => IpAddr::V6(*a.ip()), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.ip.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::is_ipv4"]
+previously_in = "std"
+previous_since = "1.16"
+signature = "pub fn is_ipv4(&self) -> bool"
+body = "matches!(*self, SocketAddr::V4(_))"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.is_ipv4.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::is_ipv6"]
+previously_in = "std"
+previous_since = "1.16"
+signature = "pub fn is_ipv6(&self) -> bool"
+body = "matches!(*self, SocketAddr::V6(_))"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.is_ipv6.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::new"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn new(ip: IpAddr, port: u16) -> SocketAddr"
+body = "match ip { IpAddr::V4(a) => SocketAddr::V4(SocketAddrV4::new(a, port)), IpAddr::V6(a) => SocketAddr::V6(SocketAddrV6::new(a, port, 0, 0)), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::port"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn port(&self) -> u16"
+body = "match *self { SocketAddr::V4(ref a) => a.port(), SocketAddr::V6(ref a) => a.port(), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.port.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::set_ip"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_ip(&mut self, new_ip: IpAddr)"
+body = "match (self, new_ip) { (&mut SocketAddr::V4(ref mut a), IpAddr::V4(new_ip)) => a.set_ip(new_ip), (&mut SocketAddr::V6(ref mut a), IpAddr::V6(new_ip)) => a.set_ip(new_ip), (self_, new_ip) => *self_ = Self::new(new_ip, self_.port()), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.set_ip.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddr::set_port"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_port(&mut self, new_port: u16)"
+body = "match *self { SocketAddr::V4(ref mut a) => a.set_port(new_port), SocketAddr::V6(ref mut a) => a.set_port(new_port), }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddr/struct.set_port.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV4"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct SocketAddrV4"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV4.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV4::ip"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn ip(&self) -> &Ipv4Addr"
+body = "&self.ip"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV4/struct.ip.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV4::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new(ip: Ipv4Addr, port: u16) -> SocketAddrV4"
+body = "SocketAddrV4 { ip, port }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV4/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV4::port"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn port(&self) -> u16"
+body = "self.port"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV4/struct.port.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV4::set_ip"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_ip(&mut self, new_ip: Ipv4Addr)"
+body = "self.ip = new_ip;"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV4/struct.set_ip.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV4::set_port"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_port(&mut self, new_port: u16)"
+body = "self.port = new_port;"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV4/struct.set_port.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct SocketAddrV6"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/struct.SocketAddrV6.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::flowinfo"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn flowinfo(&self) -> u32"
+body = "self.flowinfo"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.flowinfo.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::ip"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn ip(&self) -> &Ipv6Addr"
+body = "&self.ip"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.ip.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new(ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32) -> SocketAddrV6"
+body = "SocketAddrV6 { ip, port, flowinfo, scope_id }"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::port"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn port(&self) -> u16"
+body = "self.port"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.port.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::scope_id"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn scope_id(&self) -> u32"
+body = "self.scope_id"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.scope_id.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::set_flowinfo"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_flowinfo(&mut self, new_flowinfo: u32)"
+body = "self.flowinfo = new_flowinfo;"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.set_flowinfo.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::set_ip"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_ip(&mut self, new_ip: Ipv6Addr)"
+body = "self.ip = new_ip;"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.set_ip.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::set_port"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_port(&mut self, new_port: u16)"
+body = "self.port = new_port;"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.set_port.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::net::SocketAddrV6::set_scope_id"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn set_scope_id(&mut self, new_scope_id: u32)"
+body = "self.scope_id = new_scope_id;"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/net/SocketAddrV6/struct.set_scope_id.html"
+
+[[entry]]
+id = "1.77::lib::mutex_unpoison"
+kind = "lib"
+feature = "mutex_unpoison"
+since = "1.77"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::Mutex::clear_poison"]
+signature = "pub fn clear_poison(&self)"
+body = "self.poison.clear();"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/sync/struct.Mutex.html#method.clear_poison"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::RwLock::clear_poison"]
+signature = "pub fn clear_poison(&self)"
+body = "self.poison.clear();"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/sync/struct.RwLock.html#method.clear_poison"
+
+[[entry]]
+id = "1.77::lib::offset_of"
+kind = "lib"
+feature = "offset_of"
+since = "1.77"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "macro"
+paths = ["core::mem::offset_of"]
+signature = "macro_rules! offset_of"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/mem/macro.offset_of.html"
+
+[[entry]]
+id = "1.77::lib::round_ties_even"
+kind = "lib"
+feature = "round_ties_even"
+since = "1.77"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::round_ties_even",
+    "f64::round_ties_even",
+]
+signature = "pub fn round_ties_even(self) -> f64"
+body = "unsafe { intrinsics::rintf64(self) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.f64.html#method.round_ties_even"
+
+[[entry]]
+id = "1.77::lib::slice_first_last_chunk"
+kind = "lib"
+feature = "slice_first_last_chunk"
+since = "1.77"
+const_since = "1.77"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::first_chunk"]
+signature = "pub const fn first_chunk<const N: usize>(&self) -> Option<&[T; N]>"
+body = "if self.len()<N { None } else { Some(unsafe { &*(self.as_ptr().cast::<[T; N]>()) }) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.first_chunk"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::first_chunk_mut"]
+signature = "pub fn first_chunk_mut<const N: usize>(&mut self) -> Option<&mut [T; N]>"
+body = "if self.len()<N { None } else { Some(unsafe { &mut *(self.as_mut_ptr().cast::<[T; N]>()) }) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.first_chunk_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::last_chunk"]
+signature = "pub fn last_chunk<const N: usize>(&self) -> Option<&[T; N]>"
+body = "if self.len()<N { None } else { let last = unsafe { self.split_at_unchecked(self.len() - N).1 }; Some(unsafe { &*(last.as_ptr().cast::<[T; N]>()) }) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.last_chunk"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::last_chunk_mut"]
+signature = "pub fn last_chunk_mut<const N: usize>(&mut self) -> Option<&mut [T; N]>"
+body = "if self.len()<N { None } else { let last = unsafe { self.split_at_mut_unchecked(self.len() - N).1 }; Some(unsafe { &mut *(last.as_mut_ptr().cast::<[T; N]>()) }) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.last_chunk_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_first_chunk"]
+signature = "pub const fn split_first_chunk<const N: usize>(&self) -> Option<(&[T; N], &[T])>"
+body = "if self.len()<N { None } else { let (first, tail) = unsafe { self.split_at_unchecked(N) }; Some((unsafe { &*(first.as_ptr().cast::<[T; N]>()) }, tail)) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.split_first_chunk"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_first_chunk_mut"]
+signature = "pub fn split_first_chunk_mut<const N: usize>(&mut self) -> Option<(&mut [T; N], &mut [T])>"
+body = "if self.len()<N { None } else { let (first, tail) = unsafe { self.split_at_mut_unchecked(N) }; Some((unsafe { &mut *(first.as_mut_ptr().cast::<[T; N]>()) }, tail)) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.split_first_chunk_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_last_chunk"]
+signature = "pub const fn split_last_chunk<const N: usize>(&self) -> Option<(&[T], &[T; N])>"
+body = "if self.len()<N { None } else { let (init, last) = unsafe { self.split_at_unchecked(self.len() - N) }; Some((init, unsafe { &*(last.as_ptr().cast::<[T; N]>()) })) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.split_last_chunk"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_last_chunk_mut"]
+signature = "pub fn split_last_chunk_mut<const N: usize>(&mut self) -> Option<(&mut [T], &mut [T; N])>"
+body = "if self.len()<N { None } else { let (init, last) = unsafe { self.split_at_mut_unchecked(self.len() - N) }; Some((init, unsafe { &mut *(last.as_mut_ptr().cast::<[T; N]>()) })) }"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.split_last_chunk_mut"
+
+[[entry]]
+id = "1.77::lib::slice_group_by"
+kind = "lib"
+feature = "slice_group_by"
+since = "1.77"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::slice::ChunkBy"]
+where_bounds = "where P: FnMut(&T, &T) -> bool"
+signature = "impl<'a, T: 'a, P> DoubleEndedIterator for ChunkBy<'a, T, P> where P: FnMut(&T, &T) -> bool"
+methods = ["fn next_back(&mut self) -> Option<Self::Item> { if self.slice.is_empty() { None } else { let mut len = 1; let mut iter = self.slice.windows(2); while let Some([l, r]) = iter.next_back() { if (self.predicate)(l, r) { len += 1 } else { break } } let (head, tail) = self.slice.split_at(self.slice.len() - len); self.slice = head; Some(tail) } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkBy.html#impl-DoubleEndedIterator-for-ChunkBy"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::slice::ChunkBy"]
+where_bounds = "where P: FnMut(&T, &T) -> bool"
+signature = "impl<'a, T: 'a, P> FusedIterator for ChunkBy<'a, T, P> where P: FnMut(&T, &T) -> bool"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkBy.html#impl-FusedIterator-for-ChunkBy"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::slice::ChunkBy"]
+where_bounds = "where P: FnMut(&T, &T) -> bool"
+signature = "impl<'a, T: 'a, P> Iterator for ChunkBy<'a, T, P> where P: FnMut(&T, &T) -> bool"
+methods = [
+    "fn next(&mut self) -> Option<Self::Item> { if self.slice.is_empty() { None } else { let mut len = 1; let mut iter = self.slice.windows(2); while let Some([l, r]) = iter.next() { if (self.predicate)(l, r) { len += 1 } else { break } } let (head, tail) = self.slice.split_at(len); self.slice = tail; Some(head) } }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { if self.slice.is_empty() { (0, Some(0)) } else { (1, Some(self.slice.len())) } }",
+    "fn last(mut self) -> Option<Self::Item> { self.next_back() }",
+]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkBy.html#impl-Iterator-for-ChunkBy"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::slice::ChunkBy"]
+signature = "impl<'a, T: 'a + fmt::Debug, P> fmt::Debug for ChunkBy<'a, T, P>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("ChunkBy").field("slice", &self.slice).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkBy.html#impl-Debug-for-ChunkBy"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::slice::ChunkByMut"]
+where_bounds = "where P: FnMut(&T, &T) -> bool"
+signature = "impl<'a, T: 'a, P> DoubleEndedIterator for ChunkByMut<'a, T, P> where P: FnMut(&T, &T) -> bool"
+methods = ["fn next_back(&mut self) -> Option<Self::Item> { if self.slice.is_empty() { None } else { let mut len = 1; let mut iter = self.slice.windows(2); while let Some([l, r]) = iter.next_back() { if (self.predicate)(l, r) { len += 1 } else { break } } let slice = mem::take(&mut self.slice); let (head, tail) = slice.split_at_mut(slice.len() - len); self.slice = head; Some(tail) } }"]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkByMut.html#impl-DoubleEndedIterator-for-ChunkByMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::slice::ChunkByMut"]
+where_bounds = "where P: FnMut(&T, &T) -> bool"
+signature = "impl<'a, T: 'a, P> FusedIterator for ChunkByMut<'a, T, P> where P: FnMut(&T, &T) -> bool"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkByMut.html#impl-FusedIterator-for-ChunkByMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::slice::ChunkByMut"]
+where_bounds = "where P: FnMut(&T, &T) -> bool"
+signature = "impl<'a, T: 'a, P> Iterator for ChunkByMut<'a, T, P> where P: FnMut(&T, &T) -> bool"
+methods = [
+    "fn next(&mut self) -> Option<Self::Item> { if self.slice.is_empty() { None } else { let mut len = 1; let mut iter = self.slice.windows(2); while let Some([l, r]) = iter.next() { if (self.predicate)(l, r) { len += 1 } else { break } } let slice = mem::take(&mut self.slice); let (head, tail) = slice.split_at_mut(len); self.slice = tail; Some(head) } }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { if self.slice.is_empty() { (0, Some(0)) } else { (1, Some(self.slice.len())) } }",
+    "fn last(mut self) -> Option<Self::Item> { self.next_back() }",
+]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkByMut.html#impl-Iterator-for-ChunkByMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::slice::ChunkByMut"]
+signature = "impl<'a, T: 'a + fmt::Debug, P> fmt::Debug for ChunkByMut<'a, T, P>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("ChunkByMut").field("slice", &self.slice).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkByMut.html#impl-Debug-for-ChunkByMut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::chunk_by"]
+where_bounds = "where F: FnMut(&T, &T) -> bool"
+signature = "pub fn chunk_by<F>(&self, pred: F) -> ChunkBy<'_, T, F> where F: FnMut(&T, &T) -> bool"
+body = "ChunkBy::new(self, pred)"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.chunk_by"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::chunk_by_mut"]
+where_bounds = "where F: FnMut(&T, &T) -> bool"
+signature = "pub fn chunk_by_mut<F>(&mut self, pred: F) -> ChunkByMut<'_, T, F> where F: FnMut(&T, &T) -> bool"
+body = "ChunkByMut::new(self, pred)"
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.chunk_by_mut"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::slice::ChunkBy"]
+signature = "pub struct ChunkBy<'a, T: 'a, P>"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkBy.html"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::slice::ChunkByMut"]
+signature = "pub struct ChunkByMut<'a, T: 'a, P>"
+docs_url = "https://doc.rust-lang.org/1.77.0/core/slice/struct.ChunkByMut.html"
+
+[[entry]]
+id = "1.77::const::const_slice_split_at_unchecked"
+kind = "const"
+feature = "const_slice_split_at_unchecked"
+since = "1.77"
+const_since = "1.77"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_at_unchecked"]
+signature = "pub const unsafe fn split_at_unchecked(&self, mid: usize) -> (&[T], &[T])"
+body = 'let len = self.len(); let ptr = self.as_ptr(); debug_assert_nounwind!(mid<= len, "slice::split_at_unchecked requires the index to be within the slice",); unsafe { (from_raw_parts(ptr, mid), from_raw_parts(ptr.add(mid), len - mid)) }'
+docs_url = "https://doc.rust-lang.org/1.77.0/std/primitive.slice.html#method.split_at_unchecked"
+
+[[entry]]
+id = "1.77::relax::alloc_sync_arc_t_n_a_as_tryfrom_arc_t_a"
+kind = "bound_relaxation"
+since = "1.77"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::sync::Arc<[T; N], A> as TryFrom<Arc<[T], A>>>"]
+before_signature = "impl<T, A: Allocator + Clone, const N: usize> TryFrom<Arc<[T], A>> for Arc<[T; N], A>"
+after_signature = "impl<T, A: Allocator, const N: usize> TryFrom<Arc<[T], A>> for Arc<[T; N], A>"
+docs_url = "https://doc.rust-lang.org/1.77.0/alloc/sync/struct.Arc.html#impl-TryFrom%3CArc%3C%5BT%5D,+A%3E%3E-for-Arc%3C%5BT;+N%5D,+A%3E"
+
+[[entry]]
+id = "1.77::note::cargo::pr12201"
+kind = "note"
+since = "1.77"
+section = "Cargo"
+summary = "Extend the build directive syntax with `cargo::`."
+pr_url = "https://github.com/rust-lang/cargo/pull/12201"
+
+[[entry]]
+id = "1.77::note::cargo::pr12776"
+kind = "note"
+since = "1.77"
+section = "Cargo"
+summary = "Inherit jobserver from env for all kinds of runners."
+pr_url = "https://github.com/rust-lang/cargo/pull/12776"
+
+[[entry]]
+id = "1.77::note::cargo::pr12914"
+kind = "note"
+since = "1.77"
+section = "Cargo"
+summary = "Stabilize metadata `id` format as `PackageIDSpec`."
+pr_url = "https://github.com/rust-lang/cargo/pull/12914"
+
+[[entry]]
+id = "1.77::note::cargo::pr13178"
+kind = "note"
+since = "1.77"
+section = "Cargo"
+summary = "Pull out `cargo-util-schemas` as a crate."
+pr_url = "https://github.com/rust-lang/cargo/pull/13178"
+
+[[entry]]
+id = "1.77::note::cargo::pr13248"
+kind = "note"
+since = "1.77"
+section = "Cargo"
+summary = "Deprecate rustc plugin support in cargo."
+pr_url = "https://github.com/rust-lang/cargo/pull/13248"
+
+[[entry]]
+id = "1.77::note::cargo::pr13257"
+kind = "note"
+since = "1.77"
+section = "Cargo"
+summary = "Strip all debuginfo when debuginfo is not requested."
+pr_url = "https://github.com/rust-lang/cargo/pull/13257"
+
+[[entry]]
+id = "1.77::note::language::pr116821"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Reveal opaque types within the defining body for exhaustiveness checking."
+pr_url = "https://github.com/rust-lang/rust/pull/116821"
+
+[[entry]]
+id = "1.77::note::language::pr117472"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Stabilize C-string literals."
+pr_url = "https://github.com/rust-lang/rust/pull/117472"
+
+[[entry]]
+id = "1.77::note::language::pr117556"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Add lint `static_mut_refs` to warn on references to mutable statics."
+pr_url = "https://github.com/rust-lang/rust/pull/117556"
+
+[[entry]]
+id = "1.77::note::language::pr117673"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Stabilize THIR unsafeck."
+pr_url = "https://github.com/rust-lang/rust/pull/117673"
+
+[[entry]]
+id = "1.77::note::language::pr117703"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Support async recursive calls (as long as they have indirection)."
+pr_url = "https://github.com/rust-lang/rust/pull/117703"
+
+[[entry]]
+id = "1.77::note::language::pr118639"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Undeprecate lint `unstable_features` and make use of it in the compiler."
+pr_url = "https://github.com/rust-lang/rust/pull/118639"
+
+[[entry]]
+id = "1.77::note::language::pr118649"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Make inductive cycles in coherence ambiguous always."
+pr_url = "https://github.com/rust-lang/rust/pull/118649"
+
+[[entry]]
+id = "1.77::note::language::pr119044"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Get rid of type-driven traversal in const-eval interning, only as a future compatibility lint for now."
+pr_url = "https://github.com/rust-lang/rust/pull/119044"
+
+[[entry]]
+id = "1.77::note::language::pr119062"
+kind = "note"
+since = "1.77"
+section = "Language"
+summary = "Deny braced macro invocations in let-else."
+pr_url = "https://github.com/rust-lang/rust/pull/119062"
+
+[[entry]]
+id = "1.77::note::libraries::pr113489"
+kind = "note"
+since = "1.77"
+section = "Libraries"
+summary = "Implement `From<&[T; N]>` for `Cow<[T]>`."
+pr_url = "https://github.com/rust-lang/rust/pull/113489"
+
+[[entry]]
+id = "1.77::note::libraries::pr119917"
+kind = "note"
+since = "1.77"
+section = "Libraries"
+summary = "Remove special-case handling of `vec.split_off(0)`."
+pr_url = "https://github.com/rust-lang/rust/pull/119917"
+
+[[entry]]
+id = "1.77::note::rustdoc::pr117662"
+kind = "note"
+since = "1.77"
+section = "Rustdoc"
+summary = "Allows links in markdown headings."
+pr_url = "https://github.com/rust-lang/rust/pull/117662"
+
+[[entry]]
+id = "1.77::note::rustdoc::pr118194"
+kind = "note"
+since = "1.77"
+section = "Rustdoc"
+summary = "Search for tuples and unit by type with `()`."
+pr_url = "https://github.com/rust-lang/rust/pull/118194"
+
+[[entry]]
+id = "1.77::note::rustdoc::pr119066"
+kind = "note"
+since = "1.77"
+section = "Rustdoc"
+summary = "Clean up the source sidebar's hide button."
+pr_url = "https://github.com/rust-lang/rust/pull/119066"
+
+[[entry]]
+id = "1.77::note::rustdoc::pr120250"
+kind = "note"
+since = "1.77"
+section = "Rustdoc"
+summary = "Prevent JS injection from `localStorage`."
+pr_url = "https://github.com/rust-lang/rust/pull/120250"
+
+[[entry]]
+id = "1.77::note::stabilized_apis::4dc4d50a"
+kind = "note"
+since = "1.77"
+section = "Stabilized APIs"
+summary = "`mem::offset_of!`"
+
+[[entry]]
+id = "1.77::note::stabilized_apis::6dbde675"
+kind = "note"
+since = "1.77"
+section = "Stabilized APIs"
+summary = "`core::net`"

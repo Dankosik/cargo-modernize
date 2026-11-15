@@ -1,0 +1,1161 @@
+schema_version = 1
+rust_version = "1.60"
+source_ref = "1.60.0"
+prev_ref = "1.59.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.60::lang::cfg_panic"
+kind = "lang"
+feature = "cfg_panic"
+since = "1.60"
+summary = 'Enables `#[cfg(panic = "...")]` config key.'
+pr_url = "https://github.com/rust-lang/rust/issues/77443"
+
+[[entry]]
+id = "1.60::lib::arc_new_cyclic"
+kind = "lib"
+feature = "arc_new_cyclic"
+since = "1.60"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc::new_cyclic"]
+where_bounds = "where F: FnOnce(&Weak<T>) -> T"
+signature = "pub fn new_cyclic<F>(data_fn: F) -> Rc<T> where F: FnOnce(&Weak<T>) -> T"
+docs_url = "https://doc.rust-lang.org/1.60.0/alloc/rc/struct.Rc.html#method.new_cyclic"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc::new_cyclic"]
+where_bounds = "where F: FnOnce(&Weak<T>) -> T"
+signature = "pub fn new_cyclic<F>(data_fn: F) -> Arc<T> where F: FnOnce(&Weak<T>) -> T"
+docs_url = "https://doc.rust-lang.org/1.60.0/alloc/sync/struct.Arc.html#method.new_cyclic"
+
+[[entry]]
+id = "1.60::lib::inherent_ascii_escape"
+kind = "lib"
+feature = "inherent_ascii_escape"
+since = "1.60"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::slice::EscapeAscii"]
+signature = "impl<'a> fmt::Debug for EscapeAscii<'a>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("EscapeAscii").finish_non_exhaustive() }"""]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html#impl-Debug-for-EscapeAscii"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["core::slice::EscapeAscii"]
+signature = "impl<'a> fmt::Display for EscapeAscii<'a>"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.clone().try_for_each(|b| f.write_char(b as char)) }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html#impl-Display-for-EscapeAscii"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "iter::DoubleEndedIterator"
+self_types = ["core::slice::EscapeAscii"]
+signature = "impl<'a> iter::DoubleEndedIterator for EscapeAscii<'a>"
+methods = ["fn next_back(&mut self) -> Option<u8> { self.inner.next_back() }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html#impl-DoubleEndedIterator-for-EscapeAscii"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "iter::ExactSizeIterator"
+self_types = ["core::slice::EscapeAscii"]
+signature = "impl<'a> iter::ExactSizeIterator for EscapeAscii<'a>"
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html#impl-ExactSizeIterator-for-EscapeAscii"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "iter::FusedIterator"
+self_types = ["core::slice::EscapeAscii"]
+signature = "impl<'a> iter::FusedIterator for EscapeAscii<'a>"
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html#impl-FusedIterator-for-EscapeAscii"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "iter::Iterator"
+self_types = ["core::slice::EscapeAscii"]
+signature = "impl<'a> iter::Iterator for EscapeAscii<'a>"
+methods = [
+    "fn next(&mut self) -> Option<u8> { self.inner.next() }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }",
+    "fn try_fold<Acc, Fold, R>(&mut self, init: Acc, fold: Fold) -> R where Fold: FnMut(Acc, Self::Item) -> R, R: ops::Try<Output = Acc> { self.inner.try_fold(init, fold) }",
+    "fn fold<Acc, Fold>(self, init: Acc, fold: Fold) -> Acc where Fold: FnMut(Acc, Self::Item) -> Acc { self.inner.fold(init, fold) }",
+]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html#impl-Iterator-for-EscapeAscii"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[u8]::escape_ascii"]
+signature = "pub fn escape_ascii(&self) -> EscapeAscii<'_>"
+body = "EscapeAscii { inner: self.iter().flat_map(EscapeByte) }"
+docs_url = "https://doc.rust-lang.org/1.60.0/std/primitive.slice.html#method.escape_ascii"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::slice::EscapeAscii"]
+signature = "pub struct EscapeAscii<'a>"
+docs_url = "https://doc.rust-lang.org/1.60.0/core/slice/struct.EscapeAscii.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u8::escape_ascii"]
+signature = "pub fn escape_ascii(self) -> ascii::EscapeDefault"
+body = "ascii::escape_default(self)"
+docs_url = "https://doc.rust-lang.org/1.60.0/std/primitive.u8.html#method.escape_ascii"
+
+[[entry]]
+id = "1.60::lib::int_abs_diff"
+kind = "lib"
+feature = "int_abs_diff"
+since = "1.60"
+const_since = "1.60"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["ABS_DIFF"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::abs_diff",
+    "u16::abs_diff",
+    "u32::abs_diff",
+    "u64::abs_diff",
+    "u128::abs_diff",
+    "usize::abs_diff",
+]
+signature = "pub const fn abs_diff(self, other:Self) -> Self"
+body = "if mem::size_of::<Self>()==1{(self as i32).wrapping_sub(other as i32).abs()as Self}else{if self<other{other-self}else{self-other}}"
+docs_url = "https://doc.rust-lang.org/1.60.0/std/primitive.u32.html#method.abs_diff"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::abs_diff",
+    "i16::abs_diff",
+    "i32::abs_diff",
+    "i64::abs_diff",
+    "i128::abs_diff",
+    "isize::abs_diff",
+]
+signature = "pub const fn abs_diff(self, other:Self) -> u32"
+body = "if self<other{(other as u32).wrapping_sub(self as u32)}else{(self as u32).wrapping_sub(other as u32)}"
+docs_url = "https://doc.rust-lang.org/1.60.0/std/primitive.i32.html#method.abs_diff"
+
+[[entry]]
+id = "1.60::lib::io_errorkind_display"
+kind = "lib"
+feature = "io_errorkind_display"
+since = "1.60"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::io::ErrorKind"]
+signature = "impl fmt::Display for ErrorKind"
+methods = ["fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { fmt.write_str(self.as_str()) }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/std/io/struct.ErrorKind.html#impl-Display-for-ErrorKind"
+
+[[entry]]
+id = "1.60::lib::maybe_uninit_extra"
+kind = "lib"
+feature = "maybe_uninit_extra"
+since = "1.60"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::assume_init_drop"]
+signature = "pub unsafe fn assume_init_drop(&mut self)"
+body = "unsafe { ptr::drop_in_place(self.as_mut_ptr()) }"
+docs_url = "https://doc.rust-lang.org/1.60.0/core/mem/struct.MaybeUninit.html#method.assume_init_drop"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::assume_init_read"]
+signature = "pub unsafe fn assume_init_read(&self) -> T"
+body = "unsafe { intrinsics::assert_inhabited::<T>(); self.as_ptr().read() }"
+docs_url = "https://doc.rust-lang.org/1.60.0/core/mem/struct.MaybeUninit.html#method.assume_init_read"
+
+[[entry]]
+id = "1.60::lib::not_never"
+kind = "lib"
+feature = "not_never"
+since = "1.60"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Not"
+self_types = ["!"]
+signature = "impl Not for !"
+methods = ["fn not(self) -> ! { match self {} }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/std/primitive.never.html#impl-Not-for-!"
+
+[[entry]]
+id = "1.60::lib::simd_aarch64"
+kind = "lib"
+feature = "simd_aarch64"
+since = "1.60"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::arch::is_aarch64_feature_detected"]
+reexport_of = "std::arch::is_aarch64_feature_detected"
+signature = "pub use std::arch::is_aarch64_feature_detected as is_aarch64_feature_detected"
+
+[[entry]]
+id = "1.60::lib::vec_spare_capacity"
+kind = "lib"
+feature = "vec_spare_capacity"
+since = "1.60"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::spare_capacity_mut"]
+signature = "pub fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<T>]"
+body = "unsafe { slice::from_raw_parts_mut(self.as_mut_ptr().add(self.len) as *mut MaybeUninit<T>, self.buf.capacity() - self.len,) }"
+docs_url = "https://doc.rust-lang.org/1.60.0/alloc/vec/struct.Vec.html#method.spare_capacity_mut"
+
+[[entry]]
+id = "1.60::lib::wrapping_int_assign_impl"
+kind = "lib"
+feature = "wrapping_int_assign_impl"
+since = "1.60"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl AddAssign<i128> for Wrapping<i128>"
+methods = ["fn add_assign(&mut self, other:i128) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl BitAndAssign<i128> for Wrapping<i128>"
+methods = ["fn bitand_assign(&mut self, other:i128) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl BitOrAssign<i128> for Wrapping<i128>"
+methods = ["fn bitor_assign(&mut self, other:i128) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl BitXorAssign<i128> for Wrapping<i128>"
+methods = ["fn bitxor_assign(&mut self, other:i128) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl DivAssign<i128> for Wrapping<i128>"
+methods = ["fn div_assign(&mut self, other:i128) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl MulAssign<i128> for Wrapping<i128>"
+methods = ["fn mul_assign(&mut self, other:i128) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl RemAssign<i128> for Wrapping<i128>"
+methods = ["fn rem_assign(&mut self, other:i128) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<i128>"
+self_types = ["core::num::Wrapping<i128>"]
+signature = "impl SubAssign<i128> for Wrapping<i128>"
+methods = ["fn sub_assign(&mut self, other:i128) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Ci128%3E-for-Wrapping%3Ci128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl AddAssign<i16> for Wrapping<i16>"
+methods = ["fn add_assign(&mut self, other:i16) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl BitAndAssign<i16> for Wrapping<i16>"
+methods = ["fn bitand_assign(&mut self, other:i16) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl BitOrAssign<i16> for Wrapping<i16>"
+methods = ["fn bitor_assign(&mut self, other:i16) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl BitXorAssign<i16> for Wrapping<i16>"
+methods = ["fn bitxor_assign(&mut self, other:i16) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl DivAssign<i16> for Wrapping<i16>"
+methods = ["fn div_assign(&mut self, other:i16) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl MulAssign<i16> for Wrapping<i16>"
+methods = ["fn mul_assign(&mut self, other:i16) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl RemAssign<i16> for Wrapping<i16>"
+methods = ["fn rem_assign(&mut self, other:i16) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<i16>"
+self_types = ["core::num::Wrapping<i16>"]
+signature = "impl SubAssign<i16> for Wrapping<i16>"
+methods = ["fn sub_assign(&mut self, other:i16) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Ci16%3E-for-Wrapping%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl AddAssign<i32> for Wrapping<i32>"
+methods = ["fn add_assign(&mut self, other:i32) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl BitAndAssign<i32> for Wrapping<i32>"
+methods = ["fn bitand_assign(&mut self, other:i32) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl BitOrAssign<i32> for Wrapping<i32>"
+methods = ["fn bitor_assign(&mut self, other:i32) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl BitXorAssign<i32> for Wrapping<i32>"
+methods = ["fn bitxor_assign(&mut self, other:i32) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl DivAssign<i32> for Wrapping<i32>"
+methods = ["fn div_assign(&mut self, other:i32) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl MulAssign<i32> for Wrapping<i32>"
+methods = ["fn mul_assign(&mut self, other:i32) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl RemAssign<i32> for Wrapping<i32>"
+methods = ["fn rem_assign(&mut self, other:i32) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<i32>"
+self_types = ["core::num::Wrapping<i32>"]
+signature = "impl SubAssign<i32> for Wrapping<i32>"
+methods = ["fn sub_assign(&mut self, other:i32) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Ci32%3E-for-Wrapping%3Ci32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl AddAssign<i64> for Wrapping<i64>"
+methods = ["fn add_assign(&mut self, other:i64) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl BitAndAssign<i64> for Wrapping<i64>"
+methods = ["fn bitand_assign(&mut self, other:i64) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl BitOrAssign<i64> for Wrapping<i64>"
+methods = ["fn bitor_assign(&mut self, other:i64) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl BitXorAssign<i64> for Wrapping<i64>"
+methods = ["fn bitxor_assign(&mut self, other:i64) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl DivAssign<i64> for Wrapping<i64>"
+methods = ["fn div_assign(&mut self, other:i64) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl MulAssign<i64> for Wrapping<i64>"
+methods = ["fn mul_assign(&mut self, other:i64) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl RemAssign<i64> for Wrapping<i64>"
+methods = ["fn rem_assign(&mut self, other:i64) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<i64>"
+self_types = ["core::num::Wrapping<i64>"]
+signature = "impl SubAssign<i64> for Wrapping<i64>"
+methods = ["fn sub_assign(&mut self, other:i64) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Ci64%3E-for-Wrapping%3Ci64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl AddAssign<i8> for Wrapping<i8>"
+methods = ["fn add_assign(&mut self, other:i8) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl BitAndAssign<i8> for Wrapping<i8>"
+methods = ["fn bitand_assign(&mut self, other:i8) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl BitOrAssign<i8> for Wrapping<i8>"
+methods = ["fn bitor_assign(&mut self, other:i8) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl BitXorAssign<i8> for Wrapping<i8>"
+methods = ["fn bitxor_assign(&mut self, other:i8) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl DivAssign<i8> for Wrapping<i8>"
+methods = ["fn div_assign(&mut self, other:i8) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl MulAssign<i8> for Wrapping<i8>"
+methods = ["fn mul_assign(&mut self, other:i8) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl RemAssign<i8> for Wrapping<i8>"
+methods = ["fn rem_assign(&mut self, other:i8) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<i8>"
+self_types = ["core::num::Wrapping<i8>"]
+signature = "impl SubAssign<i8> for Wrapping<i8>"
+methods = ["fn sub_assign(&mut self, other:i8) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Ci8%3E-for-Wrapping%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl AddAssign<isize> for Wrapping<isize>"
+methods = ["fn add_assign(&mut self, other:isize) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl BitAndAssign<isize> for Wrapping<isize>"
+methods = ["fn bitand_assign(&mut self, other:isize) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl BitOrAssign<isize> for Wrapping<isize>"
+methods = ["fn bitor_assign(&mut self, other:isize) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl BitXorAssign<isize> for Wrapping<isize>"
+methods = ["fn bitxor_assign(&mut self, other:isize) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl DivAssign<isize> for Wrapping<isize>"
+methods = ["fn div_assign(&mut self, other:isize) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl MulAssign<isize> for Wrapping<isize>"
+methods = ["fn mul_assign(&mut self, other:isize) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl RemAssign<isize> for Wrapping<isize>"
+methods = ["fn rem_assign(&mut self, other:isize) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<isize>"
+self_types = ["core::num::Wrapping<isize>"]
+signature = "impl SubAssign<isize> for Wrapping<isize>"
+methods = ["fn sub_assign(&mut self, other:isize) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cisize%3E-for-Wrapping%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl AddAssign<u128> for Wrapping<u128>"
+methods = ["fn add_assign(&mut self, other:u128) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl BitAndAssign<u128> for Wrapping<u128>"
+methods = ["fn bitand_assign(&mut self, other:u128) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl BitOrAssign<u128> for Wrapping<u128>"
+methods = ["fn bitor_assign(&mut self, other:u128) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl BitXorAssign<u128> for Wrapping<u128>"
+methods = ["fn bitxor_assign(&mut self, other:u128) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl DivAssign<u128> for Wrapping<u128>"
+methods = ["fn div_assign(&mut self, other:u128) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl MulAssign<u128> for Wrapping<u128>"
+methods = ["fn mul_assign(&mut self, other:u128) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl RemAssign<u128> for Wrapping<u128>"
+methods = ["fn rem_assign(&mut self, other:u128) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<u128>"
+self_types = ["core::num::Wrapping<u128>"]
+signature = "impl SubAssign<u128> for Wrapping<u128>"
+methods = ["fn sub_assign(&mut self, other:u128) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cu128%3E-for-Wrapping%3Cu128%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl AddAssign<u16> for Wrapping<u16>"
+methods = ["fn add_assign(&mut self, other:u16) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl BitAndAssign<u16> for Wrapping<u16>"
+methods = ["fn bitand_assign(&mut self, other:u16) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl BitOrAssign<u16> for Wrapping<u16>"
+methods = ["fn bitor_assign(&mut self, other:u16) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl BitXorAssign<u16> for Wrapping<u16>"
+methods = ["fn bitxor_assign(&mut self, other:u16) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl DivAssign<u16> for Wrapping<u16>"
+methods = ["fn div_assign(&mut self, other:u16) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl MulAssign<u16> for Wrapping<u16>"
+methods = ["fn mul_assign(&mut self, other:u16) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl RemAssign<u16> for Wrapping<u16>"
+methods = ["fn rem_assign(&mut self, other:u16) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<u16>"
+self_types = ["core::num::Wrapping<u16>"]
+signature = "impl SubAssign<u16> for Wrapping<u16>"
+methods = ["fn sub_assign(&mut self, other:u16) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cu16%3E-for-Wrapping%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl AddAssign<u32> for Wrapping<u32>"
+methods = ["fn add_assign(&mut self, other:u32) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl BitAndAssign<u32> for Wrapping<u32>"
+methods = ["fn bitand_assign(&mut self, other:u32) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl BitOrAssign<u32> for Wrapping<u32>"
+methods = ["fn bitor_assign(&mut self, other:u32) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl BitXorAssign<u32> for Wrapping<u32>"
+methods = ["fn bitxor_assign(&mut self, other:u32) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl DivAssign<u32> for Wrapping<u32>"
+methods = ["fn div_assign(&mut self, other:u32) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl MulAssign<u32> for Wrapping<u32>"
+methods = ["fn mul_assign(&mut self, other:u32) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl RemAssign<u32> for Wrapping<u32>"
+methods = ["fn rem_assign(&mut self, other:u32) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<u32>"
+self_types = ["core::num::Wrapping<u32>"]
+signature = "impl SubAssign<u32> for Wrapping<u32>"
+methods = ["fn sub_assign(&mut self, other:u32) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cu32%3E-for-Wrapping%3Cu32%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl AddAssign<u64> for Wrapping<u64>"
+methods = ["fn add_assign(&mut self, other:u64) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl BitAndAssign<u64> for Wrapping<u64>"
+methods = ["fn bitand_assign(&mut self, other:u64) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl BitOrAssign<u64> for Wrapping<u64>"
+methods = ["fn bitor_assign(&mut self, other:u64) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl BitXorAssign<u64> for Wrapping<u64>"
+methods = ["fn bitxor_assign(&mut self, other:u64) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl DivAssign<u64> for Wrapping<u64>"
+methods = ["fn div_assign(&mut self, other:u64) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl MulAssign<u64> for Wrapping<u64>"
+methods = ["fn mul_assign(&mut self, other:u64) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl RemAssign<u64> for Wrapping<u64>"
+methods = ["fn rem_assign(&mut self, other:u64) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<u64>"
+self_types = ["core::num::Wrapping<u64>"]
+signature = "impl SubAssign<u64> for Wrapping<u64>"
+methods = ["fn sub_assign(&mut self, other:u64) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cu64%3E-for-Wrapping%3Cu64%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl AddAssign<u8> for Wrapping<u8>"
+methods = ["fn add_assign(&mut self, other:u8) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl BitAndAssign<u8> for Wrapping<u8>"
+methods = ["fn bitand_assign(&mut self, other:u8) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl BitOrAssign<u8> for Wrapping<u8>"
+methods = ["fn bitor_assign(&mut self, other:u8) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl BitXorAssign<u8> for Wrapping<u8>"
+methods = ["fn bitxor_assign(&mut self, other:u8) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl DivAssign<u8> for Wrapping<u8>"
+methods = ["fn div_assign(&mut self, other:u8) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl MulAssign<u8> for Wrapping<u8>"
+methods = ["fn mul_assign(&mut self, other:u8) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl RemAssign<u8> for Wrapping<u8>"
+methods = ["fn rem_assign(&mut self, other:u8) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<u8>"
+self_types = ["core::num::Wrapping<u8>"]
+signature = "impl SubAssign<u8> for Wrapping<u8>"
+methods = ["fn sub_assign(&mut self, other:u8) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cu8%3E-for-Wrapping%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AddAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl AddAssign<usize> for Wrapping<usize>"
+methods = ["fn add_assign(&mut self, other:usize) { *self= *self+Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-AddAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl BitAndAssign<usize> for Wrapping<usize>"
+methods = ["fn bitand_assign(&mut self, other:usize) { *self= *self&Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitAndAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl BitOrAssign<usize> for Wrapping<usize>"
+methods = ["fn bitor_assign(&mut self, other:usize) { *self= *self|Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitOrAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitXorAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl BitXorAssign<usize> for Wrapping<usize>"
+methods = ["fn bitxor_assign(&mut self, other:usize) { *self= *self^Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-BitXorAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DivAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl DivAssign<usize> for Wrapping<usize>"
+methods = ["fn div_assign(&mut self, other:usize) { *self= *self/Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-DivAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "MulAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl MulAssign<usize> for Wrapping<usize>"
+methods = ["fn mul_assign(&mut self, other:usize) { *self= *self*Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-MulAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RemAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl RemAssign<usize> for Wrapping<usize>"
+methods = ["fn rem_assign(&mut self, other:usize) { *self= *self%Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-RemAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SubAssign<usize>"
+self_types = ["core::num::Wrapping<usize>"]
+signature = "impl SubAssign<usize> for Wrapping<usize>"
+methods = ["fn sub_assign(&mut self, other:usize) { *self= *self-Wrapping(other); }"]
+docs_url = "https://doc.rust-lang.org/1.60.0/core/num/struct.Wrapping.html#impl-SubAssign%3Cusize%3E-for-Wrapping%3Cusize%3E"
+
+[[entry]]
+id = "1.60::note::cargo::pr10086"
+kind = "note"
+since = "1.60"
+section = "Cargo"
+summary = "Port cargo from `toml-rs` to `toml_edit`"
+pr_url = "https://github.com/rust-lang/cargo/pull/10086"
+
+[[entry]]
+id = "1.60::note::cargo::pr10245"
+kind = "note"
+since = "1.60"
+section = "Cargo"
+summary = "Stabilize `-Ztimings` as `--timings`"
+pr_url = "https://github.com/rust-lang/cargo/pull/10245"
+
+[[entry]]
+id = "1.60::note::cargo::pr10269"
+kind = "note"
+since = "1.60"
+section = "Cargo"
+summary = "Stabilize namespaced and weak dependency features."
+pr_url = "https://github.com/rust-lang/cargo/pull/10269"
+
+[[entry]]
+id = "1.60::note::cargo::pr10274"
+kind = "note"
+since = "1.60"
+section = "Cargo"
+summary = "Accept more `cargo:rustc-link-arg-*` types from build script output."
+pr_url = "https://github.com/rust-lang/cargo/pull/10274"
+
+[[entry]]
+id = "1.60::note::cargo::pr10379"
+kind = "note"
+since = "1.60"
+section = "Cargo"
+summary = "cargo-new should not add ignore rule on Cargo.lock inside subdirs"
+pr_url = "https://github.com/rust-lang/cargo/pull/10379"
+
+[[entry]]
+id = "1.60::note::compatibility_notes::pr83822"
+kind = "note"
+since = "1.60"
+section = "Compatibility Notes"
+summary = "Remove compiler-rt linking hack on Android"
+pr_url = "https://github.com/rust-lang/rust/pull/83822"
+
+[[entry]]
+id = "1.60::note::compatibility_notes::pr89926"
+kind = "note"
+since = "1.60"
+section = "Compatibility Notes"
+summary = "Mitigations for platforms with non-monotonic clocks have been removed from `Instant::now`. On platforms that don't provide monotonic clocks, an instant is not guaranteed to be greater than an earlier instant anymore."
+pr_url = "https://github.com/rust-lang/rust/pull/89926"
+
+[[entry]]
+id = "1.60::note::compatibility_notes::pr89926_2"
+kind = "note"
+since = "1.60"
+section = "Compatibility Notes"
+summary = "`Instant::{duration_since, elapsed, sub}` do not panic anymore on underflow, saturating to `0` instead. In the real world the panic happened mostly on platforms with buggy monotonic clock implementations rather than catching programming errors like reversing the start and end times. Such programming errors will now result in `0` rather than a panic."
+pr_url = "https://github.com/rust-lang/rust/pull/89926"
+
+[[entry]]
+id = "1.60::note::compatibility_notes::pr95026"
+kind = "note"
+since = "1.60"
+section = "Compatibility Notes"
+summary = "In a future release we're planning to increase the baseline requirements for the Linux kernel to version 3.2, and for glibc to version 2.17. We'd love your feedback in PR #95026."
+pr_url = "https://github.com/rust-lang/rust/pull/95026"
+
+[[entry]]
+id = "1.60::note::language::pr93658"
+kind = "note"
+since = "1.60"
+section = "Language"
+summary = 'Stabilize `#[cfg(panic = "...")]` for either `"unwind"` or `"abort"`.'
+pr_url = "https://github.com/rust-lang/rust/pull/93658"
+
+[[entry]]
+id = "1.60::note::language::pr93824"
+kind = "note"
+since = "1.60"
+section = "Language"
+summary = 'Stabilize `#[cfg(target_has_atomic = "...")]` for each integer size and `"ptr"`.'
+pr_url = "https://github.com/rust-lang/rust/pull/93824"
+
+[[entry]]
+id = "1.60::note::libraries::pr89621"
+kind = "note"
+since = "1.60"
+section = "Libraries"
+summary = "Guarantee call order for `sort_by_cached_key`"
+pr_url = "https://github.com/rust-lang/rust/pull/89621"
+
+[[entry]]
+id = "1.60::note::libraries::pr89926"
+kind = "note"
+since = "1.60"
+section = "Libraries"
+summary = "Make `Instant::{duration_since, elapsed, sub}` saturating"
+pr_url = "https://github.com/rust-lang/rust/pull/89926"
+
+[[entry]]
+id = "1.60::note::libraries::pr89926_2"
+kind = "note"
+since = "1.60"
+section = "Libraries"
+summary = "Remove non-monotonic clocks workarounds in `Instant::now`"
+pr_url = "https://github.com/rust-lang/rust/pull/89926"
+
+[[entry]]
+id = "1.60::note::libraries::pr90247"
+kind = "note"
+since = "1.60"
+section = "Libraries"
+summary = "Improve `Duration::try_from_secs_f32`/`f64` accuracy by directly processing exponent and mantissa"
+pr_url = "https://github.com/rust-lang/rust/pull/90247"
+
+[[entry]]
+id = "1.60::note::libraries::pr92630"
+kind = "note"
+since = "1.60"
+section = "Libraries"
+summary = "Make `BuildHasherDefault`, `iter::Empty` and `future::Pending` covariant"
+pr_url = "https://github.com/rust-lang/rust/pull/92630"
+
+[[entry]]
+id = "1.60::note::stabilized_apis::93edc65f"
+kind = "note"
+since = "1.60"
+section = "Stabilized APIs"
+summary = "`From<u8> for ExitCode`"
+pr_url = "https://doc.rust-lang.org/stable/std/process/struct.ExitCode.html#impl-From%3Cu8%3E"
+
+[[entry]]
+id = "1.60::note::stabilized_apis::a09d0a3e"
+kind = "note"
+since = "1.60"
+section = "Stabilized APIs"
+summary = "_Op_`Assign<$t> for Wrapping<$t>`"
+pr_url = "https://doc.rust-lang.org/stable/std/num/struct.Wrapping.html#trait-implementations"
+
+[[entry]]
+id = "1.60::note::stabilized_apis::a3004f56"
+kind = "note"
+since = "1.60"
+section = "Stabilized APIs"
+summary = "`arch::is_aarch64_feature_detected!`"
+pr_url = "https://doc.rust-lang.org/stable/std/arch/macro.is_aarch64_feature_detected.html"

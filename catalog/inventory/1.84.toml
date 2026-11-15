@@ -1,0 +1,1375 @@
+schema_version = 1
+rust_version = "1.84"
+source_ref = "1.84.0"
+prev_ref = "1.83.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.84::lang::if_let_rescope"
+kind = "lang"
+feature = "if_let_rescope"
+since = "1.84"
+summary = "Rescoping temporaries in `if let` to align with Rust 2024."
+pr_url = "https://github.com/rust-lang/rust/issues/124085"
+
+[[entry]]
+id = "1.84::lang::result_ffi_guarantees"
+kind = "lang"
+feature = "result_ffi_guarantees"
+since = "1.84"
+summary = "Allows enums like Result<T, E> to be used across FFI, if T's niche value can be used to describe E or vice-versa."
+pr_url = "https://github.com/rust-lang/rust/issues/110503"
+
+[[entry]]
+id = "1.84::lang::shorter_tail_lifetimes"
+kind = "lang"
+feature = "shorter_tail_lifetimes"
+since = "1.84"
+summary = "Shorten the tail expression lifetime"
+pr_url = "https://github.com/rust-lang/rust/issues/123739"
+
+[[entry]]
+id = "1.84::lib::box_from_mut_slice"
+kind = "lib"
+feature = "box_from_mut_slice"
+since = "1.84"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut CStr>"
+self_types = ["alloc::Box<CStr>"]
+signature = "impl From<&mut CStr> for Box<CStr>"
+methods = ["fn from(s: &mut CStr) -> Box<CStr> { Self::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/struct.Box.html#impl-From%3C%26mut+CStr%3E-for-Box%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut [T]>"
+self_types = ["alloc::Box<[T]>"]
+signature = "impl<T: Clone> From<&mut [T]> for Box<[T]>"
+methods = ["fn from(slice: &mut [T]) -> Box<[T]> { Self::from(&*slice) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/struct.Box.html#impl-From%3C%26mut+%5BT%5D%3E-for-Box%3C%5BT%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut str>"
+self_types = ["alloc::Box<str>"]
+signature = "impl From<&mut str> for Box<str>"
+methods = ["fn from(s: &mut str) -> Box<str> { Self::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/struct.Box.html#impl-From%3C%26mut+str%3E-for-Box%3Cstr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut OsStr>"
+self_types = ["std::ffi::os_str::Box<OsStr>"]
+signature = "impl From<&mut OsStr> for Box<OsStr>"
+methods = ["fn from(s: &mut OsStr) -> Box<OsStr> { Self::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/ffi/os_str/struct.Box.html#impl-From%3C%26mut+OsStr%3E-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut Path>"
+self_types = ["std::path::Box<Path>"]
+signature = "impl From<&mut Path> for Box<Path>"
+methods = ["fn from(path: &mut Path) -> Box<Path> { Self::from(&*path) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/path/struct.Box.html#impl-From%3C%26mut+Path%3E-for-Box%3CPath%3E"
+
+[[entry]]
+id = "1.84::lib::exposed_provenance"
+kind = "lib"
+feature = "exposed_provenance"
+since = "1.84"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::expose_provenance"]
+signature = "pub fn expose_provenance(self) -> usize"
+body = "self.cast::<()>() as usize"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.expose_provenance"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::expose_provenance"]
+signature = "pub fn expose_provenance(self) -> usize"
+body = "self.cast::<()>() as usize"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.expose_provenance"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::with_exposed_provenance"]
+signature = "pub fn with_exposed_provenance<T>(addr: usize) -> *const T"
+body = "addr as *const T"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/fn.with_exposed_provenance.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::with_exposed_provenance_mut"]
+signature = "pub fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T"
+body = "addr as *mut T"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/fn.with_exposed_provenance_mut.html"
+
+[[entry]]
+id = "1.84::lib::ipv6_is_unique_local"
+kind = "lib"
+feature = "ipv6_is_unique_local"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::Ipv6Addr::is_unicast_link_local"]
+signature = "pub const fn is_unicast_link_local(&self) -> bool"
+body = "(self.segments()[0] & 0xffc0) == 0xfe80"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/net/struct.Ipv6Addr.html#method.is_unicast_link_local"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::Ipv6Addr::is_unique_local"]
+signature = "pub const fn is_unique_local(&self) -> bool"
+body = "(self.segments()[0] & 0xfe00) == 0xfc00"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/net/struct.Ipv6Addr.html#method.is_unique_local"
+
+[[entry]]
+id = "1.84::lib::isqrt"
+kind = "lib"
+feature = "isqrt"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::isqrt",
+    "u16::isqrt",
+    "u32::isqrt",
+    "u64::isqrt",
+    "u128::isqrt",
+    "usize::isqrt",
+]
+signature = "pub const fn isqrt(self) -> Self"
+body = "let result=crate::num::int_sqrt::u32(self as u32)as u32;unsafe{const MAX_RESULT:u32=crate::num::int_sqrt::u32(<u32>::MAX)as u32;crate::hint::assert_unchecked(result<=MAX_RESULT);}result"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.u32.html#method.isqrt"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::checked_isqrt",
+    "i16::checked_isqrt",
+    "i32::checked_isqrt",
+    "i64::checked_isqrt",
+    "i128::checked_isqrt",
+    "isize::checked_isqrt",
+]
+signature = "pub const fn checked_isqrt(self) -> Option<Self>"
+body = "if self<0{None}else{let result=unsafe{crate::num::int_sqrt::i32(self as i32)as i32};unsafe{const MAX_RESULT:i32=unsafe{crate::num::int_sqrt::i32(<i32>::MAX)as i32};crate::hint::assert_unchecked(result>=0);crate::hint::assert_unchecked(result<=MAX_RESULT);}Some(result)}"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.i32.html#method.checked_isqrt"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::isqrt",
+    "i16::isqrt",
+    "i32::isqrt",
+    "i64::isqrt",
+    "i128::isqrt",
+    "isize::isqrt",
+]
+signature = "pub const fn isqrt(self) -> Self"
+body = "match self.checked_isqrt(){Some(sqrt)=>sqrt,None=>crate::num::int_sqrt::panic_for_negative_argument(),}"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.i32.html#method.isqrt"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::isqrt",
+    "core::num::NonZero<u16>::isqrt",
+    "core::num::NonZero<u32>::isqrt",
+    "core::num::NonZero<u64>::isqrt",
+    "core::num::NonZero<u128>::isqrt",
+    "core::num::NonZero<usize>::isqrt",
+]
+signature = "pub const fn isqrt(self) -> Self"
+body = "let result=self.get().isqrt();unsafe{Self::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/num/struct.NonZero.html#method.isqrt"
+
+[[entry]]
+id = "1.84::lib::nonzero_fmt_exp"
+kind = "lib"
+feature = "nonzero_fmt_exp"
+since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::LowerExp"
+self_types = ["core::num::NonZero"]
+where_bounds = "where T:ZeroablePrimitive+fmt::LowerExp"
+signature = "impl<T> fmt::LowerExp for NonZero<T> where T:ZeroablePrimitive+fmt::LowerExp"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.get().fmt(f) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/core/num/struct.NonZero.html#impl-LowerExp-for-NonZero"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::UpperExp"
+self_types = ["core::num::NonZero"]
+where_bounds = "where T:ZeroablePrimitive+fmt::UpperExp"
+signature = "impl<T> fmt::UpperExp for NonZero<T> where T:ZeroablePrimitive+fmt::UpperExp"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.get().fmt(f) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/core/num/struct.NonZero.html#impl-UpperExp-for-NonZero"
+
+[[entry]]
+id = "1.84::lib::os_darwin"
+kind = "lib"
+feature = "os_darwin"
+since = "1.84"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<fs::FileTimes as FileTimesExt>"]
+trait_ref = "FileTimesExt"
+previously_in = "std"
+previous_since = "1.75"
+signature = "impl FileTimesExt for fs::FileTimes"
+methods = ["fn set_created(mut self, t: SystemTime) -> Self { self.as_inner_mut().set_created(t.into_inner()); self }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/fs/struct.FileTimes.html#impl-FileTimesExt-for-FileTimes"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::fs::Metadata as MetadataExt>"]
+trait_ref = "MetadataExt"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl MetadataExt for Metadata"
+methods = [
+    "fn as_raw_stat(&self) -> &super::raw::stat { unsafe { &*(self.as_inner().as_inner() as *const libc::stat as *const super::raw::stat) } }",
+    "fn st_dev(&self) -> u64 { self.as_inner().as_inner().st_dev as u64 }",
+    "fn st_ino(&self) -> u64 { self.as_inner().as_inner().st_ino as u64 }",
+    "fn st_mode(&self) -> u32 { self.as_inner().as_inner().st_mode as u32 }",
+]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/fs/struct.Metadata.html#impl-MetadataExt-for-Metadata"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::blkcnt_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type blkcnt_t = u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.blkcnt_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::blksize_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type blksize_t = u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.blksize_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::dev_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type dev_t = u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.dev_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::ino_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type ino_t = u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.ino_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::mode_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type mode_t = u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.mode_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::nlink_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type nlink_t = u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.nlink_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::off_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type off_t = u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.off_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::pthread_t"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub type pthread_t = usize"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.pthread_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::stat"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub struct stat"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.stat.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::darwin::time_t"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub type time_t = i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/darwin/struct.time_t.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::FileTimesExt"]
+previously_in = "std"
+previous_since = "1.75"
+signature = "pub trait FileTimesExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/struct.FileTimesExt.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::FileTimesExt::set_created"]
+previously_in = "std"
+previous_since = "1.75"
+signature = "pub fn set_created(self, t: SystemTime) -> Self"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/FileTimesExt/struct.set_created.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub trait MetadataExt"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/struct.MetadataExt.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::as_raw_stat"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub fn as_raw_stat(&self) -> &super::raw::stat"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.as_raw_stat.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_atime"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_atime(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_atime.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_atime_nsec"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_atime_nsec(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_atime_nsec.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_birthtime"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_birthtime(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_birthtime.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_birthtime_nsec"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_birthtime_nsec(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_birthtime_nsec.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_blksize"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_blksize(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_blksize.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_blocks"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_blocks(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_blocks.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_ctime"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_ctime(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_ctime.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_ctime_nsec"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_ctime_nsec(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_ctime_nsec.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_dev"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_dev(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_dev.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_flags"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_flags(&self) -> u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_flags.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_gen"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_gen(&self) -> u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_gen.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_gid"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_gid(&self) -> u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_gid.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_ino"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_ino(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_ino.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_lspare"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_lspare(&self) -> u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_lspare.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_mode"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_mode(&self) -> u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_mode.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_mtime"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_mtime(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_mtime.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_mtime_nsec"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_mtime_nsec(&self) -> i64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_mtime_nsec.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_nlink"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_nlink(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_nlink.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_qspare"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_qspare(&self) -> [u64; 2]"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_qspare.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_rdev"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_rdev(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_rdev.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_size"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_size(&self) -> u64"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_size.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::ios::fs::MetadataExt::st_uid"]
+previously_in = "std"
+previous_since = "1.8"
+signature = "pub fn st_uid(&self) -> u32"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/os/ios/fs/MetadataExt/struct.st_uid.html"
+
+[[entry]]
+id = "1.84::lib::pin_deref_mut"
+kind = "lib"
+feature = "pin_deref_mut"
+since = "1.84"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin::as_deref_mut"]
+signature = "pub fn as_deref_mut(self: Pin<&mut Pin<Ptr>>) -> Pin<&mut Ptr::Target>"
+body = "unsafe { self.get_unchecked_mut() }.as_mut()"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.as_deref_mut"
+
+[[entry]]
+id = "1.84::lib::shared_from_mut_slice"
+kind = "lib"
+feature = "shared_from_mut_slice"
+since = "1.84"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut CStr>"
+self_types = ["alloc::rc::Rc<CStr>"]
+signature = "impl From<&mut CStr> for Rc<CStr>"
+methods = ["fn from(s: &mut CStr) -> Rc<CStr> { Rc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/rc/struct.Rc.html#impl-From%3C%26mut+CStr%3E-for-Rc%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut [T]>"
+self_types = ["alloc::rc::Rc<[T]>"]
+signature = "impl<T: Clone> From<&mut [T]> for Rc<[T]>"
+methods = ["fn from(v: &mut [T]) -> Rc<[T]> { Rc::from(&*v) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/rc/struct.Rc.html#impl-From%3C%26mut+%5BT%5D%3E-for-Rc%3C%5BT%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut str>"
+self_types = ["alloc::rc::Rc<str>"]
+signature = "impl From<&mut str> for Rc<str>"
+methods = ["fn from(v: &mut str) -> Rc<str> { Rc::from(&*v) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/rc/struct.Rc.html#impl-From%3C%26mut+str%3E-for-Rc%3Cstr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut CStr>"
+self_types = ["alloc::sync::Arc<CStr>"]
+signature = "impl From<&mut CStr> for Arc<CStr>"
+methods = ["fn from(s: &mut CStr) -> Arc<CStr> { Arc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/sync/struct.Arc.html#impl-From%3C%26mut+CStr%3E-for-Arc%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut [T]>"
+self_types = ["alloc::sync::Arc<[T]>"]
+signature = "impl<T: Clone> From<&mut [T]> for Arc<[T]>"
+methods = ["fn from(v: &mut [T]) -> Arc<[T]> { Arc::from(&*v) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/sync/struct.Arc.html#impl-From%3C%26mut+%5BT%5D%3E-for-Arc%3C%5BT%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut str>"
+self_types = ["alloc::sync::Arc<str>"]
+signature = "impl From<&mut str> for Arc<str>"
+methods = ["fn from(v: &mut str) -> Arc<str> { Arc::from(&*v) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/alloc/sync/struct.Arc.html#impl-From%3C%26mut+str%3E-for-Arc%3Cstr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut OsStr>"
+self_types = ["std::ffi::os_str::Arc<OsStr>"]
+signature = "impl From<&mut OsStr> for Arc<OsStr>"
+methods = ["fn from(s: &mut OsStr) -> Arc<OsStr> { Arc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/ffi/os_str/struct.Arc.html#impl-From%3C%26mut+OsStr%3E-for-Arc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut OsStr>"
+self_types = ["std::ffi::os_str::Rc<OsStr>"]
+signature = "impl From<&mut OsStr> for Rc<OsStr>"
+methods = ["fn from(s: &mut OsStr) -> Rc<OsStr> { Rc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/ffi/os_str/struct.Rc.html#impl-From%3C%26mut+OsStr%3E-for-Rc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut Path>"
+self_types = ["std::path::Arc<Path>"]
+signature = "impl From<&mut Path> for Arc<Path>"
+methods = ["fn from(s: &mut Path) -> Arc<Path> { Arc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/path/struct.Arc.html#impl-From%3C%26mut+Path%3E-for-Arc%3CPath%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<&mut Path>"
+self_types = ["std::path::Rc<Path>"]
+signature = "impl From<&mut Path> for Rc<Path>"
+methods = ["fn from(s: &mut Path) -> Rc<Path> { Rc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.84.0/std/path/struct.Rc.html#impl-From%3C%26mut+Path%3E-for-Rc%3CPath%3E"
+
+[[entry]]
+id = "1.84::lib::strict_provenance"
+kind = "lib"
+feature = "strict_provenance"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::addr"]
+signature = "pub fn addr(self) -> usize"
+body = "unsafe { mem::transmute(self.cast::<()>()) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::map_addr"]
+signature = "pub fn map_addr(self, f: impl FnOnce(usize) -> usize) -> Self"
+body = "self.with_addr(f(self.addr()))"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.map_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::with_addr"]
+signature = "pub fn with_addr(self, addr: usize) -> Self"
+body = "let self_addr = self.addr() as isize; let dest_addr = addr as isize; let offset = dest_addr.wrapping_sub(self_addr); self.wrapping_byte_offset(offset)"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.with_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::addr"]
+signature = "pub fn addr(self) -> usize"
+body = "unsafe { mem::transmute(self.cast::<()>()) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::map_addr"]
+signature = "pub fn map_addr(self, f: impl FnOnce(usize) -> usize) -> Self"
+body = "self.with_addr(f(self.addr()))"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.map_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::with_addr"]
+signature = "pub fn with_addr(self, addr: usize) -> Self"
+body = "let self_addr = self.addr() as isize; let dest_addr = addr as isize; let offset = dest_addr.wrapping_sub(self_addr); self.wrapping_byte_offset(offset)"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.with_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::addr"]
+signature = "pub fn addr(self) -> NonZero<usize>"
+body = "unsafe { NonZero::new_unchecked(self.pointer.addr()) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/struct.NonNull.html#method.addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::map_addr"]
+signature = "pub fn map_addr(self, f: impl FnOnce(NonZero<usize>) -> NonZero<usize>) -> Self"
+body = "self.with_addr(f(self.addr()))"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/struct.NonNull.html#method.map_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::with_addr"]
+signature = "pub fn with_addr(self, addr: NonZero<usize>) -> Self"
+body = "unsafe { NonNull::new_unchecked(self.pointer.with_addr(addr.get()) as *mut _) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/struct.NonNull.html#method.with_addr"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::dangling"]
+signature = "pub const fn dangling<T>() -> *const T"
+body = "without_provenance(mem::align_of::<T>())"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/fn.dangling.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::dangling_mut"]
+signature = "pub const fn dangling_mut<T>() -> *mut T"
+body = "without_provenance_mut(mem::align_of::<T>())"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/fn.dangling_mut.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::without_provenance"]
+signature = "pub const fn without_provenance<T>(addr: usize) -> *const T"
+body = "unsafe { mem::transmute(addr) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/fn.without_provenance.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::without_provenance_mut"]
+signature = "pub const fn without_provenance_mut<T>(addr: usize) -> *mut T"
+body = "unsafe { mem::transmute(addr) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/ptr/fn.without_provenance_mut.html"
+
+[[entry]]
+id = "1.84::lib::unsafe_cell_from_mut"
+kind = "lib"
+feature = "unsafe_cell_from_mut"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::from_mut"]
+signature = "pub const fn from_mut(value: &mut T) -> &mut UnsafeCell<T>"
+body = "unsafe { &mut *(value as *mut T as *mut UnsafeCell<T>) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/cell/struct.UnsafeCell.html#method.from_mut"
+
+[[entry]]
+id = "1.84::const::const_arguments_as_str"
+kind = "const"
+feature = "const_arguments_as_str"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::fmt::Arguments::as_str"]
+signature = "pub const fn as_str(&self) -> Option<&'static str>"
+body = 'match (self.pieces, self.args) { ([], []) => Some(""), ([s], []) => Some(s), _ => None, }'
+docs_url = "https://doc.rust-lang.org/1.84.0/core/fmt/struct.Arguments.html#method.as_str"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::panic::PanicMessage::as_str"]
+signature = "pub const fn as_str(&self) -> Option<&'static str>"
+body = "self.message.as_str()"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/panic/struct.PanicMessage.html#method.as_str"
+
+[[entry]]
+id = "1.84::const::const_atomic_from_ptr"
+kind = "const"
+feature = "const_atomic_from_ptr"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut bool) -> &'a AtomicBool"
+body = "unsafe { &*ptr.cast() }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicBool.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut i128) -> &'a AtomicI128"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicI128.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut i16) -> &'a AtomicI16"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicI16.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut i32) -> &'a AtomicI32"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicI32.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut i64) -> &'a AtomicI64"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicI64.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut i8) -> &'a AtomicI8"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicI8.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut isize) -> &'a AtomicIsize"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicIsize.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut *mut T) -> &'a AtomicPtr<T>"
+body = "unsafe { &*ptr.cast() }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicPtr.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut u128) -> &'a AtomicU128"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicU128.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut u16) -> &'a AtomicU16"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicU16.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut u32) -> &'a AtomicU32"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicU32.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut u64) -> &'a AtomicU64"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicU64.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut u8) -> &'a AtomicU8"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicU8.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *mut usize) -> &'a AtomicUsize"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/sync/atomic/struct.AtomicUsize.html#method.from_ptr"
+
+[[entry]]
+id = "1.84::const::const_char_encode_utf16"
+kind = "const"
+feature = "const_char_encode_utf16"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::encode_utf16"]
+signature = "pub const fn encode_utf16(self, dst: &mut [u16]) -> &mut [u16]"
+body = "encode_utf16_raw(self as u32, dst)"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.char.html#method.encode_utf16"
+
+[[entry]]
+id = "1.84::const::const_make_ascii"
+kind = "const"
+feature = "const_make_ascii"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[u8]::make_ascii_lowercase"]
+signature = "pub const fn make_ascii_lowercase(&mut self)"
+body = "let mut i = 0; while i<self.len() { let byte = &mut self[i]; byte.make_ascii_lowercase(); i += 1; }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.slice.html#method.make_ascii_lowercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[u8]::make_ascii_uppercase"]
+signature = "pub const fn make_ascii_uppercase(&mut self)"
+body = "let mut i = 0; while i<self.len() { let byte = &mut self[i]; byte.make_ascii_uppercase(); i += 1; }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.slice.html#method.make_ascii_uppercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::make_ascii_lowercase"]
+signature = "pub const fn make_ascii_lowercase(&mut self)"
+body = "*self = self.to_ascii_lowercase();"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.char.html#method.make_ascii_lowercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::make_ascii_uppercase"]
+signature = "pub const fn make_ascii_uppercase(&mut self)"
+body = "*self = self.to_ascii_uppercase();"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.char.html#method.make_ascii_uppercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::make_ascii_lowercase"]
+signature = "pub const fn make_ascii_lowercase(&mut self)"
+body = "let me = unsafe { self.as_bytes_mut() }; me.make_ascii_lowercase()"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.str.html#method.make_ascii_lowercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::make_ascii_uppercase"]
+signature = "pub const fn make_ascii_uppercase(&mut self)"
+body = "let me = unsafe { self.as_bytes_mut() }; me.make_ascii_uppercase()"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.str.html#method.make_ascii_uppercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u8::make_ascii_lowercase"]
+signature = "pub const fn make_ascii_lowercase(&mut self)"
+body = "*self = self.to_ascii_lowercase();"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.u8.html#method.make_ascii_lowercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u8::make_ascii_uppercase"]
+signature = "pub const fn make_ascii_uppercase(&mut self)"
+body = "*self = self.to_ascii_uppercase();"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.u8.html#method.make_ascii_uppercase"
+
+[[entry]]
+id = "1.84::const::const_maybe_uninit_assume_init"
+kind = "const"
+feature = "const_maybe_uninit_assume_init"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::assume_init_mut"]
+signature = "pub const unsafe fn assume_init_mut(&mut self) -> &mut T"
+body = "unsafe { intrinsics::assert_inhabited::<T>(); &mut *self.as_mut_ptr() }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/mem/struct.MaybeUninit.html#method.assume_init_mut"
+
+[[entry]]
+id = "1.84::const::const_option_ext"
+kind = "const"
+feature = "const_option_ext"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+clippy_msrvs = ["CONST_OPTION_AS_SLICE"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_mut_slice"]
+signature = "pub const fn as_mut_slice(&mut self) -> &mut [T]"
+body = "unsafe { slice::from_raw_parts_mut((self as *mut Self).byte_add(core::mem::offset_of!(Self, Some.0)).cast(), self.len(),) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/option/enum.Option.html#method.as_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_pin_mut"]
+signature = "pub const fn as_pin_mut(self: Pin<&mut Self>) -> Option<Pin<&mut T>>"
+body = "unsafe { match Pin::get_unchecked_mut(self).as_mut() { Some(x) => Some(Pin::new_unchecked(x)), None => None, } }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/option/enum.Option.html#method.as_pin_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_pin_ref"]
+signature = "pub const fn as_pin_ref(self: Pin<&Self>) -> Option<Pin<&T>>"
+body = "match Pin::get_ref(self).as_ref() { Some(x) => unsafe { Some(Pin::new_unchecked(x)) }, None => None, }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/option/enum.Option.html#method.as_pin_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_slice"]
+signature = "pub const fn as_slice(&self) -> &[T]"
+body = "unsafe { slice::from_raw_parts((self as *const Self).byte_add(core::mem::offset_of!(Self, Some.0)).cast(), self.len(),) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/option/enum.Option.html#method.as_slice"
+
+[[entry]]
+id = "1.84::const::const_pin"
+kind = "const"
+feature = "const_pin"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin::into_inner"]
+signature = "pub const fn into_inner(pin: Pin<Ptr>) -> Ptr"
+body = "pin.__pointer"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin::into_inner_unchecked"]
+signature = "pub const unsafe fn into_inner_unchecked(pin: Pin<Ptr>) -> Ptr"
+body = "pin.__pointer"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.into_inner_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin::new"]
+signature = "pub const fn new(pointer: Ptr) -> Pin<Ptr>"
+body = "unsafe { Pin::new_unchecked(pointer) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin::new_unchecked"]
+signature = "pub const unsafe fn new_unchecked(pointer: Ptr) -> Pin<Ptr>"
+body = "Pin { __pointer: pointer }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.new_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'a T>::get_ref"]
+signature = "pub const fn get_ref(self) -> &'a T"
+body = "self.__pointer"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.get_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'a mut T>::get_mut"]
+where_bounds = "where T: Unpin"
+signature = "pub const fn get_mut(self) -> &'a mut T where T: Unpin"
+body = "self.__pointer"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.get_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'a mut T>::get_unchecked_mut"]
+signature = "pub const unsafe fn get_unchecked_mut(self) -> &'a mut T"
+body = "self.__pointer"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.get_unchecked_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'a mut T>::into_ref"]
+signature = "pub const fn into_ref(self) -> Pin<&'a T>"
+body = "Pin { __pointer: self.__pointer }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.into_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'static T>::static_ref"]
+signature = "pub const fn static_ref(r: &'static T) -> Pin<&'static T>"
+body = "unsafe { Pin::new_unchecked(r) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.static_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'static mut T>::static_mut"]
+signature = "pub const fn static_mut(r: &'static mut T) -> Pin<&'static mut T>"
+body = "unsafe { Pin::new_unchecked(r) }"
+docs_url = "https://doc.rust-lang.org/1.84.0/core/pin/struct.Pin.html#method.static_mut"
+
+[[entry]]
+id = "1.84::const::const_ptr_is_null"
+kind = "const"
+feature = "const_ptr_is_null"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::as_ref"]
+signature = "pub const unsafe fn as_ref<'a>(self) -> Option<&'a T>"
+body = "if self.is_null() { None } else { unsafe { Some(&*self) } }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.as_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::is_null"]
+signature = "pub const fn is_null(self) -> bool"
+body = 'let ptr = self as *const u8; const_eval_select!(@capture { ptr: *const u8 } -> bool: if const #[rustc_allow_const_fn_unstable(const_raw_ptr_comparison)] { match (ptr).guaranteed_eq(null_mut()) { Some(res) => res, None => panic!("null-ness of this pointer cannot be determined in const context"), } } else { ptr.addr() == 0 })'
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.is_null"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::as_mut"]
+signature = "pub const unsafe fn as_mut<'a>(self) -> Option<&'a mut T>"
+body = "if self.is_null() { None } else { unsafe { Some(&mut *self) } }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.as_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::as_ref"]
+signature = "pub const unsafe fn as_ref<'a>(self) -> Option<&'a T>"
+body = "if self.is_null() { None } else { unsafe { Some(&*self) } }"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.as_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::is_null"]
+signature = "pub const fn is_null(self) -> bool"
+body = "self.cast_const().is_null()"
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.pointer.html#method.is_null"
+
+[[entry]]
+id = "1.84::const::const_unicode_case_lookup"
+kind = "const"
+feature = "const_unicode_case_lookup"
+since = "1.84"
+const_since = "1.84"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::is_lowercase"]
+signature = "pub const fn is_lowercase(self) -> bool"
+body = '''match self { 'a'..='z' => true, c => c > '\x7f' && unicode::Lowercase(c), }'''
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.char.html#method.is_lowercase"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::is_uppercase"]
+signature = "pub const fn is_uppercase(self) -> bool"
+body = '''match self { 'A'..='Z' => true, c => c > '\x7f' && unicode::Uppercase(c), }'''
+docs_url = "https://doc.rust-lang.org/1.84.0/std/primitive.char.html#method.is_uppercase"
+
+[[entry]]
+id = "1.84::note::cargo::pr14639"
+kind = "note"
+since = "1.84"
+section = "Cargo"
+summary = "Stabilize MSRV-aware resolver config"
+pr_url = "https://github.com/rust-lang/cargo/pull/14639"
+
+[[entry]]
+id = "1.84::note::cargo::pr14754"
+kind = "note"
+since = "1.84"
+section = "Cargo"
+summary = "Stabilize resolver v3"
+pr_url = "https://github.com/rust-lang/cargo/pull/14754"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr120468"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "Support for the target named `wasm32-wasi` has been removed as the target is now named `wasm32-wasip1`. This completes the transition plan for this target following the introduction of `wasm32-wasip1` in Rust 1.78. Compiler warnings on use of `wasm32-wasi` introduced in Rust 1.81 are now gone as well as the target is removed."
+pr_url = "https://github.com/rust-lang/rust/pull/120468"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr129935"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "Declaring functions with a calling convention not supported on the current target now triggers a hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/129935"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr130443"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "Legacy syntax for calling `std::arch` functions is no longer permitted to declare items or bodies (such as closures, inline consts, or async blocks)."
+pr_url = "https://github.com/rust-lang/rust/pull/130443#issuecomment-2445678945"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr130635"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "The syntax `&pin (mut|const) T` is now parsed as a type which in theory could affect macro expansion results in some edge cases"
+pr_url = "https://github.com/rust-lang/rust/pull/130635#issuecomment-2375462821"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr130654"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "The next-generation trait solver is now enabled for coherence, fixing multiple soundness issues"
+pr_url = "https://github.com/rust-lang/rust/pull/130654"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr131829"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "The unstable `-Zprofile` flag (“gcov-style” coverage instrumentation) has been removed. This does not affect the stable flags for coverage instrumentation (`-Cinstrument-coverage`) and profile-guided optimization (`-Cprofile-generate`, `-Cprofile-use`), which are unrelated and remain available."
+pr_url = "https://github.com/rust-lang/rust/pull/131829"
+
+[[entry]]
+id = "1.84::note::compatibility_notes::pr132140"
+kind = "note"
+since = "1.84"
+section = "Compatibility Notes"
+summary = "Enable by default the `LSX` target feature for LoongArch Linux targets"
+pr_url = "https://github.com/rust-lang/rust/pull/132140"
+
+[[entry]]
+id = "1.84::note::language::pr121560"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Allow `#[deny]` inside `#[forbid]` as a no-op"
+pr_url = "https://github.com/rust-lang/rust/pull/121560"
+
+[[entry]]
+id = "1.84::note::language::pr125205"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Support `/` as the path separator for `include!()` in all cases on Windows"
+pr_url = "https://github.com/rust-lang/rust/pull/125205"
+
+[[entry]]
+id = "1.84::note::language::pr128985"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Lint against creating pointers to immediately dropped temporaries"
+pr_url = "https://github.com/rust-lang/rust/pull/128985"
+
+[[entry]]
+id = "1.84::note::language::pr129248"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Taking a raw ref (`raw (const|mut)`) of a deref of a pointer (`*ptr`) is now safe"
+pr_url = "https://github.com/rust-lang/rust/pull/129248"
+
+[[entry]]
+id = "1.84::note::language::pr129582"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = 'Execute drop glue when unwinding in an `extern "C"` function'
+pr_url = "https://github.com/rust-lang/rust/pull/129582"
+
+[[entry]]
+id = "1.84::note::language::pr129884"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Show a warning when `-Ctarget-feature` is used to toggle features that can lead to unsoundness due to ABI mismatches"
+pr_url = "https://github.com/rust-lang/rust/pull/129884"
+
+[[entry]]
+id = "1.84::note::language::pr130654"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Use the next-generation trait solver in coherence"
+pr_url = "https://github.com/rust-lang/rust/pull/130654"
+
+[[entry]]
+id = "1.84::note::language::pr131258"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Stabilize s390x inline assembly"
+pr_url = "https://github.com/rust-lang/rust/pull/131258"
+
+[[entry]]
+id = "1.84::note::language::pr131781"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Stabilize Arm64EC inline assembly"
+pr_url = "https://github.com/rust-lang/rust/pull/131781"
+
+[[entry]]
+id = "1.84::note::language::pr131857"
+kind = "note"
+since = "1.84"
+section = "Language"
+summary = "Allow coercions to drop the principal of trait objects"
+pr_url = "https://github.com/rust-lang/rust/pull/131857"
+
+[[entry]]
+id = "1.84::note::libraries::pr123723"
+kind = "note"
+since = "1.84"
+section = "Libraries"
+summary = "`std::os::darwin` has been made public"
+pr_url = "https://github.com/rust-lang/rust/pull/123723"
+
+[[entry]]
+id = "1.84::note::libraries::pr129329"
+kind = "note"
+since = "1.84"
+section = "Libraries"
+summary = "Implement `From<&mut {slice}>` for `Box/Rc/Arc<{slice}>`"
+pr_url = "https://github.com/rust-lang/rust/pull/129329"
+
+[[entry]]
+id = "1.84::note::libraries::pr130608"
+kind = "note"
+since = "1.84"
+section = "Libraries"
+summary = "Implement `FromStr` for `CString` and `TryFrom<CString>` for `String`"
+pr_url = "https://github.com/rust-lang/rust/pull/130608"
+
+[[entry]]
+id = "1.84::note::libraries::pr131304"
+kind = "note"
+since = "1.84"
+section = "Libraries"
+summary = "Move `<float>::copysign`, `<float>::abs`, `<float>::signum` to `core`"
+pr_url = "https://github.com/rust-lang/rust/pull/131304"
+
+[[entry]]
+id = "1.84::note::libraries::pr131377"
+kind = "note"
+since = "1.84"
+section = "Libraries"
+summary = "Add `LowerExp` and `UpperExp` implementations to `NonZero`"
+pr_url = "https://github.com/rust-lang/rust/pull/131377"
+
+[[entry]]
+id = "1.84::note::rustdoc::pr127589"
+kind = "note"
+since = "1.84"
+section = "Rustdoc"
+summary = "rustdoc-search: improve type-driven search"
+pr_url = "https://github.com/rust-lang/rust/pull/127589"

@@ -1,0 +1,466 @@
+schema_version = 1
+rust_version = "1.58"
+source_ref = "1.58.0"
+prev_ref = "1.57.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.58::lang::const_raw_ptr_deref"
+kind = "lang"
+feature = "const_raw_ptr_deref"
+since = "1.58"
+clippy_msrvs = ["CONST_RAW_PTR_DEREF"]
+summary = "Allows dereferencing raw pointers during const eval."
+pr_url = "https://github.com/rust-lang/rust/issues/51911"
+
+[[entry]]
+id = "1.58::lang::format_args_capture"
+kind = "lang"
+feature = "format_args_capture"
+since = "1.58"
+clippy_msrvs = ["FORMAT_ARGS_CAPTURE"]
+summary = "Allows capturing variables in scope using format_args!"
+pr_url = "https://github.com/rust-lang/rust/issues/67984"
+
+[[entry]]
+id = "1.58::lang::relaxed_struct_unsize"
+kind = "lang"
+feature = "relaxed_struct_unsize"
+since = "1.58"
+summary = "Lessens the requirements for structs to implement `Unsize`."
+pr_url = "https://github.com/rust-lang/rust/issues/81793"
+
+[[entry]]
+id = "1.58::lib::copy_clone_array_lib"
+kind = "lib"
+feature = "copy_clone_array_lib"
+since = "1.58"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["[T; N]"]
+signature = "impl<T: Clone, const N: usize> Clone for [T; N]"
+methods = [
+    "fn clone(&self) -> Self { SpecArrayClone::clone(self) }",
+    "fn clone_from(&mut self, other: &Self) { self.clone_from_slice(other); }",
+]
+docs_url = "https://doc.rust-lang.org/1.58.0/std/primitive.array.html#impl-Clone-for-%5BT;+N%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Copy"
+self_types = ["[T; N]"]
+signature = "impl<T: Copy, const N: usize> Copy for [T; N]"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/primitive.array.html#impl-Copy-for-%5BT;+N%5D"
+
+[[entry]]
+id = "1.58::lib::cstring_from_vec_with_nul"
+kind = "lib"
+feature = "cstring_from_vec_with_nul"
+since = "1.58"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["std::ffi::FromVecWithNulError"]
+signature = "impl Error for FromVecWithNulError"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/ffi/struct.FromVecWithNulError.html#impl-Error-for-FromVecWithNulError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::ffi::FromVecWithNulError"]
+signature = "impl fmt::Display for FromVecWithNulError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.error_kind { FromBytesWithNulErrorKind::InteriorNul(pos) => { write!(f, "data provided contains an interior nul byte at pos {}", pos) } FromBytesWithNulErrorKind::NotNulTerminated => { write!(f, "data provided is not nul terminated") } } }"""]
+docs_url = "https://doc.rust-lang.org/1.58.0/std/ffi/struct.FromVecWithNulError.html#impl-Display-for-FromVecWithNulError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::CString::from_vec_with_nul"]
+signature = "pub fn from_vec_with_nul(v: Vec<u8>) -> Result<Self, FromVecWithNulError>"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/ffi/struct.CString.html#method.from_vec_with_nul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::CString::from_vec_with_nul_unchecked"]
+signature = "pub unsafe fn from_vec_with_nul_unchecked(v: Vec<u8>) -> Self"
+body = "Self { inner: v.into_boxed_slice() }"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/ffi/struct.CString.html#method.from_vec_with_nul_unchecked"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::ffi::FromVecWithNulError"]
+signature = "pub struct FromVecWithNulError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::FromVecWithNulError::as_bytes"]
+signature = "pub fn as_bytes(&self) -> &[u8]"
+body = "&self.bytes[..]"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/ffi/struct.FromVecWithNulError.html#method.as_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::FromVecWithNulError::into_bytes"]
+signature = "pub fn into_bytes(self) -> Vec<u8>"
+body = "self.bytes"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/ffi/struct.FromVecWithNulError.html#method.into_bytes"
+
+[[entry]]
+id = "1.58::lib::option_result_unwrap_unchecked"
+kind = "lib"
+feature = "option_result_unwrap_unchecked"
+since = "1.58"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::unwrap_unchecked"]
+signature = "pub unsafe fn unwrap_unchecked(self) -> T"
+body = "debug_assert!(self.is_some()); match self { Some(val) => val, None => unsafe { hint::unreachable_unchecked() }, }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/option/enum.Option.html#method.unwrap_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::unwrap_err_unchecked"]
+signature = "pub unsafe fn unwrap_err_unchecked(self) -> E"
+body = "debug_assert!(self.is_err()); match self { Ok(_) => unsafe { hint::unreachable_unchecked() }, Err(e) => e, }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/result/enum.Result.html#method.unwrap_err_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::unwrap_unchecked"]
+signature = "pub unsafe fn unwrap_unchecked(self) -> T"
+body = "debug_assert!(self.is_ok()); match self { Ok(t) => t, Err(_) => unsafe { hint::unreachable_unchecked() }, }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/result/enum.Result.html#method.unwrap_unchecked"
+
+[[entry]]
+id = "1.58::lib::rc_ref_unwind_safe"
+kind = "lib"
+feature = "rc_ref_unwind_safe"
+since = "1.58"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RefUnwindSafe"
+self_types = ["alloc::rc::Rc"]
+signature = "impl<T: RefUnwindSafe + ?Sized> RefUnwindSafe for Rc<T>"
+docs_url = "https://doc.rust-lang.org/1.58.0/alloc/rc/struct.Rc.html#impl-RefUnwindSafe-for-Rc"
+
+[[entry]]
+id = "1.58::lib::saturating_div"
+kind = "lib"
+feature = "saturating_div"
+since = "1.58"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::saturating_div",
+    "u16::saturating_div",
+    "u32::saturating_div",
+    "u64::saturating_div",
+    "u128::saturating_div",
+    "usize::saturating_div",
+]
+signature = "pub fn saturating_div(self, rhs:Self) -> Self"
+body = "self.wrapping_div(rhs)"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/primitive.u32.html#method.saturating_div"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::saturating_div",
+    "i16::saturating_div",
+    "i32::saturating_div",
+    "i64::saturating_div",
+    "i128::saturating_div",
+    "isize::saturating_div",
+]
+signature = "pub fn saturating_div(self, rhs:Self) -> Self"
+body = "match self.overflowing_div(rhs){(result,false)=>result,(_result,true)=>Self::MAX,}"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/primitive.i32.html#method.saturating_div"
+
+[[entry]]
+id = "1.58::lib::unix_process_wait_more"
+kind = "lib"
+feature = "unix_process_wait_more"
+since = "1.58"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::process::ExitStatusExt::continued"]
+signature = "pub fn continued(&self) -> bool"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/os/unix/process/struct.ExitStatusExt.html#tymethod.continued"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::process::ExitStatusExt::core_dumped"]
+signature = "pub fn core_dumped(&self) -> bool"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/os/unix/process/struct.ExitStatusExt.html#tymethod.core_dumped"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::process::ExitStatusExt::into_raw"]
+signature = "pub fn into_raw(self) -> i32"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/os/unix/process/struct.ExitStatusExt.html#tymethod.into_raw"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::process::ExitStatusExt::stopped_signal"]
+signature = "pub fn stopped_signal(&self) -> Option<i32>"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/os/unix/process/struct.ExitStatusExt.html#tymethod.stopped_signal"
+
+[[entry]]
+id = "1.58::lib::with_options"
+kind = "lib"
+feature = "with_options"
+since = "1.58"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::options"]
+signature = "pub fn options() -> OpenOptions"
+body = "OpenOptions::new()"
+docs_url = "https://doc.rust-lang.org/1.58.0/std/fs/struct.File.html#method.options"
+
+[[entry]]
+id = "1.58::const::duration_consts_2"
+kind = "const"
+feature = "duration_consts_2"
+since = "1.58"
+const_since = "1.58"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::checked_add"]
+signature = "pub const fn checked_add(self, rhs: Duration) -> Option<Duration>"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::checked_div"]
+signature = "pub const fn checked_div(self, rhs: u32) -> Option<Duration>"
+body = "if rhs != 0 { let secs = self.secs / (rhs as u64); let carry = self.secs - secs * (rhs as u64); let extra_nanos = carry * (NANOS_PER_SEC as u64) / (rhs as u64); let nanos = self.nanos / rhs + (extra_nanos as u32); debug_assert!(nanos<NANOS_PER_SEC); Some(Duration { secs, nanos }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.checked_div"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::checked_mul"]
+signature = "pub const fn checked_mul(self, rhs: u32) -> Option<Duration>"
+body = "let total_nanos = self.nanos as u64 * rhs as u64; let extra_secs = total_nanos / (NANOS_PER_SEC as u64); let nanos = (total_nanos % (NANOS_PER_SEC as u64)) as u32; if let Some(s) = self.secs.checked_mul(rhs as u64) { if let Some(secs) = s.checked_add(extra_secs) { debug_assert!(nanos<NANOS_PER_SEC); return Some(Duration { secs, nanos }); } } None"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::checked_sub"]
+signature = "pub const fn checked_sub(self, rhs: Duration) -> Option<Duration>"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.checked_sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::new"]
+signature = "pub const fn new(secs: u64, nanos: u32) -> Duration"
+body = 'let secs = match secs.checked_add((nanos / NANOS_PER_SEC) as u64) { Some(secs) => secs, None => panic!("overflow in Duration::new"), }; let nanos = nanos % NANOS_PER_SEC; Duration { secs, nanos }'
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::saturating_add"]
+signature = "pub const fn saturating_add(self, rhs: Duration) -> Duration"
+body = "match self.checked_add(rhs) { Some(res) => res, None => Duration::MAX, }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::saturating_mul"]
+signature = "pub const fn saturating_mul(self, rhs: u32) -> Duration"
+body = "match self.checked_mul(rhs) { Some(res) => res, None => Duration::MAX, }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::saturating_sub"]
+signature = "pub const fn saturating_sub(self, rhs: Duration) -> Duration"
+body = "match self.checked_sub(rhs) { Some(res) => res, None => Duration::ZERO, }"
+docs_url = "https://doc.rust-lang.org/1.58.0/core/time/struct.Duration.html#method.saturating_sub"
+
+[[entry]]
+id = "1.58::note::cargo::pr10082"
+kind = "note"
+since = "1.58"
+section = "Cargo"
+summary = "Warn when alias shadows external subcommand"
+pr_url = "https://github.com/rust-lang/cargo/pull/10082"
+
+[[entry]]
+id = "1.58::note::cargo::pr10107"
+kind = "note"
+since = "1.58"
+section = "Cargo"
+summary = "Add --message-format for install command"
+pr_url = "https://github.com/rust-lang/cargo/pull/10107"
+
+[[entry]]
+id = "1.58::note::compatibility_notes::pr87704"
+kind = "note"
+since = "1.58"
+section = "Compatibility Notes"
+summary = "Windows: `std::process::Command` will no longer search the current directory for executables."
+pr_url = "https://github.com/rust-lang/rust/pull/87704"
+
+[[entry]]
+id = "1.58::note::compatibility_notes::pr88041"
+kind = "note"
+since = "1.58"
+section = "Compatibility Notes"
+summary = "All proc-macro backward-compatibility lints are now deny-by-default."
+pr_url = "https://github.com/rust-lang/rust/pull/88041"
+
+[[entry]]
+id = "1.58::note::compatibility_notes::pr90297"
+kind = "note"
+since = "1.58"
+section = "Compatibility Notes"
+summary = "proc_macro: Append .0 to unsuffixed float if it would otherwise become int token"
+pr_url = "https://github.com/rust-lang/rust/pull/90297"
+
+[[entry]]
+id = "1.58::note::compatibility_notes::pr90329"
+kind = "note"
+since = "1.58"
+section = "Compatibility Notes"
+summary = "Try all stable method candidates first before trying unstable ones. This change ensures that adding new nightly-only methods to the Rust standard library will not break code invoking methods of the same name from traits outside the standard library."
+pr_url = "https://github.com/rust-lang/rust/pull/90329"
+
+[[entry]]
+id = "1.58::note::compatibility_notes::pr90846"
+kind = "note"
+since = "1.58"
+section = "Compatibility Notes"
+summary = "Refactor weak symbols in std::sys::unix. This optimizes accesses to glibc functions, by avoiding the use of dlopen. This does not increase the minimum expected version of glibc. However, software distributions that use symbol versions to detect library dependencies, and which take weak symbols into account in that analysis, may detect rust binaries as requiring newer versions of glibc."
+pr_url = "https://github.com/rust-lang/rust/pull/90846"
+
+[[entry]]
+id = "1.58::note::compatibility_notes::pr91026"
+kind = "note"
+since = "1.58"
+section = "Compatibility Notes"
+summary = "rustdoc now rejects some unexpected semicolons in doctests"
+pr_url = "https://github.com/rust-lang/rust/pull/91026"
+
+[[entry]]
+id = "1.58::note::language::pr89551"
+kind = "note"
+since = "1.58"
+section = "Language"
+summary = "`*const T` pointers can now be dereferenced in const contexts."
+pr_url = "https://github.com/rust-lang/rust/pull/89551"
+
+[[entry]]
+id = "1.58::note::language::pr90417"
+kind = "note"
+since = "1.58"
+section = "Language"
+summary = "The rules for when a generic struct implements `Unsize` have been relaxed."
+pr_url = "https://github.com/rust-lang/rust/pull/90417"
+
+[[entry]]
+id = "1.58::note::language::pr90473"
+kind = "note"
+since = "1.58"
+section = "Language"
+summary = 'Format strings can now capture arguments simply by writing `{ident}` in the string. This works in all macros accepting format strings. Support for this in `panic!` (`panic!("{ident}")`) requires the 2021 edition; panic invocations in previous editions that appear to be trying to use this will result in a warning lint about not having the intended effect.'
+pr_url = "https://github.com/rust-lang/rust/pull/90473"
+
+[[entry]]
+id = "1.58::note::libraries::bbead468"
+kind = "note"
+since = "1.58"
+section = "Libraries"
+summary = "All remaining functions in the standard library have `#[must_use]` annotations where appropriate, producing a warning when ignoring their return value. This helps catch mistakes such as expecting a function to mutate a value in place rather than return a new value."
+
+[[entry]]
+id = "1.58::note::libraries::pr87467"
+kind = "note"
+since = "1.58"
+section = "Libraries"
+summary = "Implement `RefUnwindSafe` for `Rc<T>`"
+pr_url = "https://github.com/rust-lang/rust/pull/87467"
+
+[[entry]]
+id = "1.58::note::libraries::pr88601"
+kind = "note"
+since = "1.58"
+section = "Libraries"
+summary = "Implement `Termination` for `Result<Infallible, E>`. This allows writing `fn main() -> Result<Infallible, ErrorType>`, for a program whose successful exits never involve returning from `main` (for instance, a program that calls `exit`, or that uses `exec` to run another program)."
+pr_url = "https://github.com/rust-lang/rust/pull/88601"
+
+[[entry]]
+id = "1.58::note::libraries::pr89174"
+kind = "note"
+since = "1.58"
+section = "Libraries"
+summary = "Paths are automatically canonicalized on Windows for operations that support it"
+pr_url = "https://github.com/rust-lang/rust/pull/89174"
+
+[[entry]]
+id = "1.58::note::libraries::pr90041"
+kind = "note"
+since = "1.58"
+section = "Libraries"
+summary = "Re-enable debug checks for `copy` and `copy_nonoverlapping`"
+pr_url = "https://github.com/rust-lang/rust/pull/90041"
+
+[[entry]]
+id = "1.58::note::libraries::pr90117"
+kind = "note"
+since = "1.58"
+section = "Libraries"
+summary = "Make RSplit<T, P>: Clone not require T: Clone"
+pr_url = "https://github.com/rust-lang/rust/pull/90117"
+
+[[entry]]
+id = "1.58::note::rustdoc::pr88447"
+kind = "note"
+since = "1.58"
+section = "Rustdoc"
+summary = "Use computed visibility in rustdoc"
+pr_url = "https://github.com/rust-lang/rust/pull/88447"
+
+[[entry]]
+id = "1.58::note::rustdoc::pr90183"
+kind = "note"
+since = "1.58"
+section = "Rustdoc"
+summary = "Show all Deref implementations recursively in rustdoc"
+pr_url = "https://github.com/rust-lang/rust/pull/90183"
+
+[[entry]]
+id = "1.58::note::stabilized_apis::0f6a6a60"
+kind = "note"
+since = "1.58"
+section = "Stabilized APIs"
+summary = "[`Metadata::is_symlink`]"
+
+[[entry]]
+id = "1.58::note::stabilized_apis::4fbb86ca"
+kind = "note"
+since = "1.58"
+section = "Stabilized APIs"
+summary = "[`Path::is_symlink`]"

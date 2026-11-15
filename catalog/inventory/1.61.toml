@@ -1,0 +1,562 @@
+schema_version = 1
+rust_version = "1.61"
+source_ref = "1.61.0"
+prev_ref = "1.60.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.61::lang::aarch64_target_feature"
+kind = "lang"
+feature = "aarch64_target_feature"
+since = "1.61"
+summary = "Allows `#[target_feature(...)]` on aarch64 platforms"
+pr_url = "https://github.com/rust-lang/rust/issues/44839"
+
+[[entry]]
+id = "1.61::lang::adx_target_feature"
+kind = "lang"
+feature = "adx_target_feature"
+since = "1.61"
+summary = "Allows using ADX intrinsics from `core::arch::{x86, x86_64}`."
+pr_url = "https://github.com/rust-lang/rust/issues/44839"
+
+[[entry]]
+id = "1.61::lang::const_fn_fn_ptr_basics"
+kind = "lang"
+feature = "const_fn_fn_ptr_basics"
+since = "1.61"
+summary = "Allows using and casting function pointers in a `const fn`."
+pr_url = "https://github.com/rust-lang/rust/issues/57563"
+
+[[entry]]
+id = "1.61::lang::const_fn_trait_bound"
+kind = "lang"
+feature = "const_fn_trait_bound"
+since = "1.61"
+clippy_msrvs = ["CONST_FN_TRAIT_BOUND"]
+summary = "Allows trait bounds in `const fn`."
+pr_url = "https://github.com/rust-lang/rust/issues/93706"
+
+[[entry]]
+id = "1.61::lang::const_impl_trait"
+kind = "lang"
+feature = "const_impl_trait"
+since = "1.61"
+summary = "Allows argument and return position `impl Trait` in a `const fn`."
+pr_url = "https://github.com/rust-lang/rust/issues/77463"
+
+[[entry]]
+id = "1.61::lang::native_link_modifiers"
+kind = "lang"
+feature = "native_link_modifiers"
+since = "1.61"
+summary = 'Allows specifying modifiers in the link attribute: `#[link(modifiers = "...")]`'
+pr_url = "https://github.com/rust-lang/rust/issues/81490"
+
+[[entry]]
+id = "1.61::lang::native_link_modifiers_whole_archive"
+kind = "lang"
+feature = "native_link_modifiers_whole_archive"
+since = "1.61"
+summary = "Allows specifying the whole-archive link modifier"
+pr_url = "https://github.com/rust-lang/rust/issues/81490"
+
+[[entry]]
+id = "1.61::lib::cursor_array"
+kind = "lib"
+feature = "cursor_array"
+since = "1.61"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Write"
+self_types = ["std::io::Cursor<[u8; N]>"]
+signature = "impl<const N: usize> Write for Cursor<[u8; N]>"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { slice_write(&mut self.pos, &mut self.inner, buf) }",
+    "fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> { slice_write_vectored(&mut self.pos, &mut self.inner, bufs) }",
+    "fn is_write_vectored(&self) -> bool { true }",
+    "fn flush(&mut self) -> io::Result<()> { Ok(()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/io/struct.Cursor.html#impl-Write-for-Cursor%3C%5Bu8;+N%5D%3E"
+
+[[entry]]
+id = "1.61::lib::pin_static_ref"
+kind = "lib"
+feature = "pin_static_ref"
+since = "1.61"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'static T>::static_ref"]
+signature = "pub fn static_ref(r: &'static T) -> Pin<&'static T>"
+body = "unsafe { Pin::new_unchecked(r) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/core/pin/struct.Pin.html#method.static_ref"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::pin::Pin<&'static mut T>::static_mut"]
+signature = "pub fn static_mut(r: &'static mut T) -> Pin<&'static mut T>"
+body = "unsafe { Pin::new_unchecked(r) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/core/pin/struct.Pin.html#method.static_mut"
+
+[[entry]]
+id = "1.61::lib::process_exitcode"
+kind = "lib"
+feature = "process_exitcode"
+since = "1.61"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<u8>"
+self_types = ["std::process::ExitCode"]
+signature = "impl From<u8> for ExitCode"
+methods = ["fn from(code: u8) -> Self { ExitCode(imp::ExitCode::from(code)) }"]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/struct.ExitCode.html#impl-From%3Cu8%3E-for-ExitCode"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::process::ExitCode"]
+signature = "pub struct ExitCode"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/struct.ExitCode.html"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["std::process::ExitCode::FAILURE"]
+signature = "pub const FAILURE: ExitCode"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/struct.ExitCode.html#associatedconstant.FAILURE"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["std::process::ExitCode::SUCCESS"]
+signature = "pub const SUCCESS: ExitCode"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/struct.ExitCode.html#associatedconstant.SUCCESS"
+
+[[entry]]
+id = "1.61::lib::termination_trait_lib"
+kind = "lib"
+feature = "termination_trait_lib"
+since = "1.61"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Termination"
+self_types = ["!"]
+signature = "impl Termination for !"
+methods = ["fn report(self) -> ExitCode { self }"]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.never.html#impl-Termination-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Termination"
+self_types = ["()"]
+signature = "impl Termination for ()"
+methods = ["fn report(self) -> ExitCode { ExitCode::SUCCESS.report() }"]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.unit.html#impl-Termination-for-()"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Termination"
+self_types = ["std::process::ExitCode"]
+signature = "impl Termination for ExitCode"
+methods = ["fn report(self) -> ExitCode { self }"]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/struct.ExitCode.html#impl-Termination-for-ExitCode"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Termination"
+self_types = ["std::process::Result<!, E>"]
+signature = "impl<E: fmt::Debug> Termination for Result<!, E>"
+methods = ['fn report(self) -> ExitCode { let Err(err) = self; eprintln!("Error: {err:?}"); ExitCode::FAILURE.report() }']
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/enum.Result.html#impl-Termination-for-Result%3C!,+E%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Termination"
+self_types = ["std::process::Result<(), E>"]
+signature = "impl<E: fmt::Debug> Termination for Result<(), E>"
+methods = ["fn report(self) -> ExitCode { match self { Ok(()) => ().report(), Err(err) => Err::<!, _>(err).report(), } }"]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/enum.Result.html#impl-Termination-for-Result%3C(),+E%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Termination"
+self_types = ["std::process::Result<Infallible, E>"]
+signature = "impl<E: fmt::Debug> Termination for Result<Infallible, E>"
+methods = ["fn report(self) -> ExitCode { let Err(err) = self; Err::<!, _>(err).report() }"]
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/enum.Result.html#impl-Termination-for-Result%3CInfallible,+E%3E"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::process::Termination"]
+signature = "pub trait Termination"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/trait.Termination.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::process::Termination::report"]
+signature = "pub fn report(self) -> ExitCode"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/process/struct.Termination.html#tymethod.report"
+
+[[entry]]
+id = "1.61::lib::thread_is_running"
+kind = "lib"
+feature = "thread_is_running"
+since = "1.61"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::JoinHandle::is_finished"]
+signature = "pub fn is_finished(&self) -> bool"
+body = "Arc::strong_count(&self.0.packet) == 1"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/thread/struct.JoinHandle.html#method.is_finished"
+
+[[entry]]
+id = "1.61::lib::unix_socket_creation"
+kind = "lib"
+feature = "unix_socket_creation"
+since = "1.61"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::net::SocketAddr::from_pathname"]
+where_bounds = "where P: AsRef<Path>"
+signature = "pub fn from_pathname<P>(path: P) -> io::Result<SocketAddr> where P: AsRef<Path>"
+body = "sockaddr_un(path.as_ref()).map(|(addr, len)| SocketAddr { addr, len })"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/os/unix/net/struct.SocketAddr.html#method.from_pathname"
+
+[[entry]]
+id = "1.61::lib::vec_retain_mut"
+kind = "lib"
+feature = "vec_retain_mut"
+since = "1.61"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::retain_mut"]
+where_bounds = "where F: FnMut(&mut T) -> bool"
+signature = "pub fn retain_mut<F>(&mut self, mut f: F) where F: FnMut(&mut T) -> bool"
+docs_url = "https://doc.rust-lang.org/1.61.0/alloc/collections/struct.VecDeque.html#method.retain_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::retain_mut"]
+where_bounds = "where F: FnMut(&mut T) -> bool"
+signature = "pub fn retain_mut<F>(&mut self, mut f: F) where F: FnMut(&mut T) -> bool"
+docs_url = "https://doc.rust-lang.org/1.61.0/alloc/vec/struct.Vec.html#method.retain_mut"
+
+[[entry]]
+id = "1.61::const::const_ptr_offset"
+kind = "const"
+feature = "const_ptr_offset"
+since = "1.61"
+const_since = "1.61"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::add"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn add(self, count: usize) -> Self where T: Sized"
+body = "unsafe { self.offset(count as isize) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::offset"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset(self, count: isize) -> *const T where T: Sized"
+body = "unsafe { intrinsics::offset(self, count) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::sub"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn sub(self, count: usize) -> Self where T: Sized"
+body = "unsafe { self.offset((count as isize).wrapping_neg()) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::wrapping_add"]
+where_bounds = "where T: Sized"
+signature = "pub const fn wrapping_add(self, count: usize) -> Self where T: Sized"
+body = "self.wrapping_offset(count as isize)"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.wrapping_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::wrapping_offset"]
+where_bounds = "where T: Sized"
+signature = "pub const fn wrapping_offset(self, count: isize) -> *const T where T: Sized"
+body = "unsafe { intrinsics::arith_offset(self, count) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.wrapping_offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::wrapping_sub"]
+where_bounds = "where T: Sized"
+signature = "pub const fn wrapping_sub(self, count: usize) -> Self where T: Sized"
+body = "self.wrapping_offset((count as isize).wrapping_neg())"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.wrapping_sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::add"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn add(self, count: usize) -> Self where T: Sized"
+body = "unsafe { self.offset(count as isize) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::offset"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset(self, count: isize) -> *mut T where T: Sized"
+body = "unsafe { intrinsics::offset(self, count) as *mut T }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::sub"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn sub(self, count: usize) -> Self where T: Sized"
+body = "unsafe { self.offset((count as isize).wrapping_neg()) }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::wrapping_add"]
+where_bounds = "where T: Sized"
+signature = "pub const fn wrapping_add(self, count: usize) -> Self where T: Sized"
+body = "self.wrapping_offset(count as isize)"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.wrapping_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::wrapping_offset"]
+where_bounds = "where T: Sized"
+signature = "pub const fn wrapping_offset(self, count: isize) -> *mut T where T: Sized"
+body = "unsafe { intrinsics::arith_offset(self, count) as *mut T }"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.wrapping_offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::wrapping_sub"]
+where_bounds = "where T: Sized"
+signature = "pub const fn wrapping_sub(self, count: usize) -> Self where T: Sized"
+body = "self.wrapping_offset((count as isize).wrapping_neg())"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.pointer.html#method.wrapping_sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::as_mut_ptr"]
+signature = "pub const fn as_mut_ptr(&mut self) -> *mut T"
+body = "self as *mut [T] as *mut T"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.slice.html#method.as_mut_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::as_mut_ptr_range"]
+signature = "pub const fn as_mut_ptr_range(&mut self) -> Range<*mut T>"
+body = "let start = self.as_mut_ptr(); let end = unsafe { start.add(self.len()) }; start..end"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.slice.html#method.as_mut_ptr_range"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::as_ptr_range"]
+signature = "pub const fn as_ptr_range(&self) -> Range<*const T>"
+body = "let start = self.as_ptr(); let end = unsafe { start.add(self.len()) }; start..end"
+docs_url = "https://doc.rust-lang.org/1.61.0/std/primitive.slice.html#method.as_ptr_range"
+
+[[entry]]
+id = "1.61::const::stable_things_using_strict_provenance"
+kind = "const"
+feature = "stable_things_using_strict_provenance"
+since = "1.61"
+const_since = "1.61"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::invalid"]
+signature = "pub const fn invalid<T>(addr: usize) -> *const T"
+body = "addr as *const T"
+docs_url = "https://doc.rust-lang.org/1.61.0/core/ptr/fn.invalid.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::invalid_mut"]
+signature = "pub const fn invalid_mut<T>(addr: usize) -> *mut T"
+body = "addr as *mut T"
+docs_url = "https://doc.rust-lang.org/1.61.0/core/ptr/fn.invalid_mut.html"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::48b4b8c3"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "(less common) or be updated to use the [`+whole-archive`] modifier."
+
+[[entry]]
+id = "1.61::note::compatibility_notes::b77265f0"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "(more common) either be reordered to respect dependencies between them (if `a` depends on `b` then `a` should go first and `b` second)"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr10448"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "`cargo vendor` now only accepts one value for each `--sync` flag"
+pr_url = "https://github.com/rust-lang/cargo/pull/10448"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr92285"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "When checking that a dyn type satisfies a trait bound, supertrait bounds are now enforced"
+pr_url = "https://github.com/rust-lang/rust/pull/92285"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr92472"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "Proc macros no longer see `ident` matchers wrapped in groups"
+pr_url = "https://github.com/rust-lang/rust/pull/92472"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr92911"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "Catching a second unwind from FFI code while cleaning up from a Rust panic now causes the process to abort"
+pr_url = "https://github.com/rust-lang/rust/pull/92911"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr93901"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "Previously native static libraries were linked as `whole-archive` in some cases, but now rustc tries not to use `whole-archive` unless explicitly requested. This change may result in linking errors in some cases. To fix such errors, native libraries linked from the command line, build scripts, or `#[link]` attributes need to"
+pr_url = "https://github.com/rust-lang/rust/pull/93901"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr94295"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = '`cfg` predicates in `all()` and `any()` are always evaluated to detect errors, instead of short-circuiting. The compatibility considerations here arise in nightly-only code that used the short-circuiting behavior of `all` to write something like `cfg(all(feature = "nightly", syntax-requiring-nightly))`, which will now fail to compile. Instead, use either `cfg_attr(feature = "nightly", ...)` or nested uses of `cfg`.'
+pr_url = "https://github.com/rust-lang/rust/pull/94295"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr94832"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "bootstrap: static-libstdcpp is now enabled by default, and can now be disabled when llvm-tools is enabled"
+pr_url = "https://github.com/rust-lang/rust/pull/94832"
+
+[[entry]]
+id = "1.61::note::compatibility_notes::pr95251"
+kind = "note"
+since = "1.61"
+section = "Compatibility Notes"
+summary = "The number of `#` in `r#` raw string literals is now required to be less than 256"
+pr_url = "https://github.com/rust-lang/rust/pull/95251"
+
+[[entry]]
+id = "1.61::note::language::pr93827"
+kind = "note"
+since = "1.61"
+section = "Language"
+summary = "`const fn` signatures can now include generic trait bounds"
+pr_url = "https://github.com/rust-lang/rust/pull/93827"
+
+[[entry]]
+id = "1.61::note::language::pr93827_2"
+kind = "note"
+since = "1.61"
+section = "Language"
+summary = "`const fn` signatures can now use `impl Trait` in argument and return position"
+pr_url = "https://github.com/rust-lang/rust/pull/93827"
+
+[[entry]]
+id = "1.61::note::language::pr93827_3"
+kind = "note"
+since = "1.61"
+section = "Language"
+summary = "Function pointers can now be created, cast, and passed around in a `const fn`"
+pr_url = "https://github.com/rust-lang/rust/pull/93827"
+
+[[entry]]
+id = "1.61::note::language::pr94081"
+kind = "note"
+since = "1.61"
+section = "Language"
+summary = "Recursive calls can now set the value of a function's opaque `impl Trait` return type"
+pr_url = "https://github.com/rust-lang/rust/pull/94081"
+
+[[entry]]
+id = "1.61::note::libraries::pr88375"
+kind = "note"
+since = "1.61"
+section = "Libraries"
+summary = "`ManuallyDrop<T>` is now documented to have the same layout as `T`"
+pr_url = "https://github.com/rust-lang/rust/pull/88375"
+
+[[entry]]
+id = "1.61::note::libraries::pr92697"
+kind = "note"
+since = "1.61"
+section = "Libraries"
+summary = "`std::thread::available_parallelism` now takes cgroup quotas into account. Since `available_parallelism` is often used to create a thread pool for parallel computation, which may be CPU-bound for performance, `available_parallelism` will return a value consistent with the ability to use that many threads continuously, if possible. For instance, in a container with 8 virtual CPUs but quotas only allowing for 50% usage, `available_parallelism` will return 4."
+pr_url = "https://github.com/rust-lang/rust/pull/92697"
+
+[[entry]]
+id = "1.61::note::libraries::pr92714"
+kind = "note"
+since = "1.61"
+section = "Libraries"
+summary = '`#[ignore = "…"]` messages are printed when running tests'
+pr_url = "https://github.com/rust-lang/rust/pull/92714"
+
+[[entry]]
+id = "1.61::note::libraries::pr93263"
+kind = "note"
+since = "1.61"
+section = "Libraries"
+summary = "Consistently show absent stdio handles on Windows as NULL handles"
+pr_url = "https://github.com/rust-lang/rust/pull/93263"
+
+[[entry]]
+id = "1.61::note::libraries::pr93965"
+kind = "note"
+since = "1.61"
+section = "Libraries"
+summary = "Make `std::io::stdio::lock()` return `'static` handles. Previously, the creation of locked handles to stdin/stdout/stderr would borrow the handles being locked, which prevented writing `let out = std::io::stdout().lock();` because `out` would outlive the return value of `stdout()`. Such code now works, eliminating a common pitfall that affected many Rust users."
+pr_url = "https://github.com/rust-lang/rust/pull/93965"
+
+[[entry]]
+id = "1.61::note::libraries::pr95016"
+kind = "note"
+since = "1.61"
+section = "Libraries"
+summary = "`Vec::from_raw_parts` is now less restrictive about its inputs"
+pr_url = "https://github.com/rust-lang/rust/pull/95016"

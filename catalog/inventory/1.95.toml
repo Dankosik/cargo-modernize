@@ -1,0 +1,1066 @@
+schema_version = 1
+rust_version = "1.95"
+source_ref = "1.95.0"
+prev_ref = "1.94.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.95::lang::cfg_select"
+kind = "lang"
+feature = "cfg_select"
+since = "1.95"
+summary = "Provides a native way to easily manage multiple conditional flags without having to rewrite each clause multiple times."
+pr_url = "https://github.com/rust-lang/rust/issues/115585"
+
+[[entry]]
+id = "1.95::lang::if_let_guard"
+kind = "lang"
+feature = "if_let_guard"
+since = "1.95"
+summary = "Allows `if let` guard in match arms."
+pr_url = "https://github.com/rust-lang/rust/issues/51114"
+
+[[entry]]
+id = "1.95::lib::alloc_layout_extra"
+kind = "lib"
+feature = "alloc_layout_extra"
+since = "1.95"
+const_since = "1.95"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::dangling_ptr"]
+signature = "pub const fn dangling_ptr(&self) -> NonNull<u8>"
+body = "NonNull::without_provenance(self.align.as_nonzero())"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/alloc/struct.Layout.html#method.dangling_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::extend_packed"]
+signature = "pub const fn extend_packed(&self, next: Self) -> Result<Self, LayoutError>"
+body = "let new_size = unsafe { unchecked_add(self.size, next.size) }; Layout::from_size_alignment(new_size, self.align)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/alloc/struct.Layout.html#method.extend_packed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::repeat"]
+signature = "pub const fn repeat(&self, n: usize) -> Result<(Self, usize), LayoutError>"
+body = "let padded = self.pad_to_align(); let Ok(result) = (if let Some(k) = n.checked_sub(1) { let Ok(repeated) = padded.repeat_packed(k) else { return Err(LayoutError); }; repeated.extend_packed(*self) } else { debug_assert!(n == 0); self.repeat_packed(0) }) else { return Err(LayoutError); }; Ok((result, padded.size()))"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/alloc/struct.Layout.html#method.repeat"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::repeat_packed"]
+signature = "pub const fn repeat_packed(&self, n: usize) -> Result<Self, LayoutError>"
+body = "if let Some(size) = self.size.checked_mul(n) { Layout::from_size_alignment(size, self.align) } else { Err(LayoutError) }"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/alloc/struct.Layout.html#method.repeat_packed"
+
+[[entry]]
+id = "1.95::lib::atomic_try_update"
+kind = "lib"
+feature = "atomic_try_update"
+since = "1.95"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::try_update"]
+signature = "pub fn try_update(&self, set_order: Ordering, fetch_order: Ordering, mut f: impl FnMut(bool) -> Option<bool>) -> Result<bool, bool>"
+body = "let mut prev = self.load(fetch_order); while let Some(next) = f(prev) { match self.compare_exchange_weak(prev, next, set_order, fetch_order) { x @ Ok(_) => return x, Err(next_prev) => prev = next_prev, } } Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicBool.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::update"]
+signature = "pub fn update(&self, set_order: Ordering, fetch_order: Ordering, mut f: impl FnMut(bool) -> bool) -> bool"
+body = "let mut prev = self.load(fetch_order); loop { match self.compare_exchange_weak(prev, f(prev), set_order, fetch_order) { Ok(x) => break x, Err(next_prev) => prev = next_prev, } }"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicBool.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i128) -> Option<i128>) -> Result<i128,i128>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI128.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i128) -> i128) -> i128"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI128.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i16) -> Option<i16>) -> Result<i16,i16>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI16.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i16) -> i16) -> i16"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI16.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i32) -> Option<i32>) -> Result<i32,i32>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI32.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i32) -> i32) -> i32"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI32.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i64) -> Option<i64>) -> Result<i64,i64>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI64.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i64) -> i64) -> i64"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI64.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i8) -> Option<i8>) -> Result<i8,i8>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI8.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(i8) -> i8) -> i8"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicI8.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(isize) -> Option<isize>) -> Result<isize,isize>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicIsize.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(isize) -> isize) -> isize"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicIsize.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::try_update"]
+signature = "pub fn try_update(&self, set_order: Ordering, fetch_order: Ordering, mut f: impl FnMut(*mut T) -> Option<*mut T>) -> Result<*mut T, *mut T>"
+body = "let mut prev = self.load(fetch_order); while let Some(next) = f(prev) { match self.compare_exchange_weak(prev, next, set_order, fetch_order) { x @ Ok(_) => return x, Err(next_prev) => prev = next_prev, } } Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicPtr.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::update"]
+signature = "pub fn update(&self, set_order: Ordering, fetch_order: Ordering, mut f: impl FnMut(*mut T) -> *mut T) -> *mut T"
+body = "let mut prev = self.load(fetch_order); loop { match self.compare_exchange_weak(prev, f(prev), set_order, fetch_order) { Ok(x) => break x, Err(next_prev) => prev = next_prev, } }"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicPtr.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u128) -> Option<u128>) -> Result<u128,u128>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU128.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u128) -> u128) -> u128"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU128.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u16) -> Option<u16>) -> Result<u16,u16>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU16.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u16) -> u16) -> u16"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU16.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u32) -> Option<u32>) -> Result<u32,u32>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU32.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u32) -> u32) -> u32"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU32.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u64) -> Option<u64>) -> Result<u64,u64>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU64.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u64) -> u64) -> u64"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU64.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u8) -> Option<u8>) -> Result<u8,u8>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU8.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(u8) -> u8) -> u8"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicU8.html#method.update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::try_update"]
+signature = "pub fn try_update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(usize) -> Option<usize>) -> Result<usize,usize>"
+body = "let mut prev=self.load(fetch_order);while let Some(next)=f(prev){match self.compare_exchange_weak(prev,next,set_order,fetch_order){x@Ok(_)=>return x,Err(next_prev)=>prev=next_prev}}Err(prev)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicUsize.html#method.try_update"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::update"]
+signature = "pub fn update(&self, set_order:Ordering, fetch_order:Ordering, mut f:impl FnMut(usize) -> usize) -> usize"
+body = "let mut prev=self.load(fetch_order);loop{match self.compare_exchange_weak(prev,f(prev),set_order,fetch_order){Ok(x)=>break x,Err(next_prev)=>prev=next_prev,}}"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/sync/atomic/struct.AtomicUsize.html#method.update"
+
+[[entry]]
+id = "1.95::lib::bool_try_from_int"
+kind = "lib"
+feature = "bool_try_from_int"
+since = "1.95"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<i128>"
+self_types = ["bool"]
+signature = "impl TryFrom<i128> for bool"
+methods = ["fn try_from(i:i128) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Ci128%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<i16>"
+self_types = ["bool"]
+signature = "impl TryFrom<i16> for bool"
+methods = ["fn try_from(i:i16) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Ci16%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<i32>"
+self_types = ["bool"]
+signature = "impl TryFrom<i32> for bool"
+methods = ["fn try_from(i:i32) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Ci32%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<i64>"
+self_types = ["bool"]
+signature = "impl TryFrom<i64> for bool"
+methods = ["fn try_from(i:i64) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Ci64%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<i8>"
+self_types = ["bool"]
+signature = "impl TryFrom<i8> for bool"
+methods = ["fn try_from(i:i8) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Ci8%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<u128>"
+self_types = ["bool"]
+signature = "impl TryFrom<u128> for bool"
+methods = ["fn try_from(i:u128) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Cu128%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<u16>"
+self_types = ["bool"]
+signature = "impl TryFrom<u16> for bool"
+methods = ["fn try_from(i:u16) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Cu16%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<u32>"
+self_types = ["bool"]
+signature = "impl TryFrom<u32> for bool"
+methods = ["fn try_from(i:u32) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Cu32%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<u64>"
+self_types = ["bool"]
+signature = "impl TryFrom<u64> for bool"
+methods = ["fn try_from(i:u64) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Cu64%3E-for-bool"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<u8>"
+self_types = ["bool"]
+signature = "impl TryFrom<u8> for bool"
+methods = ["fn try_from(i:u8) -> Result<Self,Self::Error> { match i{0=>Ok(false),1=>Ok(true),_=>Err(TryFromIntError(())),} }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.bool.html#impl-TryFrom%3Cu8%3E-for-bool"
+
+[[entry]]
+id = "1.95::lib::cfg_select"
+kind = "lib"
+feature = "cfg_select"
+since = "1.95"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "macro"
+paths = ["core::cfg_select"]
+signature = "macro_rules! cfg_select"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/macro.cfg_select.html"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::prelude::v1::cfg_select"]
+reexport_of = "core::cfg_select"
+is_prelude = true
+signature = "pub use core::cfg_select as cfg_select"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::prelude::v1::cfg_select"]
+reexport_of = "core::prelude::v1::cfg_select"
+is_prelude = true
+signature = "pub use core::prelude::v1::cfg_select as cfg_select"
+
+[[entry]]
+id = "1.95::lib::cold_path"
+kind = "lib"
+feature = "cold_path"
+since = "1.95"
+const_since = "1.95"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::hint::cold_path"]
+signature = "pub const fn cold_path()"
+body = "crate::intrinsics::cold_path()"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/hint/fn.cold_path.html"
+
+[[entry]]
+id = "1.95::lib::more_conversion_trait_impls"
+kind = "lib"
+feature = "more_conversion_trait_impls"
+since = "1.95"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<MaybeUninit<[T; N]>>"
+self_types = ["[MaybeUninit<T>; N]"]
+signature = "impl<T, const N: usize> From<MaybeUninit<[T; N]>> for [MaybeUninit<T>; N]"
+methods = ["fn from(arr: MaybeUninit<[T; N]>) -> Self { arr.transpose() }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.array.html#impl-From%3CMaybeUninit%3C%5BT;+N%5D%3E%3E-for-%5BMaybeUninit%3CT%3E;+N%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRef<[Cell<T>; N]>"
+self_types = ["core::cell::Cell<[T; N]>"]
+signature = "impl<T, const N: usize> AsRef<[Cell<T>; N]> for Cell<[T; N]>"
+methods = ["fn as_ref(&self) -> &[Cell<T>; N] { self.as_array_of_cells() }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/cell/struct.Cell.html#impl-AsRef%3C%5BCell%3CT%3E;+N%5D%3E-for-Cell%3C%5BT;+N%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRef<[Cell<T>]>"
+self_types = ["core::cell::Cell<[T; N]>"]
+signature = "impl<T, const N: usize> AsRef<[Cell<T>]> for Cell<[T; N]>"
+methods = ["fn as_ref(&self) -> &[Cell<T>] { &*self.as_array_of_cells() }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/cell/struct.Cell.html#impl-AsRef%3C%5BCell%3CT%3E%5D%3E-for-Cell%3C%5BT;+N%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRef<[Cell<T>]>"
+self_types = ["core::cell::Cell<[T]>"]
+signature = "impl<T> AsRef<[Cell<T>]> for Cell<[T]>"
+methods = ["fn as_ref(&self) -> &[Cell<T>] { self.as_slice_of_cells() }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/cell/struct.Cell.html#impl-AsRef%3C%5BCell%3CT%3E%5D%3E-for-Cell%3C%5BT%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsMut<[MaybeUninit<T>; N]>"
+self_types = ["core::mem::MaybeUninit<[T; N]>"]
+signature = "impl<T, const N: usize> AsMut<[MaybeUninit<T>; N]> for MaybeUninit<[T; N]>"
+methods = ["fn as_mut(&mut self) -> &mut [MaybeUninit<T>; N] { unsafe { &mut *ptr::from_mut(self).cast() } }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/mem/struct.MaybeUninit.html#impl-AsMut%3C%5BMaybeUninit%3CT%3E;+N%5D%3E-for-MaybeUninit%3C%5BT;+N%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsMut<[MaybeUninit<T>]>"
+self_types = ["core::mem::MaybeUninit<[T; N]>"]
+signature = "impl<T, const N: usize> AsMut<[MaybeUninit<T>]> for MaybeUninit<[T; N]>"
+methods = ["fn as_mut(&mut self) -> &mut [MaybeUninit<T>] { &mut *AsMut::<[MaybeUninit<T>; N]>::as_mut(self) }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/mem/struct.MaybeUninit.html#impl-AsMut%3C%5BMaybeUninit%3CT%3E%5D%3E-for-MaybeUninit%3C%5BT;+N%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRef<[MaybeUninit<T>; N]>"
+self_types = ["core::mem::MaybeUninit<[T; N]>"]
+signature = "impl<T, const N: usize> AsRef<[MaybeUninit<T>; N]> for MaybeUninit<[T; N]>"
+methods = ["fn as_ref(&self) -> &[MaybeUninit<T>; N] { unsafe { &*ptr::from_ref(self).cast() } }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/mem/struct.MaybeUninit.html#impl-AsRef%3C%5BMaybeUninit%3CT%3E;+N%5D%3E-for-MaybeUninit%3C%5BT;+N%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRef<[MaybeUninit<T>]>"
+self_types = ["core::mem::MaybeUninit<[T; N]>"]
+signature = "impl<T, const N: usize> AsRef<[MaybeUninit<T>]> for MaybeUninit<[T; N]>"
+methods = ["fn as_ref(&self) -> &[MaybeUninit<T>] { &*AsRef::<[MaybeUninit<T>; N]>::as_ref(self) }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/mem/struct.MaybeUninit.html#impl-AsRef%3C%5BMaybeUninit%3CT%3E%5D%3E-for-MaybeUninit%3C%5BT;+N%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[MaybeUninit<T>; N]>"
+self_types = ["core::mem::MaybeUninit<[T; N]>"]
+signature = "impl<T, const N: usize> From<[MaybeUninit<T>; N]> for MaybeUninit<[T; N]>"
+methods = ["fn from(arr: [MaybeUninit<T>; N]) -> Self { arr.transpose() }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/mem/struct.MaybeUninit.html#impl-From%3C%5BMaybeUninit%3CT%3E;+N%5D%3E-for-MaybeUninit%3C%5BT;+N%5D%3E"
+
+[[entry]]
+id = "1.95::lib::new_range_inclusive_api"
+kind = "lib"
+feature = "new_range_inclusive_api"
+since = "1.95"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<legacy::RangeInclusive<T>>"
+self_types = ["core::range::RangeInclusive"]
+signature = "impl<T> From<legacy::RangeInclusive<T>> for RangeInclusive<T>"
+methods = ['fn from(value: legacy::RangeInclusive<T>) -> Self { assert!(!value.exhausted, "attempted to convert from an exhausted `legacy::RangeInclusive` (unspecified behavior)"); let (start, last) = value.into_inner(); RangeInclusive { start, last } }']
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#impl-From%3Clegacy::RangeInclusive%3CT%3E%3E-for-RangeInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoIterator"
+self_types = ["core::range::RangeInclusive"]
+signature = "impl<A: Step> IntoIterator for RangeInclusive<A>"
+methods = ["fn into_iter(self) -> Self::IntoIter { RangeInclusiveIter(self.into()) }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#impl-IntoIterator-for-RangeInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::RangeInclusive"]
+signature = "impl<T> RangeBounds<T> for RangeInclusive<T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Included(&self.start) }",
+    "fn end_bound(&self) -> Bound<&T> { Included(&self.last) }",
+]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#impl-RangeBounds%3CT%3E-for-RangeInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::range::RangeInclusive"]
+signature = "impl<Idx: fmt::Debug> fmt::Debug for RangeInclusive<Idx>"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { self.start.fmt(fmt)?; write!(fmt, "..=")?; self.last.fmt(fmt)?; Ok(()) }"""]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#impl-Debug-for-RangeInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::RangeInclusive<&T>"]
+signature = "impl<T> RangeBounds<T> for RangeInclusive<&T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Included(self.start) }",
+    "fn end_bound(&self) -> Bound<&T> { Included(self.last) }",
+]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#impl-RangeBounds%3CT%3E-for-RangeInclusive%3C%26T%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::range::RangeInclusiveIter"]
+signature = "impl<A: Step> DoubleEndedIterator for RangeInclusiveIter<A>"
+methods = [
+    "fn next_back(&mut self) -> Option<A> { self.0.next_back() }",
+    "fn nth_back(&mut self, n: usize) -> Option<A> { self.0.nth_back(n) }",
+    "fn advance_back_by(&mut self, n: usize) -> Result<(), NonZero<usize>> { self.0.advance_back_by(n) }",
+]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusiveIter.html#impl-DoubleEndedIterator-for-RangeInclusiveIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::range::RangeInclusiveIter"]
+signature = "impl<A: Step> FusedIterator for RangeInclusiveIter<A>"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusiveIter.html#impl-FusedIterator-for-RangeInclusiveIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::range::RangeInclusiveIter"]
+signature = "impl<A: Step> Iterator for RangeInclusiveIter<A>"
+methods = [
+    "fn next(&mut self) -> Option<A> { self.0.next() }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { self.0.size_hint() }",
+    "fn count(self) -> usize { self.0.count() }",
+    "fn nth(&mut self, n: usize) -> Option<A> { self.0.nth(n) }",
+]
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusiveIter.html#impl-Iterator-for-RangeInclusiveIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeInclusiveIter<i8>"]
+signature = "impl ExactSizeIterator for RangeInclusiveIter<i8>"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusiveIter.html#impl-ExactSizeIterator-for-RangeInclusiveIter%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeInclusiveIter<u8>"]
+signature = "impl ExactSizeIterator for RangeInclusiveIter<u8>"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusiveIter.html#impl-ExactSizeIterator-for-RangeInclusiveIter%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<RangeInclusive<T>>"
+self_types = ["legacy::RangeInclusive"]
+signature = "impl<T> From<RangeInclusive<T>> for legacy::RangeInclusive<T>"
+methods = ["fn from(value: RangeInclusive<T>) -> Self { Self::new(value.start, value.last) }"]
+docs_url = "https://doc.rust-lang.org/1.95.0/legacy/struct.RangeInclusive.html#impl-From%3CRangeInclusive%3CT%3E%3E-for-RangeInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["range::RangeInclusive<usize>"]
+signature = "impl Sealed for range::RangeInclusive<usize>"
+docs_url = "https://doc.rust-lang.org/1.95.0/range/struct.RangeInclusive.html#impl-Sealed-for-RangeInclusive%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<[T]>"
+self_types = ["range::RangeInclusive<usize>"]
+signature = "unsafe impl<T> SliceIndex<[T]> for range::RangeInclusive<usize>"
+methods = [
+    "fn get(self, slice: &[T]) -> Option<&[T]> { ops::RangeInclusive::from(self).get(slice) }",
+    "fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> { ops::RangeInclusive::from(self).get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] { unsafe { ops::RangeInclusive::from(self).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] { unsafe { ops::RangeInclusive::from(self).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.95.0/range/struct.RangeInclusive.html#impl-SliceIndex%3C%5BT%5D%3E-for-RangeInclusive%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<str>"
+self_types = ["range::RangeInclusive<usize>"]
+signature = "unsafe impl SliceIndex<str> for range::RangeInclusive<usize>"
+methods = [
+    "fn get(self, slice: &str) -> Option<&Self::Output> { ops::RangeInclusive::from(self).get(slice) }",
+    "fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> { ops::RangeInclusive::from(self).get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output { unsafe { ops::RangeInclusive::from(self).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output { unsafe { ops::RangeInclusive::from(self).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.95.0/range/struct.RangeInclusive.html#impl-SliceIndex%3Cstr%3E-for-RangeInclusive%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::RangeInclusive"]
+signature = "pub struct RangeInclusive<Idx>"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::RangeInclusive::contains"]
+where_bounds = "where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+signature = "pub fn contains<U>(&self, item: &U) -> bool where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+body = "<Self as RangeBounds<Idx>>::contains(self, item)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#method.contains"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::RangeInclusive::is_empty"]
+where_bounds = "where Idx: PartialOrd"
+signature = "pub fn is_empty(&self) -> bool where Idx: PartialOrd"
+body = "!(self.start<= self.last)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#method.is_empty"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::RangeInclusive::iter"]
+signature = "pub fn iter(&self) -> RangeInclusiveIter<Idx>"
+body = "self.clone().into_iter()"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusive.html#method.iter"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::RangeInclusiveIter"]
+signature = "pub struct RangeInclusiveIter<A>"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/range/struct.RangeInclusiveIter.html"
+
+[[entry]]
+id = "1.95::lib::ptr_as_ref_unchecked"
+kind = "lib"
+feature = "ptr_as_ref_unchecked"
+since = "1.95"
+const_since = "1.95"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::as_ref_unchecked"]
+signature = "pub const unsafe fn as_ref_unchecked<'a>(self) -> &'a T"
+body = "unsafe { &*self }"
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.pointer.html#method.as_ref_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::as_mut_unchecked"]
+signature = "pub const unsafe fn as_mut_unchecked<'a>(self) -> &'a mut T"
+body = "unsafe { &mut *self }"
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.pointer.html#method.as_mut_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::as_ref_unchecked"]
+signature = "pub const unsafe fn as_ref_unchecked<'a>(self) -> &'a T"
+body = "unsafe { &*self }"
+docs_url = "https://doc.rust-lang.org/1.95.0/std/primitive.pointer.html#method.as_ref_unchecked"
+
+[[entry]]
+id = "1.95::lib::push_mut"
+kind = "lib"
+feature = "push_mut"
+since = "1.95"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::LinkedList::push_back_mut"]
+signature = "pub fn push_back_mut(&mut self, elt: T) -> &mut T"
+body = "let mut node = Box::into_non_null_with_allocator(Box::new_in(Node::new(elt), &self.alloc)).0; unsafe { self.push_back_node(node); &mut node.as_mut().element }"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/collections/struct.LinkedList.html#method.push_back_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::LinkedList::push_front_mut"]
+signature = "pub fn push_front_mut(&mut self, elt: T) -> &mut T"
+body = "let mut node = Box::into_non_null_with_allocator(Box::new_in(Node::new(elt), &self.alloc)).0; unsafe { self.push_front_node(node); &mut node.as_mut().element }"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/collections/struct.LinkedList.html#method.push_front_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::insert_mut"]
+signature = "pub fn insert_mut(&mut self, index: usize, value: T) -> &mut T"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/collections/struct.VecDeque.html#method.insert_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::push_back_mut"]
+signature = "pub fn push_back_mut(&mut self, value: T) -> &mut T"
+body = "if self.is_full() { self.grow(); } let len = self.len; self.len += 1; unsafe { self.buffer_write(self.to_physical_idx(len), value) }"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/collections/struct.VecDeque.html#method.push_back_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::push_front_mut"]
+signature = "pub fn push_front_mut(&mut self, value: T) -> &mut T"
+body = "if self.is_full() { self.grow(); } self.head = self.wrap_sub(self.head, 1); self.len += 1; unsafe { self.buffer_write(self.head, value) }"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/collections/struct.VecDeque.html#method.push_front_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::insert_mut"]
+signature = "pub fn insert_mut(&mut self, index: usize, element: T) -> &mut T"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/vec/struct.Vec.html#method.insert_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::push_mut"]
+signature = "pub fn push_mut(&mut self, value: T) -> &mut T"
+body = "let len = self.len; if len == self.buf.capacity() { self.buf.grow_one(); } unsafe { let end = self.as_mut_ptr().add(len); ptr::write(end, value); self.len = len + 1; &mut *end }"
+docs_url = "https://doc.rust-lang.org/1.95.0/alloc/vec/struct.Vec.html#method.push_mut"
+
+[[entry]]
+id = "1.95::const::const_fmt_from_fn"
+kind = "const"
+feature = "const_fmt_from_fn"
+since = "1.95"
+const_since = "1.95"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::fmt::from_fn"]
+signature = "pub const fn from_fn<F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result>(f: F) -> FromFn<F>"
+body = "FromFn(f)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/fmt/fn.from_fn.html"
+
+[[entry]]
+id = "1.95::const::min_const_control_flow"
+kind = "const"
+feature = "min_const_control_flow"
+since = "1.95"
+const_since = "1.95"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::is_break"]
+signature = "pub const fn is_break(&self) -> bool"
+body = "matches!(*self, ControlFlow::Break(_))"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/ops/enum.ControlFlow.html#method.is_break"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::is_continue"]
+signature = "pub const fn is_continue(&self) -> bool"
+body = "matches!(*self, ControlFlow::Continue(_))"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/ops/enum.ControlFlow.html#method.is_continue"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::5f338c52"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "The arguments of `#[feature]` attributes on invalid targets are now checked"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::f4e67970"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "`mut ref` and `mut ref mut` patterns, part of the unstable Match Ergonomics 2024 RFC, were accidentally allowed on stable within struct pattern field shorthand. These patterns are now correctly feature-gated as unstable in this position."
+
+[[entry]]
+id = "1.95::note::compatibility_notes::fdc51af3"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Importing `$crate` without renaming, i.e. `use $crate::{self};`, is now no longer permitted due to stricter error checking for `self` imports."
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr140283"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Array coercions may now result in less inference constraints than before"
+pr_url = "https://github.com/rust-lang/rust/pull/140283"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr148967"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "const-eval: be more consistent in the behavior of padding during typed copies. In very rare cases, this may cause compilation errors due to bytes from parts of a pointer ending up in the padding bytes of a `const` or `static`."
+pr_url = "https://github.com/rust-lang/rust/pull/148967"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr149058"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "A future-incompatibility warning lint `ambiguous_glob_imported_traits` is now reported when using an ambiguously glob imported trait"
+pr_url = "https://github.com/rust-lang/rust/pull/149058"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr149389"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Check lifetime bounds of types mentioning only type parameters"
+pr_url = "https://github.com/rust-lang/rust/pull/149389"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr149596"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Report more visibility-related ambiguous import errors"
+pr_url = "https://github.com/rust-lang/rust/pull/149596"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr149978"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Deprecate `Eq::assert_receiver_is_total_eq` and emit future compatibility warnings on manual impls"
+pr_url = "https://github.com/rust-lang/rust/pull/149978"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr150151"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "JSON target specs have been destabilized and now require `-Z unstable-options` to use. Previously, they could not be used without the standard library, which has no stable build mechanism. In preparation for the `build-std` project adding that support, JSON target specs are being proactively gated to ensure they remain unstable even if `build-std` is stabilized. Cargo now includes the `-Z json-target-spec` CLI flag to automatically pass `-Z unstable-options` to the compiler when needed. See #150151, #151534, and rust-lang/cargo#16557."
+pr_url = "https://github.com/rust-lang/rust/pull/150151"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr150468"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "powerpc64: Use the ELF ABI version set in target spec instead of guessing (fixes the ELF ABI used by the OpenBSD target)"
+pr_url = "https://github.com/rust-lang/rust/pull/150468"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr150681"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Matching on a `#[non_exhaustive]` enum now reads the discriminant, even if the enum has only one variant. This can cause closures to capture values that they previously wouldn't."
+pr_url = "https://github.com/rust-lang/rust/pull/150681"
+
+[[entry]]
+id = "1.95::note::compatibility_notes::pr151152"
+kind = "note"
+since = "1.95"
+section = "Compatibility Notes"
+summary = "Add future-compatibility warning for derive helper attributes which conflict with built-in attributes"
+pr_url = "https://github.com/rust-lang/rust/pull/151152"
+
+[[entry]]
+id = "1.95::note::language::pr141295"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "Stabilize `if let` guards on match arms"
+pr_url = "https://github.com/rust-lang/rust/pull/141295"
+
+[[entry]]
+id = "1.95::note::language::pr146832"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "`irrefutable_let_patterns` lint no longer lints on let chains"
+pr_url = "https://github.com/rust-lang/rust/pull/146832"
+
+[[entry]]
+id = "1.95::note::language::pr146972"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "Support importing path-segment keywords with renaming"
+pr_url = "https://github.com/rust-lang/rust/pull/146972"
+
+[[entry]]
+id = "1.95::note::language::pr147996"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "Stabilize inline assembly for PowerPC and PowerPC64"
+pr_url = "https://github.com/rust-lang/rust/pull/147996"
+
+[[entry]]
+id = "1.95::note::language::pr148967"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "const-eval: be more consistent in the behavior of padding during typed copies"
+pr_url = "https://github.com/rust-lang/rust/pull/148967"
+
+[[entry]]
+id = "1.95::note::language::pr150557"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "Const blocks are no longer evaluated to determine if expressions involving fallible operations can implicitly be constant-promoted.. Expressions whose ability to implicitly be promoted would depend on the result of a const block are no longer implicitly promoted."
+pr_url = "https://github.com/rust-lang/rust/pull/150557"
+
+[[entry]]
+id = "1.95::note::language::pr150681"
+kind = "note"
+since = "1.95"
+section = "Language"
+summary = "Make operational semantics of pattern matching independent of crate and module"
+pr_url = "https://github.com/rust-lang/rust/pull/150681"
+
+[[entry]]
+id = "1.95::note::libraries::pr149482"
+kind = "note"
+since = "1.95"
+section = "Libraries"
+summary = "`thread::scope`: document how join interacts with TLS destructors"
+pr_url = "https://github.com/rust-lang/rust/pull/149482"
+
+[[entry]]
+id = "1.95::note::libraries::pr152176"
+kind = "note"
+since = "1.95"
+section = "Libraries"
+summary = "Speed up `str::contains` on aarch64 targets with `neon` target feature enabled by default"
+pr_url = "https://github.com/rust-lang/rust/pull/152176"
+
+[[entry]]
+id = "1.95::note::rustdoc::pr149460"
+kind = "note"
+since = "1.95"
+section = "Rustdoc"
+summary = "In search results, rank unstable items lower"
+pr_url = "https://github.com/rust-lang/rust/pull/149460"
+
+[[entry]]
+id = "1.95::note::rustdoc::pr151091"
+kind = "note"
+since = "1.95"
+section = "Rustdoc"
+summary = 'Add new "hide deprecated items" setting in rustdoc'
+pr_url = "https://github.com/rust-lang/rust/pull/151091"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::1c4b39b6"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`MaybeUninit<[T; N]>: AsMut<[MaybeUninit<T>; N]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::1d128300"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`mod core::range`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::56061f52"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`core::arch::aarch64::__jcvt`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::6deccb03"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`Cell<[T; N]>: AsRef<[Cell<T>; N]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::7f497fae"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`Cell<[T]>: AsRef<[Cell<T>]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::7f9ff9e8"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`MaybeUninit<[T; N]>: AsRef<[MaybeUninit<T>; N]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::8f501a74"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`MaybeUninit<[T; N]>: AsRef<[MaybeUninit<T>]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::b69b8edc"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`bool: TryFrom<{integer}>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::bcfa6696"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`Cell<[T; N]>: AsRef<[Cell<T>]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::bddec8b4"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`MaybeUninit<[T; N]>: From<[MaybeUninit<T>; N]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::c78ad698"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`cfg_select!`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::c91c78df"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`MaybeUninit<[T; N]>: AsMut<[MaybeUninit<T>]>`"
+
+[[entry]]
+id = "1.95::note::stabilized_apis::dac6b3a9"
+kind = "note"
+since = "1.95"
+section = "Stabilized APIs"
+summary = "`[MaybeUninit<T>; N]: From<MaybeUninit<[T; N]>>`"
+
+[[entry]]
+id = "1.95::deprecated::core_cmp_eq_assert_receiver_is_total_eq"
+kind = "deprecated"
+since = "1.95"
+available_in = "core"
+summary = "implementation detail of `#[derive(Eq)]`"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cmp::Eq::assert_receiver_is_total_eq"]
+self_types = ["core::cmp::Eq"]
+signature = "pub fn assert_receiver_is_total_eq(&self)"
+docs_url = "https://doc.rust-lang.org/1.95.0/core/cmp/struct.Eq.html#method.assert_receiver_is_total_eq"

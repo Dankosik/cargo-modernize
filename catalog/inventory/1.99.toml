@@ -1,0 +1,1972 @@
+schema_version = 1
+rust_version = "1.99"
+source_ref = "1.99.0"
+prev_ref = "1.98.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.99::lang::c_variadic"
+kind = "lang"
+feature = "c_variadic"
+since = "1.99"
+summary = "Allows using C-variadics."
+pr_url = "https://github.com/rust-lang/rust/issues/44930"
+
+[[entry]]
+id = "1.99::lang::c_variadic_naked_functions"
+kind = "lang"
+feature = "c_variadic_naked_functions"
+since = "1.99"
+summary = "Allows defining c-variadic naked functions with any extern ABI that is allowed on c-variadic foreign functions."
+pr_url = "https://github.com/rust-lang/rust/issues/148767"
+
+[[entry]]
+id = "1.99::lib::box_vec_non_null"
+kind = "lib"
+feature = "box_vec_non_null"
+since = "1.99"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["BOX_INTO_NON_NULL"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::from_non_null"]
+signature = "pub unsafe fn from_non_null(ptr: NonNull<T>) -> Self"
+body = "unsafe { Self::from_raw(ptr.as_ptr()) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.Box.html#method.from_non_null"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::into_non_null"]
+signature = "pub fn into_non_null(b: Self) -> NonNull<T>"
+body = "unsafe { NonNull::new_unchecked(Self::into_raw(b)) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.Box.html#method.into_non_null"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::from_parts"]
+signature = "pub unsafe fn from_parts(ptr: NonNull<T>, length: usize, capacity: usize) -> Self"
+body = "unsafe { Self::from_parts_in(ptr, length, capacity, Global) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/vec/struct.Vec.html#method.from_parts"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::into_parts"]
+signature = "pub fn into_parts(self) -> (NonNull<T>, usize, usize)"
+body = "let (ptr, len, capacity) = self.into_raw_parts(); (unsafe { NonNull::new_unchecked(ptr) }, len, capacity)"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/vec/struct.Vec.html#method.into_parts"
+
+[[entry]]
+id = "1.99::lib::boxed_array_value_iter"
+kind = "lib"
+feature = "boxed_array_value_iter"
+since = "1.99"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["[T; N]"]
+signature = "impl<T, const N: usize> !Iterator for [T; N]"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.array.html#impl-Iterator-for-%5BT;+N%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["&'a Box<[I; N], A>"]
+signature = "impl<'a, const N: usize, I, A: Allocator> !Iterator for &'a Box<[I; N], A>"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.reference.html#impl-Iterator-for-%26'a+Box%3C%5BI;+N%5D,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoIterator"
+self_types = ["&'a Box<[T; N], A>"]
+signature = "impl<'a, T, const N: usize, A: Allocator> IntoIterator for &'a Box<[T; N], A>"
+methods = ["fn into_iter(self) -> slice::Iter<'a, T> { self.iter() }"]
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.reference.html#impl-IntoIterator-for-%26'a+Box%3C%5BT;+N%5D,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["&'a mut Box<[I; N], A>"]
+signature = "impl<'a, const N: usize, I, A: Allocator> !Iterator for &'a mut Box<[I; N], A>"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.reference.html#impl-Iterator-for-%26'a+mut+Box%3C%5BI;+N%5D,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoIterator"
+self_types = ["&'a mut Box<[T; N], A>"]
+signature = "impl<'a, T, const N: usize, A: Allocator> IntoIterator for &'a mut Box<[T; N], A>"
+methods = ["fn into_iter(self) -> slice::IterMut<'a, T> { self.iter_mut() }"]
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.reference.html#impl-IntoIterator-for-%26'a+mut+Box%3C%5BT;+N%5D,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["alloc::boxed::Box<[I; N], A>"]
+signature = "impl<I, const N: usize, A: Allocator> !Iterator for Box<[I; N], A>"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.Box.html#impl-Iterator-for-Box%3C%5BI;+N%5D,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoIterator"
+self_types = ["alloc::boxed::Box<[T; N], A>"]
+signature = "impl<T, const N: usize, A: Allocator> IntoIterator for Box<[T; N], A>"
+methods = ["fn into_iter(self) -> BoxedArrayIntoIter<T, N, A> { BoxedArrayIntoIter { inner: (self as Box<[T], A>).into_vec().into_iter() } }"]
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.Box.html#impl-IntoIterator-for-Box%3C%5BT;+N%5D,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "impl<T: Clone, const N: usize, A: Clone + Allocator> Clone for BoxedArrayIntoIter<T, N, A>"
+methods = ["fn clone(&self) -> Self { Self { inner: self.inner.clone() } }"]
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-Clone-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "impl<T, const N: usize, A: Allocator> DoubleEndedIterator for BoxedArrayIntoIter<T, N, A>"
+methods = [
+    "fn next_back(&mut self) -> Option<Self::Item> { self.inner.next_back() }",
+    "fn rfold<Acc, Fold>(self, init: Acc, rfold: Fold) -> Acc where Fold: FnMut(Acc, Self::Item) -> Acc { self.inner.rfold(init, rfold) }",
+    "fn advance_back_by(&mut self, n: usize) -> Result<(), NonZero<usize>> { self.inner.advance_back_by(n) }",
+]
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-DoubleEndedIterator-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "impl<T, const N: usize, A: Allocator> ExactSizeIterator for BoxedArrayIntoIter<T, N, A>"
+methods = [
+    "fn len(&self) -> usize { self.inner.len() }",
+    "fn is_empty(&self) -> bool { self.inner.is_empty() }",
+]
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-ExactSizeIterator-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "impl<T, const N: usize, A: Allocator> FusedIterator for BoxedArrayIntoIter<T, N, A>"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-FusedIterator-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "impl<T, const N: usize, A: Allocator> Iterator for BoxedArrayIntoIter<T, N, A>"
+methods = [
+    "fn next(&mut self) -> Option<Self::Item> { self.inner.next() }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { let len = self.len(); (len, Some(len)) }",
+    "fn fold<Acc, Fold>(self, init: Acc, fold: Fold) -> Acc where Fold: FnMut(Acc, Self::Item) -> Acc { self.inner.fold(init, fold) }",
+    "fn count(self) -> usize { self.len() }",
+]
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-Iterator-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TrustedLen"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "unsafe impl<T, const N: usize, A: Allocator> TrustedLen for BoxedArrayIntoIter<T, N, A>"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-TrustedLen-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "impl<T: fmt::Debug, const N: usize, A: Allocator> fmt::Debug for BoxedArrayIntoIter<T, N, A>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_tuple("BoxedArrayIntoIter").field(&self.as_slice()).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#impl-Debug-for-BoxedArrayIntoIter"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::boxed::BoxedArrayIntoIter"]
+signature = "pub struct BoxedArrayIntoIter<T, const N: usize, A: Allocator = Global>"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::BoxedArrayIntoIter::as_mut_slice"]
+signature = "pub fn as_mut_slice(&mut self) -> &mut [T]"
+body = "self.inner.as_mut_slice()"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#method.as_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::BoxedArrayIntoIter::as_slice"]
+signature = "pub fn as_slice(&self) -> &[T]"
+body = "self.inner.as_slice()"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/boxed/struct.BoxedArrayIntoIter.html#method.as_slice"
+
+[[entry]]
+id = "1.99::lib::c_variadic"
+kind = "lib"
+feature = "c_variadic"
+since = "1.99"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["core::ffi::VaList"]
+signature = "impl<'f> Clone for VaList<'f>"
+methods = ["fn clone(&self) -> Self { va_copy(self) }"]
+docs_url = "https://doc.rust-lang.org/1.99.0/core/ffi/struct.VaList.html#impl-Clone-for-VaList"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["core::ffi::VaList"]
+signature = "impl<'f> Drop for VaList<'f>"
+methods = ["fn drop(&mut self) { unsafe { va_end(self) } }"]
+docs_url = "https://doc.rust-lang.org/1.99.0/core/ffi/struct.VaList.html#impl-Drop-for-VaList"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::ffi::VaList"]
+signature = "impl fmt::Debug for VaList<'_>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_tuple("VaList").field(&self.inner).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.99.0/core/ffi/struct.VaList.html#impl-Debug-for-VaList"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::ffi::VaList"]
+signature = "pub struct VaList<'a>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/ffi/struct.VaList.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::VaList::next_arg"]
+signature = "pub unsafe fn next_arg<T: VaArgSafe>(&mut self) -> T"
+body = "unsafe { va_arg(self) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/ffi/struct.VaList.html#method.next_arg"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::ffi::VaArgSafe"]
+reexport_of = "core::ffi::VaArgSafe"
+signature = "pub use core::ffi::VaArgSafe as VaArgSafe"
+
+[[entry]]
+id = "1.99::lib::fmt_numbuffer"
+kind = "lib"
+feature = "fmt_numbuffer"
+since = "1.99"
+available_in = "alloc"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["alloc::fmt::NumBuffer"]
+reexport_of = "core::fmt::NumBuffer"
+signature = "pub use core::fmt::NumBuffer as NumBuffer"
+
+[[entry]]
+id = "1.99::lib::fs_set_times"
+kind = "lib"
+feature = "fs_set_times"
+since = "1.99"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::fs::set_times"]
+signature = "pub fn set_times<P: AsRef<Path>>(path: P, times: FileTimes) -> io::Result<()>"
+body = "fs_imp::set_times(path.as_ref(), times.0)"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/fs/fn.set_times.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::fs::set_times_nofollow"]
+signature = "pub fn set_times_nofollow<P: AsRef<Path>>(path: P, times: FileTimes) -> io::Result<()>"
+body = "fs_imp::set_times_nofollow(path.as_ref(), times.0)"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/fs/fn.set_times_nofollow.html"
+
+[[entry]]
+id = "1.99::lib::layout_for_ptr"
+kind = "lib"
+feature = "layout_for_ptr"
+since = "1.99"
+const_since = "1.99"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::for_value_raw"]
+signature = "pub const unsafe fn for_value_raw<T: ?Sized>(val: *const T) -> Self"
+body = "let (size, alignment) = unsafe { (mem::size_of_val_raw(val), Alignment::of_val_raw(val)) }; unsafe { Layout::from_size_alignment_unchecked(size, alignment) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/alloc/struct.Layout.html#method.for_value_raw"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::align_of_val_raw"]
+signature = "pub const unsafe fn align_of_val_raw<T: ?Sized>(val: *const T) -> usize"
+body = "unsafe { intrinsics::align_of_val(val) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/mem/fn.align_of_val_raw.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::size_of_val_raw"]
+signature = "pub const unsafe fn size_of_val_raw<T: ?Sized>(val: *const T) -> usize"
+body = "unsafe { intrinsics::size_of_val(val) }"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/mem/fn.size_of_val_raw.html"
+
+[[entry]]
+id = "1.99::lib::local_key_cell_update"
+kind = "lib"
+feature = "local_key_cell_update"
+since = "1.99"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<Cell<T>>::update"]
+where_bounds = "where T: Copy"
+signature = "pub fn update(&'static self, f: impl FnOnce(T) -> T) where T: Copy"
+body = "self.with(|cell| cell.update(f))"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/thread/struct.LocalKey.html#method.update"
+
+[[entry]]
+id = "1.99::lib::step_by_fused"
+kind = "lib"
+feature = "step_by_fused"
+since = "1.99"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::iter::adapters::StepBy"]
+where_bounds = "where I: FusedIterator"
+signature = "impl<I> FusedIterator for StepBy<I> where I: FusedIterator"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/iter/adapters/struct.StepBy.html#impl-FusedIterator-for-StepBy"
+
+[[entry]]
+id = "1.99::lib::string_from_utf8_lossy_owned"
+kind = "lib"
+feature = "string_from_utf8_lossy_owned"
+since = "1.99"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::FromUtf8Error::into_utf8_lossy"]
+signature = "pub fn into_utf8_lossy(self) -> String"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/string/struct.FromUtf8Error.html#method.into_utf8_lossy"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::from_utf8_lossy_owned"]
+signature = "pub fn from_utf8_lossy_owned(v: Vec<u8>) -> String"
+body = "if let Cow::Owned(string) = String::from_utf8_lossy(&v) { string } else { unsafe { String::from_utf8_unchecked(v) } }"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/string/struct.String.html#method.from_utf8_lossy_owned"
+
+[[entry]]
+id = "1.99::lib::vec_deque_truncate_front"
+kind = "lib"
+feature = "vec_deque_truncate_front"
+since = "1.99"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::retain_back"]
+signature = "pub fn retain_back(&mut self, len: usize)"
+docs_url = "https://doc.rust-lang.org/1.99.0/alloc/collections/struct.VecDeque.html#method.retain_back"
+
+[[entry]]
+id = "1.99::relax::core_mem_transmute_copy"
+kind = "bound_relaxation"
+since = "1.99"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::transmute_copy"]
+before_signature = "pub const unsafe fn transmute_copy<Src, Dst>(src: &Src) -> Dst"
+after_signature = "pub const unsafe fn transmute_copy<Src: ?Sized, Dst>(src: &Src) -> Dst"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/mem/fn.transmute_copy.html"
+
+[[entry]]
+id = "1.99::note::cargo::pr17214"
+kind = "note"
+since = "1.99"
+section = "Cargo"
+summary = "Add a new built-in profile `debug`. This is a preparation for transitioning the `dev` profile away from debugging to give a saner default for faster development iterations. Currently there is no difference between `dev` and `debug` profiles. docs #17214"
+pr_url = "https://github.com/rust-lang/cargo/pull/17214"
+
+[[entry]]
+id = "1.99::note::cargo::pr3945"
+kind = "note"
+since = "1.99"
+section = "Cargo"
+summary = "Workspace members on edition 2024 or later can now override an inherited workspace dependency's `default-features` field. For example, `serde = { workspace = true, default-features = false }` now turns off default features even when the workspace definition enables them. On earlier editions, `default-features = false` is ignored with a warning. (RFC 3945) #17126"
+pr_url = "https://github.com/rust-lang/rfcs/pull/3945"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::400228ed"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Macros that expand to a semicolon now produce a warning lint (`semicolon_in_expressions_from_non_local_macros`) even when the macro comes from another crate. Previously, such warnings only appeared for macros from the same crate, to avoid showing warnings that can't be fixed locally; however, this masked problems, as integration tests from the crate providing the macro get compiled as a separate crate, so tests often wouldn't reveal this issue. If you encounter a lint like this, please make sure to report it to the crate providing the macro so they can fix it; don't just silence it in your own crate."
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr146882"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Fully deprecate the legacy integral modules. For example, `std::i32::MAX` should be accessed via `i32::MAX` instead."
+pr_url = "https://github.com/rust-lang/rust/pull/146882"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr154585"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Upgrade `no_mangle_generic_items` into hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/154585"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr156508"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Infer anonymous lifetimes in the types of associated consts as `'static`"
+pr_url = "https://github.com/rust-lang/rust/pull/156508"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr156935"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "The `Pin::new_unchecked` has had its safety invariants changed slightly"
+pr_url = "https://github.com/rust-lang/rust/pull/156935"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr157641"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Do not promote references to extern statics"
+pr_url = "https://github.com/rust-lang/rust/pull/157641"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr157841"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Ensure that the inferred types of `let` patterns typecheck"
+pr_url = "https://github.com/rust-lang/rust/pull/157841"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr158247"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "hermit/fs: Return `unsupported()` instead of `from_raw_os_error(22)`"
+pr_url = "https://github.com/rust-lang/rust/pull/158247"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr158523"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Fixed a bug where `#[repr(simd)]` was accidentally allowed on macro invocations on stable Rust"
+pr_url = "https://github.com/rust-lang/rust/pull/158523"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr159014"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Do not take `doc(cfg())` into account when filtering doctests"
+pr_url = "https://github.com/rust-lang/rust/pull/159014"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr159222"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "`semicolon_in_expressions_from_macros`: Lint on non-local macros too"
+pr_url = "https://github.com/rust-lang/rust/pull/159222"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr159504"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Abort const-eval when there are generics in the type of the value being produced"
+pr_url = "https://github.com/rust-lang/rust/pull/159504"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr159700"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Split non-local `semicolon_in_expressions_from_macros` into a separate lint"
+pr_url = "https://github.com/rust-lang/rust/pull/159700"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr159849"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "Attributes not applying to anything are now an error in code blocks in doc comments"
+pr_url = "https://github.com/rust-lang/rust/pull/159849"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr160323"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "`Box::leak`: tell people to avoid unleaking"
+pr_url = "https://github.com/rust-lang/rust/pull/160323"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr160441"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "PowerPC inline ASM: Fix scalar floats being in the wrong vector lane on little endian"
+pr_url = "https://github.com/rust-lang/rust/pull/160441"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr17220"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "In Cargo, incremental compilation is now disabled by default when running in CI. CI is detected via the `CI` environment variable. #17220"
+pr_url = "https://github.com/rust-lang/cargo/pull/17220"
+
+[[entry]]
+id = "1.99::note::compatibility_notes::pr2303"
+kind = "note"
+since = "1.99"
+section = "Compatibility Notes"
+summary = "The Rust Reference no longer recommends using a single pattern to match a union alongside another value, such as in a manually-written tagged union. This was because it was found that such code would, in some circumstances, result in the compiler reading the contents of the union before checking if the rest of the scrutinee matches the rest of the pattern. This can cause undefined behavior in code similar to what the reference previously recommended."
+pr_url = "https://github.com/rust-lang/reference/pull/2303"
+
+[[entry]]
+id = "1.99::note::language::pr138230"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Add allow-by-default `raw_borrows_via_references` lint that checks for references that decay immediately into raw borrows"
+pr_url = "https://github.com/rust-lang/rust/pull/138230"
+
+[[entry]]
+id = "1.99::note::language::pr153563"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Extend `unconditional_panic` lint to function calls that panic when the chunks/windows size is zero"
+pr_url = "https://github.com/rust-lang/rust/pull/153563"
+
+[[entry]]
+id = "1.99::note::language::pr155697"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Stabilize C-variadic function definitions"
+pr_url = "https://github.com/rust-lang/rust/pull/155697"
+
+[[entry]]
+id = "1.99::note::language::pr156047"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Trait methods are now resolved on an adjusted never type (producing a FCW)"
+pr_url = "https://github.com/rust-lang/rust/pull/156047"
+
+[[entry]]
+id = "1.99::note::language::pr157820"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Coerce from inference variables to trait objects if the inference variable is related via subtyping to a type that is known to be `Sized`"
+pr_url = "https://github.com/rust-lang/rust/pull/157820"
+
+[[entry]]
+id = "1.99::note::language::pr157857"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Stabilize `#[my_macro] mod foo;`. This allows outlined modules (`mod foo;`) anywhere in the body of a custom attribute or derive macro."
+pr_url = "https://github.com/rust-lang/rust/pull/157857"
+
+[[entry]]
+id = "1.99::note::language::pr158302"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Fix the `overflowing_literals` lint with repeated negation. For instance, it will now no longer lint on `--128_i8`, which is already detected by the `arithmetic_overflow` lint."
+pr_url = "https://github.com/rust-lang/rust/pull/158302"
+
+[[entry]]
+id = "1.99::note::language::pr158522"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Add POSIX symbols to the `invalid_runtime_symbol_definitions` and `suspicious_runtime_symbol_definitions` lints"
+pr_url = "https://github.com/rust-lang/rust/pull/158522"
+
+[[entry]]
+id = "1.99::note::language::pr158835"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Lint unused `#[path]` attributes on inline modules"
+pr_url = "https://github.com/rust-lang/rust/pull/158835"
+
+[[entry]]
+id = "1.99::note::language::pr159179"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Enable `unreachable_cfg_select_predicates` lint as part of `unused` lint group"
+pr_url = "https://github.com/rust-lang/rust/pull/159179"
+
+[[entry]]
+id = "1.99::note::language::pr159525"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Stabilize passing 128-bit integers via vector registers with `asm!` on x86"
+pr_url = "https://github.com/rust-lang/rust/pull/159525"
+
+[[entry]]
+id = "1.99::note::language::pr159729"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Explicitly document that some allocations are allowed to grow in-place (but none are allowed to shrink)"
+pr_url = "https://github.com/rust-lang/rust/pull/159729"
+
+[[entry]]
+id = "1.99::note::language::pr159730"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "We now guarantee that the contents of an `UnsafeCell` can be accessed without going through `get`"
+pr_url = "https://github.com/rust-lang/rust/pull/159730"
+
+[[entry]]
+id = "1.99::note::language::pr159746"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Stabilize the ability to use `#[unsafe(naked)]` functions to define C-variadic functions (`#![feature(c_variadic_naked_functions)]`)."
+pr_url = "https://github.com/rust-lang/rust/pull/159746"
+
+[[entry]]
+id = "1.99::note::language::pr159960"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "The `invalid_reference_casting` lint was adjusted accordingly"
+pr_url = "https://github.com/rust-lang/rust/pull/159960"
+
+[[entry]]
+id = "1.99::note::language::pr160594"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Account for globally enabled target features in `global_asm!`"
+pr_url = "https://github.com/rust-lang/rust/pull/160594"
+
+[[entry]]
+id = "1.99::note::language::pr161003"
+kind = "note"
+since = "1.99"
+section = "Language"
+summary = "Warn if an invalid `doc` attribute is used on a macro invocation"
+pr_url = "https://github.com/rust-lang/rust/pull/161003"
+
+[[entry]]
+id = "1.99::note::libraries::pr155114"
+kind = "note"
+since = "1.99"
+section = "Libraries"
+summary = "Iteration on `RangeInclusive` (`a..=b` ranges) is now optimized better in some circumstances. As a side effect of this, the behavior of `RangeInclusive` values that has already been exhausted (as an iterator) has changed. For example, the return values of `start()` and `end()` on such ranges may return different values, and using such ranges as slice indexes may have different behavior. These behaviors were not guaranteed to be stable, so these changes are considered to not be breaking changes."
+pr_url = "https://github.com/rust-lang/rust/pull/155114"
+
+[[entry]]
+id = "1.99::note::libraries::pr155989"
+kind = "note"
+since = "1.99"
+section = "Libraries"
+summary = "Relax `transmute_copy` to accept `?Sized` types"
+pr_url = "https://github.com/rust-lang/rust/pull/155989"
+
+[[entry]]
+id = "1.99::note::libraries::pr155989_2"
+kind = "note"
+since = "1.99"
+section = "Libraries"
+summary = "Update `transmute_copy` to use a non-unwinding panic"
+pr_url = "https://github.com/rust-lang/rust/pull/155989"
+
+[[entry]]
+id = "1.99::note::libraries::pr158057"
+kind = "note"
+since = "1.99"
+section = "Libraries"
+summary = "Don't escape U+FF9E and U+FF9F in `escape_debug_ext`"
+pr_url = "https://github.com/rust-lang/rust/pull/158057"
+
+[[entry]]
+id = "1.99::note::libraries::pr161430"
+kind = "note"
+since = "1.99"
+section = "Libraries"
+summary = "Re-export `core::fmt::NumBuffer` in `alloc` (and `std`)"
+pr_url = "https://github.com/rust-lang/rust/pull/161430"
+
+[[entry]]
+id = "1.99::note::rustdoc::pr137858"
+kind = "note"
+since = "1.99"
+section = "Rustdoc"
+summary = "Add new `unused_footnote_definition` rustdoc lint"
+pr_url = "https://github.com/rust-lang/rust/pull/137858"
+
+[[entry]]
+id = "1.99::note::rustdoc::pr159623"
+kind = "note"
+since = "1.99"
+section = "Rustdoc"
+summary = "Smarter filtering of trait impls yields performance improvements of 20% on average and up to 40% on some real-world crates. (1, 2, 3, 4, 5)"
+pr_url = "https://github.com/rust-lang/rust/pull/159623"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_digits"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `DIGITS` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::DIGITS"]
+signature = "pub const DIGITS: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.DIGITS.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_epsilon"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `EPSILON` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::EPSILON"]
+signature = "pub const EPSILON: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.EPSILON.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_infinity"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `INFINITY` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::INFINITY"]
+signature = "pub const INFINITY: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.INFINITY.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_mantissa_digits"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MANTISSA_DIGITS` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MANTISSA_DIGITS"]
+signature = "pub const MANTISSA_DIGITS: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MANTISSA_DIGITS.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MAX"]
+signature = "pub const MAX: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_max_10_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX_10_EXP` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MAX_10_EXP"]
+signature = "pub const MAX_10_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MAX_10_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_max_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX_EXP` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MAX_EXP"]
+signature = "pub const MAX_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MAX_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MIN"]
+signature = "pub const MIN: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_min_10_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN_10_EXP` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MIN_10_EXP"]
+signature = "pub const MIN_10_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MIN_10_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_min_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN_EXP` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MIN_EXP"]
+signature = "pub const MIN_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MIN_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_min_positive"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN_POSITIVE` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::MIN_POSITIVE"]
+signature = "pub const MIN_POSITIVE: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.MIN_POSITIVE.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_nan"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `NAN` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::NAN"]
+signature = "pub const NAN: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.NAN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_neg_infinity"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `NEG_INFINITY` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::NEG_INFINITY"]
+signature = "pub const NEG_INFINITY: f32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.NEG_INFINITY.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f32_radix"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `RADIX` associated constant on `f32`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::RADIX"]
+signature = "pub const RADIX: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f32/constant.RADIX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_digits"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `DIGITS` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::DIGITS"]
+signature = "pub const DIGITS: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.DIGITS.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_epsilon"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `EPSILON` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::EPSILON"]
+signature = "pub const EPSILON: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.EPSILON.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_infinity"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `INFINITY` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::INFINITY"]
+signature = "pub const INFINITY: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.INFINITY.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_mantissa_digits"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MANTISSA_DIGITS` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MANTISSA_DIGITS"]
+signature = "pub const MANTISSA_DIGITS: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MANTISSA_DIGITS.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MAX"]
+signature = "pub const MAX: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_max_10_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX_10_EXP` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MAX_10_EXP"]
+signature = "pub const MAX_10_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MAX_10_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_max_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX_EXP` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MAX_EXP"]
+signature = "pub const MAX_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MAX_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MIN"]
+signature = "pub const MIN: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_min_10_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN_10_EXP` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MIN_10_EXP"]
+signature = "pub const MIN_10_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MIN_10_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_min_exp"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN_EXP` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MIN_EXP"]
+signature = "pub const MIN_EXP: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MIN_EXP.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_min_positive"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN_POSITIVE` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::MIN_POSITIVE"]
+signature = "pub const MIN_POSITIVE: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.MIN_POSITIVE.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_nan"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `NAN` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::NAN"]
+signature = "pub const NAN: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.NAN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_neg_infinity"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `NEG_INFINITY` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::NEG_INFINITY"]
+signature = "pub const NEG_INFINITY: f64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.NEG_INFINITY.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_f64_radix"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `RADIX` associated constant on `f64`"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::RADIX"]
+signature = "pub const RADIX: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/f64/constant.RADIX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i128_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i128::MAX"]
+signature = "pub const MAX: i128"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i128/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i128_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i128::MIN"]
+signature = "pub const MIN: i128"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i128/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i16_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i16::MAX"]
+signature = "pub const MAX: i16"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i16/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i16_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i16::MIN"]
+signature = "pub const MIN: i16"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i16/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i32_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i32::MAX"]
+signature = "pub const MAX: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i32/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i32_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i32::MIN"]
+signature = "pub const MIN: i32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i32/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i64_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i64::MAX"]
+signature = "pub const MAX: i64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i64/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i64_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i64::MIN"]
+signature = "pub const MIN: i64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i64/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i8_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i8::MAX"]
+signature = "pub const MAX: i8"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i8/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_i8_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::i8::MIN"]
+signature = "pub const MIN: i8"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/i8/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_isize_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::isize::MAX"]
+signature = "pub const MAX: isize"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/isize/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_isize_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::isize::MIN"]
+signature = "pub const MIN: isize"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/isize/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u128_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u128::MAX"]
+signature = "pub const MAX: u128"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u128/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u128_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u128::MIN"]
+signature = "pub const MIN: u128"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u128/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u16_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u16::MAX"]
+signature = "pub const MAX: u16"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u16/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u16_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u16::MIN"]
+signature = "pub const MIN: u16"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u16/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u32_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u32::MAX"]
+signature = "pub const MAX: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u32/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u32_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u32::MIN"]
+signature = "pub const MIN: u32"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u32/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u64_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u64::MAX"]
+signature = "pub const MAX: u64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u64/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u64_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u64::MIN"]
+signature = "pub const MIN: u64"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u64/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u8_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u8::MAX"]
+signature = "pub const MAX: u8"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u8/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_u8_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::u8::MIN"]
+signature = "pub const MIN: u8"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/u8/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_usize_max"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::usize::MAX"]
+signature = "pub const MAX: usize"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/usize/constant.MAX.html"
+
+[[entry]]
+id = "1.99::deprecated::core_num_shells_legacy_int_modules_usize_min"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::shells::legacy_int_modules::usize::MIN"]
+signature = "pub const MIN: usize"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/num/shells/legacy_int_modules/usize/constant.MIN.html"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicbool_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::fetch_update"]
+self_types = ["core::sync::atomic::AtomicBool"]
+where_bounds = "where F: FnMut(bool) -> Option<bool>"
+signature = "pub fn fetch_update<F>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<bool, bool> where F: FnMut(bool) -> Option<bool>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicBool.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomici128_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::fetch_update"]
+self_types = ["core::sync::atomic::AtomicI128"]
+where_bounds = "where F:FnMut(i128) -> Option<i128>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<i128,i128> where F:FnMut(i128) -> Option<i128>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicI128.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomici16_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::fetch_update"]
+self_types = ["core::sync::atomic::AtomicI16"]
+where_bounds = "where F:FnMut(i16) -> Option<i16>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<i16,i16> where F:FnMut(i16) -> Option<i16>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicI16.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomici32_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::fetch_update"]
+self_types = ["core::sync::atomic::AtomicI32"]
+where_bounds = "where F:FnMut(i32) -> Option<i32>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<i32,i32> where F:FnMut(i32) -> Option<i32>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicI32.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomici64_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::fetch_update"]
+self_types = ["core::sync::atomic::AtomicI64"]
+where_bounds = "where F:FnMut(i64) -> Option<i64>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<i64,i64> where F:FnMut(i64) -> Option<i64>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicI64.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomici8_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::fetch_update"]
+self_types = ["core::sync::atomic::AtomicI8"]
+where_bounds = "where F:FnMut(i8) -> Option<i8>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<i8,i8> where F:FnMut(i8) -> Option<i8>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicI8.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicisize_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::fetch_update"]
+self_types = ["core::sync::atomic::AtomicIsize"]
+where_bounds = "where F:FnMut(isize) -> Option<isize>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<isize,isize> where F:FnMut(isize) -> Option<isize>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicIsize.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicptr_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::fetch_update"]
+self_types = ["core::sync::atomic::AtomicPtr"]
+where_bounds = "where F: FnMut(*mut T) -> Option<*mut T>"
+signature = "pub fn fetch_update<F>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<*mut T, *mut T> where F: FnMut(*mut T) -> Option<*mut T>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicPtr.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicu128_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::fetch_update"]
+self_types = ["core::sync::atomic::AtomicU128"]
+where_bounds = "where F:FnMut(u128) -> Option<u128>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<u128,u128> where F:FnMut(u128) -> Option<u128>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicU128.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicu16_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::fetch_update"]
+self_types = ["core::sync::atomic::AtomicU16"]
+where_bounds = "where F:FnMut(u16) -> Option<u16>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<u16,u16> where F:FnMut(u16) -> Option<u16>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicU16.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicu32_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::fetch_update"]
+self_types = ["core::sync::atomic::AtomicU32"]
+where_bounds = "where F:FnMut(u32) -> Option<u32>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<u32,u32> where F:FnMut(u32) -> Option<u32>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicU32.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicu64_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::fetch_update"]
+self_types = ["core::sync::atomic::AtomicU64"]
+where_bounds = "where F:FnMut(u64) -> Option<u64>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<u64,u64> where F:FnMut(u64) -> Option<u64>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicU64.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicu8_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::fetch_update"]
+self_types = ["core::sync::atomic::AtomicU8"]
+where_bounds = "where F:FnMut(u8) -> Option<u8>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<u8,u8> where F:FnMut(u8) -> Option<u8>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicU8.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::core_sync_atomic_atomicusize_fetch_update"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "renamed to `try_update` for consistency"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::fetch_update"]
+self_types = ["core::sync::atomic::AtomicUsize"]
+where_bounds = "where F:FnMut(usize) -> Option<usize>"
+signature = "pub fn fetch_update<F>(&self, set_order:Ordering, fetch_order:Ordering, f:F) -> Result<usize,usize> where F:FnMut(usize) -> Option<usize>"
+docs_url = "https://doc.rust-lang.org/1.99.0/core/sync/atomic/struct.AtomicUsize.html#method.fetch_update"
+
+[[entry]]
+id = "1.99::deprecated::i128_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i128::max_value"]
+self_types = ["i128"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i128.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::i128_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i128::min_value"]
+self_types = ["i128"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i128.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::i16_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i16::max_value"]
+self_types = ["i16"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i16.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::i16_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i16::min_value"]
+self_types = ["i16"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i16.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::i32_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i32::max_value"]
+self_types = ["i32"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i32.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::i32_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i32::min_value"]
+self_types = ["i32"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i32.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::i64_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i64::max_value"]
+self_types = ["i64"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i64.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::i64_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i64::min_value"]
+self_types = ["i64"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i64.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::i8_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i8::max_value"]
+self_types = ["i8"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i8.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::i8_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["i8::min_value"]
+self_types = ["i8"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.i8.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::isize_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["isize::max_value"]
+self_types = ["isize"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.isize.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::isize_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["isize::min_value"]
+self_types = ["isize"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.isize.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::u128_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u128::max_value"]
+self_types = ["u128"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u128.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::u128_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u128::min_value"]
+self_types = ["u128"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u128.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::u16_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u16::max_value"]
+self_types = ["u16"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u16.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::u16_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u16::min_value"]
+self_types = ["u16"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u16.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::u32_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u32::max_value"]
+self_types = ["u32"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u32.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::u32_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u32::min_value"]
+self_types = ["u32"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u32.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::u64_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u64::max_value"]
+self_types = ["u64"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u64.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::u64_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u64::min_value"]
+self_types = ["u64"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u64.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::u8_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u8::max_value"]
+self_types = ["u8"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u8.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::u8_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["u8::min_value"]
+self_types = ["u8"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.u8.html#method.min_value"
+
+[[entry]]
+id = "1.99::deprecated::usize_max_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MAX` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["usize::max_value"]
+self_types = ["usize"]
+signature = "pub fn max_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.usize.html#method.max_value"
+
+[[entry]]
+id = "1.99::deprecated::usize_min_value"
+kind = "deprecated"
+since = "1.99"
+available_in = "core"
+summary = "replaced by the `MIN` associated constant on this type"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["usize::min_value"]
+self_types = ["usize"]
+signature = "pub fn min_value() -> Self"
+docs_url = "https://doc.rust-lang.org/1.99.0/std/primitive.usize.html#method.min_value"

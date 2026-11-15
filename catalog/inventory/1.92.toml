@@ -1,0 +1,385 @@
+schema_version = 1
+rust_version = "1.92"
+source_ref = "1.92.0"
+prev_ref = "1.91.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.92::lib::btree_entry_insert"
+kind = "lib"
+feature = "btree_entry_insert"
+since = "1.92"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::btree::map::Entry::insert_entry"]
+signature = "pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V, A>"
+body = "match self { Occupied(mut entry) => { entry.insert(value); entry } Vacant(entry) => entry.insert_entry(value), }"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/collections/btree/map/enum.Entry.html#method.insert_entry"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::btree::map::VacantEntry::insert_entry"]
+signature = "pub fn insert_entry(mut self, value: V) -> OccupiedEntry<'a, K, V, A>"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/collections/btree/map/struct.VacantEntry.html#method.insert_entry"
+
+[[entry]]
+id = "1.92::lib::encode_wide_debug"
+kind = "lib"
+feature = "encode_wide_debug"
+since = "1.92"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::wtf8::EncodeWide"]
+signature = "impl fmt::Debug for EncodeWide<'_>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { struct CodeUnit(u16); impl fmt::Debug for CodeUnit { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match char::from_u32(self.0 as u32) { Some(c) => write!(f, "{c:?}"), None => write!(f, "0x{:04X}", self.0), } } } write!(f, "EncodeWide(")?; f.debug_list().entries(self.clone().map(CodeUnit)).finish()?; write!(f, ")")?; Ok(()) }"""]
+docs_url = "https://doc.rust-lang.org/1.92.0/core/wtf8/struct.EncodeWide.html#impl-Debug-for-EncodeWide"
+
+[[entry]]
+id = "1.92::lib::file_with_nul"
+kind = "lib"
+feature = "file_with_nul"
+since = "1.92"
+const_since = "1.92"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::panic::Location::file_as_c_str"]
+signature = "pub const fn file_as_c_str(&self) -> &'a CStr"
+body = "let filename = self.filename.as_ptr(); let cstr_len = unsafe { crate::mem::size_of_val_raw(filename).unchecked_add(1) }; let slice = unsafe { crate::slice::from_raw_parts(filename.cast(), cstr_len) }; unsafe { CStr::from_bytes_with_nul_unchecked(slice) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/core/panic/struct.Location.html#method.file_as_c_str"
+
+[[entry]]
+id = "1.92::lib::new_zeroed_alloc"
+kind = "lib"
+feature = "new_zeroed_alloc"
+since = "1.92"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::new_zeroed"]
+signature = "pub fn new_zeroed() -> Box<mem::MaybeUninit<T>>"
+body = "Self::new_zeroed_in(Global)"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/boxed/struct.Box.html#method.new_zeroed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box<[T]>::new_zeroed_slice"]
+signature = "pub fn new_zeroed_slice(len: usize) -> Box<[mem::MaybeUninit<T>]>"
+body = "unsafe { RawVec::with_capacity_zeroed(len).into_box(len) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/boxed/struct.Box.html#method.new_zeroed_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc::new_zeroed"]
+signature = "pub fn new_zeroed() -> Rc<mem::MaybeUninit<T>>"
+body = "unsafe { Rc::from_ptr(Rc::allocate_for_layout(Layout::new::<T>(), |layout| Global.allocate_zeroed(layout),<*mut u8>::cast,)) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/rc/struct.Rc.html#method.new_zeroed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc<[T]>::new_zeroed_slice"]
+signature = "pub fn new_zeroed_slice(len: usize) -> Rc<[mem::MaybeUninit<T>]>"
+body = "unsafe { Rc::from_ptr(Rc::allocate_for_layout(Layout::array::<T>(len).unwrap(), |layout| Global.allocate_zeroed(layout), |mem| { ptr::slice_from_raw_parts_mut(mem.cast::<T>(), len) as *mut RcInner<[mem::MaybeUninit<T>]> },)) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/rc/struct.Rc.html#method.new_zeroed_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc::new_zeroed"]
+signature = "pub fn new_zeroed() -> Arc<mem::MaybeUninit<T>>"
+body = "unsafe { Arc::from_ptr(Arc::allocate_for_layout(Layout::new::<T>(), |layout| Global.allocate_zeroed(layout),<*mut u8>::cast,)) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/sync/struct.Arc.html#method.new_zeroed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc<[T]>::new_zeroed_slice"]
+signature = "pub fn new_zeroed_slice(len: usize) -> Arc<[mem::MaybeUninit<T>]>"
+body = "unsafe { Arc::from_ptr(Arc::allocate_for_layout(Layout::array::<T>(len).unwrap(), |layout| Global.allocate_zeroed(layout), |mem| { ptr::slice_from_raw_parts_mut(mem as *mut T, len) as *mut ArcInner<[mem::MaybeUninit<T>]> },)) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/sync/struct.Arc.html#method.new_zeroed_slice"
+
+[[entry]]
+id = "1.92::lib::rwlock_downgrade"
+kind = "lib"
+feature = "rwlock_downgrade"
+since = "1.92"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::poison::RwLockWriteGuard::downgrade"]
+signature = "pub fn downgrade(s: Self) -> RwLockReadGuard<'rwlock, T>"
+body = "let lock = s.lock; forget(s); unsafe { lock.inner.downgrade() }; unsafe { RwLockReadGuard::new(lock).unwrap_or_else(PoisonError::into_inner) }"
+docs_url = "https://doc.rust-lang.org/1.92.0/std/sync/poison/struct.RwLockWriteGuard.html#method.downgrade"
+
+[[entry]]
+id = "1.92::lib::token_stream_extend_tt_items"
+kind = "lib"
+feature = "token_stream_extend_tt_items"
+since = "1.92"
+available_in = "proc_macro"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Extend<Group>"
+self_types = ["proc_macro::TokenStream"]
+signature = "impl Extend<Group> for TokenStream"
+methods = ["fn extend<T:IntoIterator<Item=Group>>(&mut self, iter:T) { self.extend(iter.into_iter().map(TokenTree::Group)); }"]
+docs_url = "https://doc.rust-lang.org/1.92.0/proc_macro/struct.TokenStream.html#impl-Extend%3CGroup%3E-for-TokenStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Extend<Ident>"
+self_types = ["proc_macro::TokenStream"]
+signature = "impl Extend<Ident> for TokenStream"
+methods = ["fn extend<T:IntoIterator<Item=Ident>>(&mut self, iter:T) { self.extend(iter.into_iter().map(TokenTree::Ident)); }"]
+docs_url = "https://doc.rust-lang.org/1.92.0/proc_macro/struct.TokenStream.html#impl-Extend%3CIdent%3E-for-TokenStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Extend<Literal>"
+self_types = ["proc_macro::TokenStream"]
+signature = "impl Extend<Literal> for TokenStream"
+methods = ["fn extend<T:IntoIterator<Item=Literal>>(&mut self, iter:T) { self.extend(iter.into_iter().map(TokenTree::Literal)); }"]
+docs_url = "https://doc.rust-lang.org/1.92.0/proc_macro/struct.TokenStream.html#impl-Extend%3CLiteral%3E-for-TokenStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Extend<Punct>"
+self_types = ["proc_macro::TokenStream"]
+signature = "impl Extend<Punct> for TokenStream"
+methods = ["fn extend<T:IntoIterator<Item=Punct>>(&mut self, iter:T) { self.extend(iter.into_iter().map(TokenTree::Punct)); }"]
+docs_url = "https://doc.rust-lang.org/1.92.0/proc_macro/struct.TokenStream.html#impl-Extend%3CPunct%3E-for-TokenStream"
+
+[[entry]]
+id = "1.92::lib::unsigned_nonzero_div_ceil"
+kind = "lib"
+feature = "unsigned_nonzero_div_ceil"
+since = "1.92"
+const_since = "1.92"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::div_ceil",
+    "core::num::NonZero<u16>::div_ceil",
+    "core::num::NonZero<u32>::div_ceil",
+    "core::num::NonZero<u64>::div_ceil",
+    "core::num::NonZero<u128>::div_ceil",
+    "core::num::NonZero<usize>::div_ceil",
+]
+signature = "pub const fn div_ceil(self, rhs:Self) -> Self"
+body = "let v=self.get().div_ceil(rhs.get());unsafe{Self::new_unchecked(v)}"
+docs_url = "https://doc.rust-lang.org/1.92.0/core/num/struct.NonZero.html#method.div_ceil"
+
+[[entry]]
+id = "1.92::const::const_slice_rotate"
+kind = "const"
+feature = "const_slice_rotate"
+since = "1.92"
+const_since = "1.92"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::rotate_left"]
+signature = "pub const fn rotate_left(&mut self, mid: usize)"
+body = "assert!(mid<= self.len()); let k = self.len() - mid; let p = self.as_mut_ptr(); unsafe { rotate::ptr_rotate(mid, p.add(mid), k); }"
+docs_url = "https://doc.rust-lang.org/1.92.0/std/primitive.slice.html#method.rotate_left"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::rotate_right"]
+signature = "pub const fn rotate_right(&mut self, k: usize)"
+body = "assert!(k<= self.len()); let mid = self.len() - k; let p = self.as_mut_ptr(); unsafe { rotate::ptr_rotate(mid, p.add(mid), k); }"
+docs_url = "https://doc.rust-lang.org/1.92.0/std/primitive.slice.html#method.rotate_right"
+
+[[entry]]
+id = "1.92::relax::alloc_borrow_cow_as_deref"
+kind = "bound_relaxation"
+since = "1.92"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::borrow::Cow as Deref>"]
+before_signature = "impl<B: ?Sized + ToOwned> Deref for Cow<'_, B> where B::Owned: Borrow<B>"
+after_signature = "impl<B: ?Sized + ToOwned> Deref for Cow<'_, B>"
+docs_url = "https://doc.rust-lang.org/1.92.0/alloc/borrow/enum.Cow.html#impl-Deref-for-Cow"
+
+[[entry]]
+id = "1.92::note::cargo::9152d3a2"
+kind = "note"
+since = "1.92"
+section = "Cargo"
+summary = 'Added a new chapter to the Cargo book, "Optimizing Build Performance".'
+
+[[entry]]
+id = "1.92::note::compatibility_notes::pr143613"
+kind = "note"
+since = "1.92"
+section = "Compatibility Notes"
+summary = "Fix backtraces with `-C panic=abort` on Linux by generating unwind tables by default. Build with `-C force-unwind-tables=no` to keep omitting unwind tables."
+pr_url = "https://github.com/rust-lang/rust/pull/143613"
+
+[[entry]]
+id = "1.92::note::compatibility_notes::pr143857"
+kind = "note"
+since = "1.92"
+section = "Compatibility Notes"
+summary = "As part of the larger effort refactoring compiler built-in attributes and their diagnostics, the future-compatibility lint `invalid_macro_export_arguments` is upgraded to deny-by-default and will be reported in dependencies too."
+pr_url = "https://github.com/rust-lang/rust/pull/143857"
+
+[[entry]]
+id = "1.92::note::compatibility_notes::pr145071"
+kind = "note"
+since = "1.92"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM to 20"
+pr_url = "https://github.com/rust-lang/rust/pull/145071"
+
+[[entry]]
+id = "1.92::note::compatibility_notes::pr145608"
+kind = "note"
+since = "1.92"
+section = "Compatibility Notes"
+summary = "Prevent downstream `impl DerefMut for Pin<LocalType>`"
+pr_url = "https://github.com/rust-lang/rust/pull/145608"
+
+[[entry]]
+id = "1.92::note::compatibility_notes::pr145838"
+kind = "note"
+since = "1.92"
+section = "Compatibility Notes"
+summary = "Don't apply temporary lifetime extension rules to the arguments of non-extended `pin!` and formatting macros"
+pr_url = "https://github.com/rust-lang/rust/pull/145838"
+
+[[entry]]
+id = "1.92::note::language::pr140463"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Document `MaybeUninit` representation and validity"
+pr_url = "https://github.com/rust-lang/rust/pull/140463"
+
+[[entry]]
+id = "1.92::note::language::pr141469"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Allow `&raw [mut | const]` for union field in safe code"
+pr_url = "https://github.com/rust-lang/rust/pull/141469"
+
+[[entry]]
+id = "1.92::note::language::pr144064"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Prefer item bounds of associated types over where-bounds for auto-traits and `Sized`"
+pr_url = "https://github.com/rust-lang/rust/pull/144064"
+
+[[entry]]
+id = "1.92::note::language::pr145277"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Do not materialize `X` in `[X; 0]` when `X` is unsizing a const"
+pr_url = "https://github.com/rust-lang/rust/pull/145277"
+
+[[entry]]
+id = "1.92::note::language::pr145724"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Support combining `#[track_caller]` and `#[no_mangle]` (requires every declaration specifying `#[track_caller]` as well)"
+pr_url = "https://github.com/rust-lang/rust/pull/145724"
+
+[[entry]]
+id = "1.92::note::language::pr146167"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Make never type lints `never_type_fallback_flowing_into_unsafe` and `dependency_on_unit_never_type_fallback` deny-by-default"
+pr_url = "https://github.com/rust-lang/rust/pull/146167"
+
+[[entry]]
+id = "1.92::note::language::pr146593"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Allow specifying multiple bounds for same associated item, except in trait objects"
+pr_url = "https://github.com/rust-lang/rust/pull/146593"
+
+[[entry]]
+id = "1.92::note::language::pr146725"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "Slightly strengthen higher-ranked region handling in coherence"
+pr_url = "https://github.com/rust-lang/rust/pull/146725"
+
+[[entry]]
+id = "1.92::note::language::pr147382"
+kind = "note"
+since = "1.92"
+section = "Language"
+summary = "The `unused_must_use` lint no longer warns on `Result<(), Uninhabited>` (for instance, `Result<(), !>`), or `ControlFlow<Uninhabited, ()>`. This avoids having to check for an error that can never happen."
+pr_url = "https://github.com/rust-lang/rust/pull/147382"
+
+[[entry]]
+id = "1.92::note::libraries::pr137122"
+kind = "note"
+since = "1.92"
+section = "Libraries"
+summary = "Specialize `Iterator::eq{_by}` for `TrustedLen` iterators"
+pr_url = "https://github.com/rust-lang/rust/pull/137122"
+
+[[entry]]
+id = "1.92::note::libraries::pr138799"
+kind = "note"
+since = "1.92"
+section = "Libraries"
+summary = "Simplify `Extend` for tuples"
+pr_url = "https://github.com/rust-lang/rust/pull/138799"
+
+[[entry]]
+id = "1.92::note::libraries::pr140153"
+kind = "note"
+since = "1.92"
+section = "Libraries"
+summary = "Added details to `Debug` for `EncodeWide`."
+pr_url = "https://github.com/rust-lang/rust/pull/140153"
+
+[[entry]]
+id = "1.92::note::libraries::pr147258"
+kind = "note"
+since = "1.92"
+section = "Libraries"
+summary = "`iter::Repeat::last` and `count` will now panic, rather than looping infinitely."
+pr_url = "https://github.com/rust-lang/rust/pull/147258"
+
+[[entry]]
+id = "1.92::note::rustdoc::pr145898"
+kind = "note"
+since = "1.92"
+section = "Rustdoc"
+summary = 'If a trait item appears in rustdoc search, hide the corresponding impl items. Previously a search for "last" would show both `Iterator::last` as well as impl methods like `std::vec::IntoIter::last`. Now these impl methods will be hidden, freeing up space for inherent methods like `BTreeSet::last`.'
+pr_url = "https://github.com/rust-lang/rust/pull/145898"
+
+[[entry]]
+id = "1.92::note::rustdoc::pr147860"
+kind = "note"
+since = "1.92"
+section = "Rustdoc"
+summary = "Relax rules for identifiers in search. Previously you could only search for identifiers that were valid in rust code, now searches only need to be valid as part of an identifier. For example, you can now perform a search that starts with a digit."
+pr_url = "https://github.com/rust-lang/rust/pull/147860"

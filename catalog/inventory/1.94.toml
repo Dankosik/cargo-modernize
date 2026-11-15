@@ -1,0 +1,414 @@
+schema_version = 1
+rust_version = "1.94"
+source_ref = "1.94.0"
+prev_ref = "1.93.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.94::lib::array_windows"
+kind = "lib"
+feature = "array_windows"
+since = "1.94"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["core::slice::ArrayWindows"]
+signature = "impl<T, const N: usize> Clone for ArrayWindows<'_, T, N>"
+methods = ["fn clone(&self) -> Self { Self { v: self.v } }"]
+docs_url = "https://doc.rust-lang.org/1.94.0/core/slice/struct.ArrayWindows.html#impl-Clone-for-ArrayWindows"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::slice::ArrayWindows"]
+signature = "impl<'a, T, const N: usize> DoubleEndedIterator for ArrayWindows<'a, T, N>"
+methods = [
+    "fn next_back(&mut self) -> Option<&'a [T; N]> { let ret = self.v.last_chunk(); if ret.is_some() { self.v = &self.v[..self.v.len() - 1]; } ret }",
+    "fn nth_back(&mut self, n: usize) -> Option<&'a [T; N]> { let idx = self.v.len().saturating_sub(n); self.v = &self.v[..idx]; self.next_back() }",
+]
+docs_url = "https://doc.rust-lang.org/1.94.0/core/slice/struct.ArrayWindows.html#impl-DoubleEndedIterator-for-ArrayWindows"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::slice::ArrayWindows"]
+signature = "impl<T, const N: usize> ExactSizeIterator for ArrayWindows<'_, T, N>"
+methods = ["fn is_empty(&self) -> bool { self.v.len()<N }"]
+docs_url = "https://doc.rust-lang.org/1.94.0/core/slice/struct.ArrayWindows.html#impl-ExactSizeIterator-for-ArrayWindows"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::slice::ArrayWindows"]
+signature = "impl<T, const N: usize> FusedIterator for ArrayWindows<'_, T, N>"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/slice/struct.ArrayWindows.html#impl-FusedIterator-for-ArrayWindows"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::slice::ArrayWindows"]
+signature = "impl<'a, T, const N: usize> Iterator for ArrayWindows<'a, T, N>"
+methods = [
+    "fn next(&mut self) -> Option<Self::Item> { let ret = self.v.first_chunk(); if ret.is_some() { self.v = &self.v[1..]; } ret }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { let size = self.v.len().saturating_sub(N - 1); (size, Some(size)) }",
+    "fn count(self) -> usize { self.len() }",
+    "fn nth(&mut self, n: usize) -> Option<Self::Item> { let idx = n.min(self.v.len()); self.v = &self.v[idx..]; self.next() }",
+]
+docs_url = "https://doc.rust-lang.org/1.94.0/core/slice/struct.ArrayWindows.html#impl-Iterator-for-ArrayWindows"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::array_windows"]
+signature = "pub fn array_windows<const N: usize>(&self) -> ArrayWindows<'_, T, N>"
+body = 'assert!(N != 0, "window size must be non-zero"); ArrayWindows::new(self)'
+docs_url = "https://doc.rust-lang.org/1.94.0/std/primitive.slice.html#method.array_windows"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::slice::ArrayWindows"]
+signature = "pub struct ArrayWindows<'a, T: 'a, const N: usize>"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/slice/struct.ArrayWindows.html"
+
+[[entry]]
+id = "1.94::lib::element_offset"
+kind = "lib"
+feature = "element_offset"
+since = "1.94"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::element_offset"]
+signature = "pub fn element_offset(&self, element: &T) -> Option<usize>"
+body = 'if T::IS_ZST { panic!("elements are zero-sized"); } let self_start = self.as_ptr().addr(); let elem_start = ptr::from_ref(element).addr(); let byte_offset = elem_start.wrapping_sub(self_start); if !byte_offset.is_multiple_of(size_of::<T>()) { return None; } let offset = byte_offset / size_of::<T>(); if offset<self.len() { Some(offset) } else { None }'
+docs_url = "https://doc.rust-lang.org/1.94.0/std/primitive.slice.html#method.element_offset"
+
+[[entry]]
+id = "1.94::lib::euler_gamma_golden_ratio"
+kind = "lib"
+feature = "euler_gamma_golden_ratio"
+since = "1.94"
+available_in = "core"
+clippy_msrvs = [
+    "EULER_GAMMA",
+    "GOLDEN_RATIO",
+]
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::consts::EULER_GAMMA"]
+signature = "pub const EULER_GAMMA: f32"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/num/f32/consts/constant.EULER_GAMMA.html"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f32::consts::GOLDEN_RATIO"]
+signature = "pub const GOLDEN_RATIO: f32"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/num/f32/consts/constant.GOLDEN_RATIO.html"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::consts::EULER_GAMMA"]
+signature = "pub const EULER_GAMMA: f64"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/num/f64/consts/constant.EULER_GAMMA.html"
+
+[[entry.items]]
+item_kind = "const"
+paths = ["core::num::f64::consts::GOLDEN_RATIO"]
+signature = "pub const GOLDEN_RATIO: f64"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/num/f64/consts/constant.GOLDEN_RATIO.html"
+
+[[entry]]
+id = "1.94::lib::lazy_get"
+kind = "lib"
+feature = "lazy_get"
+since = "1.94"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::LazyCell::force_mut"]
+signature = "pub fn force_mut(this: &mut LazyCell<T, F>) -> &mut T"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/cell/struct.LazyCell.html#method.force_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::LazyCell::get"]
+signature = "pub fn get(this: &LazyCell<T, F>) -> Option<&T>"
+body = "let state = unsafe { &*this.state.get() }; match state { State::Init(data) => Some(data), _ => None, }"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/cell/struct.LazyCell.html#method.get"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::LazyCell::get_mut"]
+signature = "pub fn get_mut(this: &mut LazyCell<T, F>) -> Option<&mut T>"
+body = "let state = this.state.get_mut(); match state { State::Init(data) => Some(data), _ => None, }"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/cell/struct.LazyCell.html#method.get_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::LazyLock::force_mut"]
+signature = "pub fn force_mut(this: &mut LazyLock<T, F>) -> &mut T"
+docs_url = "https://doc.rust-lang.org/1.94.0/std/sync/struct.LazyLock.html#method.force_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::LazyLock::get"]
+signature = "pub fn get(this: &LazyLock<T, F>) -> Option<&T>"
+body = "if this.once.is_completed() { Some(unsafe { &(*this.data.get()).value }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.94.0/std/sync/struct.LazyLock.html#method.get"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::LazyLock::get_mut"]
+signature = "pub fn get_mut(this: &mut LazyLock<T, F>) -> Option<&mut T>"
+body = "let state = this.once.state(); match state { OnceExclusiveState::Complete => Some(unsafe { &mut this.data.get_mut().value }), _ => None, }"
+docs_url = "https://doc.rust-lang.org/1.94.0/std/sync/struct.LazyLock.html#method.get_mut"
+
+[[entry]]
+id = "1.94::lib::peekable_next_if_map"
+kind = "lib"
+feature = "peekable_next_if_map"
+since = "1.94"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::iter::adapters::Peekable::next_if_map"]
+signature = "pub fn next_if_map<R>(&mut self, f: impl FnOnce(I::Item) -> Result<R, I::Item>) -> Option<R>"
+body = "let unpeek = if let Some(item) = self.next() { match f(item) { Ok(result) => return Some(result), Err(item) => Some(item), } } else { None }; self.peeked = Some(unpeek); None"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/iter/adapters/struct.Peekable.html#method.next_if_map"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::iter::adapters::Peekable::next_if_map_mut"]
+signature = "pub fn next_if_map_mut<R>(&mut self, f: impl FnOnce(&mut I::Item) -> Option<R>) -> Option<R>"
+body = "let unpeek = if let Some(mut item) = self.next() { match f(&mut item) { Some(result) => return Some(result), None => Some(item), } } else { None }; self.peeked = Some(unpeek); None"
+docs_url = "https://doc.rust-lang.org/1.94.0/core/iter/adapters/struct.Peekable.html#method.next_if_map_mut"
+
+[[entry]]
+id = "1.94::lib::usize_try_from_char"
+kind = "lib"
+feature = "usize_try_from_char"
+since = "1.94"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<char>"
+self_types = ["usize"]
+signature = "impl TryFrom<char> for usize"
+methods = ["fn try_from(c: char) -> Result<usize, Self::Error> { match usize::try_from(u32::from(c)) { Ok(x) => Ok(x), Err(_) => Err(TryFromCharError(())), } }"]
+docs_url = "https://doc.rust-lang.org/1.94.0/std/primitive.usize.html#impl-TryFrom%3Cchar%3E-for-usize"
+
+[[entry]]
+id = "1.94::const::const_mul_add"
+kind = "const"
+feature = "const_mul_add"
+since = "1.94"
+const_since = "1.94"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::mul_add",
+    "f64::mul_add",
+]
+signature = "pub const fn mul_add(self, a: f64, b: f64) -> f64"
+body = "core::f64::math::mul_add(self, a, b)"
+docs_url = "https://doc.rust-lang.org/1.94.0/std/primitive.f64.html#method.mul_add"
+
+[[entry]]
+id = "1.94::relax::alloc_collections_binaryheap_as_default"
+kind = "bound_relaxation"
+since = "1.94"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::collections::BinaryHeap as Default>"]
+before_signature = "impl<T: Ord> Default for BinaryHeap<T>"
+after_signature = "impl<T> Default for BinaryHeap<T>"
+docs_url = "https://doc.rust-lang.org/1.94.0/alloc/collections/struct.BinaryHeap.html#impl-Default-for-BinaryHeap"
+
+[[entry]]
+id = "1.94::note::cargo::pr16284"
+kind = "note"
+since = "1.94"
+section = "Cargo"
+summary = "Stabilize the config include key. The top-level include config key allows loading additional config files, enabling better organization, sharing, and management of Cargo configurations across projects and environments. docs #16284"
+pr_url = "https://github.com/rust-lang/cargo/pull/16284"
+
+[[entry]]
+id = "1.94::note::cargo::pr16369"
+kind = "note"
+since = "1.94"
+section = "Cargo"
+summary = "Stabilize the pubtime field in registry index. This records when a crate version was published and enables time-based dependency resolution in the future. Note that crates.io will gradually backfill existing packages when a new version is published. Not all crates have pubtime yet. #16369 #16372"
+pr_url = "https://github.com/rust-lang/cargo/pull/16369"
+
+[[entry]]
+id = "1.94::note::cargo::pr16415"
+kind = "note"
+since = "1.94"
+section = "Cargo"
+summary = "Cargo now parses TOML v1.1 for manifests and configuration files. Note that using these features in Cargo.toml will raise your development MSRV, but the published manifest remains compatible with older parsers. #16415"
+pr_url = "https://github.com/rust-lang/cargo/pull/16415"
+
+[[entry]]
+id = "1.94::note::cargo::pr16421"
+kind = "note"
+since = "1.94"
+section = "Cargo"
+summary = "Make `CARGO_BIN_EXE_<crate>` available at runtime "
+pr_url = "https://github.com/rust-lang/cargo/pull/16421"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr136776"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Forbid freely casting lifetime bounds of `dyn`-types"
+pr_url = "https://github.com/rust-lang/rust/pull/136776"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr138961"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Make closure capturing have consistent and correct behaviour around patterns Some finer details of how precise closure captures get affected by pattern matching have been changed. In some cases, this can cause a non-move closure that was previously capturing an entire variable by move, to now capture only part of that variable by move, and other parts by borrow. This can cause the borrow checker to complain where it previously didn't, or cause `Drop` to run at a different point in time."
+pr_url = "https://github.com/rust-lang/rust/pull/138961"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr139493"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Standard library macros are now imported via prelude, not via injected `#[macro_use]` This will raise an error if macros of the same name are glob imported. For example if a crate defines their own `matches` macro and then glob imports that, it's now ambiguous whether the custom or standard library `matches` is meant and an explicit import of the name is required to resolve the ambiguity. One exception is `core::panic` and `std::panic`, if their import is ambiguous a new warning (`ambiguous_panic_imports`) is raised. This may raise a new warning (`ambiguous_panic_imports`) on `#![no_std]` code glob importing the std crate. Both `core::panic!` and `std::panic!` are then in scope and which is used is ambiguous."
+pr_url = "https://github.com/rust-lang/rust/pull/139493"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr146377"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Don't strip shebang in expression-context `include!(…)`s This can cause previously working includes to no longer compile if they included files which started with a shebang."
+pr_url = "https://github.com/rust-lang/rust/pull/146377"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr147984"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Ambiguous glob reexports are now also visible cross-crate This unifies behavior between local and cross-crate errors on these exports, which may introduce new ambiguity errors."
+pr_url = "https://github.com/rust-lang/rust/pull/147984"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr148477"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Don't normalize where-clauses before checking well-formedness"
+pr_url = "https://github.com/rust-lang/rust/pull/148477"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr148756"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Introduce a future compatibility warning on codegen attributes on body-free trait methods These attributes currently have no effect in this position."
+pr_url = "https://github.com/rust-lang/rust/pull/148756"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr148825"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "On Windows `std::time::SystemTime::checked_sub_duration` will return `None` for times before the Windows epoch (1/1/1601)"
+pr_url = "https://github.com/rust-lang/rust/pull/148825"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr149192"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Lifetime identifiers such as `'a` are now NFC normalized."
+pr_url = "https://github.com/rust-lang/rust/pull/149192"
+
+[[entry]]
+id = "1.94::note::compatibility_notes::pr149709"
+kind = "note"
+since = "1.94"
+section = "Compatibility Notes"
+summary = "Overhaul filename handling for cross-compiler consistency Any paths emitted by compiler now always respect the relative-ness of the paths and `--remap-path-prefix` given originally. One side-effect of this change is that paths emitted for local crates in Cargo (path dependencies and workspace members) are no longer absolute but relative when emitted as part of a diagnostic in a downstream crate."
+pr_url = "https://github.com/rust-lang/rust/pull/149709"
+
+[[entry]]
+id = "1.94::note::language::pr144113"
+kind = "note"
+since = "1.94"
+section = "Language"
+summary = "Impls and impl items inherit `dead_code` lint level of the corresponding traits and trait items"
+pr_url = "https://github.com/rust-lang/rust/pull/144113"
+
+[[entry]]
+id = "1.94::note::language::pr145948"
+kind = "note"
+since = "1.94"
+section = "Language"
+summary = "Stabilize additional 29 RISC-V target features including large portions of the RVA22U64 / RVA23U64 profiles"
+pr_url = "https://github.com/rust-lang/rust/pull/145948"
+
+[[entry]]
+id = "1.94::note::language::pr147136"
+kind = "note"
+since = "1.94"
+section = "Language"
+summary = "Add warn-by-default `unused_visibilities` lint for visibility on `const _` declarations"
+pr_url = "https://github.com/rust-lang/rust/pull/147136"
+
+[[entry]]
+id = "1.94::note::language::pr148321"
+kind = "note"
+since = "1.94"
+section = "Language"
+summary = "Update to Unicode 17"
+pr_url = "https://github.com/rust-lang/rust/pull/148321"
+
+[[entry]]
+id = "1.94::note::language::pr148329"
+kind = "note"
+since = "1.94"
+section = "Language"
+summary = "Avoid incorrect lifetime errors for closures"
+pr_url = "https://github.com/rust-lang/rust/pull/148329"
+
+[[entry]]
+id = "1.94::note::libraries::pr149408"
+kind = "note"
+since = "1.94"
+section = "Libraries"
+summary = "Relax `T: Ord` bound for some `BinaryHeap<T>` methods."
+pr_url = "https://github.com/rust-lang/rust/pull/149408"
+
+[[entry]]
+id = "1.94::note::stabilized_apis::7d681237"
+kind = "note"
+since = "1.94"
+section = "Stabilized APIs"
+summary = "AArch64 NEON fp16 intrinsics (excluding those that depend directly on the unstable `f16` type)"
+
+[[entry]]
+id = "1.94::note::stabilized_apis::a4f93ae1"
+kind = "note"
+since = "1.94"
+section = "Stabilized APIs"
+summary = "x86 `avx512fp16` intrinsics (excluding those that depend directly on the unstable `f16` type)"

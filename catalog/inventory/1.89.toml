@@ -1,0 +1,721 @@
+schema_version = 1
+rust_version = "1.89"
+source_ref = "1.89.0"
+prev_ref = "1.88.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.89::lang::avx512_target_feature"
+kind = "lang"
+feature = "avx512_target_feature"
+since = "1.89"
+summary = "Allows using `avx512*` target features."
+pr_url = "https://github.com/rust-lang/rust/issues/44839"
+
+[[entry]]
+id = "1.89::lang::generic_arg_infer"
+kind = "lang"
+feature = "generic_arg_infer"
+since = "1.89"
+summary = "Infer generic args for both consts and types."
+pr_url = "https://github.com/rust-lang/rust/issues/85077"
+
+[[entry]]
+id = "1.89::lang::keylocker_x86"
+kind = "lang"
+feature = "keylocker_x86"
+since = "1.89"
+summary = "Allows using the `kl` and `widekl` target features and the associated intrinsics"
+pr_url = "https://github.com/rust-lang/rust/issues/134813"
+
+[[entry]]
+id = "1.89::lang::repr128"
+kind = "lang"
+feature = "repr128"
+since = "1.89"
+summary = "Allows the `#[repr(i128)]` attribute for enums."
+pr_url = "https://github.com/rust-lang/rust/issues/56071"
+
+[[entry]]
+id = "1.89::lang::sha512_sm_x86"
+kind = "lang"
+feature = "sha512_sm_x86"
+since = "1.89"
+summary = "Allows use of x86 SHA512, SM3 and SM4 target-features and intrinsics"
+pr_url = "https://github.com/rust-lang/rust/issues/126624"
+
+[[entry]]
+id = "1.89::lib::array_value_iter_default"
+kind = "lib"
+feature = "array_value_iter_default"
+since = "1.89"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::array::IntoIter"]
+signature = "impl<T, const N: usize> Default for IntoIter<T, N>"
+methods = ["fn default() -> Self { IntoIter::empty() }"]
+docs_url = "https://doc.rust-lang.org/1.89.0/core/array/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry]]
+id = "1.89::lib::file_lock"
+kind = "lib"
+feature = "file_lock"
+since = "1.89"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<TryLockError>"
+self_types = ["io::Error"]
+signature = "impl From<TryLockError> for io::Error"
+methods = ["fn from(err: TryLockError) -> io::Error { match err { TryLockError::Error(err) => err, TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(), } }"]
+docs_url = "https://doc.rust-lang.org/1.89.0/io/trait.Error.html#impl-From%3CTryLockError%3E-for-Error"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "error::Error"
+self_types = ["std::fs::TryLockError"]
+signature = "impl error::Error for TryLockError"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.TryLockError.html#impl-Error-for-TryLockError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::fs::TryLockError"]
+signature = "impl fmt::Debug for TryLockError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self { TryLockError::Error(err) => err.fmt(f), TryLockError::WouldBlock => "WouldBlock".fmt(f), } }"""]
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.TryLockError.html#impl-Debug-for-TryLockError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::fs::TryLockError"]
+signature = "impl fmt::Display for TryLockError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self { TryLockError::Error(_) => "lock acquisition failed due to I/O error", TryLockError::WouldBlock => "lock acquisition failed because the operation would block", } .fmt(f) }"""]
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.TryLockError.html#impl-Display-for-TryLockError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::lock"]
+signature = "pub fn lock(&self) -> io::Result<()>"
+body = "self.inner.lock()"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.lock"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::lock_shared"]
+signature = "pub fn lock_shared(&self) -> io::Result<()>"
+body = "self.inner.lock_shared()"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.lock_shared"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::try_lock"]
+signature = "pub fn try_lock(&self) -> Result<(), TryLockError>"
+body = "self.inner.try_lock()"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.try_lock"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::try_lock_shared"]
+signature = "pub fn try_lock_shared(&self) -> Result<(), TryLockError>"
+body = "self.inner.try_lock_shared()"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.try_lock_shared"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::unlock"]
+signature = "pub fn unlock(&self) -> io::Result<()>"
+body = "self.inner.unlock()"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.unlock"
+
+[[entry.items]]
+item_kind = "enum"
+paths = ["std::fs::TryLockError"]
+signature = "pub enum TryLockError"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/fs/enum.TryLockError.html"
+
+[[entry]]
+id = "1.89::lib::lazy_deref_mut"
+kind = "lib"
+feature = "lazy_deref_mut"
+since = "1.89"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DerefMut"
+self_types = ["core::cell::LazyCell"]
+signature = "impl<T, F: FnOnce() -> T> DerefMut for LazyCell<T, F>"
+methods = ["fn deref_mut(&mut self) -> &mut T { LazyCell::force_mut(self) }"]
+docs_url = "https://doc.rust-lang.org/1.89.0/core/cell/struct.LazyCell.html#impl-DerefMut-for-LazyCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DerefMut"
+self_types = ["std::sync::LazyLock"]
+signature = "impl<T, F: FnOnce() -> T> DerefMut for LazyLock<T, F>"
+methods = ["fn deref_mut(&mut self) -> &mut T { LazyLock::force_mut(self) }"]
+docs_url = "https://doc.rust-lang.org/1.89.0/std/sync/struct.LazyLock.html#impl-DerefMut-for-LazyLock"
+
+[[entry]]
+id = "1.89::lib::non_null_from_ref"
+kind = "lib"
+feature = "non_null_from_ref"
+since = "1.89"
+const_since = "1.89"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["NONNULL_FROM_MUT"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::from_mut"]
+signature = "pub const fn from_mut(r: &mut T) -> Self"
+body = "unsafe { NonNull { pointer: r as *mut T } }"
+docs_url = "https://doc.rust-lang.org/1.89.0/core/ptr/struct.NonNull.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::from_ref"]
+signature = "pub const fn from_ref(r: &T) -> Self"
+body = "unsafe { NonNull { pointer: r as *const T } }"
+docs_url = "https://doc.rust-lang.org/1.89.0/core/ptr/struct.NonNull.html#method.from_ref"
+
+[[entry]]
+id = "1.89::lib::nonnull_provenance"
+kind = "lib"
+feature = "nonnull_provenance"
+since = "1.89"
+const_since = "1.89"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::expose_provenance"]
+signature = "pub fn expose_provenance(self) -> NonZero<usize>"
+body = "unsafe { NonZero::new_unchecked(self.as_ptr().expose_provenance()) }"
+docs_url = "https://doc.rust-lang.org/1.89.0/core/ptr/struct.NonNull.html#method.expose_provenance"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::with_exposed_provenance"]
+signature = "pub fn with_exposed_provenance(addr: NonZero<usize>) -> Self"
+body = "unsafe { let ptr = crate::ptr::with_exposed_provenance_mut(addr.get()); NonNull::new_unchecked(ptr) }"
+docs_url = "https://doc.rust-lang.org/1.89.0/core/ptr/struct.NonNull.html#method.with_exposed_provenance"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::without_provenance"]
+signature = "pub const fn without_provenance(addr: NonZero<usize>) -> Self"
+body = "let pointer = crate::ptr::without_provenance(addr.get()); unsafe { NonNull { pointer } }"
+docs_url = "https://doc.rust-lang.org/1.89.0/core/ptr/struct.NonNull.html#method.without_provenance"
+
+[[entry]]
+id = "1.89::lib::os_string_pathbuf_leak"
+kind = "lib"
+feature = "os_string_pathbuf_leak"
+since = "1.89"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::OsString::leak"]
+signature = "pub fn leak<'a>(self) -> &'a mut OsStr"
+body = "OsStr::from_inner_mut(self.inner.leak())"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/ffi/struct.OsString.html#method.leak"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::PathBuf::leak"]
+signature = "pub fn leak<'a>(self) -> &'a mut Path"
+body = "Path::from_inner_mut(self.inner.leak())"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/path/struct.PathBuf.html#method.leak"
+
+[[entry]]
+id = "1.89::lib::result_flattening"
+kind = "lib"
+feature = "result_flattening"
+since = "1.89"
+const_since = "1.89"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result<Result<T, E>, E>::flatten"]
+signature = "pub const fn flatten(self) -> Result<T, E>"
+body = "match self { Ok(inner) => inner, Err(e) => Err(e), }"
+docs_url = "https://doc.rust-lang.org/1.89.0/core/result/enum.Result.html#method.flatten"
+
+[[entry]]
+id = "1.89::lib::seek_io_take"
+kind = "lib"
+feature = "seek_io_take"
+since = "1.89"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Seek"
+self_types = ["std::io::Take"]
+signature = "impl<T: Seek> Seek for Take<T>"
+methods = [
+    "fn stream_len(&mut self) -> Result<u64> { Ok(self.len) }",
+    "fn stream_position(&mut self) -> Result<u64> { Ok(self.position()) }",
+    "fn seek_relative(&mut self, offset: i64) -> Result<()> { if !self.position().checked_add_signed(offset).is_some_and(|p| p<= self.len) { return Err(ErrorKind::InvalidInput.into()); } self.inner.seek_relative(offset)?; self.limit = self.limit.wrapping_sub(offset as u64); Ok(()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.89.0/std/io/struct.Take.html#impl-Seek-for-Take"
+
+[[entry]]
+id = "1.89::lib::slice_group_by_clone"
+kind = "lib"
+feature = "slice_group_by_clone"
+since = "1.89"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["core::slice::ChunkBy"]
+signature = "impl<'a, T: 'a, P: Clone> Clone for ChunkBy<'a, T, P>"
+methods = ["fn clone(&self) -> Self { Self { slice: self.slice, predicate: self.predicate.clone() } }"]
+docs_url = "https://doc.rust-lang.org/1.89.0/core/slice/struct.ChunkBy.html#impl-Clone-for-ChunkBy"
+
+[[entry]]
+id = "1.89::lib::tcp_quickack"
+kind = "lib"
+feature = "tcp_quickack"
+since = "1.89"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["net::TcpStream"]
+signature = "impl Sealed for net::TcpStream"
+docs_url = "https://doc.rust-lang.org/1.89.0/net/struct.TcpStream.html#impl-Sealed-for-TcpStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TcpStreamExt"
+self_types = ["net::TcpStream"]
+signature = "impl TcpStreamExt for net::TcpStream"
+methods = [
+    "fn set_quickack(&self, quickack: bool) -> io::Result<()> { self.as_inner().as_inner().set_quickack(quickack) }",
+    "fn quickack(&self) -> io::Result<bool> { self.as_inner().as_inner().quickack() }",
+    "fn set_deferaccept(&self, accept: u32) -> io::Result<()> { self.as_inner().as_inner().set_deferaccept(accept) }",
+    "fn deferaccept(&self) -> io::Result<u32> { self.as_inner().as_inner().deferaccept() }",
+]
+docs_url = "https://doc.rust-lang.org/1.89.0/net/struct.TcpStream.html#impl-TcpStreamExt-for-TcpStream"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::android::net::TcpStreamExt"]
+signature = "pub trait TcpStreamExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/os/android/net/trait.TcpStreamExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::android::net::TcpStreamExt::deferaccept"]
+signature = "pub fn deferaccept(&self) -> io::Result<u32>"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/os/android/net/struct.TcpStreamExt.html#tymethod.deferaccept"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::android::net::TcpStreamExt::quickack"]
+signature = "pub fn quickack(&self) -> io::Result<bool>"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/os/android/net/struct.TcpStreamExt.html#tymethod.quickack"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::android::net::TcpStreamExt::set_deferaccept"]
+signature = "pub fn set_deferaccept(&self, accept: u32) -> io::Result<()>"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/os/android/net/struct.TcpStreamExt.html#tymethod.set_deferaccept"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::android::net::TcpStreamExt::set_quickack"]
+signature = "pub fn set_quickack(&self, quickack: bool) -> io::Result<()>"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/os/android/net/struct.TcpStreamExt.html#tymethod.set_quickack"
+
+[[entry]]
+id = "1.89::const::const_array_as_mut_slice"
+kind = "const"
+feature = "const_array_as_mut_slice"
+since = "1.89"
+const_since = "1.89"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T; N]::as_mut_slice"]
+signature = "pub const fn as_mut_slice(&mut self) -> &mut [T]"
+body = "self"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/primitive.array.html#method.as_mut_slice"
+
+[[entry]]
+id = "1.89::const::const_eq_ignore_ascii_case"
+kind = "const"
+feature = "const_eq_ignore_ascii_case"
+since = "1.89"
+const_since = "1.89"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[u8]::eq_ignore_ascii_case"]
+signature = "pub const fn eq_ignore_ascii_case(&self, other: &[u8]) -> bool"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/primitive.slice.html#method.eq_ignore_ascii_case"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::eq_ignore_ascii_case"]
+signature = "pub const fn eq_ignore_ascii_case(&self, other: &str) -> bool"
+body = "self.as_bytes().eq_ignore_ascii_case(other.as_bytes())"
+docs_url = "https://doc.rust-lang.org/1.89.0/std/primitive.str.html#method.eq_ignore_ascii_case"
+
+[[entry]]
+id = "1.89::note::cargo::pr15192"
+kind = "note"
+since = "1.89"
+section = "Cargo"
+summary = "`cargo fix` and `cargo clippy --fix` now default to the same Cargo target selection as other build commands. Previously it would apply to all targets (like binaries, examples, tests, etc.). The `--edition` flag still applies to all targets."
+pr_url = "https://github.com/rust-lang/cargo/pull/15192"
+
+[[entry]]
+id = "1.89::note::cargo::pr15462"
+kind = "note"
+since = "1.89"
+section = "Cargo"
+summary = "Stabilize doctest-xcompile. Doctests are now tested when cross-compiling. Just like other tests, it will use the `runner` setting to run the tests. If you need to disable tests for a target, you can use the ignore doctest attribute to specify the targets to ignore."
+pr_url = "https://github.com/rust-lang/cargo/pull/15462"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::85fdfb1e"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = '`extern "C"` functions on the `wasm32-unknown-unknown` target now have a standards compliant ABI'
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr128425"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Make `missing_fragment_specifier` an unconditional error"
+pr_url = "https://github.com/rust-lang/rust/pull/128425"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr135160"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Enabling the `neon` target feature on `aarch64-unknown-none-softfloat` causes a warning because mixing code with and without that target feature is not properly supported by LLVM"
+pr_url = "https://github.com/rust-lang/rust/pull/135160"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr137944"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Sized Hierarchy: Part I"
+pr_url = "https://github.com/rust-lang/rust/pull/137944"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr137944_2"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Introduces a small breaking change affecting `?Sized` bounds on impls on recursive types which contain associated type projections. It is not expected to affect any existing published crates. Can be fixed by refactoring the involved types or opting into the `sized_hierarchy` unstable feature. See the FCP report for a code example."
+pr_url = "https://github.com/rust-lang/rust/pull/137944#issuecomment-2912207485"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr138677"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "The warn-by-default `elided_named_lifetimes` lint is superseded by the warn-by-default `mismatched_lifetime_syntaxes` lint."
+pr_url = "https://github.com/rust-lang/rust/pull/138677"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr139419"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Error on recursive opaque types earlier in the type checker"
+pr_url = "https://github.com/rust-lang/rust/pull/139419"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr139635"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Type inference side effects from requiring element types of array repeat expressions are `Copy` are now only available at the end of type checking"
+pr_url = "https://github.com/rust-lang/rust/pull/139635"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr139916"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "The deprecated accidentally-stable `std::intrinsics::{copy,copy_nonoverlapping,write_bytes}` are now proper intrinsics. There are no debug assertions guarding against UB, and they cannot be coerced to function pointers."
+pr_url = "https://github.com/rust-lang/rust/pull/139916"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr140151"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Remove long-deprecated `std::intrinsics::drop_in_place`"
+pr_url = "https://github.com/rust-lang/rust/pull/140151"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr140208"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Make well-formedness predicates no longer coinductive"
+pr_url = "https://github.com/rust-lang/rust/pull/140208"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr140557"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Remove hack when checking impl method compatibility"
+pr_url = "https://github.com/rust-lang/rust/pull/140557"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr141352"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Remove unnecessary type inference due to built-in trait object impls"
+pr_url = "https://github.com/rust-lang/rust/pull/141352"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr141435"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = 'Lint against "stdcall", "fastcall", and "cdecl" on non-x86-32 targets'
+pr_url = "https://github.com/rust-lang/rust/pull/141435"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr141937"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Future incompatibility warnings relating to the never type (`!`) are now reported in dependencies"
+pr_url = "https://github.com/rust-lang/rust/pull/141937"
+
+[[entry]]
+id = "1.89::note::compatibility_notes::pr142575"
+kind = "note"
+since = "1.89"
+section = "Compatibility Notes"
+summary = "Ensure `std::ptr::copy_*` intrinsics also perform the static self-init checks"
+pr_url = "https://github.com/rust-lang/rust/pull/142575"
+
+[[entry]]
+id = "1.89::note::language::85fdfb1e"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = '`extern "C"` functions on the `wasm32-unknown-unknown` target now have a standards compliant ABI'
+
+[[entry]]
+id = "1.89::note::language::pr134536"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Expand `unpredictable_function_pointer_comparisons` to also lint on function pointer comparisons in external macros"
+pr_url = "https://github.com/rust-lang/rust/pull/134536"
+
+[[entry]]
+id = "1.89::note::language::pr135015"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Stabilize LoongArch target features `f`, `d`, `frecipe`, `lasx`, `lbt`, `lsx`, and `lvz`"
+pr_url = "https://github.com/rust-lang/rust/pull/135015"
+
+[[entry]]
+id = "1.89::note::language::pr137306"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Remove `i128` and `u128` from `improper_ctypes_definitions`"
+pr_url = "https://github.com/rust-lang/rust/pull/137306"
+
+[[entry]]
+id = "1.89::note::language::pr138285"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Stabilize `repr128` (`#[repr(u128)]`, `#[repr(i128)]`)"
+pr_url = "https://github.com/rust-lang/rust/pull/138285"
+
+[[entry]]
+id = "1.89::note::language::pr138677"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Add a warn-by-default `mismatched_lifetime_syntaxes` lint. This lint detects when the same lifetime is referred to by different syntax categories between function arguments and return values, which can be confusing to read, especially in unsafe code. This lint supersedes the warn-by-default `elided_named_lifetimes` lint."
+pr_url = "https://github.com/rust-lang/rust/pull/138677"
+
+[[entry]]
+id = "1.89::note::language::pr138940"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Stabilize the avx512 target features"
+pr_url = "https://github.com/rust-lang/rust/pull/138940"
+
+[[entry]]
+id = "1.89::note::language::pr140560"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Allow `#![doc(test(attr(..)))]` everywhere"
+pr_url = "https://github.com/rust-lang/rust/pull/140560"
+
+[[entry]]
+id = "1.89::note::language::pr140593"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Extend temporary lifetime extension to also go through tuple struct and tuple variant constructors"
+pr_url = "https://github.com/rust-lang/rust/pull/140593"
+
+[[entry]]
+id = "1.89::note::language::pr140766"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Stabilize `kl` and `widekl` target features for x86"
+pr_url = "https://github.com/rust-lang/rust/pull/140766"
+
+[[entry]]
+id = "1.89::note::language::pr140767"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Stabilize `sha512`, `sm3` and `sm4` target features for x86"
+pr_url = "https://github.com/rust-lang/rust/pull/140767"
+
+[[entry]]
+id = "1.89::note::language::pr141610"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Stabilize explicitly inferred const arguments (`feature(generic_arg_infer)`)"
+pr_url = "https://github.com/rust-lang/rust/pull/141610"
+
+[[entry]]
+id = "1.89::note::language::pr141661"
+kind = "note"
+since = "1.89"
+section = "Language"
+summary = "Make the `dangerous_implicit_autorefs` lint deny-by-default"
+pr_url = "https://github.com/rust-lang/rust/pull/141661"
+
+[[entry]]
+id = "1.89::note::libraries::pr129334"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Implement `DerefMut` for `Lazy{Cell,Lock}`"
+pr_url = "https://github.com/rust-lang/rust/pull/129334"
+
+[[entry]]
+id = "1.89::note::libraries::pr134442"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Specify the base path for `file!`"
+pr_url = "https://github.com/rust-lang/rust/pull/134442"
+
+[[entry]]
+id = "1.89::note::libraries::pr138016"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Implement `Clone` for `slice::ChunkBy`"
+pr_url = "https://github.com/rust-lang/rust/pull/138016"
+
+[[entry]]
+id = "1.89::note::libraries::pr138023"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Implement `io::Seek` for `io::Take`"
+pr_url = "https://github.com/rust-lang/rust/pull/138023"
+
+[[entry]]
+id = "1.89::note::libraries::pr140748"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Allow storing `format_args!()` in a variable"
+pr_url = "https://github.com/rust-lang/rust/pull/140748"
+
+[[entry]]
+id = "1.89::note::libraries::pr140957"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Add `#[must_use]` to `[T; N]::map`"
+pr_url = "https://github.com/rust-lang/rust/pull/140957"
+
+[[entry]]
+id = "1.89::note::libraries::pr141574"
+kind = "note"
+since = "1.89"
+section = "Libraries"
+summary = "Implement `Default` for `array::IntoIter`"
+pr_url = "https://github.com/rust-lang/rust/pull/141574"
+
+[[entry]]
+id = "1.89::note::rustdoc::pr139831"
+kind = "note"
+since = "1.89"
+section = "Rustdoc"
+summary = "On mobile, make the sidebar full width and linewrap. This makes long section and item names much easier to deal with on mobile."
+pr_url = "https://github.com/rust-lang/rust/pull/139831"
+
+[[entry]]
+id = "1.89::note::stabilized_apis::347afea0"
+kind = "note"
+since = "1.89"
+section = "Stabilized APIs"
+summary = "`NonZero<char>`"
+
+[[entry]]
+id = "1.89::note::stabilized_apis::642eaad4"
+kind = "note"
+since = "1.89"
+section = "Stabilized APIs"
+summary = "`SHA512`, `SM3` and `SM4` intrinsics"
+
+[[entry]]
+id = "1.89::note::stabilized_apis::8cda24ff"
+kind = "note"
+since = "1.89"
+section = "Stabilized APIs"
+summary = "AVX512 intrinsics"
+
+[[entry]]
+id = "1.89::note::stabilized_apis::ea2b2ced"
+kind = "note"
+since = "1.89"
+section = "Stabilized APIs"
+summary = "Many intrinsics for x86, not enumerated here"

@@ -1,0 +1,339 @@
+schema_version = 1
+rust_version = "1.76"
+source_ref = "1.76.0"
+prev_ref = "1.75.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.76::lib::arc_unwrap_or_clone"
+kind = "lib"
+feature = "arc_unwrap_or_clone"
+since = "1.76"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc::unwrap_or_clone"]
+signature = "pub fn unwrap_or_clone(this: Self) -> T"
+body = "Rc::try_unwrap(this).unwrap_or_else(|rc| (*rc).clone())"
+docs_url = "https://doc.rust-lang.org/1.76.0/alloc/rc/struct.Rc.html#method.unwrap_or_clone"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc::unwrap_or_clone"]
+signature = "pub fn unwrap_or_clone(this: Self) -> T"
+body = "Arc::try_unwrap(this).unwrap_or_else(|arc| (*arc).clone())"
+docs_url = "https://doc.rust-lang.org/1.76.0/alloc/sync/struct.Arc.html#method.unwrap_or_clone"
+
+[[entry]]
+id = "1.76::lib::ptr_addr_eq"
+kind = "lib"
+feature = "ptr_addr_eq"
+since = "1.76"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::addr_eq"]
+signature = "pub fn addr_eq<T: ?Sized, U: ?Sized>(p: *const T, q: *const U) -> bool"
+body = "(p as *const ()) == (q as *const ())"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/ptr/fn.addr_eq.html"
+
+[[entry]]
+id = "1.76::lib::ptr_from_ref"
+kind = "lib"
+feature = "ptr_from_ref"
+since = "1.76"
+const_since = "1.76"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["PTR_FROM_REF"]
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::from_mut"]
+signature = "pub const fn from_mut<T: ?Sized>(r: &mut T) -> *mut T"
+body = "r"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/ptr/fn.from_mut.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::from_ref"]
+signature = "pub const fn from_ref<T: ?Sized>(r: &T) -> *const T"
+body = "r"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/ptr/fn.from_ref.html"
+
+[[entry]]
+id = "1.76::lib::result_option_inspect"
+kind = "lib"
+feature = "result_option_inspect"
+since = "1.76"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["OPTION_RESULT_INSPECT"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::inspect"]
+signature = "pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Self"
+body = "if let Some(ref x) = self { f(x); } self"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/option/enum.Option.html#method.inspect"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::inspect"]
+signature = "pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Self"
+body = "if let Ok(ref t) = self { f(t); } self"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/result/enum.Result.html#method.inspect"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::inspect_err"]
+signature = "pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Self"
+body = "if let Err(ref e) = self { f(e); } self"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/result/enum.Result.html#method.inspect_err"
+
+[[entry]]
+id = "1.76::lib::std_hash_exports"
+kind = "lib"
+feature = "std_hash_exports"
+since = "1.76"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::hash::DefaultHasher"]
+reexport_of = "std::hash::DefaultHasher"
+signature = "pub use std::hash::DefaultHasher as DefaultHasher"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::hash::RandomState"]
+reexport_of = "std::hash::RandomState"
+signature = "pub use std::hash::RandomState as RandomState"
+
+[[entry]]
+id = "1.76::lib::type_name_of_val"
+kind = "lib"
+feature = "type_name_of_val"
+since = "1.76"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::any::type_name_of_val"]
+signature = "pub fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str"
+body = "type_name::<T>()"
+docs_url = "https://doc.rust-lang.org/1.76.0/core/any/fn.type_name_of_val.html"
+
+[[entry]]
+id = "1.76::relax::std_sync_rwlockreadguard_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.76"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::sync::RwLockReadGuard as fmt::Debug>"]
+before_signature = "impl<T: fmt::Debug> fmt::Debug for RwLockReadGuard<'_, T>"
+after_signature = "impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLockReadGuard<'_, T>"
+docs_url = "https://doc.rust-lang.org/1.76.0/std/sync/struct.RwLockReadGuard.html#impl-Debug-for-RwLockReadGuard"
+
+[[entry]]
+id = "1.76::relax::std_sync_rwlockwriteguard_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.76"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::sync::RwLockWriteGuard as fmt::Debug>"]
+before_signature = "impl<T: fmt::Debug> fmt::Debug for RwLockWriteGuard<'_, T>"
+after_signature = "impl<T: ?Sized + fmt::Debug> fmt::Debug for RwLockWriteGuard<'_, T>"
+docs_url = "https://doc.rust-lang.org/1.76.0/std/sync/struct.RwLockWriteGuard.html#impl-Debug-for-RwLockWriteGuard"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr110353"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Vec's allocation behavior was changed when collecting some iterators Allocation behavior is currently not specified, nevertheless changes can be surprising. See `impl FromIterator for Vec` for more details."
+pr_url = "https://github.com/rust-lang/rust/pull/110353"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr112380"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Add allow-by-default lint for unit bindings This is expected to be upgraded to a warning by default in a future Rust release. Some macros emit bindings with type `()` with user-provided spans, which means that this lint will warn for user code."
+pr_url = "https://github.com/rust-lang/rust/pull/112380"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr113730"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Report errors in jobserver inherited through environment variables This may warn on benign problems too."
+pr_url = "https://github.com/rust-lang/rust/pull/113730"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr114571"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Improve `print_tts` This change can break some naive manual parsing of token trees in proc macro code which expect a particular structure after `.to_string()`, rather than just arbitrary Rust code."
+pr_url = "https://github.com/rust-lang/rust/pull/114571"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr117338"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Remove asmjs-unknown-emscripten target"
+pr_url = "https://github.com/rust-lang/rust/pull/117338"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr117818"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Properly reject `default` on free const items"
+pr_url = "https://github.com/rust-lang/rust/pull/117818"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr117947"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM to 16."
+pr_url = "https://github.com/rust-lang/rust/pull/117947"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr117984"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Make `IMPLIED_BOUNDS_ENTAILMENT` into a hard error from a lint"
+pr_url = "https://github.com/rust-lang/rust/pull/117984"
+
+[[entry]]
+id = "1.76::note::compatibility_notes::pr118091"
+kind = "note"
+since = "1.76"
+section = "Compatibility Notes"
+summary = "Remove x86_64-sun-solaris target."
+pr_url = "https://github.com/rust-lang/rust/pull/118091"
+
+[[entry]]
+id = "1.76::note::language::pr115476"
+kind = "note"
+since = "1.76"
+section = "Language"
+summary = "Document Rust ABI compatibility between various types"
+pr_url = "https://github.com/rust-lang/rust/pull/115476"
+
+[[entry]]
+id = "1.76::note::language::pr117758"
+kind = "note"
+since = "1.76"
+section = "Language"
+summary = "Add lint `ambiguous_wide_pointer_comparisons` that supersedes `clippy::vtable_address_comparisons`"
+pr_url = "https://github.com/rust-lang/rust/pull/117758"
+
+[[entry]]
+id = "1.76::note::language::pr118032"
+kind = "note"
+since = "1.76"
+section = "Language"
+summary = "Also: guarantee that char and u32 are ABI-compatible"
+pr_url = "https://github.com/rust-lang/rust/pull/118032"
+
+[[entry]]
+id = "1.76::note::libraries::pr114962"
+kind = "note"
+since = "1.76"
+section = "Libraries"
+summary = "Add a column number to `dbg!()`"
+pr_url = "https://github.com/rust-lang/rust/pull/114962"
+
+[[entry]]
+id = "1.76::note::libraries::pr115694"
+kind = "note"
+since = "1.76"
+section = "Libraries"
+summary = "Add `std::hash::{DefaultHasher, RandomState}` exports"
+pr_url = "https://github.com/rust-lang/rust/pull/115694"
+
+[[entry]]
+id = "1.76::note::libraries::pr116301"
+kind = "note"
+since = "1.76"
+section = "Libraries"
+summary = "Fix rounding issue with exponents in fmt"
+pr_url = "https://github.com/rust-lang/rust/pull/116301"
+
+[[entry]]
+id = "1.76::note::libraries::pr116438"
+kind = "note"
+since = "1.76"
+section = "Libraries"
+summary = "Windows: Allow `File::create` to work on hidden files"
+pr_url = "https://github.com/rust-lang/rust/pull/116438"
+
+[[entry]]
+id = "1.76::note::libraries::pr117138"
+kind = "note"
+since = "1.76"
+section = "Libraries"
+summary = "Add T: ?Sized to `RwLockReadGuard` and `RwLockWriteGuard`'s Debug impls."
+pr_url = "https://github.com/rust-lang/rust/pull/117138"
+
+[[entry]]
+id = "1.76::note::rustdoc::pr113091"
+kind = "note"
+since = "1.76"
+section = "Rustdoc"
+summary = "Don't merge cfg and doc(cfg) attributes for re-exports"
+pr_url = "https://github.com/rust-lang/rust/pull/113091"
+
+[[entry]]
+id = "1.76::note::rustdoc::pr115660"
+kind = "note"
+since = "1.76"
+section = "Rustdoc"
+summary = "rustdoc: allow resizing the sidebar / hiding the top bar"
+pr_url = "https://github.com/rust-lang/rust/pull/115660"
+
+[[entry]]
+id = "1.76::note::rustdoc::pr116085"
+kind = "note"
+since = "1.76"
+section = "Rustdoc"
+summary = "rustdoc-search: add support for traits and associated types"
+pr_url = "https://github.com/rust-lang/rust/pull/116085"
+
+[[entry]]
+id = "1.76::note::rustdoc::pr117869"
+kind = "note"
+since = "1.76"
+section = "Rustdoc"
+summary = "rustdoc: Add highlighting for comments in items declaration"
+pr_url = "https://github.com/rust-lang/rust/pull/117869"
+
+[[entry]]
+id = "1.76::note::stabilized_apis::7d830b1a"
+kind = "note"
+since = "1.76"
+section = "Stabilized APIs"
+summary = "`ptr::{from_ref, from_mut}`"
+
+[[entry]]
+id = "1.76::note::stabilized_apis::a9ce360e"
+kind = "note"
+since = "1.76"
+section = "Stabilized APIs"
+summary = "`std::hash::{DefaultHasher, RandomState}` These were previously available only through `std::collections::hash_map`."

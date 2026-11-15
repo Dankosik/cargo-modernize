@@ -1,0 +1,597 @@
+schema_version = 1
+rust_version = "1.62"
+source_ref = "1.62.0"
+prev_ref = "1.61.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.62::lang::derive_default_enum"
+kind = "lang"
+feature = "derive_default_enum"
+since = "1.62"
+summary = "Allows `#[derive(Default)]` and `#[default]` on enums."
+pr_url = "https://github.com/rust-lang/rust/issues/86985"
+
+[[entry]]
+id = "1.62::lib::assertunwindsafe_default"
+kind = "lib"
+feature = "assertunwindsafe_default"
+since = "1.62"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::panic::AssertUnwindSafe"]
+signature = "impl<T: Default> Default for AssertUnwindSafe<T>"
+methods = ["fn default() -> Self { Self(Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.62.0/core/panic/struct.AssertUnwindSafe.html#impl-Default-for-AssertUnwindSafe"
+
+[[entry]]
+id = "1.62::lib::bool_to_option"
+kind = "lib"
+feature = "bool_to_option"
+since = "1.62"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["BOOL_THEN_SOME"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["bool::then_some"]
+signature = "pub fn then_some<T>(self, t: T) -> Option<T>"
+body = "if self { Some(t) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.62.0/std/primitive.bool.html#method.then_some"
+
+[[entry]]
+id = "1.62::lib::encode_wide_fused_iterator"
+kind = "lib"
+feature = "encode_wide_fused_iterator"
+since = "1.62"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["std::os::windows::ffi::EncodeWide"]
+signature = "impl FusedIterator for EncodeWide<'_>"
+docs_url = "https://doc.rust-lang.org/1.62.0/std/os/windows/ffi/struct.EncodeWide.html#impl-FusedIterator-for-EncodeWide"
+
+[[entry]]
+id = "1.62::lib::shared_from_str"
+kind = "lib"
+feature = "shared_from_str"
+since = "1.62"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<Rc<str>>"
+self_types = ["alloc::rc::Rc<[u8]>"]
+signature = "impl From<Rc<str>> for Rc<[u8]>"
+methods = ["fn from(rc: Rc<str>) -> Self { unsafe { Rc::from_raw(Rc::into_raw(rc) as *const [u8]) } }"]
+docs_url = "https://doc.rust-lang.org/1.62.0/alloc/rc/struct.Rc.html#impl-From%3CRc%3Cstr%3E%3E-for-Rc%3C%5Bu8%5D%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<Arc<str>>"
+self_types = ["alloc::sync::Arc<[u8]>"]
+signature = "impl From<Arc<str>> for Arc<[u8]>"
+methods = ["fn from(rc: Arc<str>) -> Self { unsafe { Arc::from_raw(Arc::into_raw(rc) as *const [u8]) } }"]
+docs_url = "https://doc.rust-lang.org/1.62.0/alloc/sync/struct.Arc.html#impl-From%3CArc%3Cstr%3E%3E-for-Arc%3C%5Bu8%5D%3E"
+
+[[entry]]
+id = "1.62::lib::stdin_forwarders"
+kind = "lib"
+feature = "stdin_forwarders"
+since = "1.62"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::Stdin::lines"]
+signature = "pub fn lines(self) -> Lines<StdinLock<'static>>"
+body = "self.lock().lines()"
+docs_url = "https://doc.rust-lang.org/1.62.0/std/io/struct.Stdin.html#method.lines"
+
+[[entry]]
+id = "1.62::lib::total_cmp"
+kind = "lib"
+feature = "total_cmp"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::total_cmp",
+    "f64::total_cmp",
+]
+signature = "pub fn total_cmp(&self, other: &Self) -> core::cmp::Ordering"
+body = "let mut left = self.to_bits() as i64; let mut right = other.to_bits() as i64; left ^= (((left >> 63) as u64) >> 1) as i64; right ^= (((right >> 63) as u64) >> 1) as i64; left.cmp(&right)"
+docs_url = "https://doc.rust-lang.org/1.62.0/std/primitive.f64.html#method.total_cmp"
+
+[[entry]]
+id = "1.62::lib::windows_process_extensions_raw_arg"
+kind = "lib"
+feature = "windows_process_extensions_raw_arg"
+since = "1.62"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::process::CommandExt::raw_arg"]
+signature = "pub fn raw_arg<S: AsRef<OsStr>>(&mut self, text_to_append_as_is: S) -> &mut process::Command"
+docs_url = "https://doc.rust-lang.org/1.62.0/std/os/windows/process/struct.CommandExt.html#tymethod.raw_arg"
+
+[[entry]]
+id = "1.62::relax::bool_then"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["bool::then"]
+before_signature = "pub fn then<T, F>(self, f: F) -> Option<T> where F: FnOnce() -> T, F: Drop"
+after_signature = "pub fn then<T, F>(self, f: F) -> Option<T> where F: FnOnce() -> T"
+docs_url = "https://doc.rust-lang.org/1.62.0/std/primitive.bool.html#method.then"
+
+[[entry]]
+id = "1.62::relax::core_clone_clone_clone_from"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::clone::Clone::clone_from"]
+before_signature = "pub fn clone_from(&mut self, source: &Self) where Self: Drop"
+after_signature = "pub fn clone_from(&mut self, source: &Self)"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/clone/struct.Clone.html#method.clone_from"
+
+[[entry]]
+id = "1.62::relax::core_option_option_and"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::and"]
+before_signature = "pub fn and<U>(self, optb: Option<U>) -> Option<U> where T: Drop, U: Drop"
+after_signature = "pub fn and<U>(self, optb: Option<U>) -> Option<U>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.and"
+
+[[entry]]
+id = "1.62::relax::core_option_option_and_then"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::and_then"]
+before_signature = "pub fn and_then<U, F>(self, f: F) -> Option<U> where F: FnOnce(T) -> Option<U>, F: Drop"
+after_signature = "pub fn and_then<U, F>(self, f: F) -> Option<U> where F: FnOnce(T) -> Option<U>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.and_then"
+
+[[entry]]
+id = "1.62::relax::core_option_option_filter"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::filter"]
+before_signature = "pub fn filter<P>(self, predicate: P) -> Self where T: Drop, P: FnOnce(&T) -> bool, P: Drop"
+after_signature = "pub fn filter<P>(self, predicate: P) -> Self where P: FnOnce(&T) -> bool"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.filter"
+
+[[entry]]
+id = "1.62::relax::core_option_option_get_or_insert"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::get_or_insert"]
+before_signature = "pub fn get_or_insert(&mut self, value: T) -> &mut T where T: Drop"
+after_signature = "pub fn get_or_insert(&mut self, value: T) -> &mut T"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.get_or_insert"
+
+[[entry]]
+id = "1.62::relax::core_option_option_get_or_insert_with"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::get_or_insert_with"]
+before_signature = "pub fn get_or_insert_with<F>(&mut self, f: F) -> &mut T where F: FnOnce() -> T, F: Drop"
+after_signature = "pub fn get_or_insert_with<F>(&mut self, f: F) -> &mut T where F: FnOnce() -> T"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.get_or_insert_with"
+
+[[entry]]
+id = "1.62::relax::core_option_option_insert"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::insert"]
+before_signature = "pub fn insert(&mut self, value: T) -> &mut T where T: Drop"
+after_signature = "pub fn insert(&mut self, value: T) -> &mut T"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.insert"
+
+[[entry]]
+id = "1.62::relax::core_option_option_map"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::map"]
+before_signature = "pub fn map<U, F>(self, f: F) -> Option<U> where F: FnOnce(T) -> U, F: Drop"
+after_signature = "pub fn map<U, F>(self, f: F) -> Option<U> where F: FnOnce(T) -> U"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.map"
+
+[[entry]]
+id = "1.62::relax::core_option_option_map_or"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::map_or"]
+before_signature = "pub fn map_or<U, F>(self, default: U, f: F) -> U where F: FnOnce(T) -> U, F: Drop, U: Drop"
+after_signature = "pub fn map_or<U, F>(self, default: U, f: F) -> U where F: FnOnce(T) -> U"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.map_or"
+
+[[entry]]
+id = "1.62::relax::core_option_option_map_or_else"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::map_or_else"]
+before_signature = "pub fn map_or_else<U, D, F>(self, default: D, f: F) -> U where D: FnOnce() -> U, D: Drop, F: FnOnce(T) -> U, F: Drop"
+after_signature = "pub fn map_or_else<U, D, F>(self, default: D, f: F) -> U where D: FnOnce() -> U, F: FnOnce(T) -> U"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.map_or_else"
+
+[[entry]]
+id = "1.62::relax::core_option_option_ok_or"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::ok_or"]
+before_signature = "pub fn ok_or<E>(self, err: E) -> Result<T, E> where E: Drop"
+after_signature = "pub fn ok_or<E>(self, err: E) -> Result<T, E>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.ok_or"
+
+[[entry]]
+id = "1.62::relax::core_option_option_ok_or_else"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::ok_or_else"]
+before_signature = "pub fn ok_or_else<E, F>(self, err: F) -> Result<T, E> where F: FnOnce() -> E, F: Drop"
+after_signature = "pub fn ok_or_else<E, F>(self, err: F) -> Result<T, E> where F: FnOnce() -> E"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.ok_or_else"
+
+[[entry]]
+id = "1.62::relax::core_option_option_or"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::or"]
+before_signature = "pub fn or(self, optb: Option<T>) -> Option<T> where T: Drop"
+after_signature = "pub fn or(self, optb: Option<T>) -> Option<T>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.or"
+
+[[entry]]
+id = "1.62::relax::core_option_option_or_else"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::or_else"]
+before_signature = "pub fn or_else<F>(self, f: F) -> Option<T> where F: FnOnce() -> Option<T>, F: Drop"
+after_signature = "pub fn or_else<F>(self, f: F) -> Option<T> where F: FnOnce() -> Option<T>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.or_else"
+
+[[entry]]
+id = "1.62::relax::core_option_option_unwrap_or"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::unwrap_or"]
+before_signature = "pub fn unwrap_or(self, default: T) -> T where T: Drop"
+after_signature = "pub fn unwrap_or(self, default: T) -> T"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.unwrap_or"
+
+[[entry]]
+id = "1.62::relax::core_option_option_unwrap_or_else"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::unwrap_or_else"]
+before_signature = "pub fn unwrap_or_else<F>(self, f: F) -> T where F: FnOnce() -> T, F: Drop"
+after_signature = "pub fn unwrap_or_else<F>(self, f: F) -> T where F: FnOnce() -> T"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.unwrap_or_else"
+
+[[entry]]
+id = "1.62::relax::core_option_option_xor"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::xor"]
+before_signature = "pub fn xor(self, optb: Option<T>) -> Option<T> where T: Drop"
+after_signature = "pub fn xor(self, optb: Option<T>) -> Option<T>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.xor"
+
+[[entry]]
+id = "1.62::relax::core_option_option_zip"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::zip"]
+before_signature = "pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> where T: Drop, U: Drop"
+after_signature = "pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/option/enum.Option.html#method.zip"
+
+[[entry]]
+id = "1.62::relax::core_result_result_and"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::and"]
+before_signature = "pub fn and<U>(self, res: Result<U, E>) -> Result<U, E> where T: Drop, U: Drop, E: Drop"
+after_signature = "pub fn and<U>(self, res: Result<U, E>) -> Result<U, E>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/result/enum.Result.html#method.and"
+
+[[entry]]
+id = "1.62::relax::core_result_result_err"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::err"]
+before_signature = "pub fn err(self) -> Option<E> where T: Drop"
+after_signature = "pub fn err(self) -> Option<E>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/result/enum.Result.html#method.err"
+
+[[entry]]
+id = "1.62::relax::core_result_result_ok"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::ok"]
+before_signature = "pub fn ok(self) -> Option<T> where E: Drop"
+after_signature = "pub fn ok(self) -> Option<T>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/result/enum.Result.html#method.ok"
+
+[[entry]]
+id = "1.62::relax::core_result_result_or"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::or"]
+before_signature = "pub fn or<F>(self, res: Result<T, F>) -> Result<T, F> where T: Drop, E: Drop, F: Drop"
+after_signature = "pub fn or<F>(self, res: Result<T, F>) -> Result<T, F>"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/result/enum.Result.html#method.or"
+
+[[entry]]
+id = "1.62::relax::core_result_result_unwrap_or"
+kind = "bound_relaxation"
+since = "1.62"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::unwrap_or"]
+before_signature = "pub fn unwrap_or(self, default: T) -> T where T: Drop, E: Drop"
+after_signature = "pub fn unwrap_or(self, default: T) -> T"
+docs_url = "https://doc.rust-lang.org/1.62.0/core/result/enum.Result.html#method.unwrap_or"
+
+[[entry]]
+id = "1.62::note::cargo::5081f604"
+kind = "note"
+since = "1.62"
+section = "Cargo"
+summary = "The `git` and `registry` directories in Cargo's home directory (usually `~/.cargo`) are now marked as cache directories so that they are not included in backups or content indexing (on Windows)."
+
+[[entry]]
+id = "1.62::note::cargo::60234b4a"
+kind = "note"
+since = "1.62"
+section = "Cargo"
+summary = "Added the `cargo add` command for adding dependencies to `Cargo.toml` from the command-line. docs"
+
+[[entry]]
+id = "1.62::note::cargo::67f44a07"
+kind = "note"
+since = "1.62"
+section = "Cargo"
+summary = "Package ID specs now support `name@version` syntax in addition to the previous `name:version` to align with the behavior in `cargo add` and other tools. `cargo install` and `cargo yank` also now support this syntax so the version does not need to passed as a separate flag."
+
+[[entry]]
+id = "1.62::note::cargo::fbf20ecd"
+kind = "note"
+since = "1.62"
+section = "Cargo"
+summary = """Added automatic `@` argfile support, which will use "response files" if the command-line to `rustc` exceeds the operating system's limit."""
+
+[[entry]]
+id = "1.62::note::compatibility_notes::pr10594"
+kind = "note"
+since = "1.62"
+section = "Compatibility Notes"
+summary = "`cargo test` now passes `--target` to `rustdoc` if the specified target is the same as the host target. #10594"
+pr_url = "https://github.com/rust-lang/cargo/pull/10594"
+
+[[entry]]
+id = "1.62::note::compatibility_notes::pr95469"
+kind = "note"
+since = "1.62"
+section = "Compatibility Notes"
+summary = "Windows: Fix potential unsoundness by aborting if `File` reads or writes cannot complete synchronously."
+pr_url = "https://github.com/rust-lang/rust/pull/95469"
+
+[[entry]]
+id = "1.62::note::compatibility_notes::pr95819"
+kind = "note"
+since = "1.62"
+section = "Compatibility Notes"
+summary = "Enforce Copy bounds for repeat elements while considering lifetimes"
+pr_url = "https://github.com/rust-lang/rust/pull/95819"
+
+[[entry]]
+id = "1.62::note::compatibility_notes::pr96279"
+kind = "note"
+since = "1.62"
+section = "Compatibility Notes"
+summary = "rustdoc: Remove .woff font files"
+pr_url = "https://github.com/rust-lang/rust/pull/96279"
+
+[[entry]]
+id = "1.62::note::compatibility_notes::pr96630"
+kind = "note"
+since = "1.62"
+section = "Compatibility Notes"
+summary = "rustdoc: doctests are now run on unexported `macro_rules!` macros, matching other private items"
+pr_url = "https://github.com/rust-lang/rust/pull/96630"
+
+[[entry]]
+id = "1.62::note::language::pr93313"
+kind = "note"
+since = "1.62"
+section = "Language"
+summary = "Teach flow sensitive checks that visibly uninhabited call expressions never return"
+pr_url = "https://github.com/rust-lang/rust/pull/93313"
+
+[[entry]]
+id = "1.62::note::language::pr94457"
+kind = "note"
+since = "1.62"
+section = "Language"
+summary = "Stabilize `#[derive(Default)]` on enums with a `#[default]` variant"
+pr_url = "https://github.com/rust-lang/rust/pull/94457"
+
+[[entry]]
+id = "1.62::note::language::pr94775"
+kind = "note"
+since = "1.62"
+section = "Language"
+summary = "Fix constants not getting dropped if part of a diverging expression"
+pr_url = "https://github.com/rust-lang/rust/pull/94775"
+
+[[entry]]
+id = "1.62::note::language::pr95346"
+kind = "note"
+since = "1.62"
+section = "Language"
+summary = '`const` functions may now specify `extern "C"` or `extern "Rust"`'
+pr_url = "https://github.com/rust-lang/rust/pull/95346"
+
+[[entry]]
+id = "1.62::note::language::pr95380"
+kind = "note"
+since = "1.62"
+section = "Language"
+summary = "Support unit struct/enum variant in destructuring assignment"
+pr_url = "https://github.com/rust-lang/rust/pull/95380"
+
+[[entry]]
+id = "1.62::note::language::pr96268"
+kind = "note"
+since = "1.62"
+section = "Language"
+summary = "Remove mutable_borrow_reservation_conflict lint and allow the code pattern"
+pr_url = "https://github.com/rust-lang/rust/pull/96268"
+
+[[entry]]
+id = "1.62::note::libraries::pr95035"
+kind = "note"
+since = "1.62"
+section = "Libraries"
+summary = "Replace Linux Mutex and Condvar with futex based ones."
+pr_url = "https://github.com/rust-lang/rust/pull/95035"
+
+[[entry]]
+id = "1.62::note::libraries::pr95801"
+kind = "note"
+since = "1.62"
+section = "Libraries"
+summary = "Replace RwLock by a futex based one on Linux"
+pr_url = "https://github.com/rust-lang/rust/pull/95801"
+
+[[entry]]
+id = "1.62::note::libraries::pr95841"
+kind = "note"
+since = "1.62"
+section = "Libraries"
+summary = "Windows: Use a pipe relay for chaining pipes"
+pr_url = "https://github.com/rust-lang/rust/pull/95841"
+
+[[entry]]
+id = "1.62::note::libraries::pr96393"
+kind = "note"
+since = "1.62"
+section = "Libraries"
+summary = "std: directly use pthread in UNIX parker implementation"
+pr_url = "https://github.com/rust-lang/rust/pull/96393"
+
+[[entry]]
+id = "1.62::note::stabilized_apis::pr1285"
+kind = "note"
+since = "1.62"
+section = "Stabilized APIs"
+summary = "RDM intrinsics on aarch64"
+pr_url = "https://github.com/rust-lang/stdarch/pull/1285"

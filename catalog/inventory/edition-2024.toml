@@ -1,0 +1,222 @@
+schema_version = 1
+edition = "2024"
+rust_version = "1.85"
+source_ref = "rust-lang/edition-guide@ab8544aeed7b"
+
+[[entry]]
+id = "edition-2024::rpit-lifetime-capture"
+category = "Language"
+title = "RPIT lifetime capture rules"
+chapter_path = "rust-2024/rpit-lifetime-capture.md"
+lang_features = ["lifetime_capture_rules_2024"]
+summary = "This chapter describes changes related to the **Lifetime Capture Rules 2024** introduced in [RFC 3498], including how to use opaque type *precise capturing* (introduced in [RFC 3617]) to migrate your code."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rpit-lifetime-capture.html"
+
+[[entry]]
+id = "edition-2024::temporary-if-let-scope"
+category = "Language"
+title = "`if let` temporary scope"
+chapter_path = "rust-2024/temporary-if-let-scope.md"
+summary = "- In an `if let $pat = $expr { .. } else { .. }` expression, the temporary values generated from evaluating `$expr` will be dropped before the program enters the `else` branch instead of after."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/temporary-if-let-scope.html"
+
+[[entry]]
+id = "edition-2024::let-chains"
+category = "Language"
+title = "`let` chains in `if` and `while`"
+chapter_path = "rust-2024/let-chains.md"
+summary = "- Allow chaining of `let` expressions in the condition operand of `if` and `while`."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/let-chains.html"
+
+[[entry]]
+id = "edition-2024::temporary-tail-expr-scope"
+category = "Language"
+title = "Tail expression temporary scope"
+chapter_path = "rust-2024/temporary-tail-expr-scope.md"
+summary = "- Temporary values generated in evaluation of the tail expression of a [function] or closure body, or a [block] may now be dropped before local variables, and are sometimes not extended to the next larger temporary scope."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/temporary-tail-expr-scope.html"
+
+[[entry]]
+id = "edition-2024::match-ergonomics"
+category = "Language"
+title = "Match ergonomics reservations"
+chapter_path = "rust-2024/match-ergonomics.md"
+summary = "- Writing `mut`, `ref`, or `ref mut` on a binding is only allowed within a pattern when the pattern leading up to that binding is fully explicit (i.e. when it does not use match ergonomics). - Put differently, when the default binding mode is not `move`, writing `mut`, `ref`, or `ref mut` on a binding is an error. - Reference patterns (`&` or `&mut`) are only allowed within the fully-explicit prefix of a pattern. - Put differently, reference patterns can only match against references in the scrutinee when the default binding mode is `move`."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/match-ergonomics.html"
+
+[[entry]]
+id = "edition-2024::unsafe-extern"
+category = "Language"
+title = "Unsafe `extern` blocks"
+chapter_path = "rust-2024/unsafe-extern.md"
+lang_features = ["unsafe_extern_blocks"]
+summary = "- [`extern` blocks] must now be marked with the `unsafe` keyword."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-extern.html"
+
+[[entry]]
+id = "edition-2024::unsafe-attributes"
+category = "Language"
+title = "Unsafe attributes"
+chapter_path = "rust-2024/unsafe-attributes.md"
+lang_features = ["unsafe_attributes"]
+summary = "- The following attributes must now be marked as `unsafe`: - [`export_name`] - [`link_section`] - [`no_mangle`]"
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-attributes.html"
+
+[[entry]]
+id = "edition-2024::unsafe-op-in-unsafe-fn"
+category = "Language"
+title = "`unsafe_op_in_unsafe_fn` warning"
+chapter_path = "rust-2024/unsafe-op-in-unsafe-fn.md"
+lang_features = ["unsafe_block_in_unsafe_fn"]
+summary = "- The [`unsafe_op_in_unsafe_fn`] lint now warns by default. This warning detects calls to unsafe operations in unsafe functions without an explicit unsafe block."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html"
+
+[[entry]]
+id = "edition-2024::static-mut-references"
+category = "Language"
+title = "Disallow references to `static mut`"
+chapter_path = "rust-2024/static-mut-references.md"
+summary = "- The [`static_mut_refs`] lint level is now `deny` by default. This checks for taking a shared or mutable reference to a `static mut`."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html"
+
+[[entry]]
+id = "edition-2024::never-type-fallback"
+category = "Language"
+title = "Never type fallback change"
+chapter_path = "rust-2024/never-type-fallback.md"
+lang_features = ["never_type_fallback"]
+summary = "When the compiler sees a value of type `!` (never) in a [coercion site][], it implicitly inserts a coercion to allow the type checker to infer any type:"
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/never-type-fallback.html"
+
+[[entry]]
+id = "edition-2024::macro-fragment-specifiers"
+category = "Language"
+title = "Macro fragment specifiers"
+chapter_path = "rust-2024/macro-fragment-specifiers.md"
+summary = "- The `expr` [fragment specifier] now also supports `const` and `_` expressions. - The `expr_2021` fragment specifier has been added for backwards compatibility."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/macro-fragment-specifiers.html"
+
+[[entry]]
+id = "edition-2024::missing-macro-fragment-specifiers"
+category = "Language"
+title = "Missing macro fragment specifiers"
+chapter_path = "rust-2024/missing-macro-fragment-specifiers.md"
+summary = "- The `missing_fragment_specifier` lint is now a hard error."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/missing-macro-fragment-specifiers.html"
+
+[[entry]]
+id = "edition-2024::gen-keyword"
+category = "Language"
+title = "`gen` keyword"
+chapter_path = "rust-2024/gen-keyword.md"
+summary = "- `gen` is a [reserved keyword]."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/gen-keyword.html"
+
+[[entry]]
+id = "edition-2024::reserved-syntax"
+category = "Language"
+title = "Reserved syntax"
+chapter_path = "rust-2024/reserved-syntax.md"
+summary = '- Unprefixed guarded strings of the form `#"foo"#` are reserved for future use. - Two or more `#` characters are reserved for future use.'
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/reserved-syntax.html"
+
+[[entry]]
+id = "edition-2024::prelude"
+category = "Standard library"
+title = "Changes to the prelude"
+chapter_path = "rust-2024/prelude.md"
+lang_features = [
+    "prelude_2021",
+    "prelude_2024",
+]
+summary = "- The [`Future`] and [`IntoFuture`] traits are now part of the prelude. - This might make calls to trait methods ambiguous which could make some code fail to compile."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/prelude.html"
+triage_hint = "prelude_or_promotion"
+
+[[entry]]
+id = "edition-2024::intoiterator-box-slice"
+category = "Standard library"
+title = "Add `IntoIterator` for `Box<[T]>`"
+chapter_path = "rust-2024/intoiterator-box-slice.md"
+summary = "- Boxed slices implement [`IntoIterator`] in *all* editions. - Calls to [`IntoIterator::into_iter`] are *hidden* in editions prior to 2024 when using method call syntax (i.e., `boxed_slice.into_iter()`). So, `boxed_slice.into_iter()` still resolves to `(&(*boxed_slice)).into_iter()` as it has before. - `boxed_slice.into_iter()` changes meaning to call [`IntoIterator::into_iter`] in Rust 2024."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/intoiterator-box-slice.html"
+
+[[entry]]
+id = "edition-2024::newly-unsafe-functions"
+category = "Standard library"
+title = "Newly unsafe functions"
+chapter_path = "rust-2024/newly-unsafe-functions.md"
+summary = "- The following functions are now marked [`unsafe`]: - [`std::env::set_var`] - [`std::env::remove_var`] - [`std::os::unix::process::CommandExt::before_exec`]"
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/newly-unsafe-functions.html"
+
+[[entry]]
+id = "edition-2024::cargo-resolver"
+category = "Cargo"
+title = "Cargo: Rust-version aware resolver"
+chapter_path = "rust-2024/cargo-resolver.md"
+summary = '- `edition = "2024"` implies `resolver = "3"` in `Cargo.toml` which enables a Rust-version aware dependency resolver.'
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/cargo-resolver.html"
+
+[[entry]]
+id = "edition-2024::cargo-table-key-names"
+category = "Cargo"
+title = "Cargo: Table and key name consistency"
+chapter_path = "rust-2024/cargo-table-key-names.md"
+summary = "- Several table and key names in `Cargo.toml` have been removed where there were previously two ways to specify the same thing. - Removed `[project]`; use `[package]` instead. - Removed `default_features`; use `default-features` instead. - Removed `crate_type`; use `crate-type` instead. - Removed `proc_macro`; use `proc-macro` instead. - Removed `dev_dependencies`; use `dev-dependencies` instead. - Removed `build_dependencies`; use `build-dependencies` instead."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/cargo-table-key-names.html"
+
+[[entry]]
+id = "edition-2024::cargo-inherited-default-features"
+category = "Cargo"
+title = "Cargo: Override inherited default-features"
+chapter_path = "rust-2024/cargo-inherited-default-features.md"
+summary = "- Starting with Rust 1.99, `default-features` on an inherited dependency in a 2024 Edition package overrides the value from `[workspace.dependencies]`."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/cargo-inherited-default-features.html"
+
+[[entry]]
+id = "edition-2024::rustdoc-doctests"
+category = "Rustdoc"
+title = "Rustdoc combined tests"
+chapter_path = "rust-2024/rustdoc-doctests.md"
+summary = "- [Doctests] are now combined into a single binary which should result in a significant performance improvement."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rustdoc-doctests.html"
+
+[[entry]]
+id = "edition-2024::rustdoc-nested-includes"
+category = "Rustdoc"
+title = "Rustdoc nested `include!` change"
+chapter_path = "rust-2024/rustdoc-nested-includes.md"
+summary = "When a doctest is included with `include_str!`, if that doctest itself also uses `include!`, `include_str!`, or `include_bytes!`, the path is resolved relative to the Markdown file, rather than to the Rust source file."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rustdoc-nested-includes.html"
+
+[[entry]]
+id = "edition-2024::rustfmt-style-edition"
+category = "Rustfmt"
+title = "Rustfmt: Style edition"
+chapter_path = "rust-2024/rustfmt-style-edition.md"
+summary = "User can now control which style edition to use with `rustfmt`."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rustfmt-style-edition.html"
+
+[[entry]]
+id = "edition-2024::rustfmt-formatting-fixes"
+category = "Rustfmt"
+title = "Rustfmt: Formatting fixes"
+chapter_path = "rust-2024/rustfmt-formatting-fixes.md"
+summary = "- Fixes to various formatting scenarios."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rustfmt-formatting-fixes.html"
+
+[[entry]]
+id = "edition-2024::rustfmt-raw-identifier-sorting"
+category = "Rustfmt"
+title = "Rustfmt: Raw identifier sorting"
+chapter_path = "rust-2024/rustfmt-raw-identifier-sorting.md"
+summary = "`rustfmt` now properly sorts [raw identifiers]."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rustfmt-raw-identifier-sorting.html"
+
+[[entry]]
+id = "edition-2024::rustfmt-version-sorting"
+category = "Rustfmt"
+title = "Rustfmt: Version sorting"
+chapter_path = "rust-2024/rustfmt-version-sorting.md"
+summary = "`rustfmt` utilizes a new sorting algorithm."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2024/rustfmt-version-sorting.html"

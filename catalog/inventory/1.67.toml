@@ -1,0 +1,614 @@
+schema_version = 1
+rust_version = "1.67"
+source_ref = "1.67.0"
+prev_ref = "1.66.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.67::lang::isa_attribute"
+kind = "lang"
+feature = "isa_attribute"
+since = "1.67"
+summary = "Allows `#[instruction_set(_)]` attribute."
+pr_url = "https://github.com/rust-lang/rust/issues/74727"
+
+[[entry]]
+id = "1.67::lang::native_link_modifiers_verbatim"
+kind = "lang"
+feature = "native_link_modifiers_verbatim"
+since = "1.67"
+summary = "Allows specifying the verbatim link modifier"
+pr_url = "https://github.com/rust-lang/rust/issues/81490"
+
+[[entry]]
+id = "1.67::lib::int_log"
+kind = "lib"
+feature = "int_log"
+since = "1.67"
+const_since = "1.67"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["ILOG2"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::checked_ilog",
+    "u16::checked_ilog",
+    "u32::checked_ilog",
+    "u64::checked_ilog",
+    "u128::checked_ilog",
+    "usize::checked_ilog",
+]
+signature = "pub const fn checked_ilog(self, base:Self) -> Option<u32>"
+body = "if self<=0||base<=1{None}else{let mut n=0;let mut r=self;if Self::BITS==128{let b=Self::ilog2(self)/(Self::ilog2(base)+1);n+=b;r/=base.pow(b as u32);}while r>=base{r/=base;n+=1;}Some(n)}"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.u32.html#method.checked_ilog"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::checked_ilog10",
+    "u16::checked_ilog10",
+    "u32::checked_ilog10",
+    "u64::checked_ilog10",
+    "u128::checked_ilog10",
+    "usize::checked_ilog10",
+]
+signature = "pub const fn checked_ilog10(self) -> Option<u32>"
+body = "if let Some(x)=<NonZeroU32>::new(self){Some(x.ilog10())}else{None}"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.u32.html#method.checked_ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::checked_ilog2",
+    "u16::checked_ilog2",
+    "u32::checked_ilog2",
+    "u64::checked_ilog2",
+    "u128::checked_ilog2",
+    "usize::checked_ilog2",
+]
+signature = "pub const fn checked_ilog2(self) -> Option<u32>"
+body = "if let Some(x)=<NonZeroU32>::new(self){Some(x.ilog2())}else{None}"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.u32.html#method.checked_ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::ilog",
+    "u16::ilog",
+    "u32::ilog",
+    "u64::ilog",
+    "u128::ilog",
+    "usize::ilog",
+]
+signature = "pub const fn ilog(self, base:Self) -> u32"
+body = 'assert!(base>=2,"base of integer logarithm must be at least 2");self.checked_ilog(base).expect("argument of integer logarithm must be positive")'
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.u32.html#method.ilog"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::ilog10",
+    "u16::ilog10",
+    "u32::ilog10",
+    "u64::ilog10",
+    "u128::ilog10",
+    "usize::ilog10",
+]
+signature = "pub const fn ilog10(self) -> u32"
+body = 'self.checked_ilog10().expect("argument of integer logarithm must be positive")'
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.u32.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::ilog2",
+    "u16::ilog2",
+    "u32::ilog2",
+    "u64::ilog2",
+    "u128::ilog2",
+    "usize::ilog2",
+]
+signature = "pub const fn ilog2(self) -> u32"
+body = 'self.checked_ilog2().expect("argument of integer logarithm must be positive")'
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.u32.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::checked_ilog",
+    "i16::checked_ilog",
+    "i32::checked_ilog",
+    "i64::checked_ilog",
+    "i128::checked_ilog",
+    "isize::checked_ilog",
+]
+signature = "pub const fn checked_ilog(self, base:Self) -> Option<u32>"
+body = "if self<=0||base<=1{None}else{let mut n=0;let mut r=self;if Self::BITS==128{let b=Self::ilog2(self)/(Self::ilog2(base)+1);n+=b;r/=base.pow(b as u32);}while r>=base{r/=base;n+=1;}Some(n)}"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.i32.html#method.checked_ilog"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::checked_ilog10",
+    "i16::checked_ilog10",
+    "i32::checked_ilog10",
+    "i64::checked_ilog10",
+    "i128::checked_ilog10",
+    "isize::checked_ilog10",
+]
+signature = "pub const fn checked_ilog10(self) -> Option<u32>"
+body = "if self>0{Some(int_log10::i32(self as i32))}else{None}"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.i32.html#method.checked_ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::checked_ilog2",
+    "i16::checked_ilog2",
+    "i32::checked_ilog2",
+    "i64::checked_ilog2",
+    "i128::checked_ilog2",
+    "isize::checked_ilog2",
+]
+signature = "pub const fn checked_ilog2(self) -> Option<u32>"
+body = "if self<=0{None}else{let log=(Self::BITS-1)-unsafe{intrinsics::ctlz_nonzero(self)as u32};Some(log)}"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.i32.html#method.checked_ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::ilog",
+    "i16::ilog",
+    "i32::ilog",
+    "i64::ilog",
+    "i128::ilog",
+    "isize::ilog",
+]
+signature = "pub const fn ilog(self, base:Self) -> u32"
+body = 'assert!(base>=2,"base of integer logarithm must be at least 2");self.checked_ilog(base).expect("argument of integer logarithm must be positive")'
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.i32.html#method.ilog"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::ilog10",
+    "i16::ilog10",
+    "i32::ilog10",
+    "i64::ilog10",
+    "i128::ilog10",
+    "isize::ilog10",
+]
+signature = "pub const fn ilog10(self) -> u32"
+body = 'self.checked_ilog10().expect("argument of integer logarithm must be positive")'
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.i32.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::ilog2",
+    "i16::ilog2",
+    "i32::ilog2",
+    "i64::ilog2",
+    "i128::ilog2",
+    "isize::ilog2",
+]
+signature = "pub const fn ilog2(self) -> u32"
+body = 'self.checked_ilog2().expect("argument of integer logarithm must be positive")'
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.i32.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::ilog10"]
+signature = "pub const fn ilog10(self) -> u32"
+body = "super::int_log10::u128(self.0)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU128.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::ilog2"]
+signature = "pub const fn ilog2(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU128.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::ilog10"]
+signature = "pub const fn ilog10(self) -> u32"
+body = "super::int_log10::u16(self.0)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU16.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::ilog2"]
+signature = "pub const fn ilog2(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU16.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::ilog10"]
+signature = "pub const fn ilog10(self) -> u32"
+body = "super::int_log10::u32(self.0)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU32.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::ilog2"]
+signature = "pub const fn ilog2(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU32.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::ilog10"]
+signature = "pub const fn ilog10(self) -> u32"
+body = "super::int_log10::u64(self.0)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU64.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::ilog2"]
+signature = "pub const fn ilog2(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU64.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::ilog10"]
+signature = "pub const fn ilog10(self) -> u32"
+body = "super::int_log10::u8(self.0)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU8.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::ilog2"]
+signature = "pub const fn ilog2(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU8.html#method.ilog2"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::ilog10"]
+signature = "pub const fn ilog10(self) -> u32"
+body = "super::int_log10::usize(self.0)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroUsize.html#method.ilog10"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::ilog2"]
+signature = "pub const fn ilog2(self) -> u32"
+body = "Self::BITS-1-self.leading_zeros()"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroUsize.html#method.ilog2"
+
+[[entry]]
+id = "1.67::lib::nonzero_bits"
+kind = "lib"
+feature = "nonzero_bits"
+since = "1.67"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI128::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroI128.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI16::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroI16.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI32::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroI32.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI64::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroI64.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI8::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroI8.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroIsize::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroIsize.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU128::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU128.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU16::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU16.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU32::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU32.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU64::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU64.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU8::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroU8.html#associatedconstant.BITS"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroUsize::BITS"]
+signature = "pub const BITS: u32"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/num/struct.NonZeroUsize.html#associatedconstant.BITS"
+
+[[entry]]
+id = "1.67::const::const_char_convert"
+kind = "const"
+feature = "const_char_convert"
+since = "1.67"
+const_since = "1.67"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::from_digit"]
+signature = "pub const fn from_digit(num: u32, radix: u32) -> Option<char>"
+body = "super::convert::from_digit(num, radix)"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.char.html#method.from_digit"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::from_u32"]
+signature = "pub const fn from_u32(i: u32) -> Option<char>"
+body = "super::convert::from_u32(i)"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.char.html#method.from_u32"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::to_digit"]
+signature = "pub const fn to_digit(self, radix: u32) -> Option<u32>"
+body = """let mut digit = (self as u32).wrapping_sub('0' as u32); if radix > 10 { assert!(radix<= 36, "to_digit: radix is too high (maximum 36)"); if digit<10 { return Some(digit); } digit = (self as u32 | 0b10_0000).wrapping_sub('a' as u32).saturating_add(10); } if digit<radix { Some(digit) } else { None }"""
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.char.html#method.to_digit"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::char::from_digit"]
+signature = "pub const fn from_digit(num: u32, radix: u32) -> Option<char>"
+body = "self::convert::from_digit(num, radix)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/char/fn.from_digit.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::char::from_u32"]
+signature = "pub const fn from_u32(i: u32) -> Option<char>"
+body = "self::convert::from_u32(i)"
+docs_url = "https://doc.rust-lang.org/1.67.0/core/char/fn.from_u32.html"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr102750"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = 'The layout of `repr(Rust)` types now groups m\*2^n-sized fields with equivalently aligned ones. This is intended to be an optimization, but it is also known to increase type sizes in a few cases for the placement of enum tags. As a reminder, the layout of `repr(Rust)` types is an implementation detail, subject to change.'
+pr_url = "https://github.com/rust-lang/rust/pull/102750"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr102935"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = "0.5 now rounds to 0 when formatted to 0 decimal places. This makes it consistent with the rest of floating point formatting that rounds ties toward even digits."
+pr_url = "https://github.com/rust-lang/rust/pull/102935"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr103293"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = 'Chains of `&&` and `||` will now drop temporaries from their sub-expressions in evaluation order, left-to-right. Previously, it was "twisted" such that the _first_ expression dropped its temporaries _last_, after all of the other expressions dropped in order.'
+pr_url = "https://github.com/rust-lang/rust/pull/103293"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr103914"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = "Underscore suffixes on string literals are now a hard error. This has been a future-compatibility warning since 1.20.0."
+pr_url = "https://github.com/rust-lang/rust/pull/103914"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr105405"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = "Stop passing `-export-dynamic` to `wasm-ld`."
+pr_url = "https://github.com/rust-lang/rust/pull/105405"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr105468"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = "`main` is now mangled as `__main_void` on `wasm32-wasi`."
+pr_url = "https://github.com/rust-lang/rust/pull/105468"
+
+[[entry]]
+id = "1.67::note::compatibility_notes::pr10592"
+kind = "note"
+since = "1.67"
+section = "Compatibility Notes"
+summary = "Cargo now emits an error if there are multiple registries in the configuration with the same index URL."
+pr_url = "https://github.com/rust-lang/cargo/pull/10592"
+
+[[entry]]
+id = "1.67::note::language::pr100386"
+kind = "note"
+since = "1.67"
+section = "Language"
+summary = "Make `Sized` predicates coinductive, allowing cycles."
+pr_url = "https://github.com/rust-lang/rust/pull/100386"
+
+[[entry]]
+id = "1.67::note::language::pr100633"
+kind = "note"
+since = "1.67"
+section = "Language"
+summary = "`#[must_use]` annotations on `async fn` also affect the `Future::Output`."
+pr_url = "https://github.com/rust-lang/rust/pull/100633"
+
+[[entry]]
+id = "1.67::note::language::pr101834"
+kind = "note"
+since = "1.67"
+section = "Language"
+summary = "Elaborate supertrait obligations when deducing closure signatures."
+pr_url = "https://github.com/rust-lang/rust/pull/101834"
+
+[[entry]]
+id = "1.67::note::language::pr102944"
+kind = "note"
+since = "1.67"
+section = "Language"
+summary = "Invalid literals are no longer an error under `cfg(FALSE)`."
+pr_url = "https://github.com/rust-lang/rust/pull/102944"
+
+[[entry]]
+id = "1.67::note::language::pr103578"
+kind = "note"
+since = "1.67"
+section = "Language"
+summary = "Unreserve braced enum variants in value namespace."
+pr_url = "https://github.com/rust-lang/rust/pull/103578"
+
+[[entry]]
+id = "1.67::note::libraries::pr102935"
+kind = "note"
+since = "1.67"
+section = "Libraries"
+summary = "Fix inconsistent rounding of 0.5 when formatted to 0 decimal places."
+pr_url = "https://github.com/rust-lang/rust/pull/102935"
+
+[[entry]]
+id = "1.67::note::libraries::pr103084"
+kind = "note"
+since = "1.67"
+section = "Libraries"
+summary = "Derive `Eq` and `Hash` for `ControlFlow`."
+pr_url = "https://github.com/rust-lang/rust/pull/103084"
+
+[[entry]]
+id = "1.67::note::libraries::pr103786"
+kind = "note"
+since = "1.67"
+section = "Libraries"
+summary = "Don't build `compiler_builtins` with `-C panic=abort`."
+pr_url = "https://github.com/rust-lang/rust/pull/103786"
+
+[[entry]]
+id = "1.67::note::libraries::pr93563"
+kind = "note"
+since = "1.67"
+section = "Libraries"
+summary = "Merge `crossbeam-channel` into `std::sync::mpsc`."
+pr_url = "https://github.com/rust-lang/rust/pull/93563"
+
+[[entry]]
+id = "1.67::deprecated::const_t_from_bits"
+kind = "deprecated"
+since = "1.67"
+available_in = "core"
+summary = """
+replaced by the `ptr::from_exposed_addr` function, or update 
+            your code to follow the strict provenance rules using its APIs"""
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::from_bits"]
+self_types = ["*const T"]
+where_bounds = "where T: Sized"
+signature = "pub fn from_bits(bits: usize) -> Self where T: Sized"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.pointer.html#method.from_bits"
+
+[[entry]]
+id = "1.67::deprecated::const_t_to_bits"
+kind = "deprecated"
+since = "1.67"
+available_in = "core"
+summary = """
+replaced by the `exposed_addr` method, or update your code 
+            to follow the strict provenance rules using its APIs"""
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::to_bits"]
+self_types = ["*const T"]
+where_bounds = "where T: Sized"
+signature = "pub fn to_bits(self) -> usize where T: Sized"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.pointer.html#method.to_bits"
+
+[[entry]]
+id = "1.67::deprecated::mut_t_from_bits"
+kind = "deprecated"
+since = "1.67"
+available_in = "core"
+summary = """
+replaced by the `ptr::from_exposed_addr_mut` function, or 
+            update your code to follow the strict provenance rules using its APIs"""
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::from_bits"]
+self_types = ["*mut T"]
+where_bounds = "where T: Sized"
+signature = "pub fn from_bits(bits: usize) -> Self where T: Sized"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.pointer.html#method.from_bits"
+
+[[entry]]
+id = "1.67::deprecated::mut_t_to_bits"
+kind = "deprecated"
+since = "1.67"
+available_in = "core"
+summary = """
+replaced by the `exposed_addr` method, or update your code 
+            to follow the strict provenance rules using its APIs"""
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::to_bits"]
+self_types = ["*mut T"]
+where_bounds = "where T: Sized"
+signature = "pub fn to_bits(self) -> usize where T: Sized"
+docs_url = "https://doc.rust-lang.org/1.67.0/std/primitive.pointer.html#method.to_bits"

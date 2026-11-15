@@ -1,0 +1,684 @@
+schema_version = 1
+rust_version = "1.66"
+source_ref = "1.66.0"
+prev_ref = "1.65.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.66::lang::arbitrary_enum_discriminant"
+kind = "lang"
+feature = "arbitrary_enum_discriminant"
+since = "1.66"
+summary = "Allows explicit discriminants on non-unit enum variants."
+pr_url = "https://github.com/rust-lang/rust/issues/60553"
+
+[[entry]]
+id = "1.66::lang::asm_sym"
+kind = "lang"
+feature = "asm_sym"
+since = "1.66"
+summary = "Allows using `sym` operands in inline assembly."
+pr_url = "https://github.com/rust-lang/rust/issues/93333"
+
+[[entry]]
+id = "1.66::lang::half_open_range_patterns"
+kind = "lang"
+feature = "half_open_range_patterns"
+since = "1.66"
+summary = "Allows using `..=X` as a pattern."
+pr_url = "https://github.com/rust-lang/rust/issues/67264"
+
+[[entry]]
+id = "1.66::lib::bench_black_box"
+kind = "lib"
+feature = "bench_black_box"
+since = "1.66"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::hint::black_box"]
+signature = "pub fn black_box<T>(dummy: T) -> T"
+body = "crate::intrinsics::black_box(dummy)"
+docs_url = "https://doc.rust-lang.org/1.66.0/core/hint/fn.black_box.html"
+
+[[entry]]
+id = "1.66::lib::boxed_array_try_from_vec"
+kind = "lib"
+feature = "boxed_array_try_from_vec"
+since = "1.66"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<Vec<T>>"
+self_types = ["alloc::Box<[T; N]>"]
+signature = "impl<T, const N: usize> TryFrom<Vec<T>> for Box<[T; N]>"
+methods = ["fn try_from(vec: Vec<T>) -> Result<Self, Self::Error> { if vec.len() == N { let boxed_slice = vec.into_boxed_slice(); Ok(unsafe { boxed_slice_as_array_unchecked(boxed_slice) }) } else { Err(vec) } }"]
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/struct.Box.html#impl-TryFrom%3CVec%3CT%3E%3E-for-Box%3C%5BT;+N%5D%3E"
+
+[[entry]]
+id = "1.66::lib::duration_checked_float"
+kind = "lib"
+feature = "duration_checked_float"
+since = "1.66"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["core::time::TryFromFloatSecsError"]
+signature = "impl Error for core::time::TryFromFloatSecsError"
+docs_url = "https://doc.rust-lang.org/1.66.0/core/time/struct.TryFromFloatSecsError.html#impl-Error-for-TryFromFloatSecsError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["core::time::TryFromFloatSecsError"]
+signature = "impl fmt::Display for TryFromFloatSecsError"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.description().fmt(f) }"]
+docs_url = "https://doc.rust-lang.org/1.66.0/core/time/struct.TryFromFloatSecsError.html#impl-Display-for-TryFromFloatSecsError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::try_from_secs_f32"]
+signature = "pub fn try_from_secs_f32(secs: f32) -> Result<Duration, TryFromFloatSecsError>"
+body = "try_from_secs!(secs = secs, mantissa_bits = 23, exponent_bits = 8, offset = 41, bits_ty = u32, double_ty = u64,)"
+docs_url = "https://doc.rust-lang.org/1.66.0/core/time/struct.Duration.html#method.try_from_secs_f32"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::try_from_secs_f64"]
+signature = "pub fn try_from_secs_f64(secs: f64) -> Result<Duration, TryFromFloatSecsError>"
+body = "try_from_secs!(secs = secs, mantissa_bits = 52, exponent_bits = 11, offset = 44, bits_ty = u64, double_ty = u128,)"
+docs_url = "https://doc.rust-lang.org/1.66.0/core/time/struct.Duration.html#method.try_from_secs_f64"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::time::TryFromFloatSecsError"]
+signature = "pub struct TryFromFloatSecsError"
+
+[[entry]]
+id = "1.66::lib::map_first_last"
+kind = "lib"
+feature = "map_first_last"
+since = "1.66"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::first_entry"]
+where_bounds = "where K: Ord"
+signature = "pub fn first_entry(&mut self) -> Option<OccupiedEntry<'_, K, V, A>> where K: Ord"
+body = "let (map, dormant_map) = DormantMutRef::new(self); let root_node = map.root.as_mut()?.borrow_mut(); let kv = root_node.first_leaf_edge().right_kv().ok()?; Some(OccupiedEntry { handle: kv.forget_node_type(), dormant_map, alloc: (*map.alloc).clone(), _marker: PhantomData, })"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.first_entry"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::first_key_value"]
+where_bounds = "where K: Ord"
+signature = "pub fn first_key_value(&self) -> Option<(&K, &V)> where K: Ord"
+body = "let root_node = self.root.as_ref()?.reborrow(); root_node.first_leaf_edge().right_kv().ok().map(Handle::into_kv)"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.first_key_value"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::last_entry"]
+where_bounds = "where K: Ord"
+signature = "pub fn last_entry(&mut self) -> Option<OccupiedEntry<'_, K, V, A>> where K: Ord"
+body = "let (map, dormant_map) = DormantMutRef::new(self); let root_node = map.root.as_mut()?.borrow_mut(); let kv = root_node.last_leaf_edge().left_kv().ok()?; Some(OccupiedEntry { handle: kv.forget_node_type(), dormant_map, alloc: (*map.alloc).clone(), _marker: PhantomData, })"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.last_entry"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::last_key_value"]
+where_bounds = "where K: Ord"
+signature = "pub fn last_key_value(&self) -> Option<(&K, &V)> where K: Ord"
+body = "let root_node = self.root.as_ref()?.reborrow(); root_node.last_leaf_edge().left_kv().ok().map(Handle::into_kv)"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.last_key_value"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::pop_first"]
+where_bounds = "where K: Ord"
+signature = "pub fn pop_first(&mut self) -> Option<(K, V)> where K: Ord"
+body = "self.first_entry().map(|entry| entry.remove_entry())"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.pop_first"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::pop_last"]
+where_bounds = "where K: Ord"
+signature = "pub fn pop_last(&mut self) -> Option<(K, V)> where K: Ord"
+body = "self.last_entry().map(|entry| entry.remove_entry())"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.pop_last"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::set::BTreeSet::first"]
+where_bounds = "where T: Ord"
+signature = "pub fn first(&self) -> Option<&T> where T: Ord"
+body = "self.map.first_key_value().map(|(k, _)| k)"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/set/struct.BTreeSet.html#method.first"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::set::BTreeSet::last"]
+where_bounds = "where T: Ord"
+signature = "pub fn last(&self) -> Option<&T> where T: Ord"
+body = "self.map.last_key_value().map(|(k, _)| k)"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/set/struct.BTreeSet.html#method.last"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::set::BTreeSet::pop_first"]
+where_bounds = "where T: Ord"
+signature = "pub fn pop_first(&mut self) -> Option<T> where T: Ord"
+body = "self.map.pop_first().map(|kv| kv.0)"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/set/struct.BTreeSet.html#method.pop_first"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::set::BTreeSet::pop_last"]
+where_bounds = "where T: Ord"
+signature = "pub fn pop_last(&mut self) -> Option<T> where T: Ord"
+body = "self.map.pop_last().map(|kv| kv.0)"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/set/struct.BTreeSet.html#method.pop_last"
+
+[[entry]]
+id = "1.66::lib::mixed_integer_ops"
+kind = "lib"
+feature = "mixed_integer_ops"
+since = "1.66"
+const_since = "1.66"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::checked_add_signed",
+    "u16::checked_add_signed",
+    "u32::checked_add_signed",
+    "u64::checked_add_signed",
+    "u128::checked_add_signed",
+    "usize::checked_add_signed",
+]
+signature = "pub const fn checked_add_signed(self, rhs:i32) -> Option<Self>"
+body = "let(a,b)=self.overflowing_add_signed(rhs);if unlikely!(b){None}else{Some(a)}"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.u32.html#method.checked_add_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::overflowing_add_signed",
+    "u16::overflowing_add_signed",
+    "u32::overflowing_add_signed",
+    "u64::overflowing_add_signed",
+    "u128::overflowing_add_signed",
+    "usize::overflowing_add_signed",
+]
+signature = "pub const fn overflowing_add_signed(self, rhs:i32) -> (Self,bool)"
+body = "let(res,overflowed)=self.overflowing_add(rhs as Self);(res,overflowed^(rhs<0))"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.u32.html#method.overflowing_add_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::saturating_add_signed",
+    "u16::saturating_add_signed",
+    "u32::saturating_add_signed",
+    "u64::saturating_add_signed",
+    "u128::saturating_add_signed",
+    "usize::saturating_add_signed",
+]
+signature = "pub const fn saturating_add_signed(self, rhs:i32) -> Self"
+body = "let(res,overflow)=self.overflowing_add(rhs as Self);if overflow==(rhs<0){res}else if overflow{Self::MAX}else{0}"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.u32.html#method.saturating_add_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::wrapping_add_signed",
+    "u16::wrapping_add_signed",
+    "u32::wrapping_add_signed",
+    "u64::wrapping_add_signed",
+    "u128::wrapping_add_signed",
+    "usize::wrapping_add_signed",
+]
+signature = "pub const fn wrapping_add_signed(self, rhs:i32) -> Self"
+body = "self.wrapping_add(rhs as Self)"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.u32.html#method.wrapping_add_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::checked_add_unsigned",
+    "i16::checked_add_unsigned",
+    "i32::checked_add_unsigned",
+    "i64::checked_add_unsigned",
+    "i128::checked_add_unsigned",
+    "isize::checked_add_unsigned",
+]
+signature = "pub const fn checked_add_unsigned(self, rhs:u32) -> Option<Self>"
+body = "let(a,b)=self.overflowing_add_unsigned(rhs);if unlikely!(b){None}else{Some(a)}"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.checked_add_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::checked_sub_unsigned",
+    "i16::checked_sub_unsigned",
+    "i32::checked_sub_unsigned",
+    "i64::checked_sub_unsigned",
+    "i128::checked_sub_unsigned",
+    "isize::checked_sub_unsigned",
+]
+signature = "pub const fn checked_sub_unsigned(self, rhs:u32) -> Option<Self>"
+body = "let(a,b)=self.overflowing_sub_unsigned(rhs);if unlikely!(b){None}else{Some(a)}"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.checked_sub_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::overflowing_add_unsigned",
+    "i16::overflowing_add_unsigned",
+    "i32::overflowing_add_unsigned",
+    "i64::overflowing_add_unsigned",
+    "i128::overflowing_add_unsigned",
+    "isize::overflowing_add_unsigned",
+]
+signature = "pub const fn overflowing_add_unsigned(self, rhs:u32) -> (Self,bool)"
+body = "let rhs=rhs as Self;let(res,overflowed)=self.overflowing_add(rhs);(res,overflowed^(rhs<0))"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.overflowing_add_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::overflowing_sub_unsigned",
+    "i16::overflowing_sub_unsigned",
+    "i32::overflowing_sub_unsigned",
+    "i64::overflowing_sub_unsigned",
+    "i128::overflowing_sub_unsigned",
+    "isize::overflowing_sub_unsigned",
+]
+signature = "pub const fn overflowing_sub_unsigned(self, rhs:u32) -> (Self,bool)"
+body = "let rhs=rhs as Self;let(res,overflowed)=self.overflowing_sub(rhs);(res,overflowed^(rhs<0))"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.overflowing_sub_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::saturating_add_unsigned",
+    "i16::saturating_add_unsigned",
+    "i32::saturating_add_unsigned",
+    "i64::saturating_add_unsigned",
+    "i128::saturating_add_unsigned",
+    "isize::saturating_add_unsigned",
+]
+signature = "pub const fn saturating_add_unsigned(self, rhs:u32) -> Self"
+body = "match self.checked_add_unsigned(rhs){Some(x)=>x,None=>Self::MAX,}"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.saturating_add_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::saturating_sub_unsigned",
+    "i16::saturating_sub_unsigned",
+    "i32::saturating_sub_unsigned",
+    "i64::saturating_sub_unsigned",
+    "i128::saturating_sub_unsigned",
+    "isize::saturating_sub_unsigned",
+]
+signature = "pub const fn saturating_sub_unsigned(self, rhs:u32) -> Self"
+body = "match self.checked_sub_unsigned(rhs){Some(x)=>x,None=>Self::MIN,}"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.saturating_sub_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::wrapping_add_unsigned",
+    "i16::wrapping_add_unsigned",
+    "i32::wrapping_add_unsigned",
+    "i64::wrapping_add_unsigned",
+    "i128::wrapping_add_unsigned",
+    "isize::wrapping_add_unsigned",
+]
+signature = "pub const fn wrapping_add_unsigned(self, rhs:u32) -> Self"
+body = "self.wrapping_add(rhs as Self)"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.wrapping_add_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::wrapping_sub_unsigned",
+    "i16::wrapping_sub_unsigned",
+    "i32::wrapping_sub_unsigned",
+    "i64::wrapping_sub_unsigned",
+    "i128::wrapping_sub_unsigned",
+    "isize::wrapping_sub_unsigned",
+]
+signature = "pub const fn wrapping_sub_unsigned(self, rhs:u32) -> Self"
+body = "self.wrapping_sub(rhs as Self)"
+docs_url = "https://doc.rust-lang.org/1.66.0/std/primitive.i32.html#method.wrapping_sub_unsigned"
+
+[[entry]]
+id = "1.66::lib::proc_macro_source_text"
+kind = "lib"
+feature = "proc_macro_source_text"
+since = "1.66"
+available_in = "proc_macro"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["proc_macro::Span::source_text"]
+signature = "pub fn source_text(&self) -> Option<String>"
+body = "self.0.source_text()"
+docs_url = "https://doc.rust-lang.org/1.66.0/proc_macro/struct.Span.html#method.source_text"
+
+[[entry]]
+id = "1.66::lib::unzip_option"
+kind = "lib"
+feature = "unzip_option"
+since = "1.66"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option<(T, U)>::unzip"]
+signature = "pub fn unzip(self) -> (Option<T>, Option<U>)"
+body = "match self { Some((a, b)) => (Some(a), Some(b)), None => (None, None), }"
+docs_url = "https://doc.rust-lang.org/1.66.0/core/option/enum.Option.html#method.unzip"
+
+[[entry]]
+id = "1.66::const::const_btree_new"
+kind = "const"
+feature = "const_btree_new"
+since = "1.66"
+const_since = "1.66"
+available_in = "alloc"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::new"]
+signature = "pub const fn new() -> BTreeMap<K, V>"
+body = "BTreeMap { root: None, length: 0, alloc: ManuallyDrop::new(Global), _marker: PhantomData }"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/map/struct.BTreeMap.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::set::BTreeSet::new"]
+signature = "pub const fn new() -> BTreeSet<T>"
+body = "BTreeSet { map: BTreeMap::new() }"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/collections/set/struct.BTreeSet.html#method.new"
+
+[[entry]]
+id = "1.66::relax::alloc_borrow_cow_as_borrow_b"
+kind = "bound_relaxation"
+since = "1.66"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::borrow::Cow as Borrow<B>>"]
+before_signature = "impl<'a, B: ?Sized> Borrow<B> for Cow<'a, B> where B: ToOwned,<B as ToOwned>::Owned: 'a"
+after_signature = "impl<'a, B: ?Sized> Borrow<B> for Cow<'a, B> where B: ToOwned"
+docs_url = "https://doc.rust-lang.org/1.66.0/alloc/borrow/enum.Cow.html#impl-Borrow%3CB%3E-for-Cow"
+
+[[entry]]
+id = "1.66::note::cargo::fc8bba8a"
+kind = "note"
+since = "1.66"
+section = "Cargo"
+summary = "Added `cargo remove` to remove dependencies from Cargo.toml"
+
+[[entry]]
+id = "1.66::note::cargo::pr11062"
+kind = "note"
+since = "1.66"
+section = "Cargo"
+summary = "`cargo publish` now waits for the new version to be downloadable before exiting"
+pr_url = "https://github.com/rust-lang/cargo/pull/11062"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr101077"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Change std::process::Command spawning to default to inheriting the parent's signal mask"
+pr_url = "https://github.com/rust-lang/rust/pull/101077"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr102385"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Don't export `__heap_base` and `__data_end` on wasm32-wasi."
+pr_url = "https://github.com/rust-lang/rust/pull/102385"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr102426"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Don't export `__wasm_init_memory` on WebAssembly."
+pr_url = "https://github.com/rust-lang/rust/pull/102426"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr102440"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Only export `__tls_*` on wasm32-unknown-unknown."
+pr_url = "https://github.com/rust-lang/rust/pull/102440"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr102635"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Make `order_dependent_trait_objects` show up in future-breakage reports"
+pr_url = "https://github.com/rust-lang/rust/pull/102635"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr102766"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Don't link to `libresolv` in libstd on Darwin"
+pr_url = "https://github.com/rust-lang/rust/pull/102766"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr103277"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Update libstd's libc to 0.2.135 (to make `libstd` no longer pull in `libiconv.dylib` on Darwin)"
+pr_url = "https://github.com/rust-lang/rust/pull/103277"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr94063"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Only apply `ProceduralMasquerade` hack to older versions of `rental`"
+pr_url = "https://github.com/rust-lang/rust/pull/94063"
+
+[[entry]]
+id = "1.66::note::compatibility_notes::pr95474"
+kind = "note"
+since = "1.66"
+section = "Compatibility Notes"
+summary = "Opaque types no longer imply lifetime bounds This is a soundness fix which may break code that was erroneously relying on this behavior."
+pr_url = "https://github.com/rust-lang/rust/pull/95474"
+
+[[entry]]
+id = "1.66::note::language::pr101520"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Allow transmutes between the same type differing only in lifetimes"
+pr_url = "https://github.com/rust-lang/rust/pull/101520"
+
+[[entry]]
+id = "1.66::note::language::pr101912"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Update to Unicode 15"
+pr_url = "https://github.com/rust-lang/rust/pull/101912"
+
+[[entry]]
+id = "1.66::note::language::pr102091"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Change constant evaluation errors from a deny-by-default lint to a hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/102091"
+
+[[entry]]
+id = "1.66::note::language::pr102275"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Allow `..=X` in patterns"
+pr_url = "https://github.com/rust-lang/rust/pull/102275"
+
+[[entry]]
+id = "1.66::note::language::pr102287"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Trigger `must_use` on `impl Trait` for supertraits This makes `impl ExactSizeIterator` respect the existing `#[must_use]` annotation on `Iterator`."
+pr_url = "https://github.com/rust-lang/rust/pull/102287"
+
+[[entry]]
+id = "1.66::note::language::pr103168"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Stabilize `sym` operands in inline assembly"
+pr_url = "https://github.com/rust-lang/rust/pull/103168"
+
+[[entry]]
+id = "1.66::note::language::pr95474"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Opaque types no longer imply lifetime bounds This is a soundness fix which may break code that was erroneously relying on this behavior."
+pr_url = "https://github.com/rust-lang/rust/pull/95474"
+
+[[entry]]
+id = "1.66::note::language::pr95710"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Permit specifying explicit discriminants on all `repr(Int)` enums"
+pr_url = "https://github.com/rust-lang/rust/pull/95710"
+
+[[entry]]
+id = "1.66::note::language::pr99696"
+kind = "note"
+since = "1.66"
+section = "Language"
+summary = "Uplift `clippy::for_loops_over_fallibles` lint into rustc"
+pr_url = "https://github.com/rust-lang/rust/pull/99696"
+
+[[entry]]
+id = "1.66::note::libraries::pr101040"
+kind = "note"
+since = "1.66"
+section = "Libraries"
+summary = "Fix `#[derive(Default)]` on a generic `#[default]` enum adding unnecessary `Default` bounds"
+pr_url = "https://github.com/rust-lang/rust/pull/101040"
+
+[[entry]]
+id = "1.66::note::libraries::pr101821"
+kind = "note"
+since = "1.66"
+section = "Libraries"
+summary = "Update to Unicode 15"
+pr_url = "https://github.com/rust-lang/rust/pull/101821"
+
+[[entry]]
+id = "1.66::note::rustdoc::pr101720"
+kind = "note"
+since = "1.66"
+section = "Rustdoc"
+summary = "Add Rustdoc warning for invalid HTML tags in the documentation"
+pr_url = "https://github.com/rust-lang/rust/pull/101720"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::3db9e6dd"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`Duration::try_from_secs_{f32,f64}`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::44bb9acd"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`uX::{checked_add_signed, overflowing_add_signed, saturating_add_signed, wrapping_add_signed}`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::6947bd5b"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`BTreeSet::{first, last, pop_first, pop_last}`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::7f9e641f"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`iX::{checked_sub_unsigned, overflowing_sub_unsigned, saturating_sub_unsigned, wrapping_sub_unsigned}`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::88d59e30"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`iX::{checked_add_unsigned, overflowing_add_unsigned, saturating_add_unsigned, wrapping_add_unsigned}`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::e5835e58"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`std::os::fd`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::efa85b3a"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "`BTreeMap::{first_key_value, last_key_value, first_entry, last_entry, pop_first, pop_last}`"
+
+[[entry]]
+id = "1.66::note::stabilized_apis::pr101768"
+kind = "note"
+since = "1.66"
+section = "Stabilized APIs"
+summary = "Add `AsFd` implementations for stdio lock types on WASI."
+pr_url = "https://github.com/rust-lang/rust/pull/101768"

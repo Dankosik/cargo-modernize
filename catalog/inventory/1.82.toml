@@ -1,0 +1,1041 @@
+schema_version = 1
+rust_version = "1.82"
+source_ref = "1.82.0"
+prev_ref = "1.81.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.82::lang::asm_const"
+kind = "lang"
+feature = "asm_const"
+since = "1.82"
+summary = "Allows using `const` operands in inline assembly."
+pr_url = "https://github.com/rust-lang/rust/issues/93332"
+
+[[entry]]
+id = "1.82::lang::const_fn_floating_point_arithmetic"
+kind = "lang"
+feature = "const_fn_floating_point_arithmetic"
+since = "1.82"
+summary = "Allows basic arithmetic on floating point types in a `const fn`."
+pr_url = "https://github.com/rust-lang/rust/issues/57241"
+
+[[entry]]
+id = "1.82::lang::min_exhaustive_patterns"
+kind = "lang"
+feature = "min_exhaustive_patterns"
+since = "1.82"
+summary = "Allows exhaustive pattern matching on uninhabited types when matched by value."
+pr_url = "https://github.com/rust-lang/rust/issues/119612"
+
+[[entry]]
+id = "1.82::lang::offset_of_nested"
+kind = "lang"
+feature = "offset_of_nested"
+since = "1.82"
+summary = "Allows using multiple nested field accesses in offset_of!"
+pr_url = "https://github.com/rust-lang/rust/issues/120140"
+
+[[entry]]
+id = "1.82::lang::precise_capturing"
+kind = "lang"
+feature = "precise_capturing"
+since = "1.82"
+summary = "Allows `use<'a, 'b, A, B>` in `impl Trait + use<...>` for precise capture of generic args."
+pr_url = "https://github.com/rust-lang/rust/issues/123432"
+
+[[entry]]
+id = "1.82::lang::raw_ref_op"
+kind = "lang"
+feature = "raw_ref_op"
+since = "1.82"
+clippy_msrvs = ["RAW_REF_OP"]
+summary = "Allows `&raw const $place_expr` and `&raw mut $place_expr` expressions."
+pr_url = "https://github.com/rust-lang/rust/issues/64490"
+
+[[entry]]
+id = "1.82::lang::unsafe_attributes"
+kind = "lang"
+feature = "unsafe_attributes"
+since = "1.82"
+summary = "Allows unsafe attributes."
+pr_url = "https://github.com/rust-lang/rust/issues/123757"
+
+[[entry]]
+id = "1.82::lang::unsafe_extern_blocks"
+kind = "lang"
+feature = "unsafe_extern_blocks"
+since = "1.82"
+summary = "Allows unsafe on extern declarations and safety qualifiers over internal items."
+pr_url = "https://github.com/rust-lang/rust/issues/123743"
+
+[[entry]]
+id = "1.82::lib::char_indices_offset"
+kind = "lib"
+feature = "char_indices_offset"
+since = "1.82"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::str::CharIndices::offset"]
+signature = "pub fn offset(&self) -> usize"
+body = "self.front_offset"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/str/struct.CharIndices.html#method.offset"
+
+[[entry]]
+id = "1.82::lib::default_iters_sequel"
+kind = "lib"
+feature = "default_iters_sequel"
+since = "1.82"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::binary_heap::Iter"]
+signature = "impl<T> Default for Iter<'_, T>"
+methods = ["fn default() -> Self { Iter { iter: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/collections/binary_heap/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::RangeMut"]
+signature = "impl<K, V> Default for RangeMut<'_, K, V>"
+methods = ["fn default() -> Self { RangeMut { inner: Default::default(), _marker: PhantomData } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/collections/map/struct.RangeMut.html#impl-Default-for-RangeMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::ValuesMut"]
+signature = "impl<K, V> Default for ValuesMut<'_, K, V>"
+methods = ["fn default() -> Self { ValuesMut { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/collections/map/struct.ValuesMut.html#impl-Default-for-ValuesMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::vec_deque::Iter"]
+signature = "impl<T> Default for Iter<'_, T>"
+methods = ["fn default() -> Self { Iter { i1: Default::default(), i2: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/collections/vec_deque/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::vec_deque::IterMut"]
+signature = "impl<T> Default for IterMut<'_, T>"
+methods = ["fn default() -> Self { IterMut { i1: Default::default(), i2: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/collections/vec_deque/struct.IterMut.html#impl-Default-for-IterMut"
+
+[[entry]]
+id = "1.82::lib::exact_size_take_repeat"
+kind = "lib"
+feature = "exact_size_take_repeat"
+since = "1.82"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::iter::adapters::Take<core::iter::Repeat<T>>"]
+signature = "impl<T: Clone> DoubleEndedIterator for Take<core::iter::Repeat<T>>"
+methods = [
+    "fn next_back(&mut self) -> Option<Self::Item> { self.next() }",
+    "fn nth_back(&mut self, n: usize) -> Option<Self::Item> { self.nth(n) }",
+    "fn try_rfold<Acc, Fold, R>(&mut self, init: Acc, fold: Fold) -> R where Self: Sized, Fold: FnMut(Acc, Self::Item) -> R, R: Try<Output = Acc> { self.try_fold(init, fold) }",
+    "fn rfold<Acc, Fold>(self, init: Acc, fold: Fold) -> Acc where Self: Sized, Fold: FnMut(Acc, Self::Item) -> Acc { self.fold(init, fold) }",
+]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/adapters/struct.Take.html#impl-DoubleEndedIterator-for-Take%3Ccore::iter::Repeat%3CT%3E%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::iter::adapters::Take<core::iter::Repeat<T>>"]
+signature = "impl<T: Clone> ExactSizeIterator for Take<core::iter::Repeat<T>>"
+methods = ["fn len(&self) -> usize { self.n }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/adapters/struct.Take.html#impl-ExactSizeIterator-for-Take%3Ccore::iter::Repeat%3CT%3E%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::iter::adapters::Take<core::iter::RepeatWith<F>>"]
+signature = "impl<F: FnMut() -> A, A> ExactSizeIterator for Take<core::iter::RepeatWith<F>>"
+methods = ["fn len(&self) -> usize { self.n }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/adapters/struct.Take.html#impl-ExactSizeIterator-for-Take%3Ccore::iter::RepeatWith%3CF%3E%3E"
+
+[[entry]]
+id = "1.82::lib::is_none_or"
+kind = "lib"
+feature = "is_none_or"
+since = "1.82"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["IS_NONE_OR"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::is_none_or"]
+signature = "pub fn is_none_or(self, f: impl FnOnce(T) -> bool) -> bool"
+body = "match self { None => true, Some(x) => f(x), }"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/option/enum.Option.html#method.is_none_or"
+
+[[entry]]
+id = "1.82::lib::is_sorted"
+kind = "lib"
+feature = "is_sorted"
+since = "1.82"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::is_sorted"]
+where_bounds = "where T: PartialOrd"
+signature = "pub fn is_sorted(&self) -> bool where T: PartialOrd"
+body = "self.is_sorted_by(|a, b| a<= b)"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/primitive.slice.html#method.is_sorted"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::is_sorted_by"]
+where_bounds = "where F: FnMut(&'a T, &'a T) -> bool"
+signature = "pub fn is_sorted_by<'a, F>(&'a self, mut compare: F) -> bool where F: FnMut(&'a T, &'a T) -> bool"
+body = "self.array_windows().all(|[a, b]| compare(a, b))"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/primitive.slice.html#method.is_sorted_by"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::is_sorted_by_key"]
+where_bounds = "where F: FnMut(&'a T) -> K, K: PartialOrd"
+signature = "pub fn is_sorted_by_key<'a, F, K>(&'a self, f: F) -> bool where F: FnMut(&'a T) -> K, K: PartialOrd"
+body = "self.iter().is_sorted_by_key(f)"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/primitive.slice.html#method.is_sorted_by_key"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::iter::traits::Iterator::is_sorted"]
+where_bounds = "where Self: Sized, Self::Item: PartialOrd"
+signature = "pub fn is_sorted(self) -> bool where Self: Sized, Self::Item: PartialOrd"
+body = "self.is_sorted_by(|a, b| a<= b)"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/traits/trait.Iterator.html#method.is_sorted"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::iter::traits::Iterator::is_sorted_by"]
+where_bounds = "where Self: Sized, F: FnMut(&Self::Item, &Self::Item) -> bool"
+signature = "pub fn is_sorted_by<F>(mut self, compare: F) -> bool where Self: Sized, F: FnMut(&Self::Item, &Self::Item) -> bool"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/traits/trait.Iterator.html#method.is_sorted_by"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::iter::traits::Iterator::is_sorted_by_key"]
+where_bounds = "where Self: Sized, F: FnMut(Self::Item) -> K, K: PartialOrd"
+signature = "pub fn is_sorted_by_key<F, K>(self, f: F) -> bool where Self: Sized, F: FnMut(Self::Item) -> K, K: PartialOrd"
+body = "self.map(f).is_sorted()"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/traits/trait.Iterator.html#method.is_sorted_by_key"
+
+[[entry]]
+id = "1.82::lib::iter_repeat_n"
+kind = "lib"
+feature = "iter_repeat_n"
+since = "1.82"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+clippy_msrvs = ["REPEAT_N"]
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: Clone> Clone for RepeatN<A>"
+methods = ["fn clone(&self) -> RepeatN<A> { RepeatN { count: self.count, element: self.element_ref().cloned().map_or_else(MaybeUninit::uninit, MaybeUninit::new), } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-Clone-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: Clone> DoubleEndedIterator for RepeatN<A>"
+methods = [
+    "fn next_back(&mut self) -> Option<A> { self.next() }",
+    "fn advance_back_by(&mut self, n: usize) -> Result<(), NonZero<usize>> { self.advance_by(n) }",
+    "fn nth_back(&mut self, n: usize) -> Option<A> { self.nth(n) }",
+]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-DoubleEndedIterator-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A> Drop for RepeatN<A>"
+methods = ["fn drop(&mut self) { self.take_element(); }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-Drop-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: Clone> ExactSizeIterator for RepeatN<A>"
+methods = ["fn len(&self) -> usize { self.count }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-ExactSizeIterator-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: Clone> FusedIterator for RepeatN<A>"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-FusedIterator-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: Clone> Iterator for RepeatN<A>"
+methods = [
+    "fn next(&mut self) -> Option<A> { if self.count > 0 { unsafe { Some(self.next_unchecked()) } } else { None } }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { let len = self.len(); (len, Some(len)) }",
+    "fn advance_by(&mut self, skip: usize) -> Result<(), NonZero<usize>> { let len = self.count; if skip >= len { self.take_element(); } if skip > len { Err(unsafe { NonZero::new_unchecked(skip - len) }) } else { self.count = len - skip; Ok(()) } }",
+    "fn last(mut self) -> Option<A> { self.take_element() }",
+]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-Iterator-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "UncheckedIterator"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: Clone> UncheckedIterator for RepeatN<A>"
+methods = ["unsafe fn next_unchecked(&mut self) -> Self::Item { self.count = unsafe { self.count.unchecked_sub(1) }; if self.count == 0 { unsafe { mem::replace(&mut self.element, MaybeUninit::uninit()).assume_init() } } else { let element = unsafe { self.element.assume_init_ref() }; A::clone(element) } }"]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-UncheckedIterator-for-RepeatN"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::iter::sources::RepeatN"]
+signature = "impl<A: fmt::Debug> fmt::Debug for RepeatN<A>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("RepeatN") .field("count", &self.count) .field("element", &self.element_ref()) .finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html#impl-Debug-for-RepeatN"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::iter::sources::RepeatN"]
+signature = "pub struct RepeatN<A>"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/struct.RepeatN.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::iter::sources::repeat_n"]
+signature = "pub fn repeat_n<T: Clone>(element: T, count: usize) -> RepeatN<T>"
+body = "let element = if count == 0 { MaybeUninit::uninit() } else { MaybeUninit::new(element) }; RepeatN { element, count }"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/iter/sources/fn.repeat_n.html"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::iter::RepeatN"]
+reexport_of = "core::iter::RepeatN"
+signature = "pub use core::iter::RepeatN as RepeatN"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::iter::repeat_n"]
+reexport_of = "core::iter::repeat_n"
+signature = "pub use core::iter::repeat_n as repeat_n"
+
+[[entry]]
+id = "1.82::lib::new_uninit"
+kind = "lib"
+feature = "new_uninit"
+since = "1.82"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::Box::new_uninit"]
+signature = "pub fn new_uninit() -> Box<mem::MaybeUninit<T>>"
+body = "Self::new_uninit_in(Global)"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/struct.Box.html#method.new_uninit"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::Box<[T]>::new_uninit_slice"]
+signature = "pub fn new_uninit_slice(len: usize) -> Box<[mem::MaybeUninit<T>]>"
+body = "unsafe { RawVec::with_capacity(len).into_box(len) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/struct.Box.html#method.new_uninit_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::Box<[mem::MaybeUninit<T>], A>::assume_init"]
+signature = "pub unsafe fn assume_init(self) -> Box<[T], A>"
+body = "let (raw, alloc) = Box::into_raw_with_allocator(self); unsafe { Box::from_raw_in(raw as *mut [T], alloc) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/struct.Box.html#method.assume_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::Box<mem::MaybeUninit<T>, A>::assume_init"]
+signature = "pub unsafe fn assume_init(self) -> Box<T, A>"
+body = "let (raw, alloc) = Box::into_raw_with_allocator(self); unsafe { Box::from_raw_in(raw as *mut T, alloc) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/struct.Box.html#method.assume_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc::new_uninit"]
+signature = "pub fn new_uninit() -> Rc<mem::MaybeUninit<T>>"
+body = "unsafe { Rc::from_ptr(Rc::allocate_for_layout(Layout::new::<T>(), |layout| Global.allocate(layout),<*mut u8>::cast,)) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/rc/struct.Rc.html#method.new_uninit"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc<[T]>::new_uninit_slice"]
+signature = "pub fn new_uninit_slice(len: usize) -> Rc<[mem::MaybeUninit<T>]>"
+body = "unsafe { Rc::from_ptr(Rc::allocate_for_slice(len)) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/rc/struct.Rc.html#method.new_uninit_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc<[mem::MaybeUninit<T>], A>::assume_init"]
+signature = "pub unsafe fn assume_init(self) -> Rc<[T], A>"
+body = "let (ptr, alloc) = Rc::into_inner_with_allocator(self); unsafe { Rc::from_ptr_in(ptr.as_ptr() as _, alloc) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/rc/struct.Rc.html#method.assume_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc<mem::MaybeUninit<T>, A>::assume_init"]
+signature = "pub unsafe fn assume_init(self) -> Rc<T, A>"
+body = "let (ptr, alloc) = Rc::into_inner_with_allocator(self); unsafe { Rc::from_inner_in(ptr.cast(), alloc) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/rc/struct.Rc.html#method.assume_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc::new_uninit"]
+signature = "pub fn new_uninit() -> Arc<mem::MaybeUninit<T>>"
+body = "unsafe { Arc::from_ptr(Arc::allocate_for_layout(Layout::new::<T>(), |layout| Global.allocate(layout),<*mut u8>::cast,)) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/sync/struct.Arc.html#method.new_uninit"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc<[T]>::new_uninit_slice"]
+signature = "pub fn new_uninit_slice(len: usize) -> Arc<[mem::MaybeUninit<T>]>"
+body = "unsafe { Arc::from_ptr(Arc::allocate_for_slice(len)) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/sync/struct.Arc.html#method.new_uninit_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc<[mem::MaybeUninit<T>], A>::assume_init"]
+signature = "pub unsafe fn assume_init(self) -> Arc<[T], A>"
+body = "let (ptr, alloc) = Arc::into_inner_with_allocator(self); unsafe { Arc::from_ptr_in(ptr.as_ptr() as _, alloc) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/sync/struct.Arc.html#method.assume_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc<mem::MaybeUninit<T>, A>::assume_init"]
+signature = "pub unsafe fn assume_init(self) -> Arc<T, A>"
+body = "let (ptr, alloc) = Arc::into_inner_with_allocator(self); unsafe { Arc::from_inner_in(ptr.cast(), alloc) }"
+docs_url = "https://doc.rust-lang.org/1.82.0/alloc/sync/struct.Arc.html#method.assume_init"
+
+[[entry]]
+id = "1.82::lib::ready_into_inner"
+kind = "lib"
+feature = "ready_into_inner"
+since = "1.82"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::future::Ready::into_inner"]
+signature = "pub fn into_inner(self) -> T"
+body = 'self.0.expect("Called `into_inner()` on `Ready` after completion")'
+docs_url = "https://doc.rust-lang.org/1.82.0/core/future/struct.Ready.html#method.into_inner"
+
+[[entry]]
+id = "1.82::lib::thread_spawn_unchecked"
+kind = "lib"
+feature = "thread_spawn_unchecked"
+since = "1.82"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::Builder::spawn_unchecked"]
+where_bounds = "where F: FnOnce() -> T, F: Send, T: Send"
+signature = "pub unsafe fn spawn_unchecked<F, T>(self, f: F) -> io::Result<JoinHandle<T>> where F: FnOnce() -> T, F: Send, T: Send"
+body = "Ok(JoinHandle(unsafe { self.spawn_unchecked_(f, None) }?))"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/thread/struct.Builder.html#method.spawn_unchecked"
+
+[[entry]]
+id = "1.82::const::const_int_from_str"
+kind = "const"
+feature = "const_int_from_str"
+since = "1.82"
+const_since = "1.82"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::from_str_radix",
+    "u16::from_str_radix",
+    "u32::from_str_radix",
+    "u64::from_str_radix",
+    "u128::from_str_radix",
+    "usize::from_str_radix",
+]
+signature = "pub const fn from_str_radix(src: &str, radix:u32) -> Result<u32,ParseIntError>"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/primitive.u32.html#method.from_str_radix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::from_str_radix",
+    "i16::from_str_radix",
+    "i32::from_str_radix",
+    "i64::from_str_radix",
+    "i128::from_str_radix",
+    "isize::from_str_radix",
+]
+signature = "pub const fn from_str_radix(src: &str, radix:u32) -> Result<i32,ParseIntError>"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/primitive.i32.html#method.from_str_radix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::ParseIntError::kind"]
+signature = "pub const fn kind(&self) -> &IntErrorKind"
+body = "&self.kind"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/num/struct.ParseIntError.html#method.kind"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::num::can_not_overflow"]
+signature = "pub const fn can_not_overflow<T>(radix: u32, is_signed_ty: bool, digits: &[u8]) -> bool"
+body = "radix<= 16 && digits.len()<= mem::size_of::<T>() * 2 - is_signed_ty as usize"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/num/fn.can_not_overflow.html"
+
+[[entry]]
+id = "1.82::const::const_waker"
+kind = "const"
+feature = "const_waker"
+since = "1.82"
+const_since = "1.82"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Context::from_waker"]
+signature = "pub const fn from_waker(waker: &'a Waker) -> Self"
+body = "ContextBuilder::from_waker(waker).build()"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/task/struct.Context.html#method.from_waker"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Context::waker"]
+signature = "pub const fn waker(&self) -> &'a Waker"
+body = "&self.waker"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/task/struct.Context.html#method.waker"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::ContextBuilder::build"]
+signature = "pub const fn build(self) -> Context<'a>"
+body = "let ContextBuilder { waker, local_waker, ext, _marker, _marker2 } = self; Context { waker, local_waker, ext: AssertUnwindSafe(ext), _marker, _marker2 }"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/task/struct.ContextBuilder.html#method.build"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::ContextBuilder::from_waker"]
+signature = "pub const fn from_waker(waker: &'a Waker) -> Self"
+body = "let local_waker = unsafe { transmute(waker) }; Self { waker: waker, local_waker, ext: ExtData::None(()), _marker: PhantomData, _marker2: PhantomData, }"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/task/struct.ContextBuilder.html#method.from_waker"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Waker::from_raw"]
+signature = "pub const unsafe fn from_raw(waker: RawWaker) -> Waker"
+body = "Waker { waker }"
+docs_url = "https://doc.rust-lang.org/1.82.0/core/task/struct.Waker.html#method.from_raw"
+
+[[entry]]
+id = "1.82::note::cargo::pr14141"
+kind = "note"
+since = "1.82"
+section = "Cargo"
+summary = "feat: Add `info` cargo subcommand"
+pr_url = "https://github.com/rust-lang/cargo/pull/14141"
+
+[[entry]]
+id = "1.82::note::compatibility_notes::pr126158"
+kind = "note"
+since = "1.82"
+section = "Compatibility Notes"
+summary = "We now disallow setting some built-in cfgs via the command-line with the newly added `explicit_builtin_cfgs_in_flags` lint in order to prevent incoherent state, eg. `windows` cfg active but target is Linux based. The appropriate `rustc` flag should be used instead."
+pr_url = "https://github.com/rust-lang/rust/pull/126158"
+
+[[entry]]
+id = "1.82::note::compatibility_notes::pr128254"
+kind = "note"
+since = "1.82"
+section = "Compatibility Notes"
+summary = "The standard library has a new implementation of `binary_search` which significantly improves performance (#128254). However when a sorted slice has multiple values which compare equal, the new implementation may select a different value among the equal ones than the old implementation."
+pr_url = "https://github.com/rust-lang/rust/pull/128254"
+
+[[entry]]
+id = "1.82::note::compatibility_notes::pr128259"
+kind = "note"
+since = "1.82"
+section = "Compatibility Notes"
+summary = "illumos/Solaris now sets `MSG_NOSIGNAL` when writing to sockets. This avoids killing the process with SIGPIPE when writing to a closed socket, which matches the existing behavior on other UNIX targets."
+pr_url = "https://github.com/rust-lang/rust/pull/128259"
+
+[[entry]]
+id = "1.82::note::compatibility_notes::pr128400"
+kind = "note"
+since = "1.82"
+section = "Compatibility Notes"
+summary = "Removes a problematic hack that always passed the --whole-archive linker flag for tests, which may cause linker errors for code accidentally relying on it."
+pr_url = "https://github.com/rust-lang/rust/pull/128400"
+
+[[entry]]
+id = "1.82::note::compatibility_notes::pr128511"
+kind = "note"
+since = "1.82"
+section = "Compatibility Notes"
+summary = "The WebAssembly target features `multivalue` and `reference-types` are now both enabled by default. These two features both have subtle changes implied for generated WebAssembly binaries. For the `multivalue` feature, WebAssembly target support has changed when upgrading to LLVM 19. Support for generating functions with multiple returns no longer works and `-Ctarget-feature=+multivalue` has a different meaning than it did in LLVM 18 and prior. There is no longer any supported means to generate a module that has a function with multiple returns in WebAssembly from Rust source code. For the `reference-types` feature the encoding of immediates in the `call_indirect`, a commonly used instruction by the WebAssembly backend, has changed. Validators and parsers which don't understand the `reference-types` proposal will no longer accept modules produced by LLVM due to this change in encoding of immediates. Additionally these features being enabled are encoded in the `target_features` custom section and may affect downstream tooling such as `wasm-opt` consuming the module. Generating a WebAssembly module that disables default features requires `-Zbuild-std` support from Cargo and more information can be found at rust-lang/rust#128511."
+pr_url = "https://github.com/rust-lang/rust/pull/128511"
+
+[[entry]]
+id = "1.82::note::compatibility_notes::pr130531"
+kind = "note"
+since = "1.82"
+section = "Compatibility Notes"
+summary = "Rust now raises unsafety errors for union patterns in parameter-position"
+pr_url = "https://github.com/rust-lang/rust/pull/130531"
+
+[[entry]]
+id = "1.82::note::language::pr120221"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Don't make statement nonterminals match pattern nonterminals"
+pr_url = "https://github.com/rust-lang/rust/pull/120221"
+
+[[entry]]
+id = "1.82::note::language::pr122792"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Patterns matching empty types can now be omitted in common cases"
+pr_url = "https://github.com/rust-lang/rust/pull/122792"
+
+[[entry]]
+id = "1.82::note::language::pr124336"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Enforce supertrait outlives obligations when using trait impls"
+pr_url = "https://github.com/rust-lang/rust/pull/124336"
+
+[[entry]]
+id = "1.82::note::language::pr125834"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "`addr_of(_mut)!` macros and the newly stabilized `&raw (const|mut)` are now safe to use with all static items"
+pr_url = "https://github.com/rust-lang/rust/pull/125834"
+
+[[entry]]
+id = "1.82::note::language::pr126152"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "size_of_val_raw: for length 0 this is safe to call"
+pr_url = "https://github.com/rust-lang/rust/pull/126152"
+
+[[entry]]
+id = "1.82::note::language::pr127054"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Reorder trait bound modifiers *after* `for<...>` binder in trait bounds"
+pr_url = "https://github.com/rust-lang/rust/pull/127054"
+
+[[entry]]
+id = "1.82::note::language::pr127672"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize `+ use<'lt>` opaque type precise capturing (RFC 3617)"
+pr_url = "https://github.com/rust-lang/rust/pull/127672"
+
+[[entry]]
+id = "1.82::note::language::pr127679"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize `&raw const` and `&raw mut` operators (RFC 2582)"
+pr_url = "https://github.com/rust-lang/rust/pull/127679"
+
+[[entry]]
+id = "1.82::note::language::pr127921"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize unsafe extern blocks (RFC 3484)"
+pr_url = "https://github.com/rust-lang/rust/pull/127921"
+
+[[entry]]
+id = "1.82::note::language::pr128284"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize nested field access in `offset_of!`"
+pr_url = "https://github.com/rust-lang/rust/pull/128284"
+
+[[entry]]
+id = "1.82::note::language::pr128438"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Do not require `T` to be live when dropping `[T; 0]`"
+pr_url = "https://github.com/rust-lang/rust/pull/128438"
+
+[[entry]]
+id = "1.82::note::language::pr128570"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize `const` operands in inline assembly"
+pr_url = "https://github.com/rust-lang/rust/pull/128570"
+
+[[entry]]
+id = "1.82::note::language::pr128596"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize floating-point arithmetic in `const fn`"
+pr_url = "https://github.com/rust-lang/rust/pull/128596"
+
+[[entry]]
+id = "1.82::note::language::pr128771"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Stabilize explicit opt-in to unsafe attributes"
+pr_url = "https://github.com/rust-lang/rust/pull/128771"
+
+[[entry]]
+id = "1.82::note::language::pr129559"
+kind = "note"
+since = "1.82"
+section = "Language"
+summary = "Document NaN bit patterns guarantees"
+pr_url = "https://github.com/rust-lang/rust/pull/129559"
+
+[[entry]]
+id = "1.82::note::libraries::pr126877"
+kind = "note"
+since = "1.82"
+section = "Libraries"
+summary = "Generalize `{Rc,Arc}::make_mut()` to `Path`, `OsStr`, and `CStr`."
+pr_url = "https://github.com/rust-lang/rust/pull/126877"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::1f497b9c"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u32x4_relaxed_trunc_f32x4`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::220e0c09"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u32x4_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::22e19412"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i8x16_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::24044fc9"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i16x8_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::2951ac9c"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86_64::_bextri_u32`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::2d5f501b"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f64x2_relaxed_nmadd`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::32849634"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_storeu_si16`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::389b87ba"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f32x4_relaxed_max`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::3a5a4e44"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i16x8_relaxed_dot_i8x16_i7x16`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::434e2a93"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f32x4_relaxed_nmadd`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::44791ec6"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_inserti_si64`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::4eeeb784"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f32x4_relaxed_min`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::5b7d427e"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i32x4_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::63464cb7"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i64x2_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::75831c85"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_loadu_si32`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::796e6582"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u16x8_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::7f9e302d"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i8x16_relaxed_swizzle`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::83974139"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_broadcastsi128_si256`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::876224a2"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u16x8_relaxed_q15mulr`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::89c75074"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i32x4_relaxed_trunc_f64x2_zero`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::97dbb010"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u32x4_relaxed_trunc_f64x2_zero`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::982eeae2"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u8x16_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::9cf69c80"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f32x4_relaxed_madd`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::9e51649c"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i32x4_relaxed_dot_i8x16_i7x16_add`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::9fe35555"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_tzcnt_u16`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::a9f074a7"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u64x2_relaxed_laneselect`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::b22c71cf"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i16x8_relaxed_q15mulr`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::c27e5bc8"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86_64::_bextri_u64`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::cef54e1b"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u16x8_relaxed_dot_i8x16_i7x16`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::d0a6cc05"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm256_stream_load_si256`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::d113c9e1"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_loadu_si16`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::d79b7746"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f64x2_relaxed_madd`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::d8351b9f"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_storeu_si32`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::d9c12f02"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u8x16_relaxed_swizzle`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::dbbe608d"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f64x2_relaxed_max`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::eb9a6dc4"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::u32x4_relaxed_dot_i8x16_i7x16_add`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::ec065a32"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::i32x4_relaxed_trunc_f32x4`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::ed84037b"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::wasm32::f64x2_relaxed_min`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::f025c2fa"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_extracti_si64`"
+
+[[entry]]
+id = "1.82::note::stabilized_apis::f3644f9f"
+kind = "note"
+since = "1.82"
+section = "Stabilized APIs"
+summary = "`core::arch::x86::_mm_storeu_si64`"
+
+[[entry]]
+id = "1.82::deprecated::std_panic_panicinfo"
+kind = "deprecated"
+since = "1.82"
+available_in = "std"
+summary = "use `PanicHookInfo` instead"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["std::panic::PanicInfo"]
+signature = "pub type PanicInfo<'a> = PanicHookInfo<'a>"
+docs_url = "https://doc.rust-lang.org/1.82.0/std/panic/type.PanicInfo.html"

@@ -1,0 +1,452 @@
+schema_version = 1
+rust_version = "1.86"
+source_ref = "1.86.0"
+prev_ref = "1.85.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.86::lang::target_feature_11"
+kind = "lang"
+feature = "target_feature_11"
+since = "1.86"
+summary = "Allows the use of `#[target_feature]` on safe functions."
+pr_url = "https://github.com/rust-lang/rust/issues/69098"
+
+[[entry]]
+id = "1.86::lang::trait_upcasting"
+kind = "lang"
+feature = "trait_upcasting"
+since = "1.86"
+summary = "Allows dyn upcasting trait objects via supertraits. Dyn upcasting is casting, e.g., `dyn Foo -> dyn Bar` where `Foo: Bar`."
+pr_url = "https://github.com/rust-lang/rust/issues/65991"
+
+[[entry]]
+id = "1.86::lib::float_next_up_down"
+kind = "lib"
+feature = "float_next_up_down"
+since = "1.86"
+const_since = "1.86"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::next_down",
+    "f64::next_down",
+]
+signature = "pub const fn next_down(self) -> Self"
+body = "let bits = self.to_bits(); if self.is_nan() || bits == Self::NEG_INFINITY.to_bits() { return self; } let abs = bits & !Self::SIGN_MASK; let next_bits = if abs == 0 { Self::NEG_TINY_BITS } else if bits == abs { bits - 1 } else { bits + 1 }; Self::from_bits(next_bits)"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.f64.html#method.next_down"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::next_up",
+    "f64::next_up",
+]
+signature = "pub const fn next_up(self) -> Self"
+body = "let bits = self.to_bits(); if self.is_nan() || bits == Self::INFINITY.to_bits() { return self; } let abs = bits & !Self::SIGN_MASK; let next_bits = if abs == 0 { Self::TINY_BITS } else if bits == abs { bits + 1 } else { bits - 1 }; Self::from_bits(next_bits)"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.f64.html#method.next_up"
+
+[[entry]]
+id = "1.86::lib::get_many_mut"
+kind = "lib"
+feature = "get_many_mut"
+since = "1.86"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["core::slice::GetDisjointMutError"]
+signature = "impl Error for core::slice::GetDisjointMutError"
+docs_url = "https://doc.rust-lang.org/1.86.0/core/slice/struct.GetDisjointMutError.html#impl-Error-for-GetDisjointMutError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["core::slice::GetDisjointMutError"]
+signature = "impl fmt::Display for GetDisjointMutError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let msg = match self { GetDisjointMutError::IndexOutOfBounds => "an index is out of bounds", GetDisjointMutError::OverlappingIndices => "there were overlapping indices", }; fmt::Display::fmt(msg, f) }"""]
+docs_url = "https://doc.rust-lang.org/1.86.0/core/slice/struct.GetDisjointMutError.html#impl-Display-for-GetDisjointMutError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::get_disjoint_mut"]
+where_bounds = "where I: GetDisjointMutIndex + SliceIndex<Self>"
+signature = "pub fn get_disjoint_mut<I, const N: usize>(&mut self, indices: [I; N]) -> Result<[&mut I::Output; N], GetDisjointMutError> where I: GetDisjointMutIndex + SliceIndex<Self>"
+body = "get_disjoint_check_valid(&indices, self.len())?; unsafe { Ok(self.get_disjoint_unchecked_mut(indices)) }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.slice.html#method.get_disjoint_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::get_disjoint_unchecked_mut"]
+where_bounds = "where I: GetDisjointMutIndex + SliceIndex<Self>"
+signature = "pub unsafe fn get_disjoint_unchecked_mut<I, const N: usize>(&mut self, indices: [I; N]) -> [&mut I::Output; N] where I: GetDisjointMutIndex + SliceIndex<Self>"
+body = "let slice: *mut [T] = self; let mut arr: mem::MaybeUninit<[&mut I::Output; N]> = mem::MaybeUninit::uninit(); let arr_ptr = arr.as_mut_ptr(); unsafe { for i in 0..N { let idx = indices.get_unchecked(i).clone(); arr_ptr.cast::<&mut I::Output>().add(i).write(&mut *slice.get_unchecked_mut(idx)); } arr.assume_init() }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.slice.html#method.get_disjoint_unchecked_mut"
+
+[[entry.items]]
+item_kind = "enum"
+paths = ["core::slice::GetDisjointMutError"]
+signature = "pub enum GetDisjointMutError"
+docs_url = "https://doc.rust-lang.org/1.86.0/core/slice/enum.GetDisjointMutError.html"
+
+[[entry]]
+id = "1.86::lib::map_many_mut"
+kind = "lib"
+feature = "map_many_mut"
+since = "1.86"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::HashMap::get_disjoint_mut"]
+where_bounds = "where K: Borrow<Q>, Q: Hash + Eq"
+signature = "pub fn get_disjoint_mut<Q: ?Sized, const N: usize>(&mut self, ks: [&Q; N]) -> [Option<&'_ mut V>; N] where K: Borrow<Q>, Q: Hash + Eq"
+body = "self.base.get_many_mut(ks)"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/collections/map/struct.HashMap.html#method.get_disjoint_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::HashMap::get_disjoint_unchecked_mut"]
+where_bounds = "where K: Borrow<Q>, Q: Hash + Eq"
+signature = "pub unsafe fn get_disjoint_unchecked_mut<Q: ?Sized, const N: usize>(&mut self, ks: [&Q; N]) -> [Option<&'_ mut V>; N] where K: Borrow<Q>, Q: Hash + Eq"
+body = "unsafe { self.base.get_many_unchecked_mut(ks) }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/collections/map/struct.HashMap.html#method.get_disjoint_unchecked_mut"
+
+[[entry]]
+id = "1.86::lib::non_zero_count_ones"
+kind = "lib"
+feature = "non_zero_count_ones"
+since = "1.86"
+const_since = "1.86"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::count_ones",
+    "core::num::NonZero<u16>::count_ones",
+    "core::num::NonZero<u32>::count_ones",
+    "core::num::NonZero<u64>::count_ones",
+    "core::num::NonZero<u128>::count_ones",
+    "core::num::NonZero<usize>::count_ones",
+]
+signature = "pub const fn count_ones(self) -> NonZero<u32>"
+body = "unsafe{NonZero::new_unchecked(self.get().count_ones())}"
+docs_url = "https://doc.rust-lang.org/1.86.0/core/num/struct.NonZero.html#method.count_ones"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::count_ones",
+    "core::num::NonZero<i16>::count_ones",
+    "core::num::NonZero<i32>::count_ones",
+    "core::num::NonZero<i64>::count_ones",
+    "core::num::NonZero<i128>::count_ones",
+    "core::num::NonZero<isize>::count_ones",
+]
+signature = "pub const fn count_ones(self) -> NonZero<u32>"
+body = "unsafe{NonZero::new_unchecked(self.get().count_ones())}"
+docs_url = "https://doc.rust-lang.org/1.86.0/core/num/struct.NonZero.html#method.count_ones"
+
+[[entry]]
+id = "1.86::lib::once_wait"
+kind = "lib"
+feature = "once_wait"
+since = "1.86"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::wait"]
+signature = "pub fn wait(&self) -> &T"
+body = "self.once.wait_force(); unsafe { self.get_unchecked() }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/sync/struct.OnceLock.html#method.wait"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::poison::Once::wait"]
+signature = "pub fn wait(&self)"
+body = "if !self.inner.is_completed() { self.inner.wait(false); }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/sync/poison/struct.Once.html#method.wait"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::poison::Once::wait_force"]
+signature = "pub fn wait_force(&self)"
+body = "if !self.inner.is_completed() { self.inner.wait(true); }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/sync/poison/struct.Once.html#method.wait_force"
+
+[[entry]]
+id = "1.86::lib::vec_pop_if"
+kind = "lib"
+feature = "vec_pop_if"
+since = "1.86"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["VEC_POP_IF"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::pop_if"]
+signature = "pub fn pop_if(&mut self, predicate: impl FnOnce(&mut T) -> bool) -> Option<T>"
+body = "let last = self.last_mut()?; if predicate(last) { self.pop() } else { None }"
+docs_url = "https://doc.rust-lang.org/1.86.0/alloc/vec/struct.Vec.html#method.pop_if"
+
+[[entry]]
+id = "1.86::const::const_black_box"
+kind = "const"
+feature = "const_black_box"
+since = "1.86"
+const_since = "1.86"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::hint::black_box"]
+signature = "pub const fn black_box<T>(dummy: T) -> T"
+body = "crate::intrinsics::black_box(dummy)"
+docs_url = "https://doc.rust-lang.org/1.86.0/core/hint/fn.black_box.html"
+
+[[entry]]
+id = "1.86::const::const_is_char_boundary"
+kind = "const"
+feature = "const_is_char_boundary"
+since = "1.86"
+const_since = "1.86"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::is_char_boundary"]
+signature = "pub const fn is_char_boundary(&self, index: usize) -> bool"
+body = "if index == 0 { return true; } if index >= self.len() { index == self.len() } else { self.as_bytes()[index].is_utf8_char_boundary() }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.str.html#method.is_char_boundary"
+
+[[entry]]
+id = "1.86::const::const_mut_cursor"
+kind = "const"
+feature = "const_mut_cursor"
+since = "1.86"
+const_since = "1.86"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::Cursor::get_mut"]
+signature = "pub const fn get_mut(&mut self) -> &mut T"
+body = "&mut self.inner"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/io/struct.Cursor.html#method.get_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::Cursor::set_position"]
+signature = "pub const fn set_position(&mut self, pos: u64)"
+body = "self.pos = pos;"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/io/struct.Cursor.html#method.set_position"
+
+[[entry]]
+id = "1.86::const::const_str_split_at"
+kind = "const"
+feature = "const_str_split_at"
+since = "1.86"
+const_since = "1.86"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::split_at"]
+signature = "pub const fn split_at(&self, mid: usize) -> (&str, &str)"
+body = "match self.split_at_checked(mid) { None => slice_error_fail(self, 0, mid), Some(pair) => pair, }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.str.html#method.split_at"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::split_at_checked"]
+signature = "pub const fn split_at_checked(&self, mid: usize) -> Option<(&str, &str)>"
+body = "if self.is_char_boundary(mid) { Some(unsafe { self.split_at_unchecked(mid) }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.str.html#method.split_at_checked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::split_at_mut"]
+signature = "pub const fn split_at_mut(&mut self, mid: usize) -> (&mut str, &mut str)"
+body = "if self.is_char_boundary(mid) { unsafe { self.split_at_mut_unchecked(mid) } } else { slice_error_fail(self, 0, mid) }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.str.html#method.split_at_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::split_at_mut_checked"]
+signature = "pub const fn split_at_mut_checked(&mut self, mid: usize) -> Option<(&mut str, &mut str)>"
+body = "if self.is_char_boundary(mid) { Some(unsafe { self.split_at_mut_unchecked(mid) }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.86.0/std/primitive.str.html#method.split_at_mut_checked"
+
+[[entry]]
+id = "1.86::note::cargo::pr14980"
+kind = "note"
+since = "1.86"
+section = "Cargo"
+summary = "Simplify the implementation of `SourceID` comparisons. This may potentially change behavior if the canonicalized URL compares differently in alternative registries."
+pr_url = "https://github.com/rust-lang/cargo/pull/14980"
+
+[[entry]]
+id = "1.86::note::cargo::pr15057"
+kind = "note"
+since = "1.86"
+section = "Cargo"
+summary = "Deprecate the token argument in `cargo login` to avoid shell history leaks."
+pr_url = "https://github.com/rust-lang/cargo/pull/15057"
+
+[[entry]]
+id = "1.86::note::cargo::pr15066"
+kind = "note"
+since = "1.86"
+section = "Cargo"
+summary = "When merging, replace rather than combine configuration keys that refer to a program path and its arguments."
+pr_url = "https://github.com/rust-lang/cargo/pull/15066"
+
+[[entry]]
+id = "1.86::note::cargo::pr15071"
+kind = "note"
+since = "1.86"
+section = "Cargo"
+summary = "Error if both `--package` and `--workspace` are passed but the requested package is missing. This was previously silently ignored, which was considered a bug since missing packages should be reported."
+pr_url = "https://github.com/rust-lang/cargo/pull/15071"
+
+[[entry]]
+id = "1.86::note::compatibility_notes::pr133951"
+kind = "note"
+since = "1.86"
+section = "Compatibility Notes"
+summary = "The `wasm_c_abi` future compatibility warning is now a hard error. Users of `wasm-bindgen` should upgrade to at least version 0.2.89, otherwise compilation will fail."
+pr_url = "https://github.com/rust-lang/rust/pull/133951"
+
+[[entry]]
+id = "1.86::note::compatibility_notes::pr134300"
+kind = "note"
+since = "1.86"
+section = "Compatibility Notes"
+summary = "Remove long-deprecated no-op attributes `#![no_start]` and `#![crate_id]`."
+pr_url = "https://github.com/rust-lang/rust/pull/134300"
+
+[[entry]]
+id = "1.86::note::compatibility_notes::pr135964"
+kind = "note"
+since = "1.86"
+section = "Compatibility Notes"
+summary = "The future incompatibility lint `cenum_impl_drop_cast` has been made into a hard error. This means it is now an error to cast a field-less enum to an integer if the enum implements `Drop`."
+pr_url = "https://github.com/rust-lang/rust/pull/135964"
+
+[[entry]]
+id = "1.86::note::compatibility_notes::pr137037"
+kind = "note"
+since = "1.86"
+section = "Compatibility Notes"
+summary = 'SSE2 is now required for "i686" 32-bit x86 hard-float targets; disabling it causes a warning that will become a hard error eventually. To compile for pre-SSE2 32-bit x86, use a "i586" target instead.'
+pr_url = "https://github.com/rust-lang/rust/pull/137037"
+
+[[entry]]
+id = "1.86::note::language::pr126604"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "Rust now lints about double negations, to catch cases that might have intended to be a prefix decrement operator (`--x`) as written in other languages. This was previously a clippy lint, `clippy::double_neg`, and is now available directly in Rust as `double_negations`."
+pr_url = "https://github.com/rust-lang/rust/pull/126604"
+
+[[entry]]
+id = "1.86::note::language::pr132397"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "The `missing_abi` lint now warns-by-default."
+pr_url = "https://github.com/rust-lang/rust/pull/132397"
+
+[[entry]]
+id = "1.86::note::language::pr133700"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "More pointers are now detected as definitely not-null based on their alignment in const eval."
+pr_url = "https://github.com/rust-lang/rust/pull/133700"
+
+[[entry]]
+id = "1.86::note::language::pr133925"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "Empty `repr()` attribute applied to invalid items are now correctly rejected."
+pr_url = "https://github.com/rust-lang/rust/pull/133925"
+
+[[entry]]
+id = "1.86::note::language::pr134090"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "Allow safe functions to be marked with the `#[target_feature]` attribute."
+pr_url = "https://github.com/rust-lang/rust/pull/134090"
+
+[[entry]]
+id = "1.86::note::language::pr134276"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "Inner attributes `#![test]` and `#![rustfmt::skip]` are no longer accepted in more places than intended."
+pr_url = "https://github.com/rust-lang/rust/pull/134276"
+
+[[entry]]
+id = "1.86::note::language::pr134367"
+kind = "note"
+since = "1.86"
+section = "Language"
+summary = "Stabilize upcasting trait objects to supertraits."
+pr_url = "https://github.com/rust-lang/rust/pull/134367"
+
+[[entry]]
+id = "1.86::note::libraries::pr134143"
+kind = "note"
+since = "1.86"
+section = "Libraries"
+summary = "The type of `FromBytesWithNulError` in `CStr::from_bytes_with_nul(bytes: &[u8]) -> Result<&Self, FromBytesWithNulError>` was changed from an opaque struct to an enum, allowing users to examine why the conversion failed."
+pr_url = "https://github.com/rust-lang/rust/pull/134143"
+
+[[entry]]
+id = "1.86::note::libraries::pr134272"
+kind = "note"
+since = "1.86"
+section = "Libraries"
+summary = "Remove `RustcDecodable` and `RustcEncodable`."
+pr_url = "https://github.com/rust-lang/rust/pull/134272"
+
+[[entry]]
+id = "1.86::note::libraries::pr134283"
+kind = "note"
+since = "1.86"
+section = "Libraries"
+summary = "Deprecate libtest's `--logfile` option."
+pr_url = "https://github.com/rust-lang/rust/pull/134283"
+
+[[entry]]
+id = "1.86::note::libraries::pr134679"
+kind = "note"
+since = "1.86"
+section = "Libraries"
+summary = "On recent versions of Windows, `std::fs::remove_file` will now remove read-only files."
+pr_url = "https://github.com/rust-lang/rust/pull/134679"
+
+[[entry]]
+id = "1.86::note::rustdoc::pr133636"
+kind = "note"
+since = "1.86"
+section = "Rustdoc"
+summary = "Add a sans-serif font setting."
+pr_url = "https://github.com/rust-lang/rust/pull/133636"

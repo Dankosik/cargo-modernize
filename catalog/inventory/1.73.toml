@@ -1,0 +1,483 @@
+schema_version = 1
+rust_version = "1.73"
+source_ref = "1.73.0"
+prev_ref = "1.72.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.73::lang::abi_thiscall"
+kind = "lang"
+feature = "abi_thiscall"
+since = "1.73"
+summary = "Allows using the `thiscall` ABI."
+
+[[entry]]
+id = "1.73::lib::cstr_from_bytes_until_nul"
+kind = "lib"
+feature = "cstr_from_bytes_until_nul"
+since = "1.73"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::ffi::FromBytesUntilNulError"]
+reexport_of = "core::ffi::FromBytesUntilNulError"
+signature = "pub use core::ffi::FromBytesUntilNulError as FromBytesUntilNulError"
+
+[[entry]]
+id = "1.73::lib::empty_write"
+kind = "lib"
+feature = "empty_write"
+since = "1.73"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Write"
+self_types = ["&Empty"]
+signature = "impl Write for &Empty"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len()) }",
+    "fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> { let total_len = bufs.iter().map(|b| b.len()).sum(); Ok(total_len) }",
+    "fn is_write_vectored(&self) -> bool { true }",
+    "fn flush(&mut self) -> io::Result<()> { Ok(()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/primitive.reference.html#impl-Write-for-%26Empty"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Write"
+self_types = ["std::io::Empty"]
+signature = "impl Write for Empty"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len()) }",
+    "fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> { let total_len = bufs.iter().map(|b| b.len()).sum(); Ok(total_len) }",
+    "fn is_write_vectored(&self) -> bool { true }",
+    "fn flush(&mut self) -> io::Result<()> { Ok(()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/io/struct.Empty.html#impl-Write-for-Empty"
+
+[[entry]]
+id = "1.73::lib::int_roundings1"
+kind = "lib"
+feature = "int_roundings1"
+since = "1.73"
+const_since = "1.73"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["DIV_CEIL"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::checked_next_multiple_of",
+    "u16::checked_next_multiple_of",
+    "u32::checked_next_multiple_of",
+    "u64::checked_next_multiple_of",
+    "u128::checked_next_multiple_of",
+    "usize::checked_next_multiple_of",
+]
+signature = "pub const fn checked_next_multiple_of(self, rhs:Self) -> Option<Self>"
+body = "match try_opt!(self.checked_rem(rhs)){0=>Some(self),r=>self.checked_add(rhs-r)}"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/primitive.u32.html#method.checked_next_multiple_of"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::div_ceil",
+    "u16::div_ceil",
+    "u32::div_ceil",
+    "u64::div_ceil",
+    "u128::div_ceil",
+    "usize::div_ceil",
+]
+signature = "pub const fn div_ceil(self, rhs:Self) -> Self"
+body = "let d=self/rhs;let r=self%rhs;if r>0&&rhs>0{d+1}else{d}"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/primitive.u32.html#method.div_ceil"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::next_multiple_of",
+    "u16::next_multiple_of",
+    "u32::next_multiple_of",
+    "u64::next_multiple_of",
+    "u128::next_multiple_of",
+    "usize::next_multiple_of",
+]
+signature = "pub const fn next_multiple_of(self, rhs:Self) -> Self"
+body = "match self%rhs{0=>self,r=>self+(rhs-r)}"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/primitive.u32.html#method.next_multiple_of"
+
+[[entry]]
+id = "1.73::lib::io_traits_arc"
+kind = "lib"
+feature = "io_traits_arc"
+since = "1.73"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Read"
+self_types = ["std::fs::Arc<File>"]
+signature = "impl Read for Arc<File>"
+methods = [
+    "fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { (&**self).read(buf) }",
+    "fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> { (&**self).read_vectored(bufs) }",
+    "fn read_buf(&mut self, cursor: BorrowedCursor<'_>) -> io::Result<()> { (&**self).read_buf(cursor) }",
+    "fn is_read_vectored(&self) -> bool { (&**self).is_read_vectored() }",
+]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/fs/struct.Arc.html#impl-Read-for-Arc%3CFile%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Seek"
+self_types = ["std::fs::Arc<File>"]
+signature = "impl Seek for Arc<File>"
+methods = ["fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> { (&**self).seek(pos) }"]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/fs/struct.Arc.html#impl-Seek-for-Arc%3CFile%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Write"
+self_types = ["std::fs::Arc<File>"]
+signature = "impl Write for Arc<File>"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { (&**self).write(buf) }",
+    "fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> { (&**self).write_vectored(bufs) }",
+    "fn is_write_vectored(&self) -> bool { (&**self).is_write_vectored() }",
+    "fn flush(&mut self) -> io::Result<()> { (&**self).flush() }",
+]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/fs/struct.Arc.html#impl-Write-for-Arc%3CFile%3E"
+
+[[entry]]
+id = "1.73::lib::local_key_cell_methods"
+kind = "lib"
+feature = "local_key_cell_methods"
+since = "1.73"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<Cell<T>>::get"]
+where_bounds = "where T: Copy"
+signature = "pub fn get(&'static self) -> T where T: Copy"
+body = "self.with(|cell| cell.get())"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.get"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<Cell<T>>::replace"]
+signature = "pub fn replace(&'static self, value: T) -> T"
+body = "self.with(|cell| cell.replace(value))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.replace"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<Cell<T>>::set"]
+signature = "pub fn set(&'static self, value: T)"
+body = "self.initialize_with(Cell::new(value), |value, cell| { if let Some(value) = value { cell.set(value.into_inner()); } });"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.set"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<Cell<T>>::take"]
+where_bounds = "where T: Default"
+signature = "pub fn take(&'static self) -> T where T: Default"
+body = "self.with(|cell| cell.take())"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.take"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<RefCell<T>>::replace"]
+signature = "pub fn replace(&'static self, value: T) -> T"
+body = "self.with(|cell| cell.replace(value))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.replace"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<RefCell<T>>::set"]
+signature = "pub fn set(&'static self, value: T)"
+body = "self.initialize_with(RefCell::new(value), |value, cell| { if let Some(value) = value { *cell.borrow_mut() = value.into_inner(); } });"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.set"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<RefCell<T>>::take"]
+where_bounds = "where T: Default"
+signature = "pub fn take(&'static self) -> T where T: Default"
+body = "self.with(|cell| cell.take())"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.take"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<RefCell<T>>::with_borrow"]
+where_bounds = "where F: FnOnce(&T) -> R"
+signature = "pub fn with_borrow<F, R>(&'static self, f: F) -> R where F: FnOnce(&T) -> R"
+body = "self.with(|cell| f(&cell.borrow()))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.with_borrow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::LocalKey<RefCell<T>>::with_borrow_mut"]
+where_bounds = "where F: FnOnce(&mut T) -> R"
+signature = "pub fn with_borrow_mut<F, R>(&'static self, f: F) -> R where F: FnOnce(&mut T) -> R"
+body = "self.with(|cell| f(&mut cell.borrow_mut()))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/thread/struct.LocalKey.html#method.with_borrow_mut"
+
+[[entry]]
+id = "1.73::lib::process-exitcode-default"
+kind = "lib"
+feature = "process-exitcode-default"
+since = "1.73"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::process::ExitStatus"]
+signature = "impl Default for ExitStatus"
+methods = ["fn default() -> Self { ExitStatus::from_inner(imp::ExitStatus::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/process/struct.ExitStatus.html#impl-Default-for-ExitStatus"
+
+[[entry]]
+id = "1.73::lib::slice_index_str_with_ops_bound_pair"
+kind = "lib"
+feature = "slice_index_str_with_ops_bound_pair"
+since = "1.73"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<str>"
+self_types = ["(ops::Bound<usize>, ops::Bound<usize>)"]
+signature = "unsafe impl SliceIndex<str> for (ops::Bound<usize>, ops::Bound<usize>)"
+methods = [
+    "fn get(self, slice: &str) -> Option<&str> { crate::slice::index::into_range(slice.len(), self)?.get(slice) }",
+    "fn get_mut(self, slice: &mut str) -> Option<&mut str> { crate::slice::index::into_range(slice.len(), self)?.get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const str) -> *const str { let len = (slice as *const [u8]).len(); unsafe { crate::slice::index::into_range_unchecked(len, self).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut str { let len = (slice as *mut [u8]).len(); unsafe { crate::slice::index::into_range_unchecked(len, self).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.73.0/std/primitive.tuple.html#impl-SliceIndex%3Cstr%3E-for-Bound%3Cusize%3E,+ops::Bound%3Cusize%3E)"
+
+[[entry]]
+id = "1.73::lib::unix_chown"
+kind = "lib"
+feature = "unix_chown"
+since = "1.73"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::os::unix::fs::chown"]
+signature = "pub fn chown<P: AsRef<Path>>(dir: P, uid: Option<u32>, gid: Option<u32>) -> io::Result<()>"
+body = "sys::fs::chown(dir.as_ref(), uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/os/unix/fs/fn.chown.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::os::unix::fs::fchown"]
+signature = "pub fn fchown<F: AsFd>(fd: F, uid: Option<u32>, gid: Option<u32>) -> io::Result<()>"
+body = "sys::fs::fchown(fd.as_fd().as_raw_fd(), uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/os/unix/fs/fn.fchown.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::os::unix::fs::lchown"]
+signature = "pub fn lchown<P: AsRef<Path>>(dir: P, uid: Option<u32>, gid: Option<u32>) -> io::Result<()>"
+body = "sys::fs::lchown(dir.as_ref(), uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX))"
+docs_url = "https://doc.rust-lang.org/1.73.0/std/os/unix/fs/fn.lchown.html"
+
+[[entry]]
+id = "1.73::const::const_nonnull_as_ref"
+kind = "const"
+feature = "const_nonnull_as_ref"
+since = "1.73"
+const_since = "1.73"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::as_ref"]
+signature = "pub const unsafe fn as_ref<'a>(&self) -> &'a T"
+body = "unsafe { &*self.as_ptr().cast_const() }"
+docs_url = "https://doc.rust-lang.org/1.73.0/core/ptr/struct.NonNull.html#method.as_ref"
+
+[[entry]]
+id = "1.73::const::const_weak_new"
+kind = "const"
+feature = "const_weak_new"
+since = "1.73"
+const_since = "1.73"
+available_in = "alloc"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Weak::new"]
+signature = "pub const fn new() -> Weak<T>"
+body = "Weak { ptr: unsafe { NonNull::new_unchecked(ptr::invalid_mut::<RcBox<T>>(usize::MAX)) }, alloc: Global, }"
+docs_url = "https://doc.rust-lang.org/1.73.0/alloc/rc/struct.Weak.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Weak::new"]
+signature = "pub const fn new() -> Weak<T>"
+body = "Weak { ptr: unsafe { NonNull::new_unchecked(ptr::invalid_mut::<ArcInner<T>>(usize::MAX)) }, alloc: Global, }"
+docs_url = "https://doc.rust-lang.org/1.73.0/alloc/sync/struct.Weak.html#method.new"
+
+[[entry]]
+id = "1.73::relax::alloc_vec_vec_as_extend_a_t"
+kind = "bound_relaxation"
+since = "1.73"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::vec::Vec as Extend<&'a T>>"]
+before_signature = "impl<'a, T: Copy + 'a, A: Allocator + 'a> Extend<&'a T> for Vec<T, A>"
+after_signature = "impl<'a, T: Copy + 'a, A: Allocator> Extend<&'a T> for Vec<T, A>"
+docs_url = "https://doc.rust-lang.org/1.73.0/alloc/vec/struct.Vec.html#impl-Extend%3C%26'a+T%3E-for-Vec"
+
+[[entry]]
+id = "1.73::note::cargo::pr12332"
+kind = "note"
+since = "1.73"
+section = "Cargo"
+summary = "Bail out an error when using `cargo::` in custom build script."
+pr_url = "https://github.com/rust-lang/cargo/pull/12332"
+
+[[entry]]
+id = "1.73::note::compatibility_notes::pr112842"
+kind = "note"
+since = "1.73"
+section = "Compatibility Notes"
+summary = "Check for non-defining uses of return position `impl Trait`."
+pr_url = "https://github.com/rust-lang/rust/pull/112842"
+
+[[entry]]
+id = "1.73::note::compatibility_notes::pr114148"
+kind = "note"
+since = "1.73"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM to 15."
+pr_url = "https://github.com/rust-lang/rust/pull/114148"
+
+[[entry]]
+id = "1.73::note::language::pr111717"
+kind = "note"
+since = "1.73"
+section = "Language"
+summary = "Uplift `clippy::fn_null_check` lint as `useless_ptr_null_checks`."
+pr_url = "https://github.com/rust-lang/rust/pull/111717"
+
+[[entry]]
+id = "1.73::note::language::pr111916"
+kind = "note"
+since = "1.73"
+section = "Language"
+summary = "Make `noop_method_call` warn by default."
+pr_url = "https://github.com/rust-lang/rust/pull/111916"
+
+[[entry]]
+id = "1.73::note::language::pr112431"
+kind = "note"
+since = "1.73"
+section = "Language"
+summary = "The `invalid_reference_casting` lint is now **deny-by-default** (instead of allow-by-default)"
+pr_url = "https://github.com/rust-lang/rust/pull/112431"
+
+[[entry]]
+id = "1.73::note::language::pr112953"
+kind = "note"
+since = "1.73"
+section = "Language"
+summary = "Support interpolated block for `try` and `async` in macros."
+pr_url = "https://github.com/rust-lang/rust/pull/112953"
+
+[[entry]]
+id = "1.73::note::language::pr113902"
+kind = "note"
+since = "1.73"
+section = "Language"
+summary = "Make `unconditional_recursion` lint detect recursive drops."
+pr_url = "https://github.com/rust-lang/rust/pull/113902"
+
+[[entry]]
+id = "1.73::note::language::pr114023"
+kind = "note"
+since = "1.73"
+section = "Language"
+summary = "Future compatibility warning for some impls being incorrectly considered not overlapping."
+pr_url = "https://github.com/rust-lang/rust/pull/114023"
+
+[[entry]]
+id = "1.73::note::libraries::pr100455"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Implement `RefUnwindSafe` for `Backtrace`"
+pr_url = "https://github.com/rust-lang/rust/pull/100455"
+
+[[entry]]
+id = "1.73::note::libraries::pr106425"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Make `ExitStatus` implement `Default`"
+pr_url = "https://github.com/rust-lang/rust/pull/106425"
+
+[[entry]]
+id = "1.73::note::libraries::pr111071"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Cleaner `assert_eq!` & `assert_ne!` panic messages."
+pr_url = "https://github.com/rust-lang/rust/pull/111071"
+
+[[entry]]
+id = "1.73::note::libraries::pr111081"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "`impl SliceIndex<str> for (Bound<usize>, Bound<usize>)`"
+pr_url = "https://github.com/rust-lang/rust/pull/111081"
+
+[[entry]]
+id = "1.73::note::libraries::pr112849"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Change default panic handler message format."
+pr_url = "https://github.com/rust-lang/rust/pull/112849"
+
+[[entry]]
+id = "1.73::note::libraries::pr113130"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Correct the (deprecated) Android `stat` struct definitions."
+pr_url = "https://github.com/rust-lang/rust/pull/113130"
+
+[[entry]]
+id = "1.73::note::libraries::pr94748"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Add `Read`, `Write` and `Seek` impls for `Arc<File>`."
+pr_url = "https://github.com/rust-lang/rust/pull/94748"
+
+[[entry]]
+id = "1.73::note::libraries::pr98154"
+kind = "note"
+since = "1.73"
+section = "Libraries"
+summary = "Merge functionality of `io::Sink` into `io::Empty`."
+pr_url = "https://github.com/rust-lang/rust/pull/98154"

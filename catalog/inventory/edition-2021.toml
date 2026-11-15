@@ -1,0 +1,91 @@
+schema_version = 1
+edition = "2021"
+rust_version = "1.56"
+source_ref = "rust-lang/edition-guide@ab8544aeed7b"
+
+[[entry]]
+id = "edition-2021::prelude"
+category = "Overview"
+title = "Additions to the prelude"
+chapter_path = "rust-2021/prelude.md"
+lang_features = [
+    "prelude_2021",
+    "prelude_2024",
+]
+summary = "- The `TryInto`, `TryFrom` and `FromIterator` traits are now part of the prelude. - This might make calls to trait methods ambiguous which could make some code fail to compile."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/prelude.html"
+triage_hint = "prelude_or_promotion"
+
+[[entry]]
+id = "edition-2021::default-cargo-resolver"
+category = "Overview"
+title = "Default Cargo feature resolver"
+chapter_path = "rust-2021/default-cargo-resolver.md"
+summary = '- `edition = "2021"` implies `resolver = "2"` in `Cargo.toml`.'
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/default-cargo-resolver.html"
+
+[[entry]]
+id = "edition-2021::IntoIterator-for-arrays"
+category = "Overview"
+title = "IntoIterator for arrays"
+chapter_path = "rust-2021/IntoIterator-for-arrays.md"
+summary = "- Arrays implement `IntoIterator` in *all* editions. - Calls to `IntoIterator::into_iter` are *hidden* in Rust 2015 and Rust 2018 when using method call syntax (i.e., `array.into_iter()`). So, `array.into_iter()` still resolves to `(&array).into_iter()` as it has before. - `array.into_iter()` changes meaning to be the call to `IntoIterator::into_iter` in Rust 2021."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/IntoIterator-for-arrays.html"
+
+[[entry]]
+id = "edition-2021::disjoint-capture-in-closures"
+category = "Overview"
+title = "Disjoint capture in closures"
+chapter_path = "rust-2021/disjoint-capture-in-closures.md"
+lang_features = ["capture_disjoint_fields"]
+summary = "- `|| a.x + 1` now captures only `a.x` instead of `a`. - This can cause things to be dropped at different times or affect whether closures implement traits like `Send` or `Clone`. - If possible changes are detected, `cargo fix` will insert statements like `let _ = &a` to force a closure to capture the entire variable."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/disjoint-capture-in-closures.html"
+
+[[entry]]
+id = "edition-2021::panic-macro-consistency"
+category = "Overview"
+title = "Panic macro consistency"
+chapter_path = "rust-2021/panic-macro-consistency.md"
+lang_features = ["non_fmt_panics"]
+summary = """- `panic!(..)` now always uses `format_args!(..)`, just like `println!()`. - `panic!("{")` is no longer accepted, without escaping the `{` as `{{`. - `panic!(x)` is no longer accepted if `x` is not a string literal. - Use `std::panic::panic_any(x)` to panic with a non-string payload. - Or use `panic!("{}", x)` to use `x`'s `Display` implementation. - The same applies to `assert!(expr, ..)`."""
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html"
+
+[[entry]]
+id = "edition-2021::reserved-syntax"
+category = "Overview"
+title = "Reserved syntax"
+chapter_path = "rust-2021/reserved-syntax.md"
+summary = """- `any_identifier#`, `any_identifier"..."`, `any_identifier'...'`, and `'any_identifier#` are now reserved syntax, and no longer tokenize. - This is mostly relevant to macros. E.g. `quote!{ #a#b }` is no longer accepted. - It doesn't treat keywords specially, so e.g. `match"..." {}` is no longer accepted. - Insert whitespace between the identifier and the subsequent `#`, `"`, or `'` to avoid errors. - Edition migrations will help you insert whitespace in such cases."""
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/reserved-syntax.html"
+
+[[entry]]
+id = "edition-2021::raw-lifetimes"
+category = "Overview"
+title = "Raw lifetimes"
+chapter_path = "rust-2021/raw-lifetimes.md"
+summary = "- `'r#ident_or_keyword` is now allowed as a lifetime, which allows using keywords such as `'r#fn`."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/raw-lifetimes.html"
+
+[[entry]]
+id = "edition-2021::warnings-promoted-to-error"
+category = "Overview"
+title = "Warnings promoted to errors"
+chapter_path = "rust-2021/warnings-promoted-to-error.md"
+summary = "- Code that triggered the `bare_trait_objects` and `ellipsis_inclusive_range_patterns` lints will error in Rust 2021."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/warnings-promoted-to-error.html"
+
+[[entry]]
+id = "edition-2021::or-patterns-macro-rules"
+category = "Overview"
+title = "Or patterns in macro-rules"
+chapter_path = "rust-2021/or-patterns-macro-rules.md"
+summary = "- How patterns work in `macro_rules` macros changes slightly: - `$_:pat` in `macro_rules` now matches usage of `|` too: e.g. `A | B`. - The new `$_:pat_param` behaves like `$_:pat` did before; it does not match (top level) `|`. - `$_:pat_param` is available in all editions."
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/or-patterns-macro-rules.html"
+
+[[entry]]
+id = "edition-2021::c-string-literals"
+category = "Overview"
+title = "C-string literals"
+chapter_path = "rust-2021/c-string-literals.md"
+summary = '- Literals of the form `c"foo"` or `cr"foo"` represent a string of type [`&core::ffi::CStr`][CStr].'
+docs_url = "https://doc.rust-lang.org/edition-guide/rust-2021/c-string-literals.html"

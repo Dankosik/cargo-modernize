@@ -1,0 +1,389 @@
+schema_version = 1
+rust_version = "1.57"
+source_ref = "1.57.0"
+prev_ref = "1.56.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.57::lang::const_panic"
+kind = "lang"
+feature = "const_panic"
+since = "1.57"
+clippy_msrvs = ["CONST_PANIC"]
+summary = "Allows panicking during const eval (producing compile-time errors)."
+pr_url = "https://github.com/rust-lang/rust/issues/51999"
+
+[[entry]]
+id = "1.57::lang::macro_attributes_in_derive_output"
+kind = "lang"
+feature = "macro_attributes_in_derive_output"
+since = "1.57"
+summary = "Allows macro attributes to observe output of `#[derive]`."
+pr_url = "https://github.com/rust-lang/rust/issues/81119"
+
+[[entry]]
+id = "1.57::lib::array_as_slice"
+kind = "lib"
+feature = "array_as_slice"
+since = "1.57"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T; N]::as_mut_slice"]
+signature = "pub fn as_mut_slice(&mut self) -> &mut [T]"
+body = "self"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/primitive.array.html#method.as_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T; N]::as_slice"]
+signature = "pub fn as_slice(&self) -> &[T]"
+body = "self"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/primitive.array.html#method.as_slice"
+
+[[entry]]
+id = "1.57::lib::command_access"
+kind = "lib"
+feature = "command_access"
+since = "1.57"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["std::process::CommandArgs"]
+signature = "impl<'a> ExactSizeIterator for CommandArgs<'a>"
+methods = [
+    "fn len(&self) -> usize { self.inner.len() }",
+    "fn is_empty(&self) -> bool { self.inner.is_empty() }",
+]
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.CommandArgs.html#impl-ExactSizeIterator-for-CommandArgs"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["std::process::CommandArgs"]
+signature = "impl<'a> Iterator for CommandArgs<'a>"
+methods = [
+    "fn next(&mut self) -> Option<&'a OsStr> { self.inner.next() }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }",
+]
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.CommandArgs.html#impl-Iterator-for-CommandArgs"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["std::process::CommandEnvs"]
+signature = "impl<'a> ExactSizeIterator for CommandEnvs<'a>"
+methods = [
+    "fn len(&self) -> usize { self.iter.len() }",
+    "fn is_empty(&self) -> bool { self.iter.is_empty() }",
+]
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.CommandEnvs.html#impl-ExactSizeIterator-for-CommandEnvs"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["std::process::CommandEnvs"]
+signature = "impl<'a> Iterator for CommandEnvs<'a>"
+methods = [
+    "fn next(&mut self) -> Option<Self::Item> { self.iter.next().map(|(key, value)| (key.as_ref(), value.as_deref())) }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() }",
+]
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.CommandEnvs.html#impl-Iterator-for-CommandEnvs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::process::Command::get_args"]
+signature = "pub fn get_args(&self) -> CommandArgs<'_>"
+body = "CommandArgs { inner: self.inner.get_args() }"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.Command.html#method.get_args"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::process::Command::get_current_dir"]
+signature = "pub fn get_current_dir(&self) -> Option<&Path>"
+body = "self.inner.get_current_dir()"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.Command.html#method.get_current_dir"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::process::Command::get_envs"]
+signature = "pub fn get_envs(&self) -> CommandEnvs<'_>"
+body = "self.inner.get_envs()"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.Command.html#method.get_envs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::process::Command::get_program"]
+signature = "pub fn get_program(&self) -> &OsStr"
+body = "self.inner.get_program()"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.Command.html#method.get_program"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::process::CommandArgs"]
+signature = "pub struct CommandArgs<'a>"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.CommandArgs.html"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::process::CommandEnvs"]
+signature = "pub struct CommandEnvs<'a>"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/process/struct.CommandEnvs.html"
+
+[[entry]]
+id = "1.57::lib::iter_map_while"
+kind = "lib"
+feature = "iter_map_while"
+since = "1.57"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+clippy_msrvs = ["MAP_WHILE"]
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::iter::adapters::MapWhile"]
+where_bounds = "where P: FnMut(I::Item) -> Option<B>"
+signature = "impl<B, I: Iterator, P> Iterator for MapWhile<I, P> where P: FnMut(I::Item) -> Option<B>"
+methods = [
+    "fn next(&mut self) -> Option<B> { let x = self.iter.next()?; (self.predicate)(x) }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { let (_, upper) = self.iter.size_hint(); (0, upper) }",
+    "fn try_fold<Acc, Fold, R>(&mut self, init: Acc, mut fold: Fold) -> R where Self: Sized, Fold: FnMut(Acc, Self::Item) -> R, R: Try<Output = Acc> { let Self { iter, predicate } = self; iter.try_fold(init, |acc, x| match predicate(x) { Some(item) => ControlFlow::from_try(fold(acc, item)), None => ControlFlow::Break(try { acc }), }) .into_try() }",
+    "fn fold<Acc, Fold>(mut self, init: Acc, fold: Fold) -> Acc where Self: Sized, Fold: FnMut(Acc, Self::Item) -> Acc { #[inline] fn ok<B, T>(mut f: impl FnMut(B, T) -> B) -> impl FnMut(B, T) -> Result<B, !> { move |acc, x| Ok(f(acc, x)) } self.try_fold(init, ok(fold)).unwrap() }",
+]
+docs_url = "https://doc.rust-lang.org/1.57.0/core/iter/adapters/struct.MapWhile.html#impl-Iterator-for-MapWhile"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::iter::adapters::MapWhile"]
+signature = "impl<I: fmt::Debug, P> fmt::Debug for MapWhile<I, P>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("MapWhile").field("iter", &self.iter).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.57.0/core/iter/adapters/struct.MapWhile.html#impl-Debug-for-MapWhile"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::iter::adapters::MapWhile"]
+signature = "pub struct MapWhile<I, P>"
+docs_url = "https://doc.rust-lang.org/1.57.0/core/iter/adapters/struct.MapWhile.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::iter::traits::Iterator::map_while"]
+where_bounds = "where Self: Sized, P: FnMut(Self::Item) -> Option<B>"
+signature = "pub fn map_while<B, P>(self, predicate: P) -> MapWhile<Self, P> where Self: Sized, P: FnMut(Self::Item) -> Option<B>"
+body = "MapWhile::new(self, predicate)"
+docs_url = "https://doc.rust-lang.org/1.57.0/core/iter/traits/trait.Iterator.html#method.map_while"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::iter::MapWhile"]
+reexport_of = "core::iter::MapWhile"
+signature = "pub use core::iter::MapWhile as MapWhile"
+
+[[entry]]
+id = "1.57::lib::proc_macro_is_available"
+kind = "lib"
+feature = "proc_macro_is_available"
+since = "1.57"
+available_in = "proc_macro"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["proc_macro::is_available"]
+signature = "pub fn is_available() -> bool"
+body = "bridge::Bridge::is_available()"
+docs_url = "https://doc.rust-lang.org/1.57.0/proc_macro/fn.is_available.html"
+
+[[entry]]
+id = "1.57::lib::try_reserve"
+kind = "lib"
+feature = "try_reserve"
+since = "1.57"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Display"
+self_types = ["alloc::collections::TryReserveError"]
+signature = "impl Display for TryReserveError"
+methods = ["""fn fmt(&self, fmt: &mut core::fmt::Formatter<'_>) -> core::result::Result<(), core::fmt::Error> { fmt.write_str("memory allocation failed")?; let reason = match self.kind { TryReserveErrorKind::CapacityOverflow => { " because the computed capacity exceeded the collection's maximum" } TryReserveErrorKind::AllocError { .. } => { " because the memory allocator returned a error" } }; fmt.write_str(reason) }"""]
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/collections/struct.TryReserveError.html#impl-Display-for-TryReserveError"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::TryReserveError"]
+signature = "pub struct TryReserveError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "let old_cap = self.cap(); let used_cap = self.len() + 1; let new_cap = used_cap .checked_add(additional) .and_then(|needed_cap| needed_cap.checked_next_power_of_two()) .ok_or(TryReserveErrorKind::CapacityOverflow)?; if new_cap > old_cap { self.buf.try_reserve_exact(used_cap, new_cap - used_cap)?; unsafe { self.handle_capacity_increase(old_cap); } } Ok(())"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/collections/struct.VecDeque.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::try_reserve_exact"]
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.try_reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/collections/struct.VecDeque.html#method.try_reserve_exact"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.vec.try_reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/string/struct.String.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::try_reserve_exact"]
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.vec.try_reserve_exact(additional)"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/string/struct.String.html#method.try_reserve_exact"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.buf.try_reserve(self.len, additional)"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/vec/struct.Vec.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::try_reserve_exact"]
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.buf.try_reserve_exact(self.len, additional)"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/vec/struct.Vec.html#method.try_reserve_exact"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["alloc::collections::TryReserveError"]
+signature = "impl Error for alloc::collections::TryReserveError"
+docs_url = "https://doc.rust-lang.org/1.57.0/alloc/collections/struct.TryReserveError.html#impl-Error-for-TryReserveError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::HashMap::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.base.try_reserve(additional).map_err(map_try_reserve_error)"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/collections/map/struct.HashMap.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::set::HashSet::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.base.try_reserve(additional).map_err(map_try_reserve_error)"
+docs_url = "https://doc.rust-lang.org/1.57.0/std/collections/set/struct.HashSet.html#method.try_reserve"
+
+[[entry]]
+id = "1.57::const::const_unreachable_unchecked"
+kind = "const"
+feature = "const_unreachable_unchecked"
+since = "1.57"
+const_since = "1.57"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::hint::unreachable_unchecked"]
+signature = "pub const unsafe fn unreachable_unchecked() -> !"
+body = "unsafe { intrinsics::unreachable() }"
+docs_url = "https://doc.rust-lang.org/1.57.0/core/hint/fn.unreachable_unchecked.html"
+
+[[entry]]
+id = "1.57::note::cargo::pr9943"
+kind = "note"
+since = "1.57"
+section = "Cargo"
+summary = "Stabilize custom profiles"
+pr_url = "https://github.com/rust-lang/cargo/pull/9943"
+
+[[entry]]
+id = "1.57::note::compatibility_notes::pr85200"
+kind = "note"
+since = "1.57"
+section = "Compatibility Notes"
+summary = "Ignore derived `Clone` and `Debug` implementations during dead code analysis. This will break some builds that set `#![deny(dead_code)]`."
+pr_url = "https://github.com/rust-lang/rust/pull/85200"
+
+[[entry]]
+id = "1.57::note::language::pr85200"
+kind = "note"
+since = "1.57"
+section = "Language"
+summary = "Ignore derived `Clone` and `Debug` implementations during dead code analysis."
+pr_url = "https://github.com/rust-lang/rust/pull/85200"
+
+[[entry]]
+id = "1.57::note::language::pr87220"
+kind = "note"
+since = "1.57"
+section = "Language"
+summary = "Macro attributes may follow `#[derive]` and will see the original (pre-`cfg`) input."
+pr_url = "https://github.com/rust-lang/rust/pull/87220"
+
+[[entry]]
+id = "1.57::note::language::pr88690"
+kind = "note"
+since = "1.57"
+section = "Language"
+summary = "Accept curly-brace macros in expressions, like `m!{ .. }.method()` and `m!{ .. }?`."
+pr_url = "https://github.com/rust-lang/rust/pull/88690"
+
+[[entry]]
+id = "1.57::note::language::pr89508"
+kind = "note"
+since = "1.57"
+section = "Language"
+summary = "Allow panicking in constant evaluation."
+pr_url = "https://github.com/rust-lang/rust/pull/89508"
+
+[[entry]]
+id = "1.57::note::libraries::65d41616"
+kind = "note"
+since = "1.57"
+section = "Libraries"
+summary = "Many more functions are marked `#[must_use]`, producing a warning when ignoring their return value. This helps catch mistakes such as expecting a function to mutate a value in place rather than return a new value."
+pr_url = "https://github.com/rust-lang/rust/issues/89692"
+
+[[entry]]
+id = "1.57::note::libraries::pr89337"
+kind = "note"
+since = "1.57"
+section = "Libraries"
+summary = "Avoid allocations and copying in `Vec::leak`"
+pr_url = "https://github.com/rust-lang/rust/pull/89337"
+
+[[entry]]
+id = "1.57::note::libraries::pr89507"
+kind = "note"
+since = "1.57"
+section = "Libraries"
+summary = "Add `#[repr(i8)]` to `Ordering`"
+pr_url = "https://github.com/rust-lang/rust/pull/89507"
+
+[[entry]]
+id = "1.57::note::libraries::pr89582"
+kind = "note"
+since = "1.57"
+section = "Libraries"
+summary = "Optimize `File::read_to_end` and `read_to_string`"
+pr_url = "https://github.com/rust-lang/rust/pull/89582"
+
+[[entry]]
+id = "1.57::note::libraries::pr89614"
+kind = "note"
+since = "1.57"
+section = "Libraries"
+summary = "Update to Unicode 14.0"
+pr_url = "https://github.com/rust-lang/rust/pull/89614"

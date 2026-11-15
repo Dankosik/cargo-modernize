@@ -1,0 +1,810 @@
+schema_version = 1
+rust_version = "1.96"
+source_ref = "1.96.0"
+prev_ref = "1.95.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.96::lib::assert_matches"
+kind = "lib"
+feature = "assert_matches"
+since = "1.96"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "macro"
+paths = ["core::assert_matches"]
+signature = "macro_rules! assert_matches"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/macro.assert_matches.html"
+
+[[entry.items]]
+item_kind = "macro"
+paths = ["core::debug_assert_matches"]
+signature = "macro_rules! debug_assert_matches"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/macro.debug_assert_matches.html"
+
+[[entry]]
+id = "1.96::lib::control_flow_ok"
+kind = "lib"
+feature = "control_flow_ok"
+since = "1.96"
+const_since = "1.96"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::break_ok"]
+signature = "pub const fn break_ok(self) -> Result<B, C>"
+body = "match self { ControlFlow::Continue(c) => Err(c), ControlFlow::Break(b) => Ok(b), }"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/ops/enum.ControlFlow.html#method.break_ok"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::continue_ok"]
+signature = "pub const fn continue_ok(self) -> Result<C, B>"
+body = "match self { ControlFlow::Continue(c) => Ok(c), ControlFlow::Break(b) => Err(b), }"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/ops/enum.ControlFlow.html#method.continue_ok"
+
+[[entry]]
+id = "1.96::lib::from_wrapper_impls"
+kind = "lib"
+feature = "from_wrapper_impls"
+since = "1.96"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<T>"
+self_types = ["core::cell::LazyCell"]
+signature = "impl<T, F> From<T> for LazyCell<T, F>"
+methods = ["fn from(value: T) -> Self { Self { state: UnsafeCell::new(State::Init(value)) } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/cell/struct.LazyCell.html#impl-From%3CT%3E-for-LazyCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<T>"
+self_types = ["core::panic::AssertUnwindSafe"]
+where_bounds = "where T: UnwindSafe"
+signature = "impl<T> From<T> for AssertUnwindSafe<T> where T: UnwindSafe"
+methods = ["fn from(value: T) -> Self { Self(value) }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/panic/struct.AssertUnwindSafe.html#impl-From%3CT%3E-for-AssertUnwindSafe"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<T>"
+self_types = ["std::sync::LazyLock"]
+signature = "impl<T, F> From<T> for LazyLock<T, F>"
+methods = ["fn from(value: T) -> Self { LazyLock { once: Once::new_complete(), data: UnsafeCell::new(Data { value: ManuallyDrop::new(value) }), } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/std/sync/struct.LazyLock.html#impl-From%3CT%3E-for-LazyLock"
+
+[[entry]]
+id = "1.96::lib::new_range_api"
+kind = "lib"
+feature = "new_range_api"
+since = "1.96"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<legacy::Range<T>>"
+self_types = ["core::range::Range"]
+signature = "impl<T> From<legacy::Range<T>> for Range<T>"
+methods = ["fn from(value: legacy::Range<T>) -> Self { Self { start: value.start, end: value.end } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#impl-From%3Clegacy::Range%3CT%3E%3E-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoIterator"
+self_types = ["core::range::Range"]
+signature = "impl<A: Step> IntoIterator for Range<A>"
+methods = ["fn into_iter(self) -> Self::IntoIter { RangeIter(self.into()) }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#impl-IntoIterator-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::Range"]
+signature = "impl<T> RangeBounds<T> for Range<T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Included(&self.start) }",
+    "fn end_bound(&self) -> Bound<&T> { Excluded(&self.end) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#impl-RangeBounds%3CT%3E-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::range::Range"]
+signature = "impl<Idx: fmt::Debug> fmt::Debug for Range<Idx>"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { self.start.fmt(fmt)?; write!(fmt, "..")?; self.end.fmt(fmt)?; Ok(()) }"""]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#impl-Debug-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::Range<&T>"]
+signature = "impl<T> RangeBounds<T> for Range<&T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Included(self.start) }",
+    "fn end_bound(&self) -> Bound<&T> { Excluded(self.end) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#impl-RangeBounds%3CT%3E-for-Range%3C%26T%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DoubleEndedIterator"
+self_types = ["core::range::RangeIter"]
+signature = "impl<A: Step> DoubleEndedIterator for RangeIter<A>"
+methods = [
+    "fn next_back(&mut self) -> Option<A> { self.0.next_back() }",
+    "fn nth_back(&mut self, n: usize) -> Option<A> { self.0.nth_back(n) }",
+    "fn advance_back_by(&mut self, n: usize) -> Result<(), NonZero<usize>> { self.0.advance_back_by(n) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-DoubleEndedIterator-for-RangeIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::range::RangeIter"]
+signature = "impl<A: Step> FusedIterator for RangeIter<A>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-FusedIterator-for-RangeIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::range::RangeIter"]
+signature = "impl<A: Step> Iterator for RangeIter<A>"
+methods = [
+    "fn next(&mut self) -> Option<A> { self.0.next() }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { self.0.size_hint() }",
+    "fn count(self) -> usize { self.0.count() }",
+    "fn nth(&mut self, n: usize) -> Option<A> { self.0.nth(n) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-Iterator-for-RangeIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeIter<i16>"]
+signature = "impl ExactSizeIterator for RangeIter<i16>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-ExactSizeIterator-for-RangeIter%3Ci16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeIter<i8>"]
+signature = "impl ExactSizeIterator for RangeIter<i8>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-ExactSizeIterator-for-RangeIter%3Ci8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeIter<isize>"]
+signature = "impl ExactSizeIterator for RangeIter<isize>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-ExactSizeIterator-for-RangeIter%3Cisize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeIter<u16>"]
+signature = "impl ExactSizeIterator for RangeIter<u16>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-ExactSizeIterator-for-RangeIter%3Cu16%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeIter<u8>"]
+signature = "impl ExactSizeIterator for RangeIter<u8>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-ExactSizeIterator-for-RangeIter%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ExactSizeIterator"
+self_types = ["core::range::RangeIter<usize>"]
+signature = "impl ExactSizeIterator for RangeIter<usize>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html#impl-ExactSizeIterator-for-RangeIter%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<Range<T>>"
+self_types = ["legacy::Range"]
+signature = "impl<T> From<Range<T>> for legacy::Range<T>"
+methods = ["fn from(value: Range<T>) -> Self { Self { start: value.start, end: value.end } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/legacy/struct.Range.html#impl-From%3CRange%3CT%3E%3E-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["range::Range<usize>"]
+signature = "impl Sealed for range::Range<usize>"
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.Range.html#impl-Sealed-for-Range%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<[T]>"
+self_types = ["range::Range<usize>"]
+signature = "unsafe impl<T> SliceIndex<[T]> for range::Range<usize>"
+methods = [
+    "fn get(self, slice: &[T]) -> Option<&[T]> { ops::Range::from(self).get(slice) }",
+    "fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> { ops::Range::from(self).get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] { unsafe { ops::Range::from(self).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] { unsafe { ops::Range::from(self).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.Range.html#impl-SliceIndex%3C%5BT%5D%3E-for-Range%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<str>"
+self_types = ["range::Range<usize>"]
+signature = "unsafe impl SliceIndex<str> for range::Range<usize>"
+methods = [
+    "fn get(self, slice: &str) -> Option<&Self::Output> { if self.start<= self.end && slice.is_char_boundary(self.start) && slice.is_char_boundary(self.end) { Some(unsafe { &*self.get_unchecked(slice) }) } else { None } }",
+    "fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> { if self.start<= self.end && slice.is_char_boundary(self.start) && slice.is_char_boundary(self.end) { Some(unsafe { &mut *self.get_unchecked_mut(slice) }) } else { None } }",
+    "fn index(self, slice: &str) -> &Self::Output { let (start, end) = (self.start, self.end); match self.get(slice) { Some(s) => s, None => super::slice_error_fail(slice, start, end), } }",
+    "fn index_mut(self, slice: &mut str) -> &mut Self::Output { if self.start<= self.end && slice.is_char_boundary(self.start) && slice.is_char_boundary(self.end) { unsafe { &mut *self.get_unchecked_mut(slice) } } else { super::slice_error_fail(slice, self.start, self.end) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.Range.html#impl-SliceIndex%3Cstr%3E-for-Range%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::Range"]
+signature = "pub struct Range<Idx>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::Range::contains"]
+where_bounds = "where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+signature = "pub fn contains<U>(&self, item: &U) -> bool where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+body = "<Self as RangeBounds<Idx>>::contains(self, item)"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#method.contains"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::Range::is_empty"]
+where_bounds = "where Idx: PartialOrd"
+signature = "pub fn is_empty(&self) -> bool where Idx: PartialOrd"
+body = "!(self.start<self.end)"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#method.is_empty"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::Range::iter"]
+signature = "pub fn iter(&self) -> RangeIter<Idx>"
+body = "self.clone().into_iter()"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.Range.html#method.iter"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::RangeIter"]
+signature = "pub struct RangeIter<A>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeIter.html"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::range"]
+reexport_of = "core::range"
+signature = "pub use core::range as range"
+
+[[entry]]
+id = "1.96::lib::new_range_from_api"
+kind = "lib"
+feature = "new_range_from_api"
+since = "1.96"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ops::Index<range::RangeFrom<usize>>"
+self_types = ["core::ffi::CStr"]
+signature = "impl ops::Index<range::RangeFrom<usize>> for CStr"
+methods = ["fn index(&self, index: range::RangeFrom<usize>) -> &CStr { ops::Index::index(self, ops::RangeFrom::from(index)) }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/ffi/struct.CStr.html#impl-Index%3Crange::RangeFrom%3Cusize%3E%3E-for-CStr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<legacy::RangeFrom<T>>"
+self_types = ["core::range::RangeFrom"]
+signature = "impl<T> From<legacy::RangeFrom<T>> for RangeFrom<T>"
+methods = ["fn from(value: legacy::RangeFrom<T>) -> Self { Self { start: value.start } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#impl-From%3Clegacy::RangeFrom%3CT%3E%3E-for-RangeFrom"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoIterator"
+self_types = ["core::range::RangeFrom"]
+signature = "impl<A: Step> IntoIterator for RangeFrom<A>"
+methods = ["fn into_iter(self) -> Self::IntoIter { RangeFromIter { start: self.start, exhausted: false } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#impl-IntoIterator-for-RangeFrom"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::RangeFrom"]
+signature = "impl<T> RangeBounds<T> for RangeFrom<T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Included(&self.start) }",
+    "fn end_bound(&self) -> Bound<&T> { Unbounded }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#impl-RangeBounds%3CT%3E-for-RangeFrom"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::range::RangeFrom"]
+signature = "impl<Idx: fmt::Debug> fmt::Debug for RangeFrom<Idx>"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { self.start.fmt(fmt)?; write!(fmt, "..")?; Ok(()) }"""]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#impl-Debug-for-RangeFrom"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::RangeFrom<&T>"]
+signature = "impl<T> RangeBounds<T> for RangeFrom<&T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Included(self.start) }",
+    "fn end_bound(&self) -> Bound<&T> { Unbounded }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#impl-RangeBounds%3CT%3E-for-RangeFrom%3C%26T%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::range::RangeFromIter"]
+signature = "impl<A: Step> FusedIterator for RangeFromIter<A>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFromIter.html#impl-FusedIterator-for-RangeFromIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["core::range::RangeFromIter"]
+signature = "impl<A: Step> Iterator for RangeFromIter<A>"
+methods = [
+    "fn next(&mut self) -> Option<A> { if self.exhausted { self.start = Step::forward(self.start.clone(), 1); self.exhausted = false; } if intrinsics::overflow_checks() { let Some(n) = Step::forward_checked(self.start.clone(), 1) else { self.exhausted = true; return Some(self.start.clone()); }; return Some(mem::replace(&mut self.start, n)); } let n = Step::forward(self.start.clone(), 1); Some(mem::replace(&mut self.start, n)) }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFromIter.html#impl-Iterator-for-RangeFromIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<RangeFrom<T>>"
+self_types = ["legacy::RangeFrom"]
+signature = "impl<T> From<RangeFrom<T>> for legacy::RangeFrom<T>"
+methods = ["fn from(value: RangeFrom<T>) -> Self { Self { start: value.start } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/legacy/struct.RangeFrom.html#impl-From%3CRangeFrom%3CT%3E%3E-for-RangeFrom"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["range::RangeFrom<usize>"]
+signature = "impl Sealed for range::RangeFrom<usize>"
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.RangeFrom.html#impl-Sealed-for-RangeFrom%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<[T]>"
+self_types = ["range::RangeFrom<usize>"]
+signature = "unsafe impl<T> SliceIndex<[T]> for range::RangeFrom<usize>"
+methods = [
+    "fn get(self, slice: &[T]) -> Option<&[T]> { ops::RangeFrom::from(self).get(slice) }",
+    "fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> { ops::RangeFrom::from(self).get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] { unsafe { ops::RangeFrom::from(self).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] { unsafe { ops::RangeFrom::from(self).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.RangeFrom.html#impl-SliceIndex%3C%5BT%5D%3E-for-RangeFrom%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<str>"
+self_types = ["range::RangeFrom<usize>"]
+signature = "unsafe impl SliceIndex<str> for range::RangeFrom<usize>"
+methods = [
+    "fn get(self, slice: &str) -> Option<&Self::Output> { if slice.is_char_boundary(self.start) { Some(unsafe { &*self.get_unchecked(slice) }) } else { None } }",
+    "fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> { if slice.is_char_boundary(self.start) { Some(unsafe { &mut *self.get_unchecked_mut(slice) }) } else { None } }",
+    "unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output { let len = (slice as *const [u8]).len(); unsafe { (self.start..len).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output { let len = (slice as *mut [u8]).len(); unsafe { (self.start..len).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.RangeFrom.html#impl-SliceIndex%3Cstr%3E-for-RangeFrom%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::RangeFrom"]
+signature = "pub struct RangeFrom<Idx>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::RangeFrom::contains"]
+where_bounds = "where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+signature = "pub fn contains<U>(&self, item: &U) -> bool where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+body = "<Self as RangeBounds<Idx>>::contains(self, item)"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#method.contains"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::RangeFrom::iter"]
+signature = "pub fn iter(&self) -> RangeFromIter<Idx>"
+body = "self.clone().into_iter()"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFrom.html#method.iter"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::RangeFromIter"]
+signature = "pub struct RangeFromIter<A>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeFromIter.html"
+
+[[entry]]
+id = "1.96::lib::new_range_to_inclusive_api"
+kind = "lib"
+feature = "new_range_to_inclusive_api"
+since = "1.96"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<legacy::RangeToInclusive<T>>"
+self_types = ["core::range::RangeToInclusive"]
+signature = "impl<T> From<legacy::RangeToInclusive<T>> for RangeToInclusive<T>"
+methods = ["fn from(value: legacy::RangeToInclusive<T>) -> Self { Self { last: value.end } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeToInclusive.html#impl-From%3Clegacy::RangeToInclusive%3CT%3E%3E-for-RangeToInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::RangeToInclusive"]
+signature = "impl<T> RangeBounds<T> for RangeToInclusive<T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Unbounded }",
+    "fn end_bound(&self) -> Bound<&T> { Included(&self.last) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeToInclusive.html#impl-RangeBounds%3CT%3E-for-RangeToInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::range::RangeToInclusive"]
+signature = "impl<Idx: fmt::Debug> fmt::Debug for RangeToInclusive<Idx>"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { write!(fmt, "..=")?; self.last.fmt(fmt)?; Ok(()) }"""]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeToInclusive.html#impl-Debug-for-RangeToInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RangeBounds<T>"
+self_types = ["core::range::RangeToInclusive<&T>"]
+signature = "impl<T> RangeBounds<T> for RangeToInclusive<&T>"
+methods = [
+    "fn start_bound(&self) -> Bound<&T> { Unbounded }",
+    "fn end_bound(&self) -> Bound<&T> { Included(self.last) }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeToInclusive.html#impl-RangeBounds%3CT%3E-for-RangeToInclusive%3C%26T%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<RangeToInclusive<T>>"
+self_types = ["legacy::RangeToInclusive"]
+signature = "impl<T> From<RangeToInclusive<T>> for legacy::RangeToInclusive<T>"
+methods = ["fn from(value: RangeToInclusive<T>) -> Self { Self { end: value.last } }"]
+docs_url = "https://doc.rust-lang.org/1.96.0/legacy/struct.RangeToInclusive.html#impl-From%3CRangeToInclusive%3CT%3E%3E-for-RangeToInclusive"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["range::RangeToInclusive<usize>"]
+signature = "impl Sealed for range::RangeToInclusive<usize>"
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.RangeToInclusive.html#impl-Sealed-for-RangeToInclusive%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<[T]>"
+self_types = ["range::RangeToInclusive<usize>"]
+signature = "unsafe impl<T> SliceIndex<[T]> for range::RangeToInclusive<usize>"
+methods = [
+    "fn get(self, slice: &[T]) -> Option<&[T]> { (0..=self.last).get(slice) }",
+    "fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> { (0..=self.last).get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] { unsafe { (0..=self.last).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] { unsafe { (0..=self.last).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.RangeToInclusive.html#impl-SliceIndex%3C%5BT%5D%3E-for-RangeToInclusive%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "SliceIndex<str>"
+self_types = ["range::RangeToInclusive<usize>"]
+signature = "unsafe impl SliceIndex<str> for range::RangeToInclusive<usize>"
+methods = [
+    "fn get(self, slice: &str) -> Option<&Self::Output> { (0..=self.last).get(slice) }",
+    "fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> { (0..=self.last).get_mut(slice) }",
+    "unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output { unsafe { (0..=self.last).get_unchecked(slice) } }",
+    "unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output { unsafe { (0..=self.last).get_unchecked_mut(slice) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.96.0/range/struct.RangeToInclusive.html#impl-SliceIndex%3Cstr%3E-for-RangeToInclusive%3Cusize%3E"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::range::RangeToInclusive"]
+signature = "pub struct RangeToInclusive<Idx>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeToInclusive.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::range::RangeToInclusive::contains"]
+where_bounds = "where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+signature = "pub fn contains<U>(&self, item: &U) -> bool where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx>"
+body = "<Self as RangeBounds<Idx>>::contains(self, item)"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/range/struct.RangeToInclusive.html#method.contains"
+
+[[entry]]
+id = "1.96::note::cargo::c6275548"
+kind = "note"
+since = "1.96"
+section = "Cargo"
+summary = "Fixed CVE-2026-5222 and CVE-2026-5223."
+
+[[entry]]
+id = "1.96::note::cargo::pr16810"
+kind = "note"
+since = "1.96"
+section = "Cargo"
+summary = "Allow a dependency to specify both a git repository and an alternate registry. Just like with crates.io, the git repository will be used locally, but the registry version will be used when published."
+pr_url = "https://github.com/rust-lang/cargo/pull/16810"
+
+[[entry]]
+id = "1.96::note::cargo::pr16846"
+kind = "note"
+since = "1.96"
+section = "Cargo"
+summary = "Added `target.'cfg(..)'.rustdocflags` support in configuration."
+pr_url = "https://github.com/rust-lang/cargo/pull/16846"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr146989"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Fix layout of `#[repr(Int)]` enums in some edge cases involving fields of uninhabited zero-sized types"
+pr_url = "https://github.com/rust-lang/rust/pull/146989"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr149218"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Prevent unsize-coercing into `Pin<Foo>` where `Foo` doesn't implement `Deref`. Some such coercions were previously allowed, but produce a type with no useful public API."
+pr_url = "https://github.com/rust-lang/rust/pull/149218"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr149868"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "rustc: Stop passing `--allow-undefined` on wasm targets"
+pr_url = "https://github.com/rust-lang/rust/pull/149868"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152210"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Gate the accidentally stabilized `#![reexport_test_harness_main]` attribute"
+pr_url = "https://github.com/rust-lang/rust/pull/152210"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152543"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Error on return-position-impl-trait-in-traits whose types are too private"
+pr_url = "https://github.com/rust-lang/rust/pull/152543"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152853"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Report the `uninhabited_static` lint in dependencies and make it deny-by-default"
+pr_url = "https://github.com/rust-lang/rust/pull/152853"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152870"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Distributed builds now contain non-split debuginfo for windows-gnu This appears to improve the quality of backtraces. This change has no effect on the defaults for the output of rustc/cargo on these targets."
+pr_url = "https://github.com/rust-lang/rust/pull/152870"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152931"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Check const generic arguments are correctly typed in more positions"
+pr_url = "https://github.com/rust-lang/rust/pull/152931"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152973"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Remove `-Csoft-float`"
+pr_url = "https://github.com/rust-lang/rust/pull/152973"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr152996"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Importing structs with `::{self [as name]}`, e.g., `struct S {}; use S::{self as Other};`, is now no longer permitted because `{self}` imports require a module parent."
+pr_url = "https://github.com/rust-lang/rust/pull/152996"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr153041"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "For `export_name`, `link_name`, and `link_section` attributes, if multiple of the same attribute is present, the first one now takes precedence."
+pr_url = "https://github.com/rust-lang/rust/pull/153041"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr153107"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "`BTreeMap::append()` was optimized, which may now cause panics for types with incorrect `Ord` impls"
+pr_url = "https://github.com/rust-lang/rust/pull/153107"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr153684"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM to 21"
+pr_url = "https://github.com/rust-lang/rust/pull/153684"
+
+[[entry]]
+id = "1.96::note::compatibility_notes::pr154647"
+kind = "note"
+since = "1.96"
+section = "Compatibility Notes"
+summary = "On `avr` targets, C's `double` type is 32-bit by default, so change `c_double` to `f32` on `avr` targets to match. This is a breaking change, but necessary to make `c_double` match C's double."
+pr_url = "https://github.com/rust-lang/rust/pull/154647"
+
+[[entry]]
+id = "1.96::note::language::pr146961"
+kind = "note"
+since = "1.96"
+section = "Language"
+summary = "Allow passing `expr` metavariable to `cfg`"
+pr_url = "https://github.com/rust-lang/rust/pull/146961"
+
+[[entry]]
+id = "1.96::note::language::pr147834"
+kind = "note"
+since = "1.96"
+section = "Language"
+summary = "Always coerce never types in tuple expressions"
+pr_url = "https://github.com/rust-lang/rust/pull/147834"
+
+[[entry]]
+id = "1.96::note::language::pr150316"
+kind = "note"
+since = "1.96"
+section = "Language"
+summary = "Avoid incorrect inference guidance of function arguments in rare cases"
+pr_url = "https://github.com/rust-lang/rust/pull/150316"
+
+[[entry]]
+id = "1.96::note::language::pr154184"
+kind = "note"
+since = "1.96"
+section = "Language"
+summary = "Support s390x vector registers in inline assembly"
+pr_url = "https://github.com/rust-lang/rust/pull/154184"
+
+[[entry]]
+id = "1.96::note::language::pr154891"
+kind = "note"
+since = "1.96"
+section = "Language"
+summary = "Allow using constants of type `ManuallyDrop` as patterns (fixing a regression introduced in 1.94.0)"
+pr_url = "https://github.com/rust-lang/rust/pull/154891"
+
+[[entry]]
+id = "1.96::note::libraries::pr127534"
+kind = "note"
+since = "1.96"
+section = "Libraries"
+summary = "Support iterating over ranges of `NonZero` integers"
+pr_url = "https://github.com/rust-lang/rust/pull/127534"
+
+[[entry]]
+id = "1.96::note::libraries::pr152615"
+kind = "note"
+since = "1.96"
+section = "Libraries"
+summary = "refactor 'valid for read/write' definition: exclude null; add that as an exception on individual methods instead"
+pr_url = "https://github.com/rust-lang/rust/pull/152615"
+
+[[entry]]
+id = "1.96::note::libraries::pr152851"
+kind = "note"
+since = "1.96"
+section = "Libraries"
+summary = "Fix SGX delayed host lookup via ToSocketAddr"
+pr_url = "https://github.com/rust-lang/rust/pull/152851"
+
+[[entry]]
+id = "1.96::note::rustdoc::pr149931"
+kind = "note"
+since = "1.96"
+section = "Rustdoc"
+summary = 'Deprecation notes are now rendered like any other documentation. Previously they used the css `white-space: pre-wrap;` property and stripped any `<p>` elements from the rendered html, however this caused issues and unintuitive behavior. The new behavior should be more predictable, however some multi-line deprecation notes will now be rendered as as single lines. If this is undesirable, you can use the standard markdown method of forcing a linebreak, which is two spaces followed by a newline (`"\n"`).'
+pr_url = "https://github.com/rust-lang/rust/pull/149931"
+
+[[entry]]
+id = "1.96::note::rustdoc::pr154048"
+kind = "note"
+since = "1.96"
+section = "Rustdoc"
+summary = "Don't emit rustdoc `missing_doc_code_examples` lint on impl items"
+pr_url = "https://github.com/rust-lang/rust/pull/154048"
+
+[[entry]]
+id = "1.96::note::rustdoc::pr154644"
+kind = "note"
+since = "1.96"
+section = "Rustdoc"
+summary = "Separate methods and associated functions in sidebar"
+pr_url = "https://github.com/rust-lang/rust/pull/154644"
+
+[[entry]]
+id = "1.96::note::stabilized_apis::3e20f841"
+kind = "note"
+since = "1.96"
+section = "Stabilized APIs"
+summary = "`core::range::RangeToInclusiveIter`"
+
+[[entry]]
+id = "1.96::note::stabilized_apis::70bfa616"
+kind = "note"
+since = "1.96"
+section = "Stabilized APIs"
+summary = "`debug_assert_matches!`"
+
+[[entry]]
+id = "1.96::note::stabilized_apis::ffb0dce4"
+kind = "note"
+since = "1.96"
+section = "Stabilized APIs"
+summary = "`assert_matches!`"
+
+[[entry]]
+id = "1.96::deprecated::core_mem_alignment_as_nonzero"
+kind = "deprecated"
+since = "1.96"
+available_in = "core"
+summary = "renamed to `as_nonzero_usize`"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::Alignment::as_nonzero"]
+self_types = ["core::mem::Alignment"]
+signature = "pub fn as_nonzero(self) -> NonZero<usize>"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/mem/struct.Alignment.html#method.as_nonzero"
+
+[[entry]]
+id = "1.96::deprecated::core_ptr_alignment"
+kind = "deprecated"
+since = "1.96"
+available_in = "core"
+summary = "moved from `ptr` to `mem`"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ptr::Alignment"]
+signature = "pub type Alignment = mem::Alignment"
+docs_url = "https://doc.rust-lang.org/1.96.0/core/ptr/type.Alignment.html"

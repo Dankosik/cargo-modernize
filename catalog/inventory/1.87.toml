@@ -1,0 +1,2421 @@
+schema_version = 1
+rust_version = "1.87"
+source_ref = "1.87.0"
+prev_ref = "1.86.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.87::lang::asm_goto"
+kind = "lang"
+feature = "asm_goto"
+since = "1.87"
+summary = "Allows using `label` operands in inline assembly."
+pr_url = "https://github.com/rust-lang/rust/issues/119364"
+
+[[entry]]
+id = "1.87::lang::precise_capturing_in_traits"
+kind = "lang"
+feature = "precise_capturing_in_traits"
+since = "1.87"
+summary = "Allows `use<..>` precise capturing on impl Trait in traits."
+pr_url = "https://github.com/rust-lang/rust/issues/130044"
+
+[[entry]]
+id = "1.87::lib::anonymous_pipe"
+kind = "lib"
+feature = "anonymous_pipe"
+since = "1.87"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "io::Read"
+self_types = ["&PipeReader"]
+signature = "impl io::Read for &PipeReader"
+methods = [
+    "fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.read(buf) }",
+    "fn read_vectored(&mut self, bufs: &mut [io::IoSliceMut<'_>]) -> io::Result<usize> { self.0.read_vectored(bufs) }",
+    "fn is_read_vectored(&self) -> bool { self.0.is_read_vectored() }",
+    "fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> { self.0.read_to_end(buf) }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-Read-for-%26PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "io::Write"
+self_types = ["&PipeWriter"]
+signature = "impl io::Write for &PipeWriter"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.0.write(buf) }",
+    "fn flush(&mut self) -> io::Result<()> { Ok(()) }",
+    "fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> { self.0.write_vectored(bufs) }",
+    "fn is_write_vectored(&self) -> bool { self.0.is_write_vectored() }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-Write-for-%26PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::PipeReader"]
+signature = "impl AsFd for io::PipeReader"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.0.as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-AsFd-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["io::PipeReader"]
+signature = "impl AsHandle for io::PipeReader"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { self.0.as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-AsHandle-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawFd"
+self_types = ["io::PipeReader"]
+signature = "impl AsRawFd for io::PipeReader"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.0.as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-AsRawFd-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawHandle"
+self_types = ["io::PipeReader"]
+signature = "impl AsRawHandle for io::PipeReader"
+methods = ["fn as_raw_handle(&self) -> RawHandle { self.0.as_raw_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-AsRawHandle-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["io::PipeReader"]
+signature = "impl From<OwnedFd> for io::PipeReader"
+methods = ["fn from(owned_fd: OwnedFd) -> Self { Self(FromInner::from_inner(owned_fd)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-From%3COwnedFd%3E-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedHandle>"
+self_types = ["io::PipeReader"]
+signature = "impl From<OwnedHandle> for io::PipeReader"
+methods = ["fn from(owned_handle: OwnedHandle) -> Self { Self::from_inner(FromInner::from_inner(owned_handle)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-From%3COwnedHandle%3E-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawFd"
+self_types = ["io::PipeReader"]
+signature = "impl FromRawFd for io::PipeReader"
+methods = ["unsafe fn from_raw_fd(raw_fd: RawFd) -> Self { Self::from_inner(unsafe { FromRawFd::from_raw_fd(raw_fd) }) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-FromRawFd-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawHandle"
+self_types = ["io::PipeReader"]
+signature = "impl FromRawHandle for io::PipeReader"
+methods = ["unsafe fn from_raw_handle(raw_handle: RawHandle) -> Self { unsafe { Self::from_inner(FromRawHandle::from_raw_handle(raw_handle)) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-FromRawHandle-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawFd"
+self_types = ["io::PipeReader"]
+signature = "impl IntoRawFd for io::PipeReader"
+methods = ["fn into_raw_fd(self) -> RawFd { self.0.into_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-IntoRawFd-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawHandle"
+self_types = ["io::PipeReader"]
+signature = "impl IntoRawHandle for io::PipeReader"
+methods = ["fn into_raw_handle(self) -> RawHandle { self.0.into_raw_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeReader.html#impl-IntoRawHandle-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::PipeWriter"]
+signature = "impl AsFd for io::PipeWriter"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.0.as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-AsFd-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["io::PipeWriter"]
+signature = "impl AsHandle for io::PipeWriter"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { self.0.as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-AsHandle-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawFd"
+self_types = ["io::PipeWriter"]
+signature = "impl AsRawFd for io::PipeWriter"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.0.as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-AsRawFd-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawHandle"
+self_types = ["io::PipeWriter"]
+signature = "impl AsRawHandle for io::PipeWriter"
+methods = ["fn as_raw_handle(&self) -> RawHandle { self.0.as_raw_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-AsRawHandle-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["io::PipeWriter"]
+signature = "impl From<OwnedFd> for io::PipeWriter"
+methods = ["fn from(owned_fd: OwnedFd) -> Self { Self(FromInner::from_inner(owned_fd)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-From%3COwnedFd%3E-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedHandle>"
+self_types = ["io::PipeWriter"]
+signature = "impl From<OwnedHandle> for io::PipeWriter"
+methods = ["fn from(owned_handle: OwnedHandle) -> Self { Self::from_inner(FromInner::from_inner(owned_handle)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-From%3COwnedHandle%3E-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawFd"
+self_types = ["io::PipeWriter"]
+signature = "impl FromRawFd for io::PipeWriter"
+methods = ["unsafe fn from_raw_fd(raw_fd: RawFd) -> Self { Self::from_inner(unsafe { FromRawFd::from_raw_fd(raw_fd) }) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-FromRawFd-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawHandle"
+self_types = ["io::PipeWriter"]
+signature = "impl FromRawHandle for io::PipeWriter"
+methods = ["unsafe fn from_raw_handle(raw_handle: RawHandle) -> Self { unsafe { Self::from_inner(FromRawHandle::from_raw_handle(raw_handle)) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-FromRawHandle-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawFd"
+self_types = ["io::PipeWriter"]
+signature = "impl IntoRawFd for io::PipeWriter"
+methods = ["fn into_raw_fd(self) -> RawFd { self.0.into_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-IntoRawFd-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawHandle"
+self_types = ["io::PipeWriter"]
+signature = "impl IntoRawHandle for io::PipeWriter"
+methods = ["fn into_raw_handle(self) -> RawHandle { self.0.into_raw_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/io/struct.PipeWriter.html#impl-IntoRawHandle-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "io::Read"
+self_types = ["std::io::PipeReader"]
+signature = "impl io::Read for PipeReader"
+methods = [
+    "fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.0.read(buf) }",
+    "fn read_vectored(&mut self, bufs: &mut [io::IoSliceMut<'_>]) -> io::Result<usize> { self.0.read_vectored(bufs) }",
+    "fn is_read_vectored(&self) -> bool { self.0.is_read_vectored() }",
+    "fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> { self.0.read_to_end(buf) }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/struct.PipeReader.html#impl-Read-for-PipeReader"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "io::Write"
+self_types = ["std::io::PipeWriter"]
+signature = "impl io::Write for PipeWriter"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.0.write(buf) }",
+    "fn flush(&mut self) -> io::Result<()> { Ok(()) }",
+    "fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> { self.0.write_vectored(bufs) }",
+    "fn is_write_vectored(&self) -> bool { self.0.is_write_vectored() }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/struct.PipeWriter.html#impl-Write-for-PipeWriter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<io::PipeReader>"
+self_types = ["std::os::fd::OwnedFd"]
+signature = "impl From<io::PipeReader> for OwnedFd"
+methods = ["fn from(pipe: io::PipeReader) -> Self { pipe.0.into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/os/fd/struct.OwnedFd.html#impl-From%3Cio::PipeReader%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<io::PipeWriter>"
+self_types = ["std::os::fd::OwnedFd"]
+signature = "impl From<io::PipeWriter> for OwnedFd"
+methods = ["fn from(pipe: io::PipeWriter) -> Self { pipe.0.into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/os/fd/struct.OwnedFd.html#impl-From%3Cio::PipeWriter%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<io::PipeReader>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<io::PipeReader> for OwnedHandle"
+methods = ["fn from(pipe: io::PipeReader) -> Self { pipe.into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cio::PipeReader%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<io::PipeWriter>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<io::PipeWriter> for OwnedHandle"
+methods = ["fn from(pipe: io::PipeWriter) -> Self { pipe.into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cio::PipeWriter%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<io::PipeReader>"
+self_types = ["std::process::Stdio"]
+signature = "impl From<io::PipeReader> for Stdio"
+methods = ["fn from(pipe: io::PipeReader) -> Self { Stdio::from_inner(pipe.into_inner().into()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/process/struct.Stdio.html#impl-From%3Cio::PipeReader%3E-for-Stdio"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<io::PipeWriter>"
+self_types = ["std::process::Stdio"]
+signature = "impl From<io::PipeWriter> for Stdio"
+methods = ["fn from(pipe: io::PipeWriter) -> Self { Stdio::from_inner(pipe.into_inner().into()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/process/struct.Stdio.html#impl-From%3Cio::PipeWriter%3E-for-Stdio"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::io::PipeReader"]
+signature = "pub struct PipeReader"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/struct.PipeReader.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::PipeReader::try_clone"]
+signature = "pub fn try_clone(&self) -> io::Result<Self>"
+body = "self.0.try_clone().map(Self)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/struct.PipeReader.html#method.try_clone"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::io::PipeWriter"]
+signature = "pub struct PipeWriter"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/struct.PipeWriter.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::PipeWriter::try_clone"]
+signature = "pub fn try_clone(&self) -> io::Result<Self>"
+body = "self.0.try_clone().map(Self)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/struct.PipeWriter.html#method.try_clone"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::io::pipe"]
+signature = "pub fn pipe() -> io::Result<(PipeReader, PipeWriter)>"
+body = "pipe_inner().map(|(reader, writer)| (PipeReader(reader), PipeWriter(writer)))"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/io/fn.pipe.html"
+
+[[entry]]
+id = "1.87::lib::box_uninit_write"
+kind = "lib"
+feature = "box_uninit_write"
+since = "1.87"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box<mem::MaybeUninit<T>, A>::write"]
+signature = "pub fn write(mut boxed: Self, value: T) -> Box<T, A>"
+body = "unsafe { (*boxed).write(value); boxed.assume_init() }"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/boxed/struct.Box.html#method.write"
+
+[[entry]]
+id = "1.87::lib::extract_if"
+kind = "lib"
+feature = "extract_if"
+since = "1.87"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["alloc::collections::linked_list::ExtractIf"]
+where_bounds = "where F: FnMut(&mut T) -> bool"
+signature = "impl<T, F, A: Allocator> Iterator for ExtractIf<'_, T, F, A> where F: FnMut(&mut T) -> bool"
+methods = [
+    "fn next(&mut self) -> Option<T> { while let Some(mut node) = self.it { unsafe { self.it = node.as_ref().next; self.idx += 1; if (self.pred)(&mut node.as_mut().element) { self.list.unlink_node(node); return Some(Box::from_raw_in(node.as_ptr(), &self.list.alloc).element); } } } None }",
+    "fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.old_len - self.idx)) }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/collections/linked_list/struct.ExtractIf.html#impl-Iterator-for-ExtractIf"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["alloc::collections::linked_list::ExtractIf"]
+signature = "impl<T: fmt::Debug, F> fmt::Debug for ExtractIf<'_, T, F>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_tuple("ExtractIf").field(&self.list).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/collections/linked_list/struct.ExtractIf.html#impl-Debug-for-ExtractIf"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["alloc::vec::ExtractIf"]
+signature = "impl<T, F, A: Allocator> Drop for ExtractIf<'_, T, F, A>"
+methods = ["fn drop(&mut self) { unsafe { if self.idx<self.old_len && self.del > 0 { let ptr = self.vec.as_mut_ptr(); let src = ptr.add(self.idx); let dst = src.sub(self.del); let tail_len = self.old_len - self.idx; src.copy_to(dst, tail_len); } self.vec.set_len(self.old_len - self.del); } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.ExtractIf.html#impl-Drop-for-ExtractIf"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Iterator"
+self_types = ["alloc::vec::ExtractIf"]
+where_bounds = "where F: FnMut(&mut T) -> bool"
+signature = "impl<T, F, A: Allocator> Iterator for ExtractIf<'_, T, F, A> where F: FnMut(&mut T) -> bool"
+methods = ["fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.end - self.idx)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.ExtractIf.html#impl-Iterator-for-ExtractIf"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::LinkedList::extract_if"]
+where_bounds = "where F: FnMut(&mut T) -> bool"
+signature = "pub fn extract_if<F>(&mut self, filter: F) -> ExtractIf<'_, T, F, A> where F: FnMut(&mut T) -> bool"
+body = "let it = self.head; let old_len = self.len; ExtractIf { list: self, it, pred: filter, idx: 0, old_len }"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/collections/struct.LinkedList.html#method.extract_if"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::linked_list::ExtractIf"]
+signature = "pub struct ExtractIf<'a, T: 'a, F: 'a>"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/collections/linked_list/struct.ExtractIf.html"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::vec::ExtractIf"]
+signature = "pub struct ExtractIf<'a, T, F>"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.ExtractIf.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::extract_if"]
+where_bounds = "where F: FnMut(&mut T) -> bool, R: RangeBounds<usize>"
+signature = "pub fn extract_if<F, R>(&mut self, range: R, filter: F) -> ExtractIf<'_, T, F, A> where F: FnMut(&mut T) -> bool, R: RangeBounds<usize>"
+body = "ExtractIf::new(self, filter, range)"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.extract_if"
+
+[[entry]]
+id = "1.87::lib::inherent_str_constructors"
+kind = "lib"
+feature = "inherent_str_constructors"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::from_utf8"]
+signature = "pub const fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error>"
+body = "converts::from_utf8(v)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#method.from_utf8"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::from_utf8_mut"]
+signature = "pub const fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error>"
+body = "converts::from_utf8_mut(v)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#method.from_utf8_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::from_utf8_unchecked"]
+signature = "pub const unsafe fn from_utf8_unchecked(v: &[u8]) -> &str"
+body = "unsafe { converts::from_utf8_unchecked(v) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#method.from_utf8_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::from_utf8_unchecked_mut"]
+signature = "pub const unsafe fn from_utf8_unchecked_mut(v: &mut [u8]) -> &mut str"
+body = "unsafe { converts::from_utf8_unchecked_mut(v) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#method.from_utf8_unchecked_mut"
+
+[[entry]]
+id = "1.87::lib::integer_sign_cast"
+kind = "lib"
+feature = "integer_sign_cast"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["INTEGER_SIGN_CAST"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::cast_signed",
+    "u16::cast_signed",
+    "u32::cast_signed",
+    "u64::cast_signed",
+    "u128::cast_signed",
+    "usize::cast_signed",
+]
+signature = "pub const fn cast_signed(self) -> i32"
+body = "self as i32"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.u32.html#method.cast_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::cast_unsigned",
+    "i16::cast_unsigned",
+    "i32::cast_unsigned",
+    "i64::cast_unsigned",
+    "i128::cast_unsigned",
+    "isize::cast_unsigned",
+]
+signature = "pub const fn cast_unsigned(self) -> u32"
+body = "self as u32"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.i32.html#method.cast_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::cast_signed",
+    "core::num::NonZero<u16>::cast_signed",
+    "core::num::NonZero<u32>::cast_signed",
+    "core::num::NonZero<u64>::cast_signed",
+    "core::num::NonZero<u128>::cast_signed",
+    "core::num::NonZero<usize>::cast_signed",
+]
+signature = "pub const fn cast_signed(self) -> NonZero<i32>"
+body = "unsafe{NonZero::new_unchecked(self.get().cast_signed())}"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/num/struct.NonZero.html#method.cast_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::cast_unsigned",
+    "core::num::NonZero<i16>::cast_unsigned",
+    "core::num::NonZero<i32>::cast_unsigned",
+    "core::num::NonZero<i64>::cast_unsigned",
+    "core::num::NonZero<i128>::cast_unsigned",
+    "core::num::NonZero<isize>::cast_unsigned",
+]
+signature = "pub const fn cast_unsigned(self) -> NonZero<u32>"
+body = "unsafe{NonZero::new_unchecked(self.get().cast_unsigned())}"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/num/struct.NonZero.html#method.cast_unsigned"
+
+[[entry]]
+id = "1.87::lib::num_midpoint_signed"
+kind = "lib"
+feature = "num_midpoint_signed"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["INT_MIDPOINT"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::midpoint",
+    "i16::midpoint",
+    "i32::midpoint",
+    "i64::midpoint",
+    "i128::midpoint",
+    "isize::midpoint",
+]
+signature = "pub const fn midpoint(self, rhs:i32) -> i32"
+body = "((self as i64+rhs as i64)/2)as i32"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.i32.html#method.midpoint"
+
+[[entry]]
+id = "1.87::lib::os_str_display"
+kind = "lib"
+feature = "os_str_display"
+since = "1.87"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+clippy_msrvs = ["OS_STR_DISPLAY"]
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'a OsStr as PartialEq<OsString>>"]
+trait_ref = "PartialEq<OsString>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<OsString> for &'a OsStr"
+methods = ["fn eq(&self, other: &OsString) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-PartialEq%3COsString%3E-for-%26'a+OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'a OsStr as PartialOrd<OsString>>"]
+trait_ref = "PartialOrd<OsString>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<OsString> for &'a OsStr"
+methods = ["fn partial_cmp(&self, other: &OsString) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-PartialOrd%3COsString%3E-for-%26'a+OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'a str as PartialEq<OsString>>"]
+trait_ref = "PartialEq<OsString>"
+previously_in = "std"
+previous_since = "1.29"
+signature = "impl<'a> PartialEq<OsString> for &'a str"
+methods = ["fn eq(&self, other: &OsString) -> bool { **other == **self }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-PartialEq%3COsString%3E-for-%26'a+str"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'a str as TryFrom<&'a OsStr>>"]
+trait_ref = "TryFrom<&'a OsStr>"
+previously_in = "std"
+previous_since = "1.72"
+signature = "impl<'a> TryFrom<&'a OsStr> for &'a str"
+methods = ["fn try_from(value: &'a OsStr) -> Result<Self, Self::Error> { value.inner.to_str() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-TryFrom%3C%26'a+OsStr%3E-for-%26'a+str"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'b OsStr as PartialEq<Cow<'a,OsStr> >>"]
+trait_ref = "PartialEq<Cow<'a,OsStr> >"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<Cow<'a,OsStr> > for &'b OsStr"
+methods = ["fn eq(&self, other: &Cow<'a,OsStr>) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-PartialEq%3CCow%3C'a,OsStr%3E+%3E-for-%26'b+OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'b OsStr as PartialOrd<Cow<'a,OsStr> >>"]
+trait_ref = "PartialOrd<Cow<'a,OsStr> >"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<Cow<'a,OsStr> > for &'b OsStr"
+methods = ["fn partial_cmp(&self, other: &Cow<'a,OsStr>) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-PartialOrd%3CCow%3C'a,OsStr%3E+%3E-for-%26'b+OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&OsStr as Default>"]
+trait_ref = "Default"
+previously_in = "std"
+previous_since = "1.9"
+signature = "impl Default for &OsStr"
+methods = ['fn default() -> Self { OsStr::new("") }']
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.reference.html#impl-Default-for-%26OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as AsRef<OsStr>>"]
+trait_ref = "AsRef<OsStr>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRef<OsStr> for OsStr"
+methods = ["fn as_ref(&self) -> &OsStr { self }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-AsRef%3COsStr%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as Eq>"]
+trait_ref = "Eq"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Eq for OsStr"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-Eq-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as Hash>"]
+trait_ref = "Hash"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Hash for OsStr"
+methods = ["fn hash<H: Hasher>(&self, state: &mut H) { self.as_encoded_bytes().hash(state) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-Hash-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as Ord>"]
+trait_ref = "Ord"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Ord for OsStr"
+methods = ["fn cmp(&self, other: &OsStr) -> cmp::Ordering { self.as_encoded_bytes().cmp(other.as_encoded_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-Ord-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialEq<Cow<'a,OsStr> >>"]
+trait_ref = "PartialEq<Cow<'a,OsStr> >"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<Cow<'a,OsStr> > for OsStr"
+methods = ["fn eq(&self, other: &Cow<'a,OsStr>) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialEq%3CCow%3C'a,OsStr%3E+%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialEq<OsString>>"]
+trait_ref = "PartialEq<OsString>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<OsString> for OsStr"
+methods = ["fn eq(&self, other: &OsString) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialEq%3COsString%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialEq<str>>"]
+trait_ref = "PartialEq<str>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialEq<str> for OsStr"
+methods = ["fn eq(&self, other: &str) -> bool { *self == *OsStr::new(other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialEq%3Cstr%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialEq>"]
+trait_ref = "PartialEq"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialEq for OsStr"
+methods = ["fn eq(&self, other: &OsStr) -> bool { self.as_encoded_bytes().eq(other.as_encoded_bytes()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialEq-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialOrd<Cow<'a,OsStr> >>"]
+trait_ref = "PartialOrd<Cow<'a,OsStr> >"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<Cow<'a,OsStr> > for OsStr"
+methods = ["fn partial_cmp(&self, other: &Cow<'a,OsStr>) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialOrd%3CCow%3C'a,OsStr%3E+%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialOrd<OsString>>"]
+trait_ref = "PartialOrd<OsString>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<OsString> for OsStr"
+methods = ["fn partial_cmp(&self, other: &OsString) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialOrd%3COsString%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialOrd<str>>"]
+trait_ref = "PartialOrd<str>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialOrd<str> for OsStr"
+methods = ["fn partial_cmp(&self, other: &str) -> Option<cmp::Ordering> { self.partial_cmp(OsStr::new(other)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialOrd%3Cstr%3E-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as PartialOrd>"]
+trait_ref = "PartialOrd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialOrd for OsStr"
+methods = [
+    "fn partial_cmp(&self, other: &OsStr) -> Option<cmp::Ordering> { self.as_encoded_bytes().partial_cmp(other.as_encoded_bytes()) }",
+    "fn lt(&self, other: &OsStr) -> bool { self.as_encoded_bytes().lt(other.as_encoded_bytes()) }",
+    "fn le(&self, other: &OsStr) -> bool { self.as_encoded_bytes().le(other.as_encoded_bytes()) }",
+    "fn gt(&self, other: &OsStr) -> bool { self.as_encoded_bytes().gt(other.as_encoded_bytes()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-PartialOrd-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as ToOwned>"]
+trait_ref = "ToOwned"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl ToOwned for OsStr"
+methods = [
+    "fn to_owned(&self) -> OsString { self.to_os_string() }",
+    "fn clone_into(&self, target: &mut OsString) { self.inner.clone_into(&mut target.inner) }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-ToOwned-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsStr as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for OsStr"
+methods = ["fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&self.inner, formatter) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#impl-Debug-for-OsStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as AsRef<OsStr>>"]
+trait_ref = "AsRef<OsStr>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRef<OsStr> for OsString"
+methods = ["fn as_ref(&self) -> &OsStr { self }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-AsRef%3COsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Borrow<OsStr>>"]
+trait_ref = "Borrow<OsStr>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Borrow<OsStr> for OsString"
+methods = ["fn borrow(&self) -> &OsStr { &self[..] }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Borrow%3COsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Clone>"]
+trait_ref = "Clone"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Clone for OsString"
+methods = [
+    "fn clone(&self) -> Self { OsString { inner: self.inner.clone() } }",
+    "fn clone_from(&mut self, source: &Self) { self.inner.clone_from(&source.inner) }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Clone-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Default>"]
+trait_ref = "Default"
+previously_in = "std"
+previous_since = "1.9"
+signature = "impl Default for OsString"
+methods = ["fn default() -> OsString { OsString::new() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Default-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Eq>"]
+trait_ref = "Eq"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Eq for OsString"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Eq-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Extend<&'a OsStr>>"]
+trait_ref = "Extend<&'a OsStr>"
+previously_in = "std"
+previous_since = "1.52"
+signature = "impl<'a> Extend<&'a OsStr> for OsString"
+methods = ["fn extend<T: IntoIterator<Item = &'a OsStr>>(&mut self, iter: T) { for s in iter { self.push(s); } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Extend%3C%26'a+OsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Extend<Cow<'a, OsStr>>>"]
+trait_ref = "Extend<Cow<'a, OsStr>>"
+previously_in = "std"
+previous_since = "1.52"
+signature = "impl<'a> Extend<Cow<'a, OsStr>> for OsString"
+methods = ["fn extend<T: IntoIterator<Item = Cow<'a, OsStr>>>(&mut self, iter: T) { for s in iter { self.push(&s); } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Extend%3CCow%3C'a,+OsStr%3E%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Extend<OsString>>"]
+trait_ref = "Extend<OsString>"
+previously_in = "std"
+previous_since = "1.52"
+signature = "impl Extend<OsString> for OsString"
+methods = ["fn extend<T: IntoIterator<Item = OsString>>(&mut self, iter: T) { for s in iter { self.push(&s); } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Extend%3COsString%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as From<&T>>"]
+trait_ref = "From<&T>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl<T: ?Sized + AsRef<OsStr>> From<&T> for OsString"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-From%3C%26T%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as From<Box<OsStr>>>"]
+trait_ref = "From<Box<OsStr>>"
+previously_in = "std"
+previous_since = "1.18"
+signature = "impl From<Box<OsStr>> for OsString"
+methods = ["fn from(boxed: Box<OsStr>) -> OsString { boxed.into_os_string() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-From%3CBox%3COsStr%3E%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as From<Cow<'a, OsStr>>>"]
+trait_ref = "From<Cow<'a, OsStr>>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<Cow<'a, OsStr>> for OsString"
+methods = ["fn from(s: Cow<'a, OsStr>) -> Self { s.into_owned() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-From%3CCow%3C'a,+OsStr%3E%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as From<String>>"]
+trait_ref = "From<String>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl From<String> for OsString"
+methods = ["fn from(s: String) -> OsString { OsString { inner: Buf::from_string(s) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-From%3CString%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as FromIterator<&'a OsStr>>"]
+trait_ref = "FromIterator<&'a OsStr>"
+previously_in = "std"
+previous_since = "1.52"
+signature = "impl<'a> FromIterator<&'a OsStr> for OsString"
+methods = ["fn from_iter<I: IntoIterator<Item = &'a OsStr>>(iter: I) -> Self { let mut buf = Self::new(); for s in iter { buf.push(s); } buf }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-FromIterator%3C%26'a+OsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as FromIterator<Cow<'a, OsStr>>>"]
+trait_ref = "FromIterator<Cow<'a, OsStr>>"
+previously_in = "std"
+previous_since = "1.52"
+signature = "impl<'a> FromIterator<Cow<'a, OsStr>> for OsString"
+methods = ["fn from_iter<I: IntoIterator<Item = Cow<'a, OsStr>>>(iter: I) -> Self { let mut iterator = iter.into_iter(); match iterator.next() { None => OsString::new(), Some(Cow::Owned(mut buf)) => { buf.extend(iterator); buf } Some(Cow::Borrowed(buf)) => { let mut buf = OsString::from(buf); buf.extend(iterator); buf } } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-FromIterator%3CCow%3C'a,+OsStr%3E%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as FromIterator<OsString>>"]
+trait_ref = "FromIterator<OsString>"
+previously_in = "std"
+previous_since = "1.52"
+signature = "impl FromIterator<OsString> for OsString"
+methods = ["fn from_iter<I: IntoIterator<Item = OsString>>(iter: I) -> Self { let mut iterator = iter.into_iter(); match iterator.next() { None => OsString::new(), Some(mut buf) => { buf.extend(iterator); buf } } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-FromIterator%3COsString%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as FromStr>"]
+trait_ref = "FromStr"
+previously_in = "std"
+previous_since = "1.45"
+signature = "impl FromStr for OsString"
+methods = ["fn from_str(s: &str) -> Result<Self, Self::Err> { Ok(OsString::from(s)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-FromStr-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Hash>"]
+trait_ref = "Hash"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Hash for OsString"
+methods = ["fn hash<H: Hasher>(&self, state: &mut H) { (&**self).hash(state) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Hash-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as Ord>"]
+trait_ref = "Ord"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl Ord for OsString"
+methods = ["fn cmp(&self, other: &OsString) -> cmp::Ordering { (&**self).cmp(&**other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Ord-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialEq<&'a OsStr>>"]
+trait_ref = "PartialEq<&'a OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<&'a OsStr> for OsString"
+methods = ["fn eq(&self, other: &&'a OsStr) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialEq%3C%26'a+OsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialEq<&str>>"]
+trait_ref = "PartialEq<&str>"
+previously_in = "std"
+previous_since = "1.29"
+signature = "impl PartialEq<&str> for OsString"
+methods = ["fn eq(&self, other: &&str) -> bool { **self == **other }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialEq%3C%26str%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialEq<Cow<'a,OsStr> >>"]
+trait_ref = "PartialEq<Cow<'a,OsStr> >"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<Cow<'a,OsStr> > for OsString"
+methods = ["fn eq(&self, other: &Cow<'a,OsStr>) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialEq%3CCow%3C'a,OsStr%3E+%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialEq<OsStr>>"]
+trait_ref = "PartialEq<OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<OsStr> for OsString"
+methods = ["fn eq(&self, other: &OsStr) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialEq%3COsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialEq<str>>"]
+trait_ref = "PartialEq<str>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialEq<str> for OsString"
+methods = ["fn eq(&self, other: &str) -> bool { &**self == other }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialEq%3Cstr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialEq>"]
+trait_ref = "PartialEq"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialEq for OsString"
+methods = ["fn eq(&self, other: &OsString) -> bool { &**self == &**other }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialEq-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialOrd<&'a OsStr>>"]
+trait_ref = "PartialOrd<&'a OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<&'a OsStr> for OsString"
+methods = ["fn partial_cmp(&self, other: &&'a OsStr) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialOrd%3C%26'a+OsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialOrd<Cow<'a,OsStr> >>"]
+trait_ref = "PartialOrd<Cow<'a,OsStr> >"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<Cow<'a,OsStr> > for OsString"
+methods = ["fn partial_cmp(&self, other: &Cow<'a,OsStr>) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialOrd%3CCow%3C'a,OsStr%3E+%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialOrd<OsStr>>"]
+trait_ref = "PartialOrd<OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<OsStr> for OsString"
+methods = ["fn partial_cmp(&self, other: &OsStr) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialOrd%3COsStr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialOrd<str>>"]
+trait_ref = "PartialOrd<str>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialOrd<str> for OsString"
+methods = ["fn partial_cmp(&self, other: &str) -> Option<cmp::Ordering> { (&**self).partial_cmp(other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialOrd%3Cstr%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as PartialOrd>"]
+trait_ref = "PartialOrd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialOrd for OsString"
+methods = [
+    "fn partial_cmp(&self, other: &OsString) -> Option<cmp::Ordering> { (&**self).partial_cmp(&**other) }",
+    "fn lt(&self, other: &OsString) -> bool { &**self<&**other }",
+    "fn le(&self, other: &OsString) -> bool { &**self<= &**other }",
+    "fn gt(&self, other: &OsString) -> bool { &**self > &**other }",
+]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-PartialOrd-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for OsString"
+methods = ["fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, formatter) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Debug-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as fmt::Write>"]
+trait_ref = "fmt::Write"
+previously_in = "std"
+previous_since = "1.64"
+signature = "impl fmt::Write for OsString"
+methods = ["fn write_str(&mut self, s: &str) -> fmt::Result { self.push(s); Ok(()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Write-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as ops::Deref>"]
+trait_ref = "ops::Deref"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl ops::Deref for OsString"
+methods = ["fn deref(&self) -> &OsStr { &self[..] }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Deref-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as ops::DerefMut>"]
+trait_ref = "ops::DerefMut"
+previously_in = "std"
+previous_since = "1.44"
+signature = "impl ops::DerefMut for OsString"
+methods = ["fn deref_mut(&mut self) -> &mut OsStr { &mut self[..] }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-DerefMut-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as ops::Index<ops::RangeFull>>"]
+trait_ref = "ops::Index<ops::RangeFull>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl ops::Index<ops::RangeFull> for OsString"
+methods = ["fn index(&self, _index: ops::RangeFull) -> &OsStr { OsStr::from_inner(self.inner.as_slice()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-Index%3Cops::RangeFull%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::OsString as ops::IndexMut<ops::RangeFull>>"]
+trait_ref = "ops::IndexMut<ops::RangeFull>"
+previously_in = "std"
+previous_since = "1.44"
+signature = "impl ops::IndexMut<ops::RangeFull> for OsString"
+methods = ["fn index_mut(&mut self, _index: ops::RangeFull) -> &mut OsStr { OsStr::from_inner_mut(self.inner.as_mut_slice()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html#impl-IndexMut%3Cops::RangeFull%3E-for-OsString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Arc<OsStr> as From<&OsStr>>"]
+trait_ref = "From<&OsStr>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<&OsStr> for Arc<OsStr>"
+methods = ["fn from(s: &OsStr) -> Arc<OsStr> { let arc = s.inner.into_arc(); unsafe { Arc::from_raw(Arc::into_raw(arc) as *const OsStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Arc.html#impl-From%3C%26OsStr%3E-for-Arc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Arc<OsStr> as From<&mut OsStr>>"]
+trait_ref = "From<&mut OsStr>"
+previously_in = "std"
+previous_since = "1.84"
+signature = "impl From<&mut OsStr> for Arc<OsStr>"
+methods = ["fn from(s: &mut OsStr) -> Arc<OsStr> { Arc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Arc.html#impl-From%3C%26mut+OsStr%3E-for-Arc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Arc<OsStr> as From<OsString>>"]
+trait_ref = "From<OsString>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<OsString> for Arc<OsStr>"
+methods = ["fn from(s: OsString) -> Arc<OsStr> { let arc = s.inner.into_arc(); unsafe { Arc::from_raw(Arc::into_raw(arc) as *const OsStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Arc.html#impl-From%3COsString%3E-for-Arc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Box<OsStr> as Clone>"]
+trait_ref = "Clone"
+previously_in = "std"
+previous_since = "1.29"
+signature = "impl Clone for Box<OsStr>"
+methods = ["fn clone(&self) -> Self { self.to_os_string().into_boxed_os_str() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Box.html#impl-Clone-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Box<OsStr> as Default>"]
+trait_ref = "Default"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl Default for Box<OsStr>"
+methods = ["fn default() -> Box<OsStr> { let rw = Box::into_raw(Slice::empty_box()) as *mut OsStr; unsafe { Box::from_raw(rw) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Box.html#impl-Default-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Box<OsStr> as From<&OsStr>>"]
+trait_ref = "From<&OsStr>"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl From<&OsStr> for Box<OsStr>"
+methods = ["fn from(s: &OsStr) -> Box<OsStr> { let rw = Box::into_raw(s.inner.into_box()) as *mut OsStr; unsafe { Box::from_raw(rw) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Box.html#impl-From%3C%26OsStr%3E-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Box<OsStr> as From<&mut OsStr>>"]
+trait_ref = "From<&mut OsStr>"
+previously_in = "std"
+previous_since = "1.84"
+signature = "impl From<&mut OsStr> for Box<OsStr>"
+methods = ["fn from(s: &mut OsStr) -> Box<OsStr> { Self::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Box.html#impl-From%3C%26mut+OsStr%3E-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Box<OsStr> as From<Cow<'_, OsStr>>>"]
+trait_ref = "From<Cow<'_, OsStr>>"
+previously_in = "std"
+previous_since = "1.45"
+signature = "impl From<Cow<'_, OsStr>> for Box<OsStr>"
+methods = ["fn from(cow: Cow<'_, OsStr>) -> Box<OsStr> { match cow { Cow::Borrowed(s) => Box::from(s), Cow::Owned(s) => Box::from(s), } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Box.html#impl-From%3CCow%3C'_,+OsStr%3E%3E-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Box<OsStr> as From<OsString>>"]
+trait_ref = "From<OsString>"
+previously_in = "std"
+previous_since = "1.20"
+signature = "impl From<OsString> for Box<OsStr>"
+methods = ["fn from(s: OsString) -> Box<OsStr> { s.into_boxed_os_str() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Box.html#impl-From%3COsString%3E-for-Box%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a, OsStr> as From<&'a OsStr>>"]
+trait_ref = "From<&'a OsStr>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<&'a OsStr> for Cow<'a, OsStr>"
+methods = ["fn from(s: &'a OsStr) -> Cow<'a, OsStr> { Cow::Borrowed(s) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-From%3C%26'a+OsStr%3E-for-Cow%3C'a,+OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a, OsStr> as From<&'a OsString>>"]
+trait_ref = "From<&'a OsString>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<&'a OsString> for Cow<'a, OsStr>"
+methods = ["fn from(s: &'a OsString) -> Cow<'a, OsStr> { Cow::Borrowed(s.as_os_str()) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-From%3C%26'a+OsString%3E-for-Cow%3C'a,+OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a, OsStr> as From<OsString>>"]
+trait_ref = "From<OsString>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<OsString> for Cow<'a, OsStr>"
+methods = ["fn from(s: OsString) -> Cow<'a, OsStr> { Cow::Owned(s) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-From%3COsString%3E-for-Cow%3C'a,+OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a,OsStr> as PartialEq<&'b OsStr>>"]
+trait_ref = "PartialEq<&'b OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<&'b OsStr> for Cow<'a,OsStr>"
+methods = ["fn eq(&self, other: &&'b OsStr) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-PartialEq%3C%26'b+OsStr%3E-for-Cow%3C'a,OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a,OsStr> as PartialEq<OsStr>>"]
+trait_ref = "PartialEq<OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<OsStr> for Cow<'a,OsStr>"
+methods = ["fn eq(&self, other: &OsStr) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-PartialEq%3COsStr%3E-for-Cow%3C'a,OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a,OsStr> as PartialEq<OsString>>"]
+trait_ref = "PartialEq<OsString>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialEq<OsString> for Cow<'a,OsStr>"
+methods = ["fn eq(&self, other: &OsString) -> bool { <OsStr as PartialEq>::eq(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-PartialEq%3COsString%3E-for-Cow%3C'a,OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a,OsStr> as PartialOrd<&'b OsStr>>"]
+trait_ref = "PartialOrd<&'b OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<&'b OsStr> for Cow<'a,OsStr>"
+methods = ["fn partial_cmp(&self, other: &&'b OsStr) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-PartialOrd%3C%26'b+OsStr%3E-for-Cow%3C'a,OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a,OsStr> as PartialOrd<OsStr>>"]
+trait_ref = "PartialOrd<OsStr>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<OsStr> for Cow<'a,OsStr>"
+methods = ["fn partial_cmp(&self, other: &OsStr) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-PartialOrd%3COsStr%3E-for-Cow%3C'a,OsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Cow<'a,OsStr> as PartialOrd<OsString>>"]
+trait_ref = "PartialOrd<OsString>"
+previously_in = "std"
+previous_since = "1.8"
+signature = "impl<'a, 'b> PartialOrd<OsString> for Cow<'a,OsStr>"
+methods = ["fn partial_cmp(&self, other: &OsString) -> Option<cmp::Ordering> { <OsStr as PartialOrd>::partial_cmp(self,other) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/enum.Cow.html#impl-PartialOrd%3COsString%3E-for-Cow%3C'a,OsStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::ffi::os_str::Display"]
+signature = "impl fmt::Debug for Display<'_>"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&self.os_str, f) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Display.html#impl-Debug-for-Display"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::ffi::os_str::Display"]
+signature = "impl fmt::Display for Display<'_>"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&self.os_str.inner, f) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Display.html#impl-Display-for-Display"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Rc<OsStr> as From<&OsStr>>"]
+trait_ref = "From<&OsStr>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<&OsStr> for Rc<OsStr>"
+methods = ["fn from(s: &OsStr) -> Rc<OsStr> { let rc = s.inner.into_rc(); unsafe { Rc::from_raw(Rc::into_raw(rc) as *const OsStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Rc.html#impl-From%3C%26OsStr%3E-for-Rc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Rc<OsStr> as From<&mut OsStr>>"]
+trait_ref = "From<&mut OsStr>"
+previously_in = "std"
+previous_since = "1.84"
+signature = "impl From<&mut OsStr> for Rc<OsStr>"
+methods = ["fn from(s: &mut OsStr) -> Rc<OsStr> { Rc::from(&*s) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Rc.html#impl-From%3C%26mut+OsStr%3E-for-Rc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::Rc<OsStr> as From<OsString>>"]
+trait_ref = "From<OsString>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<OsString> for Rc<OsStr>"
+methods = ["fn from(s: OsString) -> Rc<OsStr> { let rc = s.inner.into_rc(); unsafe { Rc::from_raw(Rc::into_raw(rc) as *const OsStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Rc.html#impl-From%3COsString%3E-for-Rc%3COsStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::ffi::os_str::String as AsRef<OsStr>>"]
+trait_ref = "AsRef<OsStr>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRef<OsStr> for String"
+methods = ["fn as_ref(&self) -> &OsStr { (&**self).as_ref() }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.String.html#impl-AsRef%3COsStr%3E-for-String"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<str as AsRef<OsStr>>"]
+trait_ref = "AsRef<OsStr>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRef<OsStr> for str"
+methods = ["fn as_ref(&self) -> &OsStr { OsStr::from_inner(Slice::from_str(self)) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#impl-AsRef%3COsStr%3E-for-str"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<str as PartialEq<OsStr>>"]
+trait_ref = "PartialEq<OsStr>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialEq<OsStr> for str"
+methods = ["fn eq(&self, other: &OsStr) -> bool { *other == *OsStr::new(self) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#impl-PartialEq%3COsStr%3E-for-str"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<str as PartialEq<OsString>>"]
+trait_ref = "PartialEq<OsString>"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl PartialEq<OsString> for str"
+methods = ["fn eq(&self, other: &OsString) -> bool { &**other == self }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.str.html#impl-PartialEq%3COsString%3E-for-str"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct OsStr"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::as_encoded_bytes"]
+previously_in = "std"
+previous_since = "1.74"
+signature = "pub fn as_encoded_bytes(&self) -> &[u8]"
+body = "self.inner.as_encoded_bytes()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.as_encoded_bytes.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::OsStr::display"]
+signature = "pub fn display(&self) -> Display<'_>"
+body = "Display { os_str: self }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsStr.html#method.display"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::eq_ignore_ascii_case"]
+previously_in = "std"
+previous_since = "1.53"
+signature = "pub fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool"
+body = "self.inner.eq_ignore_ascii_case(&other.as_ref().inner)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.eq_ignore_ascii_case.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::from_encoded_bytes_unchecked"]
+previously_in = "std"
+previous_since = "1.74"
+signature = "pub unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &Self"
+body = "Self::from_inner(unsafe { Slice::from_encoded_bytes_unchecked(bytes) })"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.from_encoded_bytes_unchecked.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::into_os_string"]
+previously_in = "std"
+previous_since = "1.20"
+signature = "pub fn into_os_string(self: Box<OsStr>) -> OsString"
+body = "let boxed = unsafe { Box::from_raw(Box::into_raw(self) as *mut Slice) }; OsString { inner: Buf::from_box(boxed) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.into_os_string.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::is_ascii"]
+previously_in = "std"
+previous_since = "1.53"
+signature = "pub fn is_ascii(&self) -> bool"
+body = "self.inner.is_ascii()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.is_ascii.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::is_empty"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn is_empty(&self) -> bool"
+body = "self.inner.inner.is_empty()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.is_empty.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::len"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn len(&self) -> usize"
+body = "self.inner.inner.len()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.len.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::make_ascii_lowercase"]
+previously_in = "std"
+previous_since = "1.53"
+signature = "pub fn make_ascii_lowercase(&mut self)"
+body = "self.inner.make_ascii_lowercase()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.make_ascii_lowercase.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::make_ascii_uppercase"]
+previously_in = "std"
+previous_since = "1.53"
+signature = "pub fn make_ascii_uppercase(&mut self)"
+body = "self.inner.make_ascii_uppercase()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.make_ascii_uppercase.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr"
+body = "s.as_ref()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::to_ascii_lowercase"]
+previously_in = "std"
+previous_since = "1.53"
+signature = "pub fn to_ascii_lowercase(&self) -> OsString"
+body = "OsString::from_inner(self.inner.to_ascii_lowercase())"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.to_ascii_lowercase.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::to_ascii_uppercase"]
+previously_in = "std"
+previous_since = "1.53"
+signature = "pub fn to_ascii_uppercase(&self) -> OsString"
+body = "OsString::from_inner(self.inner.to_ascii_uppercase())"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.to_ascii_uppercase.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::to_os_string"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn to_os_string(&self) -> OsString"
+body = "OsString { inner: self.inner.to_owned() }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.to_os_string.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::to_str"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn to_str(&self) -> Option<&str>"
+body = "self.inner.to_str().ok()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.to_str.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsStr::to_string_lossy"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn to_string_lossy(&self) -> Cow<'_, str>"
+body = "self.inner.to_string_lossy()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsStr/struct.to_string_lossy.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub struct OsString"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/struct.OsString.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::as_os_str"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn as_os_str(&self) -> &OsStr"
+body = "self"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.as_os_str.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::capacity"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn capacity(&self) -> usize"
+body = "self.inner.capacity()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.capacity.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::clear"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn clear(&mut self)"
+body = "self.inner.clear()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.clear.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::from_encoded_bytes_unchecked"]
+previously_in = "std"
+previous_since = "1.74"
+signature = "pub unsafe fn from_encoded_bytes_unchecked(bytes: Vec<u8>) -> Self"
+body = "OsString { inner: unsafe { Buf::from_encoded_bytes_unchecked(bytes) } }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.from_encoded_bytes_unchecked.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::into_boxed_os_str"]
+previously_in = "std"
+previous_since = "1.20"
+signature = "pub fn into_boxed_os_str(self) -> Box<OsStr>"
+body = "let rw = Box::into_raw(self.inner.into_box()) as *mut OsStr; unsafe { Box::from_raw(rw) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.into_boxed_os_str.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::into_encoded_bytes"]
+previously_in = "std"
+previous_since = "1.74"
+signature = "pub fn into_encoded_bytes(self) -> Vec<u8>"
+body = "self.inner.into_encoded_bytes()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.into_encoded_bytes.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::into_string"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn into_string(self) -> Result<String, OsString>"
+body = "self.inner.into_string().map_err(|buf| OsString { inner: buf })"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.into_string.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new() -> OsString"
+body = "OsString { inner: Buf::from_string(String::new()) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::push"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn push<T: AsRef<OsStr>>(&mut self, s: T)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.push.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::reserve"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn reserve(&mut self, additional: usize)"
+body = "self.inner.reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.reserve.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::reserve_exact"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn reserve_exact(&mut self, additional: usize)"
+body = "self.inner.reserve_exact(additional)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.reserve_exact.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::shrink_to"]
+previously_in = "std"
+previous_since = "1.56"
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.inner.shrink_to(min_capacity)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.shrink_to.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::shrink_to_fit"]
+previously_in = "std"
+previous_since = "1.19"
+signature = "pub fn shrink_to_fit(&mut self)"
+body = "self.inner.shrink_to_fit()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.shrink_to_fit.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::try_reserve"]
+previously_in = "std"
+previous_since = "1.63"
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.inner.try_reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.try_reserve.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::try_reserve_exact"]
+previously_in = "std"
+previous_since = "1.63"
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.inner.try_reserve_exact(additional)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.try_reserve_exact.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::ffi::OsString::with_capacity"]
+previously_in = "std"
+previous_since = "1.9"
+signature = "pub fn with_capacity(capacity: usize) -> OsString"
+body = "OsString { inner: Buf::with_capacity(capacity) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/OsString/struct.with_capacity.html"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::ffi::os_str::Display"]
+signature = "pub struct Display<'a>"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/ffi/os_str/struct.Display.html"
+
+[[entry]]
+id = "1.87::lib::ptr_sub_ptr"
+kind = "lib"
+feature = "ptr_sub_ptr"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::byte_offset_from_unsigned"]
+signature = "pub const unsafe fn byte_offset_from_unsigned<U: ?Sized>(self, origin: *const U) -> usize"
+body = "unsafe { self.cast::<u8>().offset_from_unsigned(origin.cast::<u8>()) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.pointer.html#method.byte_offset_from_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::offset_from_unsigned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset_from_unsigned(self, origin: *const T) -> usize where T: Sized"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.pointer.html#method.offset_from_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::byte_offset_from_unsigned"]
+signature = "pub const unsafe fn byte_offset_from_unsigned<U: ?Sized>(self, origin: *mut U) -> usize"
+body = "unsafe { (self as *const T).byte_offset_from_unsigned(origin) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.pointer.html#method.byte_offset_from_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::offset_from_unsigned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset_from_unsigned(self, origin: *const T) -> usize where T: Sized"
+body = "unsafe { (self as *const T).offset_from_unsigned(origin) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.pointer.html#method.offset_from_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::byte_offset_from_unsigned"]
+signature = "pub const unsafe fn byte_offset_from_unsigned<U: ?Sized>(self, origin: NonNull<U>) -> usize"
+body = "unsafe { self.as_ptr().byte_offset_from_unsigned(origin.as_ptr()) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/ptr/struct.NonNull.html#method.byte_offset_from_unsigned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::offset_from_unsigned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset_from_unsigned(self, subtracted: NonNull<T>) -> usize where T: Sized"
+body = "unsafe { self.as_ptr().offset_from_unsigned(subtracted.as_ptr()) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/ptr/struct.NonNull.html#method.offset_from_unsigned"
+
+[[entry]]
+id = "1.87::lib::slice_take"
+kind = "lib"
+feature = "slice_take"
+since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_off"]
+signature = "pub fn split_off<'a, R: OneSidedRange<usize>>(self: &mut &'a Self, range: R) -> Option<&'a Self>"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.split_off"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_off_first"]
+signature = "pub fn split_off_first<'a>(self: &mut &'a Self) -> Option<&'a T>"
+body = "let Some((first, rem)) = self.split_first() else { return None }; *self = rem; Some(first)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.split_off_first"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_off_first_mut"]
+signature = "pub fn split_off_first_mut<'a>(self: &mut &'a mut Self) -> Option<&'a mut T>"
+body = "let Some((first, rem)) = mem::replace(self, &mut []).split_first_mut() else { return None }; *self = rem; Some(first)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.split_off_first_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_off_last"]
+signature = "pub fn split_off_last<'a>(self: &mut &'a Self) -> Option<&'a T>"
+body = "let Some((last, rem)) = self.split_last() else { return None }; *self = rem; Some(last)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.split_off_last"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_off_last_mut"]
+signature = "pub fn split_off_last_mut<'a>(self: &mut &'a mut Self) -> Option<&'a mut T>"
+body = "let Some((last, rem)) = mem::replace(self, &mut []).split_last_mut() else { return None }; *self = rem; Some(last)"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.split_off_last_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_off_mut"]
+signature = "pub fn split_off_mut<'a, R: OneSidedRange<usize>>(self: &mut &'a mut Self, range: R) -> Option<&'a mut Self>"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.split_off_mut"
+
+[[entry]]
+id = "1.87::lib::string_extend_from_within"
+kind = "lib"
+feature = "string_extend_from_within"
+since = "1.87"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::extend_from_within"]
+where_bounds = "where R: RangeBounds<usize>"
+signature = "pub fn extend_from_within<R>(&mut self, src: R) where R: RangeBounds<usize>"
+body = "let src @ Range { start, end } = slice::range(src, ..self.len()); assert!(self.is_char_boundary(start)); assert!(self.is_char_boundary(end)); self.vec.extend_from_within(src);"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.extend_from_within"
+
+[[entry]]
+id = "1.87::lib::try_from_vec_u8_for_string"
+kind = "lib"
+feature = "try_from_vec_u8_for_string"
+since = "1.87"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<Vec<u8>>"
+self_types = ["alloc::string::String"]
+signature = "impl TryFrom<Vec<u8>> for String"
+methods = ["fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> { Self::from_utf8(bytes) }"]
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#impl-TryFrom%3CVec%3Cu8%3E%3E-for-String"
+
+[[entry]]
+id = "1.87::lib::unbounded_shifts"
+kind = "lib"
+feature = "unbounded_shifts"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::unbounded_shl",
+    "u16::unbounded_shl",
+    "u32::unbounded_shl",
+    "u64::unbounded_shl",
+    "u128::unbounded_shl",
+    "usize::unbounded_shl",
+]
+signature = "pub const fn unbounded_shl(self, rhs:u32) -> u32"
+body = "if rhs<Self::BITS{unsafe{self.unchecked_shl(rhs)}}else{0}"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.u32.html#method.unbounded_shl"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::unbounded_shr",
+    "u16::unbounded_shr",
+    "u32::unbounded_shr",
+    "u64::unbounded_shr",
+    "u128::unbounded_shr",
+    "usize::unbounded_shr",
+]
+signature = "pub const fn unbounded_shr(self, rhs:u32) -> u32"
+body = "if rhs<Self::BITS{unsafe{self.unchecked_shr(rhs)}}else{0}"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.u32.html#method.unbounded_shr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::unbounded_shl",
+    "i16::unbounded_shl",
+    "i32::unbounded_shl",
+    "i64::unbounded_shl",
+    "i128::unbounded_shl",
+    "isize::unbounded_shl",
+]
+signature = "pub const fn unbounded_shl(self, rhs:u32) -> i32"
+body = "if rhs<Self::BITS{unsafe{self.unchecked_shl(rhs)}}else{0}"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.i32.html#method.unbounded_shl"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::unbounded_shr",
+    "i16::unbounded_shr",
+    "i32::unbounded_shr",
+    "i64::unbounded_shr",
+    "i128::unbounded_shr",
+    "isize::unbounded_shr",
+]
+signature = "pub const fn unbounded_shr(self, rhs:u32) -> i32"
+body = "if rhs<Self::BITS{unsafe{self.unchecked_shr(rhs)}}else{unsafe{self.unchecked_shr(Self::BITS-1)}}"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.i32.html#method.unbounded_shr"
+
+[[entry]]
+id = "1.87::lib::unsigned_is_multiple_of"
+kind = "lib"
+feature = "unsigned_is_multiple_of"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["UNSIGNED_IS_MULTIPLE_OF"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::is_multiple_of",
+    "u16::is_multiple_of",
+    "u32::is_multiple_of",
+    "u64::is_multiple_of",
+    "u128::is_multiple_of",
+    "usize::is_multiple_of",
+]
+signature = "pub const fn is_multiple_of(self, rhs:Self) -> bool"
+body = "match rhs{0=>self==0,_=>self%rhs==0,}"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.u32.html#method.is_multiple_of"
+
+[[entry]]
+id = "1.87::const::const_char_classify"
+kind = "const"
+feature = "const_char_classify"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+clippy_msrvs = ["CONST_CHAR_IS_DIGIT"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::is_digit"]
+signature = "pub const fn is_digit(self, radix: u32) -> bool"
+body = "self.to_digit(radix).is_some()"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.char.html#method.is_digit"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::is_whitespace"]
+signature = "pub const fn is_whitespace(self) -> bool"
+body = '''match self { ' ' | '\x09'..='\x0d' => true, c => c > '\x7f' && unicode::White_Space(c), }'''
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.char.html#method.is_whitespace"
+
+[[entry]]
+id = "1.87::const::const_copy_from_slice"
+kind = "const"
+feature = "const_copy_from_slice"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::copy_from_slice"]
+where_bounds = "where T: Copy"
+signature = "pub const fn copy_from_slice(&mut self, src: &[T]) where T: Copy"
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.slice.html#method.copy_from_slice"
+
+[[entry]]
+id = "1.87::const::const_slice_flatten"
+kind = "const"
+feature = "const_slice_flatten"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[[T; N]]::as_flattened"]
+signature = "pub const fn as_flattened(&self) -> &[T]"
+body = 'let len = if T::IS_ZST { self.len().checked_mul(N).expect("slice len overflow") } else { unsafe { self.len().unchecked_mul(N) } }; unsafe { from_raw_parts(self.as_ptr().cast(), len) }'
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.array.html#method.as_flattened"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[[T; N]]::as_flattened_mut"]
+signature = "pub const fn as_flattened_mut(&mut self) -> &mut [T]"
+body = 'let len = if T::IS_ZST { self.len().checked_mul(N).expect("slice len overflow") } else { unsafe { self.len().unchecked_mul(N) } }; unsafe { from_raw_parts_mut(self.as_mut_ptr().cast(), len) }'
+docs_url = "https://doc.rust-lang.org/1.87.0/std/primitive.array.html#method.as_flattened_mut"
+
+[[entry]]
+id = "1.87::const::const_sockaddr_setters"
+kind = "const"
+feature = "const_sockaddr_setters"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::set_ip"]
+signature = "pub const fn set_ip(&mut self, new_ip: IpAddr)"
+body = "match (self, new_ip) { (&mut SocketAddr::V4(ref mut a), IpAddr::V4(new_ip)) => a.set_ip(new_ip), (&mut SocketAddr::V6(ref mut a), IpAddr::V6(new_ip)) => a.set_ip(new_ip), (self_, new_ip) => *self_ = Self::new(new_ip, self_.port()), }"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddr.html#method.set_ip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::set_port"]
+signature = "pub const fn set_port(&mut self, new_port: u16)"
+body = "match *self { SocketAddr::V4(ref mut a) => a.set_port(new_port), SocketAddr::V6(ref mut a) => a.set_port(new_port), }"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddr.html#method.set_port"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV4::set_ip"]
+signature = "pub const fn set_ip(&mut self, new_ip: Ipv4Addr)"
+body = "self.ip = new_ip;"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddrV4.html#method.set_ip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV4::set_port"]
+signature = "pub const fn set_port(&mut self, new_port: u16)"
+body = "self.port = new_port;"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddrV4.html#method.set_port"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::set_flowinfo"]
+signature = "pub const fn set_flowinfo(&mut self, new_flowinfo: u32)"
+body = "self.flowinfo = new_flowinfo;"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddrV6.html#method.set_flowinfo"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::set_ip"]
+signature = "pub const fn set_ip(&mut self, new_ip: Ipv6Addr)"
+body = "self.ip = new_ip;"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddrV6.html#method.set_ip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::set_port"]
+signature = "pub const fn set_port(&mut self, new_port: u16)"
+body = "self.port = new_port;"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddrV6.html#method.set_port"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::set_scope_id"]
+signature = "pub const fn set_scope_id(&mut self, new_scope_id: u32)"
+body = "self.scope_id = new_scope_id;"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/net/struct.SocketAddrV6.html#method.set_scope_id"
+
+[[entry]]
+id = "1.87::const::const_str_from_utf8"
+kind = "const"
+feature = "const_str_from_utf8"
+since = "1.87"
+const_since = "1.87"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::str::from_utf8_mut"]
+signature = "pub const fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error>"
+body = "match run_utf8_validation(v) { Ok(_) => { Ok(unsafe { from_utf8_unchecked_mut(v) }) } Err(err) => Err(err), }"
+docs_url = "https://doc.rust-lang.org/1.87.0/core/str/fn.from_utf8_mut.html"
+
+[[entry]]
+id = "1.87::const::const_vec_string_slice"
+kind = "const"
+feature = "const_vec_string_slice"
+since = "1.87"
+const_since = "1.87"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::as_bytes"]
+signature = "pub const fn as_bytes(&self) -> &[u8]"
+body = "self.vec.as_slice()"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.as_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::as_mut_str"]
+signature = "pub const fn as_mut_str(&mut self) -> &mut str"
+body = "unsafe { str::from_utf8_unchecked_mut(self.vec.as_mut_slice()) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.as_mut_str"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::as_mut_vec"]
+signature = "pub const unsafe fn as_mut_vec(&mut self) -> &mut Vec<u8>"
+body = "&mut self.vec"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.as_mut_vec"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::as_str"]
+signature = "pub const fn as_str(&self) -> &str"
+body = "unsafe { str::from_utf8_unchecked(self.vec.as_slice()) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.as_str"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::capacity"]
+signature = "pub const fn capacity(&self) -> usize"
+body = "self.vec.capacity()"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.capacity"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::into_bytes"]
+signature = "pub const fn into_bytes(self) -> Vec<u8>"
+body = "self.vec"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.into_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::is_empty"]
+signature = "pub const fn is_empty(&self) -> bool"
+body = "self.len() == 0"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.is_empty"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::len"]
+signature = "pub const fn len(&self) -> usize"
+body = "self.vec.len()"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/string/struct.String.html#method.len"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::as_mut_ptr"]
+signature = "pub const fn as_mut_ptr(&mut self) -> *mut T"
+body = "self.buf.ptr()"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.as_mut_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::as_mut_slice"]
+signature = "pub const fn as_mut_slice(&mut self) -> &mut [T]"
+body = "unsafe { slice::from_raw_parts_mut(self.as_mut_ptr(), self.len) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.as_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *const T"
+body = "self.buf.ptr()"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::as_slice"]
+signature = "pub const fn as_slice(&self) -> &[T]"
+body = "unsafe { slice::from_raw_parts(self.as_ptr(), self.len) }"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.as_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::capacity"]
+signature = "pub const fn capacity(&self) -> usize"
+body = "self.buf.capacity()"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.capacity"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::is_empty"]
+signature = "pub const fn is_empty(&self) -> bool"
+body = "self.len() == 0"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.is_empty"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::len"]
+signature = "pub const fn len(&self) -> usize"
+body = "let len = self.len; unsafe { intrinsics::assume(len<= T::MAX_SLICE_LEN) }; len"
+docs_url = "https://doc.rust-lang.org/1.87.0/alloc/vec/struct.Vec.html#method.len"
+
+[[entry]]
+id = "1.87::note::cargo::pr14615"
+kind = "note"
+since = "1.87"
+section = "Cargo"
+summary = "Add terminal integration via ANSI OSC 9;4 sequences"
+pr_url = "https://github.com/rust-lang/cargo/pull/14615"
+
+[[entry]]
+id = "1.87::note::cargo::pr15232"
+kind = "note"
+since = "1.87"
+section = "Cargo"
+summary = "chore: bump openssl to v3"
+pr_url = "https://github.com/rust-lang/cargo/pull/15232"
+
+[[entry]]
+id = "1.87::note::cargo::pr15234"
+kind = "note"
+since = "1.87"
+section = "Cargo"
+summary = "feat(package): add --exclude-lockfile flag"
+pr_url = "https://github.com/rust-lang/cargo/pull/15234"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::d5ed8643"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Many `std::arch` intrinsics are now safe to call in some contexts, there may now be new `unused_unsafe` warnings in existing codebases."
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr124141"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Start changing the internal representation of pasted tokens. Certain invalid declarative macros that were previously accepted in obscure circumstances are now correctly rejected by the compiler. Use of a `tt` fragment specifier can often fix these macros."
+pr_url = "https://github.com/rust-lang/rust/pull/124141"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr127581"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Rust now raises an error for macro invocations inside the `#![crate_name]` attribute"
+pr_url = "https://github.com/rust-lang/rust/pull/127581"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr133889"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Unstable fields are now always considered to be inhabited"
+pr_url = "https://github.com/rust-lang/rust/pull/133889"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr134900"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Macro arguments of unary operators followed by open beginning ranges may now be matched differently"
+pr_url = "https://github.com/rust-lang/rust/pull/134900"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr135080"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Make `Debug` impl of raw pointers print metadata if present"
+pr_url = "https://github.com/rust-lang/rust/pull/135080"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr135767"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Warn against function pointers using unsupported ABI strings in dependencies"
+pr_url = "https://github.com/rust-lang/rust/pull/135767"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr136458"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Associated types on `dyn` types are no longer deduplicated"
+pr_url = "https://github.com/rust-lang/rust/pull/136458"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr136490"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Forbid attributes on `..` inside of struct patterns (`let Struct { #[attribute] .. }) =`"
+pr_url = "https://github.com/rust-lang/rust/pull/136490"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr136764"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Make `ptr_cast_add_auto_to_object` lint into hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/136764"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr136932"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Limit `width` and `precision` formatting options to 16 bits on all targets"
+pr_url = "https://github.com/rust-lang/rust/pull/136932"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr136968"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Turn order dependent trait objects future incompat warning into a hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/136968"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr137449"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Denote `ControlFlow` as `#[must_use]`"
+pr_url = "https://github.com/rust-lang/rust/pull/137449"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr138233"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Windows: The standard library no longer links `advapi32`, except on win7. Code such as C libraries that were relying on this assumption may need to explicitly link advapi32."
+pr_url = "https://github.com/rust-lang/rust/pull/138233"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr138844"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Proc macros can no longer observe expanded `cfg(true)` attributes."
+pr_url = "https://github.com/rust-lang/rust/pull/138844"
+
+[[entry]]
+id = "1.87::note::compatibility_notes::pr139624"
+kind = "note"
+since = "1.87"
+section = "Compatibility Notes"
+summary = "Don't allow flattened format_args in const."
+pr_url = "https://github.com/rust-lang/rust/pull/139624"
+
+[[entry]]
+id = "1.87::note::language::pr133870"
+kind = "note"
+since = "1.87"
+section = "Language"
+summary = "Stabilize `asm_goto` feature"
+pr_url = "https://github.com/rust-lang/rust/pull/133870"
+
+[[entry]]
+id = "1.87::note::language::pr134900"
+kind = "note"
+since = "1.87"
+section = "Language"
+summary = "Allow parsing open beginning ranges (`..EXPR`) after unary operators `!`, `-`, and `*`."
+pr_url = "https://github.com/rust-lang/rust/pull/134900"
+
+[[entry]]
+id = "1.87::note::language::pr135480"
+kind = "note"
+since = "1.87"
+section = "Language"
+summary = "Don't require method impls for methods with `Self: Sized` bounds in `impl`s for unsized types"
+pr_url = "https://github.com/rust-lang/rust/pull/135480"
+
+[[entry]]
+id = "1.87::note::language::pr138128"
+kind = "note"
+since = "1.87"
+section = "Language"
+summary = "Stabilize `feature(precise_capturing_in_traits)` allowing `use<...>` bounds on return position `impl Trait` in `trait`s"
+pr_url = "https://github.com/rust-lang/rust/pull/138128"
+
+[[entry]]
+id = "1.87::note::libraries::34a5fbb8"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Add support for unbounded left/right shift operations"
+
+[[entry]]
+id = "1.87::note::libraries::480de48d"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Stabilize the anonymous pipe API"
+
+[[entry]]
+id = "1.87::note::libraries::pr135080"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Print pointer metadata in `Debug` impl of raw pointers"
+pr_url = "https://github.com/rust-lang/rust/pull/135080"
+
+[[entry]]
+id = "1.87::note::libraries::pr135933"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "`Vec::with_capacity` guarantees it allocates with the amount requested, even if `Vec::capacity` returns a different number."
+pr_url = "https://github.com/rust-lang/rust/pull/135933"
+
+[[entry]]
+id = "1.87::note::libraries::pr137327"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Undeprecate `env::home_dir`"
+pr_url = "https://github.com/rust-lang/rust/pull/137327"
+
+[[entry]]
+id = "1.87::note::libraries::pr137449"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Denote `ControlFlow` as `#[must_use]`"
+pr_url = "https://github.com/rust-lang/rust/pull/137449"
+
+[[entry]]
+id = "1.87::note::libraries::pr138162"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Macros such as `assert_eq!` and `vec!` now support `const {...}` expressions"
+pr_url = "https://github.com/rust-lang/rust/pull/138162"
+
+[[entry]]
+id = "1.87::note::libraries::pr1714"
+kind = "note"
+since = "1.87"
+section = "Libraries"
+summary = "Most `std::arch` intrinsics which don't take pointer arguments can now be called from safe code if the caller has the appropriate target features already enabled (https://github.com/rust-lang/stdarch/pull/1714, https://github.com/rust-lang/stdarch/pull/1716, https://github.com/rust-lang/stdarch/pull/1717)"
+pr_url = "https://github.com/rust-lang/stdarch/pull/1714,"

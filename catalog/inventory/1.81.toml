@@ -1,0 +1,638 @@
+schema_version = 1
+rust_version = "1.81"
+source_ref = "1.81.0"
+prev_ref = "1.80.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.81::lang::c_unwind"
+kind = "lang"
+feature = "c_unwind"
+since = "1.81"
+summary = 'Allows `extern "C-unwind" fn` to enable unwinding across ABI boundaries and treat `extern "C" fn` as nounwind.'
+pr_url = "https://github.com/rust-lang/rust/issues/74990"
+
+[[entry]]
+id = "1.81::lang::lint_reasons"
+kind = "lang"
+feature = "lint_reasons"
+since = "1.81"
+clippy_msrvs = ["LINT_REASONS_STABILIZATION"]
+summary = "Allows using `reason` in lint attributes and the `#[expect(lint)]` lint check."
+pr_url = "https://github.com/rust-lang/rust/issues/54503"
+
+[[entry]]
+id = "1.81::lib::atomic_bool_fetch_not"
+kind = "lib"
+feature = "atomic_bool_fetch_not"
+since = "1.81"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::fetch_not"]
+signature = "pub fn fetch_not(&self, order: Ordering) -> bool"
+body = "self.fetch_xor(true, order)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/sync/atomic/struct.AtomicBool.html#method.fetch_not"
+
+[[entry]]
+id = "1.81::lib::duration_abs_diff"
+kind = "lib"
+feature = "duration_abs_diff"
+since = "1.81"
+const_since = "1.81"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["DURATION_ABS_DIFF"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::abs_diff"]
+signature = "pub const fn abs_diff(self, other: Duration) -> Duration"
+body = "if let Some(res) = self.checked_sub(other) { res } else { other.checked_sub(self).unwrap() }"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/time/struct.Duration.html#method.abs_diff"
+
+[[entry]]
+id = "1.81::lib::error_in_core"
+kind = "lib"
+feature = "error_in_core"
+since = "1.81"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+clippy_msrvs = ["ERROR_IN_CORE"]
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<&'a T as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.51"
+signature = "impl<'a, T: Error + ?Sized> Error for &'a T"
+methods = [
+    "fn description(&self) -> &str { Error::description(&**self) }",
+    "fn cause(&self) -> Option<&dyn Error> { Error::cause(&**self) }",
+    "fn source(&self) -> Option<&(dyn Error + 'static)> { Error::source(&**self) }",
+    "fn provide<'b>(&'b self, request: &mut Request<'b>) { Error::provide(&**self, request); }",
+]
+docs_url = "https://doc.rust-lang.org/1.81.0/std/primitive.reference.html#impl-Error-for-%26'a+T"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::cell::BorrowError as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.13"
+signature = "impl Error for core::cell::BorrowError"
+methods = ['fn description(&self) -> &str { "already mutably borrowed" }']
+docs_url = "https://doc.rust-lang.org/1.81.0/core/cell/struct.BorrowError.html#impl-Error-for-BorrowError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::cell::BorrowMutError as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.13"
+signature = "impl Error for core::cell::BorrowMutError"
+methods = ['fn description(&self) -> &str { "already borrowed" }']
+docs_url = "https://doc.rust-lang.org/1.81.0/core/cell/struct.BorrowMutError.html#impl-Error-for-BorrowMutError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::char::CharTryFromError as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.34"
+signature = "impl Error for core::char::CharTryFromError"
+methods = ['fn description(&self) -> &str { "converted integer out of range for `char`" }']
+docs_url = "https://doc.rust-lang.org/1.81.0/core/char/struct.CharTryFromError.html#impl-Error-for-CharTryFromError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::ffi::FromBytesUntilNulError as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.69"
+signature = "impl Error for core::ffi::FromBytesUntilNulError"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/ffi/struct.FromBytesUntilNulError.html#impl-Error-for-FromBytesUntilNulError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::fmt::Error as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.11"
+signature = "impl Error for core::fmt::Error"
+methods = ['fn description(&self) -> &str { "an error occurred when formatting an argument" }']
+docs_url = "https://doc.rust-lang.org/1.81.0/core/fmt/trait.Error.html#impl-Error-for-Error"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<core::time::TryFromFloatSecsError as Error>"]
+trait_ref = "Error"
+previously_in = "std"
+previous_since = "1.66"
+signature = "impl Error for core::time::TryFromFloatSecsError"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/time/struct.TryFromFloatSecsError.html#impl-Error-for-TryFromFloatSecsError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::Error"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub trait Error: Debug + Display"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/trait.Error.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::Error::cause"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn cause(&self) -> Option<&dyn Error>"
+body = "self.source()"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/Error/struct.cause.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::Error::description"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn description(&self) -> &str"
+body = '"description() is deprecated; use Display"'
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/Error/struct.description.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::Error::provide"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn provide<'a>(&'a self, request: &mut Request<'a>)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/Error/struct.provide.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::Error::source"]
+previously_in = "std"
+previous_since = "1.30"
+signature = "pub fn source(&self) -> Option<&(dyn Error + 'static)>"
+body = "None"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/Error/struct.source.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::Error::type_id"]
+where_bounds = "where Self: 'static"
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn type_id(&self, _: private::Internal) -> TypeId where Self: 'static"
+body = "TypeId::of::<Self>()"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/Error/struct.type_id.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static + Send + Sync::downcast_mut"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T>"
+body = "<dyn Error + 'static>::downcast_mut::<T>(self)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static + Send + Sync/struct.downcast_mut.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static + Send + Sync::downcast_ref"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T>"
+body = "<dyn Error + 'static>::downcast_ref::<T>(self)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static + Send + Sync/struct.downcast_ref.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static + Send + Sync::is"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn is<T: Error + 'static>(&self) -> bool"
+body = "<dyn Error + 'static>::is::<T>(self)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static + Send + Sync/struct.is.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static + Send::downcast_mut"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T>"
+body = "<dyn Error + 'static>::downcast_mut::<T>(self)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static + Send/struct.downcast_mut.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static + Send::downcast_ref"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T>"
+body = "<dyn Error + 'static>::downcast_ref::<T>(self)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static + Send/struct.downcast_ref.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static + Send::is"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn is<T: Error + 'static>(&self) -> bool"
+body = "<dyn Error + 'static>::is::<T>(self)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static + Send/struct.is.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static::downcast_mut"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T>"
+body = "if self.is::<T>() { unsafe { Some(&mut *(self as *mut dyn Error as *mut T)) } } else { None }"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static/struct.downcast_mut.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static::downcast_ref"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T>"
+body = "if self.is::<T>() { unsafe { Some(&*(self as *const dyn Error as *const T)) } } else { None }"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static/struct.downcast_ref.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["core::error::dyn Error + 'static::is"]
+previously_in = "std"
+previous_since = "1.3"
+signature = "pub fn is<T: Error + 'static>(&self) -> bool"
+body = "let t = TypeId::of::<T>(); let concrete = self.type_id(private::Internal); t == concrete"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/error/dyn Error + 'static/struct.is.html"
+
+[[entry]]
+id = "1.81::lib::fs_try_exists"
+kind = "lib"
+feature = "fs_try_exists"
+since = "1.81"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::fs::exists"]
+signature = "pub fn exists<P: AsRef<Path>>(path: P) -> io::Result<bool>"
+body = "fs_imp::exists(path.as_ref())"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/fs/fn.exists.html"
+
+[[entry]]
+id = "1.81::lib::hint_assert_unchecked"
+kind = "lib"
+feature = "hint_assert_unchecked"
+since = "1.81"
+const_since = "1.81"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::hint::assert_unchecked"]
+signature = "pub const unsafe fn assert_unchecked(cond: bool)"
+body = 'unsafe { ub_checks::assert_unsafe_precondition!(check_language_ub, "hint::assert_unchecked must never be called when the condition is false", (cond: bool = cond) => cond,); crate::intrinsics::assume(cond); }'
+docs_url = "https://doc.rust-lang.org/1.81.0/core/hint/fn.assert_unchecked.html"
+
+[[entry]]
+id = "1.81::lib::io_slice_advance"
+kind = "lib"
+feature = "io_slice_advance"
+since = "1.81"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::IoSlice::advance"]
+signature = "pub fn advance(&mut self, n: usize)"
+body = "self.0.advance(n)"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/io/struct.IoSlice.html#method.advance"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::IoSlice::advance_slices"]
+signature = "pub fn advance_slices(bufs: &mut &mut [IoSlice<'a>], n: usize)"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/io/struct.IoSlice.html#method.advance_slices"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::IoSliceMut::advance"]
+signature = "pub fn advance(&mut self, n: usize)"
+body = "self.0.advance(n)"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/io/struct.IoSliceMut.html#method.advance"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::IoSliceMut::advance_slices"]
+signature = "pub fn advance_slices(bufs: &mut &mut [IoSliceMut<'a>], n: usize)"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/io/struct.IoSliceMut.html#method.advance_slices"
+
+[[entry]]
+id = "1.81::lib::panic_hook_info"
+kind = "lib"
+feature = "panic_hook_info"
+since = "1.81"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::panic::PanicHookInfo"]
+signature = "pub struct PanicHookInfo<'a>"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/panic/struct.PanicHookInfo.html"
+
+[[entry]]
+id = "1.81::lib::panic_info_message"
+kind = "lib"
+feature = "panic_info_message"
+since = "1.81"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Display"
+self_types = ["core::panic::PanicMessage"]
+signature = "impl Display for PanicMessage<'_>"
+methods = ["fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_fmt(self.message) }"]
+docs_url = "https://doc.rust-lang.org/1.81.0/core/panic/struct.PanicMessage.html#impl-Display-for-PanicMessage"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::panic::PanicMessage"]
+signature = "impl fmt::Debug for PanicMessage<'_>"
+methods = ["fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_fmt(self.message) }"]
+docs_url = "https://doc.rust-lang.org/1.81.0/core/panic/struct.PanicMessage.html#impl-Debug-for-PanicMessage"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::panic::PanicInfo::message"]
+signature = "pub fn message(&self) -> PanicMessage<'_>"
+body = "PanicMessage { message: self.message }"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/panic/struct.PanicInfo.html#method.message"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::panic::PanicMessage"]
+signature = "pub struct PanicMessage<'a>"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/panic/struct.PanicMessage.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::panic::PanicMessage::as_str"]
+signature = "pub fn as_str(&self) -> Option<&'static str>"
+body = "self.message.as_str()"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/panic/struct.PanicMessage.html#method.as_str"
+
+[[entry]]
+id = "1.81::const::const_char_from_u32_unchecked"
+kind = "const"
+feature = "const_char_from_u32_unchecked"
+since = "1.81"
+const_since = "1.81"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::from_u32_unchecked"]
+signature = "pub const unsafe fn from_u32_unchecked(i: u32) -> char"
+body = "unsafe { super::convert::from_u32_unchecked(i) }"
+docs_url = "https://doc.rust-lang.org/1.81.0/std/primitive.char.html#method.from_u32_unchecked"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::char::from_u32_unchecked"]
+signature = "pub const unsafe fn from_u32_unchecked(i: u32) -> char"
+body = "unsafe { self::convert::from_u32_unchecked(i) }"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/char/fn.from_u32_unchecked.html"
+
+[[entry]]
+id = "1.81::const::const_cstr_from_ptr"
+kind = "const"
+feature = "const_cstr_from_ptr"
+since = "1.81"
+const_since = "1.81"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::count_bytes"]
+signature = "pub const fn count_bytes(&self) -> usize"
+body = "self.inner.len() - 1"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/ffi/struct.CStr.html#method.count_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::from_ptr"]
+signature = "pub const unsafe fn from_ptr<'a>(ptr: *const c_char) -> &'a CStr"
+body = "let len = unsafe { strlen(ptr) }; unsafe { Self::from_bytes_with_nul_unchecked(slice::from_raw_parts(ptr.cast(), len + 1)) }"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/ffi/struct.CStr.html#method.from_ptr"
+
+[[entry]]
+id = "1.81::note::cargo::pr13902"
+kind = "note"
+since = "1.81"
+section = "Cargo"
+summary = "Remove `lib.plugin` key support in `Cargo.toml`. Rust plugin support has been deprecated for four years and was removed in 1.75.0."
+pr_url = "https://github.com/rust-lang/cargo/pull/13902"
+
+[[entry]]
+id = "1.81::note::cargo::pr13921"
+kind = "note"
+since = "1.81"
+section = "Cargo"
+summary = "Disallow `package.license-file` and `package.readme` pointing to non-existent files during packaging."
+pr_url = "https://github.com/rust-lang/cargo/pull/13921"
+
+[[entry]]
+id = "1.81::note::cargo::pr13960"
+kind = "note"
+since = "1.81"
+section = "Cargo"
+summary = "Generated `.cargo_vcs_info.json` is always included, even when `--allow-dirty` is passed."
+pr_url = "https://github.com/rust-lang/cargo/pull/13960"
+
+[[entry]]
+id = "1.81::note::cargo::pr13971"
+kind = "note"
+since = "1.81"
+section = "Cargo"
+summary = "Disallow passing `--release`/`--debug` flag along with the `--profile` flag."
+pr_url = "https://github.com/rust-lang/cargo/pull/13971"
+
+[[entry]]
+id = "1.81::note::compatibility_notes::7acba852"
+kind = "note"
+since = "1.81"
+section = "Compatibility Notes"
+summary = "We have renamed `std::panic::PanicInfo` to `std::panic::PanicHookInfo`. The old name will continue to work as an alias, but will result in a deprecation warning starting in Rust 1.82.0."
+
+[[entry]]
+id = "1.81::note::compatibility_notes::e8cdf553"
+kind = "note"
+since = "1.81"
+section = "Compatibility Notes"
+summary = """The new sort implementations may panic if a type's implementation of `Ord` (or the given comparison function) does not implement a total order as the trait requires. `Ord`'s supertraits (`PartialOrd`, `Eq`, and `PartialEq`) must also be consistent. The previous implementations would not "notice" any problem, but the new implementations have a good chance of detecting inconsistencies, throwing a panic rather than returning knowingly unsorted data."""
+
+[[entry]]
+id = "1.81::note::compatibility_notes::facfcd0e"
+kind = "note"
+since = "1.81"
+section = "Compatibility Notes"
+summary = "Usage of the `wasm32-wasi` target will now issue a compiler warning and request users switch to the `wasm32-wasip1` target instead. Both targets are the same, `wasm32-wasi` is only being renamed, and this change to the WASI target is being done to enable removing `wasm32-wasi` in January 2025."
+
+[[entry]]
+id = "1.81::note::compatibility_notes::pr126128"
+kind = "note"
+since = "1.81"
+section = "Compatibility Notes"
+summary = "In very rare cases, a change in the internal evaluation order of the trait solver may result in new fatal overflow errors."
+pr_url = "https://github.com/rust-lang/rust/pull/126128"
+
+[[entry]]
+id = "1.81::note::language::pr116088"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = 'Abort on uncaught panics in `extern "C"` functions.'
+pr_url = "https://github.com/rust-lang/rust/pull/116088"
+
+[[entry]]
+id = "1.81::note::language::pr117967"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Fix ambiguous cases of multiple `&` in elided self lifetimes."
+pr_url = "https://github.com/rust-lang/rust/pull/117967"
+
+[[entry]]
+id = "1.81::note::language::pr120924"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Stabilize `#[expect]` for lints (RFC 2383), like `#[allow]` with a warning if the lint is _not_ fulfilled."
+pr_url = "https://github.com/rust-lang/rust/pull/120924"
+
+[[entry]]
+id = "1.81::note::language::pr123962"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Change method resolution to constrain hidden types instead of rejecting method candidates."
+pr_url = "https://github.com/rust-lang/rust/pull/123962"
+
+[[entry]]
+id = "1.81::note::language::pr124211"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Bump `elided_lifetimes_in_associated_constant` to deny."
+pr_url = "https://github.com/rust-lang/rust/pull/124211"
+
+[[entry]]
+id = "1.81::note::language::pr124921"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "`offset_from`: always allow pointers to point to the same address."
+pr_url = "https://github.com/rust-lang/rust/pull/124921"
+
+[[entry]]
+id = "1.81::note::language::pr125447"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Allow constraining opaque types during subtyping in the trait system."
+pr_url = "https://github.com/rust-lang/rust/pull/125447"
+
+[[entry]]
+id = "1.81::note::language::pr125610"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Allow constraining opaque types during various unsizing casts."
+pr_url = "https://github.com/rust-lang/rust/pull/125610"
+
+[[entry]]
+id = "1.81::note::language::pr126762"
+kind = "note"
+since = "1.81"
+section = "Language"
+summary = "Deny keyword lifetimes pre-expansion."
+pr_url = "https://github.com/rust-lang/rust/pull/126762"
+
+[[entry]]
+id = "1.81::note::libraries::6761ef79"
+kind = "note"
+since = "1.81"
+section = "Libraries"
+summary = "Fix `Command`'s batch files argument escaping not working when file name has trailing whitespace or periods (CVE-2024-43402)."
+
+[[entry]]
+id = "1.81::note::libraries::pr115974"
+kind = "note"
+since = "1.81"
+section = "Libraries"
+summary = "Split core's `PanicInfo` and std's `PanicInfo`. (see compatibility note below)"
+pr_url = "https://github.com/rust-lang/rust/pull/115974"
+
+[[entry]]
+id = "1.81::note::libraries::pr116113"
+kind = "note"
+since = "1.81"
+section = "Libraries"
+summary = "Generalize `{Rc,Arc}::make_mut()` to unsized types."
+pr_url = "https://github.com/rust-lang/rust/pull/116113"
+
+[[entry]]
+id = "1.81::note::libraries::pr124032"
+kind = "note"
+since = "1.81"
+section = "Libraries"
+summary = "Replace sort implementations with stable `driftsort` and unstable `ipnsort`. All `slice::sort*` and `slice::select_nth*` methods are expected to see significant performance improvements. See the research project for more details."
+pr_url = "https://github.com/rust-lang/rust/pull/124032"
+
+[[entry]]
+id = "1.81::note::libraries::pr125112"
+kind = "note"
+since = "1.81"
+section = "Libraries"
+summary = "Document behavior of `create_dir_all` with respect to empty paths."
+pr_url = "https://github.com/rust-lang/rust/pull/125112"
+
+[[entry]]
+id = "1.81::note::libraries::pr127397"
+kind = "note"
+since = "1.81"
+section = "Libraries"
+summary = "Fix interleaved output in the default panic hook when multiple threads panic simultaneously."
+pr_url = "https://github.com/rust-lang/rust/pull/127397"
+
+[[entry]]
+id = "1.81::note::stabilized_apis::cec5d152"
+kind = "note"
+since = "1.81"
+section = "Stabilized APIs"
+summary = "`core::error`"
+
+[[entry]]
+id = "1.81::deprecated::core_panic_panicinfo_payload"
+kind = "deprecated"
+since = "1.81"
+available_in = "core"
+summary = "this never returns anything useful"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::panic::PanicInfo::payload"]
+self_types = ["core::panic::PanicInfo"]
+signature = "pub fn payload(&self) -> &(dyn core::any::Any + Send)"
+docs_url = "https://doc.rust-lang.org/1.81.0/core/panic/struct.PanicInfo.html#method.payload"

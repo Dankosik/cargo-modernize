@@ -1,0 +1,1119 @@
+schema_version = 1
+rust_version = "1.71"
+source_ref = "1.71.0"
+prev_ref = "1.70.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.71::lang::debugger_visualizer"
+kind = "lang"
+feature = "debugger_visualizer"
+since = "1.71"
+summary = "Allows using `#[debugger_visualizer]` attribute."
+pr_url = "https://github.com/rust-lang/rust/issues/95939"
+
+[[entry]]
+id = "1.71::lang::raw_dylib"
+kind = "lang"
+feature = "raw_dylib"
+since = "1.71"
+summary = "Allows the use of raw-dylibs (RFC 2627)."
+pr_url = "https://github.com/rust-lang/rust/issues/58713"
+
+[[entry]]
+id = "1.71::lib::array_tuple_conv"
+kind = "lib"
+feature = "array_tuple_conv"
+since = "1.71"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;1]>"
+self_types = ["(T,)"]
+signature = "impl<T> From<[T;1]> for (T,)"
+methods = ["fn from(array:[T;1]) -> Self { let[T,]=array;(T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;1%5D%3E-for-(T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;2]>"
+self_types = ["(T,T,)"]
+signature = "impl<T> From<[T;2]> for (T,T,)"
+methods = ["fn from(array:[T;2]) -> Self { let[U,T,]=array;(U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;2%5D%3E-for-(T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;3]>"
+self_types = ["(T,T,T,)"]
+signature = "impl<T> From<[T;3]> for (T,T,T,)"
+methods = ["fn from(array:[T;3]) -> Self { let[V,U,T,]=array;(V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;3%5D%3E-for-(T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;4]>"
+self_types = ["(T,T,T,T,)"]
+signature = "impl<T> From<[T;4]> for (T,T,T,T,)"
+methods = ["fn from(array:[T;4]) -> Self { let[W,V,U,T,]=array;(W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;4%5D%3E-for-(T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;5]>"
+self_types = ["(T,T,T,T,T,)"]
+signature = "impl<T> From<[T;5]> for (T,T,T,T,T,)"
+methods = ["fn from(array:[T;5]) -> Self { let[X,W,V,U,T,]=array;(X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;5%5D%3E-for-(T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;6]>"
+self_types = ["(T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;6]> for (T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;6]) -> Self { let[Y,X,W,V,U,T,]=array;(Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;6%5D%3E-for-(T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;7]>"
+self_types = ["(T,T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;7]> for (T,T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;7]) -> Self { let[Z,Y,X,W,V,U,T,]=array;(Z,Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;7%5D%3E-for-(T,T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;8]>"
+self_types = ["(T,T,T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;8]> for (T,T,T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;8]) -> Self { let[A,Z,Y,X,W,V,U,T,]=array;(A,Z,Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;8%5D%3E-for-(T,T,T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;9]>"
+self_types = ["(T,T,T,T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;9]> for (T,T,T,T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;9]) -> Self { let[B,A,Z,Y,X,W,V,U,T,]=array;(B,A,Z,Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;9%5D%3E-for-(T,T,T,T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;10]>"
+self_types = ["(T,T,T,T,T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;10]> for (T,T,T,T,T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;10]) -> Self { let[C,B,A,Z,Y,X,W,V,U,T,]=array;(C,B,A,Z,Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;10%5D%3E-for-(T,T,T,T,T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;11]>"
+self_types = ["(T,T,T,T,T,T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;11]> for (T,T,T,T,T,T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;11]) -> Self { let[D,C,B,A,Z,Y,X,W,V,U,T,]=array;(D,C,B,A,Z,Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;11%5D%3E-for-(T,T,T,T,T,T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T;12]>"
+self_types = ["(T,T,T,T,T,T,T,T,T,T,T,T,)"]
+signature = "impl<T> From<[T;12]> for (T,T,T,T,T,T,T,T,T,T,T,T,)"
+methods = ["fn from(array:[T;12]) -> Self { let[E,D,C,B,A,Z,Y,X,W,V,U,T,]=array;(E,D,C,B,A,Z,Y,X,W,V,U,T,) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-From%3C%5BT;12%5D%3E-for-(T,T,T,T,T,T,T,T,T,T,T,T,)"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,T,T,T,T,)>"
+self_types = ["[T;10]"]
+signature = "impl<T> From<(T,T,T,T,T,T,T,T,T,T,)> for [T;10]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,T,T,T,T,)) -> Self { let(C,B,A,Z,Y,X,W,V,U,T,)=tuple;[C,B,A,Z,Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,T,T,T,T,)%3E-for-%5BT;10%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,T,T,T,T,T,)>"
+self_types = ["[T;11]"]
+signature = "impl<T> From<(T,T,T,T,T,T,T,T,T,T,T,)> for [T;11]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,T,T,T,T,T,)) -> Self { let(D,C,B,A,Z,Y,X,W,V,U,T,)=tuple;[D,C,B,A,Z,Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,T,T,T,T,T,)%3E-for-%5BT;11%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,T,T,T,T,T,T,)>"
+self_types = ["[T;12]"]
+signature = "impl<T> From<(T,T,T,T,T,T,T,T,T,T,T,T,)> for [T;12]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,T,T,T,T,T,T,)) -> Self { let(E,D,C,B,A,Z,Y,X,W,V,U,T,)=tuple;[E,D,C,B,A,Z,Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,T,T,T,T,T,T,)%3E-for-%5BT;12%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,)>"
+self_types = ["[T;1]"]
+signature = "impl<T> From<(T,)> for [T;1]"
+methods = ["fn from(tuple:(T,)) -> Self { let(T,)=tuple;[T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,)%3E-for-%5BT;1%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,)>"
+self_types = ["[T;2]"]
+signature = "impl<T> From<(T,T,)> for [T;2]"
+methods = ["fn from(tuple:(T,T,)) -> Self { let(U,T,)=tuple;[U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,)%3E-for-%5BT;2%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,)>"
+self_types = ["[T;3]"]
+signature = "impl<T> From<(T,T,T,)> for [T;3]"
+methods = ["fn from(tuple:(T,T,T,)) -> Self { let(V,U,T,)=tuple;[V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,)%3E-for-%5BT;3%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,)>"
+self_types = ["[T;4]"]
+signature = "impl<T> From<(T,T,T,T,)> for [T;4]"
+methods = ["fn from(tuple:(T,T,T,T,)) -> Self { let(W,V,U,T,)=tuple;[W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,)%3E-for-%5BT;4%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,)>"
+self_types = ["[T;5]"]
+signature = "impl<T> From<(T,T,T,T,T,)> for [T;5]"
+methods = ["fn from(tuple:(T,T,T,T,T,)) -> Self { let(X,W,V,U,T,)=tuple;[X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,)%3E-for-%5BT;5%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,)>"
+self_types = ["[T;6]"]
+signature = "impl<T> From<(T,T,T,T,T,T,)> for [T;6]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,)) -> Self { let(Y,X,W,V,U,T,)=tuple;[Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,)%3E-for-%5BT;6%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,T,)>"
+self_types = ["[T;7]"]
+signature = "impl<T> From<(T,T,T,T,T,T,T,)> for [T;7]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,T,)) -> Self { let(Z,Y,X,W,V,U,T,)=tuple;[Z,Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,T,)%3E-for-%5BT;7%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,T,T,)>"
+self_types = ["[T;8]"]
+signature = "impl<T> From<(T,T,T,T,T,T,T,T,)> for [T;8]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,T,T,)) -> Self { let(A,Z,Y,X,W,V,U,T,)=tuple;[A,Z,Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,T,T,)%3E-for-%5BT;8%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<(T,T,T,T,T,T,T,T,T,)>"
+self_types = ["[T;9]"]
+signature = "impl<T> From<(T,T,T,T,T,T,T,T,T,)> for [T;9]"
+methods = ["fn from(tuple:(T,T,T,T,T,T,T,T,T,)) -> Self { let(B,A,Z,Y,X,W,V,U,T,)=tuple;[B,A,Z,Y,X,W,V,U,T,] }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.array.html#impl-From%3C(T,T,T,T,T,T,T,T,T,)%3E-for-%5BT;9%5D"
+
+[[entry]]
+id = "1.71::lib::as_windows_ptrs"
+kind = "lib"
+feature = "as_windows_ptrs"
+since = "1.71"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::os::windows::io::Box"]
+signature = "impl<T: AsHandle> AsHandle for Box<T>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/os/windows/io/struct.Box.html#impl-AsHandle-for-Box"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::os::windows::io::Box"]
+signature = "impl<T: AsSocket> AsSocket for Box<T>"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/os/windows/io/struct.Box.html#impl-AsSocket-for-Box"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::rc::Rc"]
+signature = "impl<T: AsHandle> AsHandle for std::rc::Rc<T>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/rc/struct.Rc.html#impl-AsHandle-for-Rc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::rc::Rc"]
+signature = "impl<T: AsSocket> AsSocket for std::rc::Rc<T>"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/rc/struct.Rc.html#impl-AsSocket-for-Rc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::sync::Arc"]
+signature = "impl<T: AsHandle> AsHandle for std::sync::Arc<T>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/sync/struct.Arc.html#impl-AsHandle-for-Arc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::sync::Arc"]
+signature = "impl<T: AsSocket> AsSocket for std::sync::Arc<T>"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/sync/struct.Arc.html#impl-AsSocket-for-Arc"
+
+[[entry]]
+id = "1.71::lib::build_hasher_simple_hash_one"
+kind = "lib"
+feature = "build_hasher_simple_hash_one"
+since = "1.71"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["BUILD_HASHER_HASH_ONE"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::hash::BuildHasher::hash_one"]
+where_bounds = "where Self: Sized, Self::Hasher: Hasher"
+signature = "pub fn hash_one<T: Hash>(&self, x: T) -> u64 where Self: Sized, Self::Hasher: Hasher"
+body = "let mut hasher = self.build_hasher(); x.hash(&mut hasher); hasher.finish()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/hash/trait.BuildHasher.html#method.hash_one"
+
+[[entry]]
+id = "1.71::lib::cstr_is_empty"
+kind = "lib"
+feature = "cstr_is_empty"
+since = "1.71"
+const_since = "1.71"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::is_empty"]
+signature = "pub const fn is_empty(&self) -> bool"
+body = "unsafe { *self.inner.as_ptr() == 0 }"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/ffi/struct.CStr.html#method.is_empty"
+
+[[entry]]
+id = "1.71::lib::fmt_arguments_to_string_specialization"
+kind = "lib"
+feature = "fmt_arguments_to_string_specialization"
+since = "1.71"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ToString"
+self_types = ["fmt::Arguments"]
+signature = "impl ToString for fmt::Arguments<'_>"
+methods = ["fn to_string(&self) -> String { crate::fmt::format(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/fmt/struct.Arguments.html#impl-ToString-for-Arguments"
+
+[[entry]]
+id = "1.71::lib::nonzero_negation_ops"
+kind = "lib"
+feature = "nonzero_negation_ops"
+since = "1.71"
+const_since = "1.71"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::checked_neg"]
+signature = "pub const fn checked_neg(self) -> Option<NonZeroI128>"
+body = "if let Some(result)=self.get().checked_neg(){return Some(unsafe{NonZeroI128::new_unchecked(result)});}None"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#method.checked_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::is_negative"]
+signature = "pub const fn is_negative(self) -> bool"
+body = "self.get().is_negative()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#method.is_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::is_positive"]
+signature = "pub const fn is_positive(self) -> bool"
+body = "self.get().is_positive()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#method.is_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::overflowing_neg"]
+signature = "pub const fn overflowing_neg(self) -> (NonZeroI128,bool)"
+body = "let(result,overflow)=self.get().overflowing_neg();((unsafe{NonZeroI128::new_unchecked(result)}),overflow)"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#method.overflowing_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::saturating_neg"]
+signature = "pub const fn saturating_neg(self) -> NonZeroI128"
+body = "if let Some(result)=self.checked_neg(){return result;}NonZeroI128::MAX"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#method.saturating_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::wrapping_neg"]
+signature = "pub const fn wrapping_neg(self) -> NonZeroI128"
+body = "let result=self.get().wrapping_neg();unsafe{NonZeroI128::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#method.wrapping_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::checked_neg"]
+signature = "pub const fn checked_neg(self) -> Option<NonZeroI16>"
+body = "if let Some(result)=self.get().checked_neg(){return Some(unsafe{NonZeroI16::new_unchecked(result)});}None"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#method.checked_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::is_negative"]
+signature = "pub const fn is_negative(self) -> bool"
+body = "self.get().is_negative()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#method.is_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::is_positive"]
+signature = "pub const fn is_positive(self) -> bool"
+body = "self.get().is_positive()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#method.is_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::overflowing_neg"]
+signature = "pub const fn overflowing_neg(self) -> (NonZeroI16,bool)"
+body = "let(result,overflow)=self.get().overflowing_neg();((unsafe{NonZeroI16::new_unchecked(result)}),overflow)"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#method.overflowing_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::saturating_neg"]
+signature = "pub const fn saturating_neg(self) -> NonZeroI16"
+body = "if let Some(result)=self.checked_neg(){return result;}NonZeroI16::MAX"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#method.saturating_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::wrapping_neg"]
+signature = "pub const fn wrapping_neg(self) -> NonZeroI16"
+body = "let result=self.get().wrapping_neg();unsafe{NonZeroI16::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#method.wrapping_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::checked_neg"]
+signature = "pub const fn checked_neg(self) -> Option<NonZeroI32>"
+body = "if let Some(result)=self.get().checked_neg(){return Some(unsafe{NonZeroI32::new_unchecked(result)});}None"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#method.checked_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::is_negative"]
+signature = "pub const fn is_negative(self) -> bool"
+body = "self.get().is_negative()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#method.is_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::is_positive"]
+signature = "pub const fn is_positive(self) -> bool"
+body = "self.get().is_positive()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#method.is_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::overflowing_neg"]
+signature = "pub const fn overflowing_neg(self) -> (NonZeroI32,bool)"
+body = "let(result,overflow)=self.get().overflowing_neg();((unsafe{NonZeroI32::new_unchecked(result)}),overflow)"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#method.overflowing_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::saturating_neg"]
+signature = "pub const fn saturating_neg(self) -> NonZeroI32"
+body = "if let Some(result)=self.checked_neg(){return result;}NonZeroI32::MAX"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#method.saturating_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::wrapping_neg"]
+signature = "pub const fn wrapping_neg(self) -> NonZeroI32"
+body = "let result=self.get().wrapping_neg();unsafe{NonZeroI32::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#method.wrapping_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::checked_neg"]
+signature = "pub const fn checked_neg(self) -> Option<NonZeroI64>"
+body = "if let Some(result)=self.get().checked_neg(){return Some(unsafe{NonZeroI64::new_unchecked(result)});}None"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#method.checked_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::is_negative"]
+signature = "pub const fn is_negative(self) -> bool"
+body = "self.get().is_negative()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#method.is_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::is_positive"]
+signature = "pub const fn is_positive(self) -> bool"
+body = "self.get().is_positive()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#method.is_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::overflowing_neg"]
+signature = "pub const fn overflowing_neg(self) -> (NonZeroI64,bool)"
+body = "let(result,overflow)=self.get().overflowing_neg();((unsafe{NonZeroI64::new_unchecked(result)}),overflow)"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#method.overflowing_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::saturating_neg"]
+signature = "pub const fn saturating_neg(self) -> NonZeroI64"
+body = "if let Some(result)=self.checked_neg(){return result;}NonZeroI64::MAX"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#method.saturating_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::wrapping_neg"]
+signature = "pub const fn wrapping_neg(self) -> NonZeroI64"
+body = "let result=self.get().wrapping_neg();unsafe{NonZeroI64::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#method.wrapping_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::checked_neg"]
+signature = "pub const fn checked_neg(self) -> Option<NonZeroI8>"
+body = "if let Some(result)=self.get().checked_neg(){return Some(unsafe{NonZeroI8::new_unchecked(result)});}None"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#method.checked_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::is_negative"]
+signature = "pub const fn is_negative(self) -> bool"
+body = "self.get().is_negative()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#method.is_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::is_positive"]
+signature = "pub const fn is_positive(self) -> bool"
+body = "self.get().is_positive()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#method.is_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::overflowing_neg"]
+signature = "pub const fn overflowing_neg(self) -> (NonZeroI8,bool)"
+body = "let(result,overflow)=self.get().overflowing_neg();((unsafe{NonZeroI8::new_unchecked(result)}),overflow)"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#method.overflowing_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::saturating_neg"]
+signature = "pub const fn saturating_neg(self) -> NonZeroI8"
+body = "if let Some(result)=self.checked_neg(){return result;}NonZeroI8::MAX"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#method.saturating_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::wrapping_neg"]
+signature = "pub const fn wrapping_neg(self) -> NonZeroI8"
+body = "let result=self.get().wrapping_neg();unsafe{NonZeroI8::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#method.wrapping_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::checked_neg"]
+signature = "pub const fn checked_neg(self) -> Option<NonZeroIsize>"
+body = "if let Some(result)=self.get().checked_neg(){return Some(unsafe{NonZeroIsize::new_unchecked(result)});}None"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#method.checked_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::is_negative"]
+signature = "pub const fn is_negative(self) -> bool"
+body = "self.get().is_negative()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#method.is_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::is_positive"]
+signature = "pub const fn is_positive(self) -> bool"
+body = "self.get().is_positive()"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#method.is_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::overflowing_neg"]
+signature = "pub const fn overflowing_neg(self) -> (NonZeroIsize,bool)"
+body = "let(result,overflow)=self.get().overflowing_neg();((unsafe{NonZeroIsize::new_unchecked(result)}),overflow)"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#method.overflowing_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::saturating_neg"]
+signature = "pub const fn saturating_neg(self) -> NonZeroIsize"
+body = "if let Some(result)=self.checked_neg(){return result;}NonZeroIsize::MAX"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#method.saturating_neg"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::wrapping_neg"]
+signature = "pub const fn wrapping_neg(self) -> NonZeroIsize"
+body = "let result=self.get().wrapping_neg();unsafe{NonZeroIsize::new_unchecked(result)}"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#method.wrapping_neg"
+
+[[entry]]
+id = "1.71::lib::signed_nonzero_neg"
+kind = "lib"
+feature = "signed_nonzero_neg"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["&NonZeroI128"]
+signature = "impl Neg for &NonZeroI128"
+methods = ["fn neg(self) -> <NonZeroI128 as Neg>::Output { Neg::neg(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.reference.html#impl-Neg-for-%26NonZeroI128"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["&NonZeroI16"]
+signature = "impl Neg for &NonZeroI16"
+methods = ["fn neg(self) -> <NonZeroI16 as Neg>::Output { Neg::neg(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.reference.html#impl-Neg-for-%26NonZeroI16"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["&NonZeroI32"]
+signature = "impl Neg for &NonZeroI32"
+methods = ["fn neg(self) -> <NonZeroI32 as Neg>::Output { Neg::neg(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.reference.html#impl-Neg-for-%26NonZeroI32"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["&NonZeroI64"]
+signature = "impl Neg for &NonZeroI64"
+methods = ["fn neg(self) -> <NonZeroI64 as Neg>::Output { Neg::neg(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.reference.html#impl-Neg-for-%26NonZeroI64"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["&NonZeroI8"]
+signature = "impl Neg for &NonZeroI8"
+methods = ["fn neg(self) -> <NonZeroI8 as Neg>::Output { Neg::neg(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.reference.html#impl-Neg-for-%26NonZeroI8"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["&NonZeroIsize"]
+signature = "impl Neg for &NonZeroIsize"
+methods = ["fn neg(self) -> <NonZeroIsize as Neg>::Output { Neg::neg(*self) }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.reference.html#impl-Neg-for-%26NonZeroIsize"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["core::num::NonZeroI128"]
+signature = "impl Neg for NonZeroI128"
+methods = ["fn neg(self) -> NonZeroI128 { unsafe{NonZeroI128::new_unchecked(self.get().neg())} }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI128.html#impl-Neg-for-NonZeroI128"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["core::num::NonZeroI16"]
+signature = "impl Neg for NonZeroI16"
+methods = ["fn neg(self) -> NonZeroI16 { unsafe{NonZeroI16::new_unchecked(self.get().neg())} }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI16.html#impl-Neg-for-NonZeroI16"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["core::num::NonZeroI32"]
+signature = "impl Neg for NonZeroI32"
+methods = ["fn neg(self) -> NonZeroI32 { unsafe{NonZeroI32::new_unchecked(self.get().neg())} }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI32.html#impl-Neg-for-NonZeroI32"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["core::num::NonZeroI64"]
+signature = "impl Neg for NonZeroI64"
+methods = ["fn neg(self) -> NonZeroI64 { unsafe{NonZeroI64::new_unchecked(self.get().neg())} }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI64.html#impl-Neg-for-NonZeroI64"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["core::num::NonZeroI8"]
+signature = "impl Neg for NonZeroI8"
+methods = ["fn neg(self) -> NonZeroI8 { unsafe{NonZeroI8::new_unchecked(self.get().neg())} }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroI8.html#impl-Neg-for-NonZeroI8"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Neg"
+self_types = ["core::num::NonZeroIsize"]
+signature = "impl Neg for NonZeroIsize"
+methods = ["fn neg(self) -> NonZeroIsize { unsafe{NonZeroIsize::new_unchecked(self.get().neg())} }"]
+docs_url = "https://doc.rust-lang.org/1.71.0/core/num/struct.NonZeroIsize.html#impl-Neg-for-NonZeroIsize"
+
+[[entry]]
+id = "1.71::const::const_ptr_read"
+kind = "const"
+feature = "const_ptr_read"
+since = "1.71"
+const_since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::read"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn read(self) -> T where T: Sized"
+body = "unsafe { read(self) }"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.pointer.html#method.read"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::read_unaligned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn read_unaligned(self) -> T where T: Sized"
+body = "unsafe { read_unaligned(self) }"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.pointer.html#method.read_unaligned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::read"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn read(self) -> T where T: Sized"
+body = "unsafe { read(self) }"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.pointer.html#method.read"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::read_unaligned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn read_unaligned(self) -> T where T: Sized"
+body = "unsafe { read_unaligned(self) }"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.pointer.html#method.read_unaligned"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::read"]
+signature = "pub const unsafe fn read<T>(src: *const T) -> T"
+body = 'unsafe { assert_unsafe_precondition!("ptr::read requires that the pointer argument is aligned and non-null", [T](src: *const T) => is_aligned_and_not_null(src)); crate::intrinsics::read_via_copy(src) }'
+docs_url = "https://doc.rust-lang.org/1.71.0/core/ptr/fn.read.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::read_unaligned"]
+signature = "pub const unsafe fn read_unaligned<T>(src: *const T) -> T"
+body = "let mut tmp = MaybeUninit::<T>::uninit(); unsafe { copy_nonoverlapping(src as *const u8, tmp.as_mut_ptr() as *mut u8, mem::size_of::<T>()); tmp.assume_init() }"
+docs_url = "https://doc.rust-lang.org/1.71.0/core/ptr/fn.read_unaligned.html"
+
+[[entry]]
+id = "1.71::const::const_slice_split_at_not_mut"
+kind = "const"
+feature = "const_slice_split_at_not_mut"
+since = "1.71"
+const_since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_at"]
+signature = "pub const fn split_at(&self, mid: usize) -> (&[T], &[T])"
+body = "assert!(mid<= self.len()); unsafe { self.split_at_unchecked(mid) }"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.slice.html#method.split_at"
+
+[[entry]]
+id = "1.71::relax::a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<A: PartialOrd+ PartialEq, Z: PartialOrd+ PartialEq, Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<B: PartialOrd+ PartialEq, A: PartialOrd+ PartialEq, Z: PartialOrd+ PartialEq, Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::c_b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(C,B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<C: PartialOrd+ PartialEq, B: PartialOrd+ PartialEq, A: PartialOrd+ PartialEq, Z: PartialOrd+ PartialEq, Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::d_c_b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(D,C,B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<D: PartialOrd+ PartialEq, C: PartialOrd+ PartialEq, B: PartialOrd+ PartialEq, A: PartialOrd+ PartialEq, Z: PartialOrd+ PartialEq, Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<D:PartialOrd, C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::e_d_c_b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(E,D,C,B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<E: PartialOrd+ PartialEq, D: PartialOrd+ PartialEq, C: PartialOrd+ PartialEq, B: PartialOrd+ PartialEq, A: PartialOrd+ PartialEq, Z: PartialOrd+ PartialEq, Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<E:PartialOrd, D:PartialOrd, C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::std_sync_mpmc_error_senderror_as_error_error"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::sync::mpmc::error::SendError as error::Error>"]
+before_signature = "impl<T: Send> error::Error for SendError<T>"
+after_signature = "impl<T> error::Error for SendError<T>"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/sync/mpmc/error/struct.SendError.html#impl-Error-for-SendError"
+
+[[entry]]
+id = "1.71::relax::std_sync_mpmc_error_trysenderror_as_error_error"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::sync::mpmc::error::TrySendError as error::Error>"]
+before_signature = "impl<T: Send> error::Error for TrySendError<T>"
+after_signature = "impl<T> error::Error for TrySendError<T>"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/sync/mpmc/error/struct.TrySendError.html#impl-Error-for-TrySendError"
+
+[[entry]]
+id = "1.71::relax::t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as PartialOrd>"]
+before_signature = "impl<T: PartialOrd+ PartialEq> PartialOrd for (T,) where last_type!(T,): ?Sized"
+after_signature = "impl<T:PartialOrd> PartialOrd for (T,) where last_type!(T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(T,)"
+
+[[entry]]
+id = "1.71::relax::u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(U,T,) as PartialOrd>"]
+before_signature = "impl<U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (U,T,) where last_type!(U,T,): ?Sized"
+after_signature = "impl<U:PartialOrd, T:PartialOrd> PartialOrd for (U,T,) where last_type!(U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(U,T,)"
+
+[[entry]]
+id = "1.71::relax::v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(V,U,T,) as PartialOrd>"]
+before_signature = "impl<V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (V,U,T,) where last_type!(V,U,T,): ?Sized"
+after_signature = "impl<V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (V,U,T,) where last_type!(V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (W,V,U,T,) where last_type!(W,V,U,T,): ?Sized"
+after_signature = "impl<W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (W,V,U,T,) where last_type!(W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (X,W,V,U,T,) where last_type!(X,W,V,U,T,): ?Sized"
+after_signature = "impl<X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (X,W,V,U,T,) where last_type!(X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::relax::z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.71"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<Z: PartialOrd+ PartialEq, Y: PartialOrd+ PartialEq, X: PartialOrd+ PartialEq, W: PartialOrd+ PartialEq, V: PartialOrd+ PartialEq, U: PartialOrd+ PartialEq, T: PartialOrd+ PartialEq> PartialOrd for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,): ?Sized"
+docs_url = "https://doc.rust-lang.org/1.71.0/std/primitive.tuple.html#impl-PartialOrd-for-(Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.71::note::cargo::pr11958"
+kind = "note"
+since = "1.71"
+section = "Cargo"
+summary = "Allow named debuginfo options in `Cargo.toml`."
+pr_url = "https://github.com/rust-lang/cargo/pull/11958"
+
+[[entry]]
+id = "1.71::note::cargo::pr11978"
+kind = "note"
+since = "1.71"
+section = "Cargo"
+summary = "Add `workspace_default_members` to the output of `cargo metadata`."
+pr_url = "https://github.com/rust-lang/cargo/pull/11978"
+
+[[entry]]
+id = "1.71::note::cargo::pr12069"
+kind = "note"
+since = "1.71"
+section = "Cargo"
+summary = "Automatically inherit workspace fields when running `cargo new`/`cargo init`."
+pr_url = "https://github.com/rust-lang/cargo/pull/12069"
+
+[[entry]]
+id = "1.71::note::compatibility_notes::pr103291"
+kind = "note"
+since = "1.71"
+section = "Compatibility Notes"
+summary = "Remove structural match from `TypeId`. Code that uses a constant `TypeId` in a pattern will potentially be broken. Known cases have already been fixed -- in particular, users of the `log` crate's `kv_unstable` feature should update to `log v0.4.18` or later."
+pr_url = "https://github.com/rust-lang/rust/pull/103291"
+
+[[entry]]
+id = "1.71::note::compatibility_notes::pr108865"
+kind = "note"
+since = "1.71"
+section = "Compatibility Notes"
+summary = "Add a `sysroot` crate to represent the standard library crates. This does not affect stable users, but may require adjustment in tools that build their own standard library."
+pr_url = "https://github.com/rust-lang/rust/pull/108865"
+
+[[entry]]
+id = "1.71::note::compatibility_notes::pr11917"
+kind = "note"
+since = "1.71"
+section = "Compatibility Notes"
+summary = "Cargo optimizes its usage under `rustup`. When Cargo detects it will run `rustc` pointing to a rustup proxy, it'll try bypassing the proxy and use the underlying binary directly. There are assumptions around the interaction with rustup and `RUSTUP_TOOLCHAIN`. However, it's not expected to affect normal users."
+pr_url = "https://github.com/rust-lang/cargo/pull/11917"
+
+[[entry]]
+id = "1.71::note::compatibility_notes::pr12083"
+kind = "note"
+since = "1.71"
+section = "Compatibility Notes"
+summary = "When querying a package, Cargo tries only the original name, all hyphens, and all underscores to handle misspellings. Previously, Cargo tried each combination of hyphens and underscores, causing excessive requests to crates.io."
+pr_url = "https://github.com/rust-lang/cargo/pull/12083"
+
+[[entry]]
+id = "1.71::note::compatibility_notes::pr12101"
+kind = "note"
+since = "1.71"
+section = "Compatibility Notes"
+summary = "Cargo now disallows `RUSTUP_HOME` and `RUSTUP_TOOLCHAIN` in the `[env]` configuration table. This is considered to be not a use case Cargo would like to support, since it will likely cause problems or lead to confusion."
+pr_url = "https://github.com/rust-lang/cargo/pull/12101"
+
+[[entry]]
+id = "1.71::note::language::pr109677"
+kind = "note"
+since = "1.71"
+section = "Language"
+summary = "Stabilize `raw-dylib`, `link_ordinal`, `import_name_type` and `-Cdlltool`."
+pr_url = "https://github.com/rust-lang/rust/pull/109677"
+
+[[entry]]
+id = "1.71::note::language::pr109732"
+kind = "note"
+since = "1.71"
+section = "Language"
+summary = "Uplift `clippy::{drop,forget}_{ref,copy}` lints."
+pr_url = "https://github.com/rust-lang/rust/pull/109732"
+
+[[entry]]
+id = "1.71::note::language::pr110100"
+kind = "note"
+since = "1.71"
+section = "Language"
+summary = "Type inference is more conservative around constrained vars."
+pr_url = "https://github.com/rust-lang/rust/pull/110100"
+
+[[entry]]
+id = "1.71::note::language::pr110577"
+kind = "note"
+since = "1.71"
+section = "Language"
+summary = "Use fulfillment to check `Drop` impl compatibility"
+pr_url = "https://github.com/rust-lang/rust/pull/110577"
+
+[[entry]]
+id = "1.71::note::libraries::pr103406"
+kind = "note"
+since = "1.71"
+section = "Libraries"
+summary = "Loosen `From<&[T]> for Box<[T]>` bound to `T: Clone`."
+pr_url = "https://github.com/rust-lang/rust/pull/103406"
+
+[[entry]]
+id = "1.71::note::libraries::pr108630"
+kind = "note"
+since = "1.71"
+section = "Libraries"
+summary = "Fix docs for `alloc::realloc` to match `Layout` requirements that the size must not exceed `isize::MAX`."
+pr_url = "https://github.com/rust-lang/rust/pull/108630"
+
+[[entry]]
+id = "1.71::note::libraries::pr110620"
+kind = "note"
+since = "1.71"
+section = "Libraries"
+summary = "Document `const {}` syntax for `std::thread_local`. This syntax was stabilized in Rust 1.59, but not previously mentioned in release notes."
+pr_url = "https://github.com/rust-lang/rust/pull/110620"
+
+[[entry]]
+id = "1.71::note::libraries::pr110975"
+kind = "note"
+since = "1.71"
+section = "Libraries"
+summary = "Rework handling of recursive panics. Additional panics are allowed while unwinding, as long as they are caught before escaping a `Drop` implementation, but panicking within a panic hook is now an immediate abort."
+pr_url = "https://github.com/rust-lang/rust/pull/110975"
+
+[[entry]]
+id = "1.71::note::libraries::pr111134"
+kind = "note"
+since = "1.71"
+section = "Libraries"
+summary = "Remove unnecessary `T: Send` bound in `Error for mpsc::SendError<T>` and `TrySendError<T>`."
+pr_url = "https://github.com/rust-lang/rust/pull/111134"
+
+[[entry]]
+id = "1.71::note::rustdoc::pr105848"
+kind = "note"
+since = "1.71"
+section = "Rustdoc"
+summary = "Add a new `rustdoc::unescaped_backticks` lint for broken inline code."
+pr_url = "https://github.com/rust-lang/rust/pull/105848"
+
+[[entry]]
+id = "1.71::note::rustdoc::pr111152"
+kind = "note"
+since = "1.71"
+section = "Rustdoc"
+summary = "Support strikethrough with single tildes. (`~~old~~` vs. `~new~`)"
+pr_url = "https://github.com/rust-lang/rust/pull/111152"
+
+[[entry]]
+id = "1.71::note::stabilized_apis::0fa13f2e"
+kind = "note"
+since = "1.71"
+section = "Stabilized APIs"
+summary = "`From<(T...)> for [T; N]`%3E-for-%5BT;+1%5D) (N-tuple to array for N in 1..=12)"
+
+[[entry]]
+id = "1.71::note::stabilized_apis::24c3fc31"
+kind = "note"
+since = "1.71"
+section = "Stabilized APIs"
+summary = "`Neg for NonZeroI*`"
+
+[[entry]]
+id = "1.71::note::stabilized_apis::5d28ba1f"
+kind = "note"
+since = "1.71"
+section = "Stabilized APIs"
+summary = "`From<[T; N]> for (T...)`) (array to N-tuple for N in 1..=12)"
+
+[[entry]]
+id = "1.71::note::stabilized_apis::6e7e1490"
+kind = "note"
+since = "1.71"
+section = "Stabilized APIs"
+summary = "`Neg for &NonZeroI*`"

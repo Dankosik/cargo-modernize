@@ -1,0 +1,335 @@
+schema_version = 1
+rust_version = "1.68"
+source_ref = "1.68.0"
+prev_ref = "1.67.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.68::lang::abi_efiapi"
+kind = "lang"
+feature = "abi_efiapi"
+since = "1.68"
+summary = "Allows using the `efiapi` ABI."
+pr_url = "https://github.com/rust-lang/rust/issues/65815"
+
+[[entry]]
+id = "1.68::lang::default_alloc_error_handler"
+kind = "lang"
+feature = "default_alloc_error_handler"
+since = "1.68"
+summary = "Allows rustc to inject a default alloc_error_handler"
+pr_url = "https://github.com/rust-lang/rust/issues/66741"
+
+[[entry]]
+id = "1.68::lang::f16c_target_feature"
+kind = "lang"
+feature = "f16c_target_feature"
+since = "1.68"
+summary = "Allows using F16C intrinsics from `core::arch::{x86, x86_64}`."
+pr_url = "https://github.com/rust-lang/rust/issues/44839"
+
+[[entry]]
+id = "1.68::lib::bool_to_string_specialization"
+kind = "lib"
+feature = "bool_to_string_specialization"
+since = "1.68"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ToString"
+self_types = ["bool"]
+signature = "impl ToString for bool"
+methods = ['fn to_string(&self) -> String { String::from(if *self { "true" } else { "false" }) }']
+docs_url = "https://doc.rust-lang.org/1.68.0/std/primitive.bool.html#impl-ToString-for-bool"
+
+[[entry]]
+id = "1.68::lib::float_from_bool"
+kind = "lib"
+feature = "float_from_bool"
+since = "1.68"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+family = "float_primitives"
+trait_ref = "From<bool>"
+self_types = [
+    "f32",
+    "f64",
+]
+signature = "impl From<bool> for f64"
+methods = ["fn from(small: bool) -> Self { small as u8 as Self }"]
+docs_url = "https://doc.rust-lang.org/1.68.0/std/primitive.f64.html#impl-From%3Cbool%3E-for-f64"
+
+[[entry]]
+id = "1.68::lib::iter_once_with_debug"
+kind = "lib"
+feature = "iter_once_with_debug"
+since = "1.68"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::iter::sources::OnceWith"]
+signature = "impl<F> fmt::Debug for OnceWith<F>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { if self.gen.is_some() { f.write_str("OnceWith(Some(_))") } else { f.write_str("OnceWith(None)") } }"""]
+docs_url = "https://doc.rust-lang.org/1.68.0/core/iter/sources/struct.OnceWith.html#impl-Debug-for-OnceWith"
+
+[[entry]]
+id = "1.68::lib::iterator_repeat_with_debug"
+kind = "lib"
+feature = "iterator_repeat_with_debug"
+since = "1.68"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::iter::sources::RepeatWith"]
+signature = "impl<F> fmt::Debug for RepeatWith<F>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("RepeatWith").finish_non_exhaustive() }"""]
+docs_url = "https://doc.rust-lang.org/1.68.0/core/iter/sources/struct.RepeatWith.html#impl-Debug-for-RepeatWith"
+
+[[entry]]
+id = "1.68::lib::main_separator_str"
+kind = "lib"
+feature = "main_separator_str"
+since = "1.68"
+available_in = "std"
+clippy_msrvs = ["PATH_MAIN_SEPARATOR_STR"]
+
+[[entry.items]]
+item_kind = "const"
+paths = ["std::path::MAIN_SEPARATOR_STR"]
+signature = "pub const MAIN_SEPARATOR_STR: &str"
+docs_url = "https://doc.rust-lang.org/1.68.0/std/path/constant.MAIN_SEPARATOR_STR.html"
+
+[[entry]]
+id = "1.68::lib::path_buf_deref_mut"
+kind = "lib"
+feature = "path_buf_deref_mut"
+since = "1.68"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ops::DerefMut"
+self_types = ["std::path::PathBuf"]
+signature = "impl ops::DerefMut for PathBuf"
+methods = ["fn deref_mut(&mut self) -> &mut Path { Path::from_inner_mut(&mut self.inner) }"]
+docs_url = "https://doc.rust-lang.org/1.68.0/std/path/struct.PathBuf.html#impl-DerefMut-for-PathBuf"
+
+[[entry]]
+id = "1.68::lib::pin_macro"
+kind = "lib"
+feature = "pin_macro"
+since = "1.68"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "macro"
+paths = ["core::pin::pin"]
+signature = "macro_rules! pin"
+docs_url = "https://doc.rust-lang.org/1.68.0/core/pin/macro.pin.html"
+
+[[entry]]
+id = "1.68::const::const_vec_deque_new"
+kind = "const"
+feature = "const_vec_deque_new"
+since = "1.68"
+const_since = "1.68"
+available_in = "alloc"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::new"]
+signature = "pub const fn new() -> VecDeque<T>"
+body = "VecDeque { head: 0, len: 0, buf: RawVec::NEW }"
+docs_url = "https://doc.rust-lang.org/1.68.0/alloc/collections/struct.VecDeque.html#method.new"
+
+[[entry]]
+id = "1.68::relax::alloc_rc_weak_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.68"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::rc::Weak as fmt::Debug>"]
+before_signature = "impl<T: ?Sized + fmt::Debug> fmt::Debug for Weak<T>"
+after_signature = "impl<T: ?Sized> fmt::Debug for Weak<T>"
+docs_url = "https://doc.rust-lang.org/1.68.0/alloc/rc/struct.Weak.html#impl-Debug-for-Weak"
+
+[[entry]]
+id = "1.68::relax::alloc_sync_weak_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.68"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::sync::Weak as fmt::Debug>"]
+before_signature = "impl<T: ?Sized + fmt::Debug> fmt::Debug for Weak<T>"
+after_signature = "impl<T: ?Sized> fmt::Debug for Weak<T>"
+docs_url = "https://doc.rust-lang.org/1.68.0/alloc/sync/struct.Weak.html#impl-Debug-for-Weak"
+
+[[entry]]
+id = "1.68::note::cargo::pr11224"
+kind = "note"
+since = "1.68"
+section = "Cargo"
+summary = "Stabilize sparse registry support for crates.io"
+pr_url = "https://github.com/rust-lang/cargo/pull/11224"
+
+[[entry]]
+id = "1.68::note::cargo::pr11407"
+kind = "note"
+since = "1.68"
+section = "Cargo"
+summary = "`cargo build --verbose` tells you more about why it recompiles."
+pr_url = "https://github.com/rust-lang/cargo/pull/11407"
+
+[[entry]]
+id = "1.68::note::cargo::pr11579"
+kind = "note"
+since = "1.68"
+section = "Cargo"
+summary = "Show progress of crates.io index update even `net.git-fetch-with-cli` option enabled"
+pr_url = "https://github.com/rust-lang/cargo/pull/11579"
+
+[[entry]]
+id = "1.68::note::compatibility_notes::f52c0de5"
+kind = "note"
+since = "1.68"
+section = "Compatibility Notes"
+summary = "Only support Android NDK 25 or newer"
+
+[[entry]]
+id = "1.68::note::compatibility_notes::pr101792"
+kind = "note"
+since = "1.68"
+section = "Compatibility Notes"
+summary = "Only specify `--target` by default for `-Zgcc-ld=lld` on wasm"
+pr_url = "https://github.com/rust-lang/rust/pull/101792"
+
+[[entry]]
+id = "1.68::note::compatibility_notes::pr103418"
+kind = "note"
+since = "1.68"
+section = "Compatibility Notes"
+summary = "Add `SEMICOLON_IN_EXPRESSIONS_FROM_MACROS` to future-incompat report"
+pr_url = "https://github.com/rust-lang/rust/pull/103418"
+
+[[entry]]
+id = "1.68::note::compatibility_notes::pr106465"
+kind = "note"
+since = "1.68"
+section = "Compatibility Notes"
+summary = "Bump `IMPLIED_BOUNDS_ENTAILMENT` to Deny + ReportNow"
+pr_url = "https://github.com/rust-lang/rust/pull/106465"
+
+[[entry]]
+id = "1.68::note::compatibility_notes::pr95985"
+kind = "note"
+since = "1.68"
+section = "Compatibility Notes"
+summary = "`std::task::Context` no longer implements Send and Sync"
+pr_url = "https://github.com/rust-lang/rust/pull/95985"
+
+[[entry]]
+id = "1.68::note::language::pr102318"
+kind = "note"
+since = "1.68"
+section = "Language"
+summary = "Stabilize default_alloc_error_handler This allows usage of `alloc` on stable without requiring the definition of a handler for allocation failure. Defining custom handlers is still unstable."
+pr_url = "https://github.com/rust-lang/rust/pull/102318"
+
+[[entry]]
+id = "1.68::note::language::pr105085"
+kind = "note"
+since = "1.68"
+section = "Language"
+summary = "Remove implicit promotion for types with drop glue"
+pr_url = "https://github.com/rust-lang/rust/pull/105085"
+
+[[entry]]
+id = "1.68::note::language::pr105795"
+kind = "note"
+since = "1.68"
+section = "Language"
+summary = "Stabilize `efiapi` calling convention."
+pr_url = "https://github.com/rust-lang/rust/pull/105795"
+
+[[entry]]
+id = "1.68::note::libraries::pr104081"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "PhantomData layout guarantees"
+pr_url = "https://github.com/rust-lang/rust/pull/104081"
+
+[[entry]]
+id = "1.68::note::libraries::pr104163"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "Don't derive Debug for `OnceWith` & `RepeatWith`"
+pr_url = "https://github.com/rust-lang/rust/pull/104163"
+
+[[entry]]
+id = "1.68::note::libraries::pr105018"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "Implement DerefMut for PathBuf"
+pr_url = "https://github.com/rust-lang/rust/pull/105018"
+
+[[entry]]
+id = "1.68::note::libraries::pr105128"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "Add O(1) `Vec -> VecDeque` conversion guarantee"
+pr_url = "https://github.com/rust-lang/rust/pull/105128"
+
+[[entry]]
+id = "1.68::note::libraries::pr105851"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "Leak amplification for peek_mut() to ensure BinaryHeap's invariant is always met"
+pr_url = "https://github.com/rust-lang/rust/pull/105851"
+
+[[entry]]
+id = "1.68::note::libraries::pr90291"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "Loosen the bound on the Debug implementation of Weak."
+pr_url = "https://github.com/rust-lang/rust/pull/90291"
+
+[[entry]]
+id = "1.68::note::libraries::pr95985"
+kind = "note"
+since = "1.68"
+section = "Libraries"
+summary = "Make `std::task::Context` !Send and !Sync"
+pr_url = "https://github.com/rust-lang/rust/pull/95985"
+
+[[entry]]
+id = "1.68::note::stabilized_apis::1a5a571a"
+kind = "note"
+since = "1.68"
+section = "Stabilized APIs"
+summary = "`{core,std}::pin::pin!`"
+
+[[entry]]
+id = "1.68::note::stabilized_apis::3412b2aa"
+kind = "note"
+since = "1.68"
+section = "Stabilized APIs"
+summary = "`impl From<bool> for {f32,f64}`"

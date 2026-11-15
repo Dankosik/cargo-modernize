@@ -1,0 +1,993 @@
+schema_version = 1
+rust_version = "1.75"
+source_ref = "1.75.0"
+prev_ref = "1.74.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.75::lang::async_fn_in_trait"
+kind = "lang"
+feature = "async_fn_in_trait"
+since = "1.75"
+summary = "Allows async functions to be declared, implemented, and used in traits."
+pr_url = "https://github.com/rust-lang/rust/issues/91611"
+
+[[entry]]
+id = "1.75::lang::return_position_impl_trait_in_trait"
+kind = "lang"
+feature = "return_position_impl_trait_in_trait"
+since = "1.75"
+summary = "Allows return-position `impl Trait` in traits."
+pr_url = "https://github.com/rust-lang/rust/issues/91611"
+
+[[entry]]
+id = "1.75::lib::atomic_from_ptr"
+kind = "lib"
+feature = "atomic_from_ptr"
+since = "1.75"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut bool) -> &'a AtomicBool"
+body = "unsafe { &*ptr.cast() }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicBool.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut i128) -> &'a AtomicI128"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicI128.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut i16) -> &'a AtomicI16"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicI16.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut i32) -> &'a AtomicI32"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicI32.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut i64) -> &'a AtomicI64"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicI64.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut i8) -> &'a AtomicI8"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicI8.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut isize) -> &'a AtomicIsize"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicIsize.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut *mut T) -> &'a AtomicPtr<T>"
+body = "unsafe { &*ptr.cast() }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicPtr.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut u128) -> &'a AtomicU128"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicU128.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut u16) -> &'a AtomicU16"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicU16.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut u32) -> &'a AtomicU32"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicU32.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut u64) -> &'a AtomicU64"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicU64.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut u8) -> &'a AtomicU8"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicU8.html#method.from_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::from_ptr"]
+signature = "pub unsafe fn from_ptr<'a>(ptr: *mut usize) -> &'a AtomicUsize"
+body = "unsafe{&*ptr.cast()}"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/sync/atomic/struct.AtomicUsize.html#method.from_ptr"
+
+[[entry]]
+id = "1.75::lib::decode_utf16_fused_iterator"
+kind = "lib"
+feature = "decode_utf16_fused_iterator"
+since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["core::char::DecodeUtf16"]
+signature = "impl<I: Iterator<Item = u16> + FusedIterator> FusedIterator for DecodeUtf16<I>"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/char/struct.DecodeUtf16.html#impl-FusedIterator-for-DecodeUtf16"
+
+[[entry]]
+id = "1.75::lib::file_set_times"
+kind = "lib"
+feature = "file_set_times"
+since = "1.75"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FileTimesExt"
+self_types = ["fs::FileTimes"]
+signature = "impl FileTimesExt for fs::FileTimes"
+methods = ["fn set_created(mut self, t: SystemTime) -> Self { self.as_inner_mut().set_created(t.into_inner()); self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/fs/struct.FileTimes.html#impl-FileTimesExt-for-FileTimes"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["std::fs::FileTimes"]
+signature = "impl Sealed for FileTimes"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.FileTimes.html#impl-Sealed-for-FileTimes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::set_modified"]
+signature = "pub fn set_modified(&self, time: SystemTime) -> io::Result<()>"
+body = "self.set_times(FileTimes::new().set_modified(time))"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.File.html#method.set_modified"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::File::set_times"]
+signature = "pub fn set_times(&self, times: FileTimes) -> io::Result<()>"
+body = "self.inner.set_times(times.0)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.File.html#method.set_times"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::fs::FileTimes"]
+signature = "pub struct FileTimes"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.FileTimes.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::FileTimes::new"]
+signature = "pub fn new() -> Self"
+body = "Self::default()"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.FileTimes.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::FileTimes::set_accessed"]
+signature = "pub fn set_accessed(mut self, t: SystemTime) -> Self"
+body = "self.0.set_accessed(t.into_inner()); self"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.FileTimes.html#method.set_accessed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::fs::FileTimes::set_modified"]
+signature = "pub fn set_modified(mut self, t: SystemTime) -> Self"
+body = "self.0.set_modified(t.into_inner()); self"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/fs/struct.FileTimes.html#method.set_modified"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::fs::FileTimesExt"]
+signature = "pub trait FileTimesExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/fs/trait.FileTimesExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::fs::FileTimesExt::set_created"]
+signature = "pub fn set_created(self, t: SystemTime) -> Self"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/fs/struct.FileTimesExt.html#tymethod.set_created"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::ios::fs::FileTimesExt"]
+signature = "pub trait FileTimesExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/ios/fs/trait.FileTimesExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::ios::fs::FileTimesExt::set_created"]
+signature = "pub fn set_created(self, t: SystemTime) -> Self"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/ios/fs/struct.FileTimesExt.html#tymethod.set_created"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::macos::fs::FileTimesExt"]
+signature = "pub trait FileTimesExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/macos/fs/trait.FileTimesExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::macos::fs::FileTimesExt::set_created"]
+signature = "pub fn set_created(self, t: SystemTime) -> Self"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/macos/fs/struct.FileTimesExt.html#tymethod.set_created"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::windows::fs::FileTimesExt"]
+signature = "pub trait FileTimesExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/windows/fs/trait.FileTimesExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::fs::FileTimesExt::set_created"]
+signature = "pub fn set_created(self, t: SystemTime) -> Self"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/os/windows/fs/struct.FileTimesExt.html#tymethod.set_created"
+
+[[entry]]
+id = "1.75::lib::ip_bitops"
+kind = "lib"
+feature = "ip_bitops"
+since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd<&'_ Ipv4Addr>"
+self_types = ["&'_ Ipv4Addr"]
+signature = "impl BitAnd<&'_ Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitand(self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitand_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitAnd%3C%26'_+Ipv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd<Ipv4Addr>"
+self_types = ["&'_ Ipv4Addr"]
+signature = "impl BitAnd<Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitand(self, rhs:Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitand_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitAnd%3CIpv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr<&'_ Ipv4Addr>"
+self_types = ["&'_ Ipv4Addr"]
+signature = "impl BitOr<&'_ Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitor(self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitor_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitOr%3C%26'_+Ipv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr<Ipv4Addr>"
+self_types = ["&'_ Ipv4Addr"]
+signature = "impl BitOr<Ipv4Addr> for &'_ Ipv4Addr"
+methods = ["fn bitor(self, rhs:Ipv4Addr) -> Ipv4Addr { let mut lhs= *self;lhs.bitor_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitOr%3CIpv4Addr%3E-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Not"
+self_types = ["&'_ Ipv4Addr"]
+signature = "impl Not for &'_ Ipv4Addr"
+methods = ["fn not(self) -> Ipv4Addr { !*self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-Not-for-%26'_+Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd<&'_ Ipv6Addr>"
+self_types = ["&'_ Ipv6Addr"]
+signature = "impl BitAnd<&'_ Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitand(self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitand_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitAnd%3C%26'_+Ipv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd<Ipv6Addr>"
+self_types = ["&'_ Ipv6Addr"]
+signature = "impl BitAnd<Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitand(self, rhs:Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitand_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitAnd%3CIpv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr<&'_ Ipv6Addr>"
+self_types = ["&'_ Ipv6Addr"]
+signature = "impl BitOr<&'_ Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitor(self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitor_assign(*rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitOr%3C%26'_+Ipv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr<Ipv6Addr>"
+self_types = ["&'_ Ipv6Addr"]
+signature = "impl BitOr<Ipv6Addr> for &'_ Ipv6Addr"
+methods = ["fn bitor(self, rhs:Ipv6Addr) -> Ipv6Addr { let mut lhs= *self;lhs.bitor_assign(rhs);lhs }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-BitOr%3CIpv6Addr%3E-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Not"
+self_types = ["&'_ Ipv6Addr"]
+signature = "impl Not for &'_ Ipv6Addr"
+methods = ["fn not(self) -> Ipv6Addr { !*self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.reference.html#impl-Not-for-%26'_+Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd<&'_ Ipv4Addr>"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitAnd<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitand(mut self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { self.bitand_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitAnd%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitAnd for Ipv4Addr"
+methods = ["fn bitand(mut self, rhs:Ipv4Addr) -> Ipv4Addr { self.bitand_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitAnd-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<&'_ Ipv4Addr>"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitAndAssign<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitand_assign(&mut self, rhs: &'_ Ipv4Addr) { self.bitand_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitAndAssign%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitAndAssign for Ipv4Addr"
+methods = ["fn bitand_assign(&mut self, rhs:Ipv4Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitand_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitAndAssign-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr<&'_ Ipv4Addr>"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitOr<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitor(mut self, rhs: &'_ Ipv4Addr) -> Ipv4Addr { self.bitor_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitOr%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitOr for Ipv4Addr"
+methods = ["fn bitor(mut self, rhs:Ipv4Addr) -> Ipv4Addr { self.bitor_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitOr-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<&'_ Ipv4Addr>"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitOrAssign<&'_ Ipv4Addr> for Ipv4Addr"
+methods = ["fn bitor_assign(&mut self, rhs: &'_ Ipv4Addr) { self.bitor_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitOrAssign%3C%26'_+Ipv4Addr%3E-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl BitOrAssign for Ipv4Addr"
+methods = ["fn bitor_assign(&mut self, rhs:Ipv4Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitor_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-BitOrAssign-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Not"
+self_types = ["core::net::Ipv4Addr"]
+signature = "impl Not for Ipv4Addr"
+methods = ["fn not(mut self) -> Ipv4Addr { for octet in &mut self.octets { *octet = !*octet; } self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv4Addr.html#impl-Not-for-Ipv4Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd<&'_ Ipv6Addr>"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitAnd<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitand(mut self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { self.bitand_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitAnd%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAnd"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitAnd for Ipv6Addr"
+methods = ["fn bitand(mut self, rhs:Ipv6Addr) -> Ipv6Addr { self.bitand_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitAnd-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign<&'_ Ipv6Addr>"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitAndAssign<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitand_assign(&mut self, rhs: &'_ Ipv6Addr) { self.bitand_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitAndAssign%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitAndAssign"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitAndAssign for Ipv6Addr"
+methods = ["fn bitand_assign(&mut self, rhs:Ipv6Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitand_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitAndAssign-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr<&'_ Ipv6Addr>"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitOr<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitor(mut self, rhs: &'_ Ipv6Addr) -> Ipv6Addr { self.bitor_assign(*rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitOr%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOr"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitOr for Ipv6Addr"
+methods = ["fn bitor(mut self, rhs:Ipv6Addr) -> Ipv6Addr { self.bitor_assign(rhs);self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitOr-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign<&'_ Ipv6Addr>"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitOrAssign<&'_ Ipv6Addr> for Ipv6Addr"
+methods = ["fn bitor_assign(&mut self, rhs: &'_ Ipv6Addr) { self.bitor_assign(*rhs); }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitOrAssign%3C%26'_+Ipv6Addr%3E-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BitOrAssign"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl BitOrAssign for Ipv6Addr"
+methods = ["fn bitor_assign(&mut self, rhs:Ipv6Addr) { for(lhs,rhs)in iter::zip(&mut self.octets,rhs.octets){lhs.bitor_assign(rhs);} }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-BitOrAssign-for-Ipv6Addr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Not"
+self_types = ["core::net::Ipv6Addr"]
+signature = "impl Not for Ipv6Addr"
+methods = ["fn not(mut self) -> Ipv6Addr { for octet in &mut self.octets { *octet = !*octet; } self }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#impl-Not-for-Ipv6Addr"
+
+[[entry]]
+id = "1.75::lib::ip_to_canonical"
+kind = "lib"
+feature = "ip_to_canonical"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::IpAddr::to_canonical"]
+signature = "pub const fn to_canonical(&self) -> IpAddr"
+body = "match self { IpAddr::V4(_) => *self, IpAddr::V6(v6) => v6.to_canonical(), }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/enum.IpAddr.html#method.to_canonical"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::Ipv6Addr::to_canonical"]
+signature = "pub const fn to_canonical(&self) -> IpAddr"
+body = "if let Some(mapped) = self.to_ipv4_mapped() { return IpAddr::V4(mapped); } IpAddr::V6(*self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#method.to_canonical"
+
+[[entry]]
+id = "1.75::lib::option_as_slice"
+kind = "lib"
+feature = "option_as_slice"
+since = "1.75"
+available_in = "core"
+clippy_msrvs = ["OPTION_AS_SLICE"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_mut_slice"]
+signature = "pub fn as_mut_slice(&mut self) -> &mut [T]"
+body = "unsafe { slice::from_raw_parts_mut(crate::intrinsics::option_payload_ptr(crate::ptr::from_mut(self).cast_const()) .cast_mut(), usize::from(self.is_some()),) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/option/enum.Option.html#method.as_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_slice"]
+signature = "pub fn as_slice(&self) -> &[T]"
+body = "unsafe { slice::from_raw_parts(crate::intrinsics::option_payload_ptr(crate::ptr::from_ref(self)), usize::from(self.is_some()),) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/option/enum.Option.html#method.as_slice"
+
+[[entry]]
+id = "1.75::lib::pointer_byte_offsets"
+kind = "lib"
+feature = "pointer_byte_offsets"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::byte_add"]
+signature = "pub const unsafe fn byte_add(self, count: usize) -> Self"
+body = "unsafe { self.cast::<u8>().add(count).with_metadata_of(self) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::byte_offset"]
+signature = "pub const unsafe fn byte_offset(self, count: isize) -> Self"
+body = "unsafe { self.cast::<u8>().offset(count).with_metadata_of(self) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::byte_offset_from"]
+signature = "pub const unsafe fn byte_offset_from<U: ?Sized>(self, origin: *const U) -> isize"
+body = "unsafe { self.cast::<u8>().offset_from(origin.cast::<u8>()) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_offset_from"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::byte_sub"]
+signature = "pub const unsafe fn byte_sub(self, count: usize) -> Self"
+body = "unsafe { self.cast::<u8>().sub(count).with_metadata_of(self) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::wrapping_byte_add"]
+signature = "pub const fn wrapping_byte_add(self, count: usize) -> Self"
+body = "self.cast::<u8>().wrapping_add(count).with_metadata_of(self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.wrapping_byte_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::wrapping_byte_offset"]
+signature = "pub const fn wrapping_byte_offset(self, count: isize) -> Self"
+body = "self.cast::<u8>().wrapping_offset(count).with_metadata_of(self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.wrapping_byte_offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::wrapping_byte_sub"]
+signature = "pub const fn wrapping_byte_sub(self, count: usize) -> Self"
+body = "self.cast::<u8>().wrapping_sub(count).with_metadata_of(self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.wrapping_byte_sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::byte_add"]
+signature = "pub const unsafe fn byte_add(self, count: usize) -> Self"
+body = "unsafe { self.cast::<u8>().add(count).with_metadata_of(self) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::byte_offset"]
+signature = "pub const unsafe fn byte_offset(self, count: isize) -> Self"
+body = "unsafe { self.cast::<u8>().offset(count).with_metadata_of(self) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::byte_offset_from"]
+signature = "pub const unsafe fn byte_offset_from<U: ?Sized>(self, origin: *const U) -> isize"
+body = "unsafe { self.cast::<u8>().offset_from(origin.cast::<u8>()) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_offset_from"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::byte_sub"]
+signature = "pub const unsafe fn byte_sub(self, count: usize) -> Self"
+body = "unsafe { self.cast::<u8>().sub(count).with_metadata_of(self) }"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.byte_sub"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::wrapping_byte_add"]
+signature = "pub const fn wrapping_byte_add(self, count: usize) -> Self"
+body = "self.cast::<u8>().wrapping_add(count).with_metadata_of(self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.wrapping_byte_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::wrapping_byte_offset"]
+signature = "pub const fn wrapping_byte_offset(self, count: isize) -> Self"
+body = "self.cast::<u8>().wrapping_offset(count).with_metadata_of(self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.wrapping_byte_offset"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::wrapping_byte_sub"]
+signature = "pub const fn wrapping_byte_sub(self, count: usize) -> Self"
+body = "self.cast::<u8>().wrapping_sub(count).with_metadata_of(self)"
+docs_url = "https://doc.rust-lang.org/1.75.0/std/primitive.pointer.html#method.wrapping_byte_sub"
+
+[[entry]]
+id = "1.75::lib::process_exitcode_default"
+kind = "lib"
+feature = "process_exitcode_default"
+since = "1.75"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::process::ExitCode"]
+signature = "impl Default for ExitCode"
+methods = ["fn default() -> Self { ExitCode::SUCCESS }"]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/process/struct.ExitCode.html#impl-Default-for-ExitCode"
+
+[[entry]]
+id = "1.75::lib::vecdeque_buf_read"
+kind = "lib"
+feature = "vecdeque_buf_read"
+since = "1.75"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "BufRead"
+self_types = ["std::io::VecDeque<u8, A>"]
+signature = "impl<A: Allocator> BufRead for VecDeque<u8, A>"
+methods = [
+    "fn fill_buf(&mut self) -> io::Result<&[u8]> { let (front, _) = self.as_slices(); Ok(front) }",
+    "fn consume(&mut self, amt: usize) { self.drain(..amt); }",
+]
+docs_url = "https://doc.rust-lang.org/1.75.0/std/io/struct.VecDeque.html#impl-BufRead-for-VecDeque%3Cu8,+A%3E"
+
+[[entry]]
+id = "1.75::const::const_discriminant"
+kind = "const"
+feature = "const_discriminant"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::discriminant"]
+signature = "pub const fn discriminant<T>(v: &T) -> Discriminant<T>"
+body = "Discriminant(intrinsics::discriminant_value(v))"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/mem/fn.discriminant.html"
+
+[[entry]]
+id = "1.75::const::const_ipv6_to_ipv4_mapped"
+kind = "const"
+feature = "const_ipv6_to_ipv4_mapped"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::Ipv6Addr::to_ipv4_mapped"]
+signature = "pub const fn to_ipv4_mapped(&self) -> Option<Ipv4Addr>"
+body = "match self.octets() { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d] => { Some(Ipv4Addr::new(a, b, c, d)) } _ => None, }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/net/struct.Ipv6Addr.html#method.to_ipv4_mapped"
+
+[[entry]]
+id = "1.75::const::const_maybe_uninit_assume_init_read"
+kind = "const"
+feature = "const_maybe_uninit_assume_init_read"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::assume_init_read"]
+signature = "pub const unsafe fn assume_init_read(&self) -> T"
+body = "unsafe { intrinsics::assert_inhabited::<T>(); self.as_ptr().read() }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/mem/struct.MaybeUninit.html#method.assume_init_read"
+
+[[entry]]
+id = "1.75::const::const_maybe_uninit_zeroed"
+kind = "const"
+feature = "const_maybe_uninit_zeroed"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::zeroed"]
+signature = "pub const fn zeroed() -> MaybeUninit<T>"
+body = "let mut u = MaybeUninit::<T>::uninit(); unsafe { u.as_mut_ptr().write_bytes(0u8, 1) }; u"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/mem/struct.MaybeUninit.html#method.zeroed"
+
+[[entry]]
+id = "1.75::const::const_mem_zeroed"
+kind = "const"
+feature = "const_mem_zeroed"
+since = "1.75"
+const_since = "1.75"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::zeroed"]
+signature = "pub const unsafe fn zeroed<T>() -> T"
+body = "unsafe { intrinsics::assert_zero_valid::<T>(); MaybeUninit::zeroed().assume_init() }"
+docs_url = "https://doc.rust-lang.org/1.75.0/core/mem/fn.zeroed.html"
+
+[[entry]]
+id = "1.75::note::cargo::pr12779"
+kind = "note"
+since = "1.75"
+section = "Cargo"
+summary = "Add new packages to `[workspace.members]` automatically."
+pr_url = "https://github.com/rust-lang/cargo/pull/12779"
+
+[[entry]]
+id = "1.75::note::cargo::pr12786"
+kind = "note"
+since = "1.75"
+section = "Cargo"
+summary = "Allow version-less `Cargo.toml` manifests."
+pr_url = "https://github.com/rust-lang/cargo/pull/12786"
+
+[[entry]]
+id = "1.75::note::cargo::pr12889"
+kind = "note"
+since = "1.75"
+section = "Cargo"
+summary = "Make browser links out of HTML file paths."
+pr_url = "https://github.com/rust-lang/cargo/pull/12889"
+
+[[entry]]
+id = "1.75::note::compatibility_notes::pr114521"
+kind = "note"
+since = "1.75"
+section = "Compatibility Notes"
+summary = "FreeBSD targets now require at least version 12."
+pr_url = "https://github.com/rust-lang/rust/pull/114521"
+
+[[entry]]
+id = "1.75::note::compatibility_notes::pr115238"
+kind = "note"
+since = "1.75"
+section = "Compatibility Notes"
+summary = "Formally demote tier 2 MIPS targets to tier 3."
+pr_url = "https://github.com/rust-lang/rust/pull/115238"
+
+[[entry]]
+id = "1.75::note::compatibility_notes::pr115524"
+kind = "note"
+since = "1.75"
+section = "Compatibility Notes"
+summary = "Make misalignment a hard error in `const` contexts."
+pr_url = "https://github.com/rust-lang/rust/pull/115524"
+
+[[entry]]
+id = "1.75::note::compatibility_notes::pr115583"
+kind = "note"
+since = "1.75"
+section = "Compatibility Notes"
+summary = "Fix detecting references to packed unsized fields."
+pr_url = "https://github.com/rust-lang/rust/pull/115583"
+
+[[entry]]
+id = "1.75::note::compatibility_notes::pr116412"
+kind = "note"
+since = "1.75"
+section = "Compatibility Notes"
+summary = "Remove support for compiler plugins."
+pr_url = "https://github.com/rust-lang/rust/pull/116412"
+
+[[entry]]
+id = "1.75::note::language::pr103208"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Allow partially moved values in `match`."
+pr_url = "https://github.com/rust-lang/rust/pull/103208"
+
+[[entry]]
+id = "1.75::note::language::pr113053"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Add notes about non-compliant FP behavior on 32bit x86 targets."
+pr_url = "https://github.com/rust-lang/rust/pull/113053"
+
+[[entry]]
+id = "1.75::note::language::pr115822"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Stabilize `async fn` and return-position `impl Trait` in traits."
+pr_url = "https://github.com/rust-lang/rust/pull/115822"
+
+[[entry]]
+id = "1.75::note::language::pr116015"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Allow function pointer signatures containing `&mut T` in `const` contexts."
+pr_url = "https://github.com/rust-lang/rust/pull/116015"
+
+[[entry]]
+id = "1.75::note::language::pr116485"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Stabilize ratified RISC-V target features."
+pr_url = "https://github.com/rust-lang/rust/pull/116485"
+
+[[entry]]
+id = "1.75::note::language::pr116692"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Match `usize`/`isize` exhaustively with half-open ranges."
+pr_url = "https://github.com/rust-lang/rust/pull/116692"
+
+[[entry]]
+id = "1.75::note::language::pr116894"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Guarantee that `char` has the same size and alignment as `u32`."
+pr_url = "https://github.com/rust-lang/rust/pull/116894"
+
+[[entry]]
+id = "1.75::note::language::pr116988"
+kind = "note"
+since = "1.75"
+section = "Language"
+summary = "Document that the null pointer has the 0 address."
+pr_url = "https://github.com/rust-lang/rust/pull/116988"
+
+[[entry]]
+id = "1.75::note::libraries::pr100806"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Fix generic bound of `str::SplitInclusive`'s `DoubleEndedIterator` impl"
+pr_url = "https://github.com/rust-lang/rust/pull/100806"
+
+[[entry]]
+id = "1.75::note::libraries::pr110604"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Implement `BufRead` for `VecDeque<u8>`."
+pr_url = "https://github.com/rust-lang/rust/pull/110604"
+
+[[entry]]
+id = "1.75::note::libraries::pr110729"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Implement `FusedIterator` for `DecodeUtf16` when the inner iterator does."
+pr_url = "https://github.com/rust-lang/rust/pull/110729"
+
+[[entry]]
+id = "1.75::note::libraries::pr113747"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Implement `Not, Bit{And,Or}{,Assign}` for IP addresses."
+pr_url = "https://github.com/rust-lang/rust/pull/113747"
+
+[[entry]]
+id = "1.75::note::libraries::pr114589"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Implement `Default` for `ExitCode`."
+pr_url = "https://github.com/rust-lang/rust/pull/114589"
+
+[[entry]]
+id = "1.75::note::libraries::pr115108"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Fix exit status / wait status on non-Unix `cfg(unix)` platforms."
+pr_url = "https://github.com/rust-lang/rust/pull/115108"
+
+[[entry]]
+id = "1.75::note::libraries::pr115333"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Guarantee representation of None in NPO"
+pr_url = "https://github.com/rust-lang/rust/pull/115333"
+
+[[entry]]
+id = "1.75::note::libraries::pr115577"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Document when atomic loads are guaranteed read-only."
+pr_url = "https://github.com/rust-lang/rust/pull/115577"
+
+[[entry]]
+id = "1.75::note::libraries::pr116172"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Broaden the consequences of recursive TLS initialization."
+pr_url = "https://github.com/rust-lang/rust/pull/116172"
+
+[[entry]]
+id = "1.75::note::libraries::pr116461"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Windows: Support sub-millisecond sleep."
+pr_url = "https://github.com/rust-lang/rust/pull/116461"
+
+[[entry]]
+id = "1.75::note::libraries::pr96979"
+kind = "note"
+since = "1.75"
+section = "Libraries"
+summary = "Override `Waker::clone_from` to avoid cloning `Waker`s unnecessarily."
+pr_url = "https://github.com/rust-lang/rust/pull/96979"
+
+[[entry]]
+id = "1.75::note::rustdoc::pr113241"
+kind = "note"
+since = "1.75"
+section = "Rustdoc"
+summary = "Document lack of object safety on affected traits."
+pr_url = "https://github.com/rust-lang/rust/pull/113241"
+
+[[entry]]
+id = "1.75::note::rustdoc::pr115439"
+kind = "note"
+since = "1.75"
+section = "Rustdoc"
+summary = "Hide `#[repr(transparent)]` if it isn't part of the public ABI."
+pr_url = "https://github.com/rust-lang/rust/pull/115439"
+
+[[entry]]
+id = "1.75::note::rustdoc::pr116142"
+kind = "note"
+since = "1.75"
+section = "Rustdoc"
+summary = "Show enum discriminant if it is a C-like variant."
+pr_url = "https://github.com/rust-lang/rust/pull/116142"
+
+[[entry]]
+id = "1.75::note::rustdoc::pr117450"
+kind = "note"
+since = "1.75"
+section = "Rustdoc"
+summary = "Accept less invalid Rust in rustdoc."
+pr_url = "https://github.com/rust-lang/rust/pull/117450"

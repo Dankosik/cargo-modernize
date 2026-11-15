@@ -1,0 +1,2102 @@
+schema_version = 1
+rust_version = "1.63"
+source_ref = "1.63.0"
+prev_ref = "1.62.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.63::lang::explicit_generic_args_with_impl_trait"
+kind = "lang"
+feature = "explicit_generic_args_with_impl_trait"
+since = "1.63"
+summary = "Allows explicit generic arguments specification with `impl Trait` present."
+pr_url = "https://github.com/rust-lang/rust/issues/83701"
+
+[[entry]]
+id = "1.63::lang::native_link_modifiers_bundle"
+kind = "lang"
+feature = "native_link_modifiers_bundle"
+since = "1.63"
+summary = "Allows specifying the bundle link modifier"
+pr_url = "https://github.com/rust-lang/rust/issues/81490"
+
+[[entry]]
+id = "1.63::lang::nll"
+kind = "lang"
+feature = "nll"
+since = "1.63"
+summary = "Allows using non lexical lifetimes (RFC 2094)."
+pr_url = "https://github.com/rust-lang/rust/issues/43234"
+
+[[entry]]
+id = "1.63::lib::array_from_fn"
+kind = "lib"
+feature = "array_from_fn"
+since = "1.63"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::array::from_fn"]
+where_bounds = "where F: FnMut(usize) -> T"
+signature = "pub fn from_fn<T, const N: usize, F>(mut cb: F) -> [T; N] where F: FnMut(usize) -> T"
+body = "let mut idx = 0; [(); N].map(|_| { let res = cb(idx); idx += 1; res })"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/array/fn.from_fn.html"
+
+[[entry]]
+id = "1.63::lib::box_into_pin"
+kind = "lib"
+feature = "box_into_pin"
+since = "1.63"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::Box::into_pin"]
+where_bounds = "where A: 'static"
+signature = "pub fn into_pin(boxed: Self) -> Pin<Self> where A: 'static"
+body = "unsafe { Pin::new_unchecked(boxed) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/struct.Box.html#method.into_pin"
+
+[[entry]]
+id = "1.63::lib::cell_filter_map"
+kind = "lib"
+feature = "cell_filter_map"
+since = "1.63"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::Ref::filter_map"]
+where_bounds = "where F: FnOnce(&T) -> Option<&U>"
+signature = "pub fn filter_map<U: ?Sized, F>(orig: Ref<'b, T>, f: F) -> Result<Ref<'b, U>, Self> where F: FnOnce(&T) -> Option<&U>"
+body = "match f(&*orig) { Some(value) => Ok(Ref { value: NonNull::from(value), borrow: orig.borrow }), None => Err(orig), }"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/cell/struct.Ref.html#method.filter_map"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::RefMut::filter_map"]
+where_bounds = "where F: FnOnce(&mut T) -> Option<&mut U>"
+signature = "pub fn filter_map<U: ?Sized, F>(mut orig: RefMut<'b, T>, f: F) -> Result<RefMut<'b, U>, Self> where F: FnOnce(&mut T) -> Option<&mut U>"
+body = "match f(&mut *orig) { Some(value) => { Ok(RefMut { value: NonNull::from(value), borrow: orig.borrow, marker: PhantomData }) } None => Err(orig), }"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/cell/struct.RefMut.html#method.filter_map"
+
+[[entry]]
+id = "1.63::lib::io_safety"
+kind = "lib"
+feature = "io_safety"
+since = "1.63"
+const_since = "1.63"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["&T"]
+signature = "impl<T: AsFd> AsFd for &T"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { T::as_fd(self) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.reference.html#impl-AsFd-for-%26T"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["&T"]
+signature = "impl<T: AsHandle> AsHandle for &T"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { T::as_handle(self) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.reference.html#impl-AsHandle-for-%26T"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["&T"]
+signature = "impl<T: AsSocket> AsSocket for &T"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { T::as_socket(self) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.reference.html#impl-AsSocket-for-%26T"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["&mut T"]
+signature = "impl<T: AsFd> AsFd for &mut T"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { T::as_fd(self) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.reference.html#impl-AsFd-for-%26mut+T"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["&mut T"]
+signature = "impl<T: AsHandle> AsHandle for &mut T"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { T::as_handle(self) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.reference.html#impl-AsHandle-for-%26mut+T"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["&mut T"]
+signature = "impl<T: AsSocket> AsSocket for &mut T"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { T::as_socket(self) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.reference.html#impl-AsSocket-for-%26mut+T"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["fs::File"]
+signature = "impl AsFd for fs::File"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-AsFd-for-File"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["fs::File"]
+signature = "impl AsHandle for fs::File"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { self.as_inner().as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-AsHandle-for-File"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<fs::File as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRawFd for fs::File"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.as_inner().as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-AsRawFd-for-File"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["fs::File"]
+signature = "impl From<OwnedFd> for fs::File"
+methods = ["fn from(owned_fd: OwnedFd) -> Self { Self::from_inner(FromInner::from_inner(FromInner::from_inner(owned_fd))) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-From%3COwnedFd%3E-for-File"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedHandle>"
+self_types = ["fs::File"]
+signature = "impl From<OwnedHandle> for fs::File"
+methods = ["fn from(owned: OwnedHandle) -> Self { Self::from_inner(FromInner::from_inner(FromInner::from_inner(owned))) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-From%3COwnedHandle%3E-for-File"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<fs::File as FromRawFd>"]
+trait_ref = "FromRawFd"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl FromRawFd for fs::File"
+methods = ["unsafe fn from_raw_fd(fd: RawFd) -> fs::File { unsafe { fs::File::from(OwnedFd::from_raw_fd(fd)) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-FromRawFd-for-File"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<fs::File as IntoRawFd>"]
+trait_ref = "IntoRawFd"
+previously_in = "std"
+previous_since = "1.4"
+signature = "impl IntoRawFd for fs::File"
+methods = ["fn into_raw_fd(self) -> RawFd { self.into_inner().into_inner().into_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/fs/struct.File.html#impl-IntoRawFd-for-File"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::Stderr"]
+signature = "impl AsFd for io::Stderr"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(libc::STDERR_FILENO) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.Stderr.html#impl-AsFd-for-Stderr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<io::Stderr as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.21"
+signature = "impl AsRawFd for io::Stderr"
+methods = ["fn as_raw_fd(&self) -> RawFd { libc::STDERR_FILENO }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.Stderr.html#impl-AsRawFd-for-Stderr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::StderrLock"]
+signature = "impl<'a> AsFd for io::StderrLock<'a>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(libc::STDERR_FILENO) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.StderrLock.html#impl-AsFd-for-StderrLock"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<io::StderrLock as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.35"
+signature = "impl<'a> AsRawFd for io::StderrLock<'a>"
+methods = ["fn as_raw_fd(&self) -> RawFd { libc::STDERR_FILENO }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.StderrLock.html#impl-AsRawFd-for-StderrLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::Stdin"]
+signature = "impl AsFd for io::Stdin"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(libc::STDIN_FILENO) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.Stdin.html#impl-AsFd-for-Stdin"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<io::Stdin as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.21"
+signature = "impl AsRawFd for io::Stdin"
+methods = ["fn as_raw_fd(&self) -> RawFd { libc::STDIN_FILENO }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.Stdin.html#impl-AsRawFd-for-Stdin"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::StdinLock"]
+signature = "impl<'a> AsFd for io::StdinLock<'a>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(libc::STDIN_FILENO) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.StdinLock.html#impl-AsFd-for-StdinLock"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<io::StdinLock as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.35"
+signature = "impl<'a> AsRawFd for io::StdinLock<'a>"
+methods = ["fn as_raw_fd(&self) -> RawFd { libc::STDIN_FILENO }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.StdinLock.html#impl-AsRawFd-for-StdinLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::Stdout"]
+signature = "impl AsFd for io::Stdout"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(libc::STDOUT_FILENO) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.Stdout.html#impl-AsFd-for-Stdout"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<io::Stdout as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.21"
+signature = "impl AsRawFd for io::Stdout"
+methods = ["fn as_raw_fd(&self) -> RawFd { libc::STDOUT_FILENO }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.Stdout.html#impl-AsRawFd-for-Stdout"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["io::StdoutLock"]
+signature = "impl<'a> AsFd for io::StdoutLock<'a>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(libc::STDOUT_FILENO) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.StdoutLock.html#impl-AsFd-for-StdoutLock"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<io::StdoutLock as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.35"
+signature = "impl<'a> AsRawFd for io::StdoutLock<'a>"
+methods = ["fn as_raw_fd(&self) -> RawFd { libc::STDOUT_FILENO }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/io/struct.StdoutLock.html#impl-AsRawFd-for-StdoutLock"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::TcpListener as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRawFd for net::TcpListener"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.as_inner().socket().as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.TcpListener.html#impl-AsRawFd-for-TcpListener"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::TcpListener as FromRawFd>"]
+trait_ref = "FromRawFd"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl FromRawFd for net::TcpListener"
+methods = ["unsafe fn from_raw_fd(fd:RawFd) -> net::TcpListener { unsafe{let socket=sys::net::Socket::from_inner(FromInner::from_inner(OwnedFd::from_raw_fd(fd)));net::TcpListener::from_inner(sys_common::net::TcpListener::from_inner(socket))} }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.TcpListener.html#impl-FromRawFd-for-TcpListener"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::TcpListener as IntoRawFd>"]
+trait_ref = "IntoRawFd"
+previously_in = "std"
+previous_since = "1.4"
+signature = "impl IntoRawFd for net::TcpListener"
+methods = ["fn into_raw_fd(self) -> RawFd { self.into_inner().into_socket().into_inner().into_inner().into_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.TcpListener.html#impl-IntoRawFd-for-TcpListener"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::TcpStream as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRawFd for net::TcpStream"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.as_inner().socket().as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.TcpStream.html#impl-AsRawFd-for-TcpStream"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::TcpStream as FromRawFd>"]
+trait_ref = "FromRawFd"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl FromRawFd for net::TcpStream"
+methods = ["unsafe fn from_raw_fd(fd:RawFd) -> net::TcpStream { unsafe{let socket=sys::net::Socket::from_inner(FromInner::from_inner(OwnedFd::from_raw_fd(fd)));net::TcpStream::from_inner(sys_common::net::TcpStream::from_inner(socket))} }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.TcpStream.html#impl-FromRawFd-for-TcpStream"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::TcpStream as IntoRawFd>"]
+trait_ref = "IntoRawFd"
+previously_in = "std"
+previous_since = "1.4"
+signature = "impl IntoRawFd for net::TcpStream"
+methods = ["fn into_raw_fd(self) -> RawFd { self.into_inner().into_socket().into_inner().into_inner().into_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.TcpStream.html#impl-IntoRawFd-for-TcpStream"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::UdpSocket as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl AsRawFd for net::UdpSocket"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.as_inner().socket().as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.UdpSocket.html#impl-AsRawFd-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::UdpSocket as FromRawFd>"]
+trait_ref = "FromRawFd"
+previously_in = "std"
+previous_since = "1.1"
+signature = "impl FromRawFd for net::UdpSocket"
+methods = ["unsafe fn from_raw_fd(fd:RawFd) -> net::UdpSocket { unsafe{let socket=sys::net::Socket::from_inner(FromInner::from_inner(OwnedFd::from_raw_fd(fd)));net::UdpSocket::from_inner(sys_common::net::UdpSocket::from_inner(socket))} }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.UdpSocket.html#impl-FromRawFd-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<net::UdpSocket as IntoRawFd>"]
+trait_ref = "IntoRawFd"
+previously_in = "std"
+previous_since = "1.4"
+signature = "impl IntoRawFd for net::UdpSocket"
+methods = ["fn into_raw_fd(self) -> RawFd { self.into_inner().into_socket().into_inner().into_inner().into_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/net/struct.UdpSocket.html#impl-IntoRawFd-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["process::Child"]
+signature = "impl AsHandle for process::Child"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { self.as_inner().handle().as_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/process/struct.Child.html#impl-AsHandle-for-Child"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["process::Stdio"]
+signature = "impl From<OwnedFd> for process::Stdio"
+methods = ["fn from(fd: OwnedFd) -> process::Stdio { let fd = sys::fd::FileDesc::from_inner(fd); let io = sys::process::Stdio::Fd(fd); process::Stdio::from_inner(io) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/process/struct.Stdio.html#impl-From%3COwnedFd%3E-for-Stdio"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedHandle>"
+self_types = ["process::Stdio"]
+signature = "impl From<OwnedHandle> for process::Stdio"
+methods = ["fn from(handle: OwnedHandle) -> process::Stdio { let handle = sys::handle::Handle::from_inner(handle); let io = sys::process::Stdio::Handle(handle); process::Stdio::from_inner(io) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/process/struct.Stdio.html#impl-From%3COwnedHandle%3E-for-Stdio"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::io::Stderr"]
+signature = "impl AsHandle for std::io::Stderr"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.Stderr.html#impl-AsHandle-for-Stderr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::io::StderrLock"]
+signature = "impl<'a> AsHandle for std::io::StderrLock<'a>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.StderrLock.html#impl-AsHandle-for-StderrLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::io::Stdin"]
+signature = "impl AsHandle for std::io::Stdin"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.Stdin.html#impl-AsHandle-for-Stdin"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::io::StdinLock"]
+signature = "impl<'a> AsHandle for std::io::StdinLock<'a>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.StdinLock.html#impl-AsHandle-for-StdinLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::io::Stdout"]
+signature = "impl AsHandle for std::io::Stdout"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.Stdout.html#impl-AsHandle-for-Stdout"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::io::StdoutLock"]
+signature = "impl<'a> AsHandle for std::io::StdoutLock<'a>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.StdoutLock.html#impl-AsHandle-for-StdoutLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::net::TcpListener"]
+signature = "impl AsFd for std::net::TcpListener"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().socket().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpListener.html#impl-AsFd-for-TcpListener"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::net::TcpListener"]
+signature = "impl AsSocket for std::net::TcpListener"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpListener.html#impl-AsSocket-for-TcpListener"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["std::net::TcpListener"]
+signature = "impl From<OwnedFd> for std::net::TcpListener"
+methods = ["fn from(owned_fd: OwnedFd) -> Self { Self::from_inner(FromInner::from_inner(FromInner::from_inner(FromInner::from_inner(owned_fd,)))) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpListener.html#impl-From%3COwnedFd%3E-for-TcpListener"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedSocket>"
+self_types = ["std::net::TcpListener"]
+signature = "impl From<OwnedSocket> for std::net::TcpListener"
+methods = ["fn from(owned: OwnedSocket) -> Self { unsafe { Self::from_raw_socket(owned.into_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpListener.html#impl-From%3COwnedSocket%3E-for-TcpListener"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::net::TcpStream"]
+signature = "impl AsFd for std::net::TcpStream"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().socket().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpStream.html#impl-AsFd-for-TcpStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::net::TcpStream"]
+signature = "impl AsSocket for std::net::TcpStream"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpStream.html#impl-AsSocket-for-TcpStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["std::net::TcpStream"]
+signature = "impl From<OwnedFd> for std::net::TcpStream"
+methods = ["fn from(owned_fd: OwnedFd) -> Self { Self::from_inner(FromInner::from_inner(FromInner::from_inner(FromInner::from_inner(owned_fd,)))) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpStream.html#impl-From%3COwnedFd%3E-for-TcpStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedSocket>"
+self_types = ["std::net::TcpStream"]
+signature = "impl From<OwnedSocket> for std::net::TcpStream"
+methods = ["fn from(owned: OwnedSocket) -> Self { unsafe { Self::from_raw_socket(owned.into_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.TcpStream.html#impl-From%3COwnedSocket%3E-for-TcpStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::net::UdpSocket"]
+signature = "impl AsFd for std::net::UdpSocket"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().socket().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.UdpSocket.html#impl-AsFd-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::net::UdpSocket"]
+signature = "impl AsSocket for std::net::UdpSocket"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.UdpSocket.html#impl-AsSocket-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["std::net::UdpSocket"]
+signature = "impl From<OwnedFd> for std::net::UdpSocket"
+methods = ["fn from(owned_fd: OwnedFd) -> Self { Self::from_inner(FromInner::from_inner(FromInner::from_inner(FromInner::from_inner(owned_fd,)))) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.UdpSocket.html#impl-From%3COwnedFd%3E-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedSocket>"
+self_types = ["std::net::UdpSocket"]
+signature = "impl From<OwnedSocket> for std::net::UdpSocket"
+methods = ["fn from(owned: OwnedSocket) -> Self { unsafe { Self::from_raw_socket(owned.into_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.UdpSocket.html#impl-From%3COwnedSocket%3E-for-UdpSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::os::owned::BorrowedFd"]
+signature = "impl AsFd for BorrowedFd<'_>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { *self }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.BorrowedFd.html#impl-AsFd-for-BorrowedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawFd"
+self_types = ["std::os::owned::BorrowedFd"]
+signature = "impl AsRawFd for BorrowedFd<'_>"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.fd }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.BorrowedFd.html#impl-AsRawFd-for-BorrowedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::os::owned::BorrowedFd"]
+signature = "impl fmt::Debug for BorrowedFd<'_>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("BorrowedFd").field("fd", &self.fd).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.BorrowedFd.html#impl-Debug-for-BorrowedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl AsFd for OwnedFd"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { unsafe { BorrowedFd::borrow_raw(self.as_raw_fd()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-AsFd-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawFd"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl AsRawFd for OwnedFd"
+methods = ["fn as_raw_fd(&self) -> RawFd { self.fd }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-AsRawFd-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl Drop for OwnedFd"
+methods = ["fn drop(&mut self) { unsafe { let _ = libc::close(self.fd); } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-Drop-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<UnixDatagram>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<UnixDatagram> for OwnedFd"
+methods = ["fn from(unix_datagram: UnixDatagram) -> OwnedFd { unsafe { OwnedFd::from_raw_fd(unix_datagram.into_raw_fd()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3CUnixDatagram%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<UnixListener>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<UnixListener> for OwnedFd"
+methods = ["fn from(listener: UnixListener) -> OwnedFd { listener.0.into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3CUnixListener%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<UnixStream>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<UnixStream> for OwnedFd"
+methods = ["fn from(unix_stream: UnixStream) -> OwnedFd { unsafe { OwnedFd::from_raw_fd(unix_stream.into_raw_fd()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3CUnixStream%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<fs::File>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<fs::File> for OwnedFd"
+methods = ["fn from(file: fs::File) -> OwnedFd { file.into_inner().into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cfs::File%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::net::TcpListener>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<std::net::TcpListener> for OwnedFd"
+methods = ["fn from(tcp_listener: std::net::TcpListener) -> OwnedFd { tcp_listener.into_inner().into_socket().into_inner().into_inner().into() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cstd::net::TcpListener%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::net::TcpStream>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<std::net::TcpStream> for OwnedFd"
+methods = ["fn from(tcp_stream: std::net::TcpStream) -> OwnedFd { tcp_stream.into_inner().into_socket().into_inner().into_inner().into() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cstd::net::TcpStream%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::net::UdpSocket>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<std::net::UdpSocket> for OwnedFd"
+methods = ["fn from(udp_socket: std::net::UdpSocket) -> OwnedFd { udp_socket.into_inner().into_socket().into_inner().into_inner().into() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cstd::net::UdpSocket%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::process::ChildStderr>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<std::process::ChildStderr> for OwnedFd"
+methods = ["fn from(child_stderr: std::process::ChildStderr) -> OwnedFd { child_stderr.into_inner().into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cstd::process::ChildStderr%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::process::ChildStdin>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<std::process::ChildStdin> for OwnedFd"
+methods = ["fn from(child_stdin: std::process::ChildStdin) -> OwnedFd { child_stdin.into_inner().into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cstd::process::ChildStdin%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::process::ChildStdout>"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl From<std::process::ChildStdout> for OwnedFd"
+methods = ["fn from(child_stdout: std::process::ChildStdout) -> OwnedFd { child_stdout.into_inner().into_inner().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-From%3Cstd::process::ChildStdout%3E-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawFd"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl FromRawFd for OwnedFd"
+methods = ["unsafe fn from_raw_fd(fd: RawFd) -> Self { assert_ne!(fd, u32::MAX as RawFd); unsafe { Self { fd } } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-FromRawFd-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawFd"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl IntoRawFd for OwnedFd"
+methods = ["fn into_raw_fd(self) -> RawFd { let fd = self.fd; forget(self); fd }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-IntoRawFd-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::os::owned::OwnedFd"]
+signature = "impl fmt::Debug for OwnedFd"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("OwnedFd").field("fd", &self.fd).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#impl-Debug-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::os::raw::RawFd as AsRawFd>"]
+trait_ref = "AsRawFd"
+previously_in = "std"
+previous_since = "1.48"
+signature = "impl AsRawFd for RawFd"
+methods = ["fn as_raw_fd(&self) -> RawFd { *self }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.RawFd.html#impl-AsRawFd-for-RawFd"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::os::raw::RawFd as FromRawFd>"]
+trait_ref = "FromRawFd"
+previously_in = "std"
+previous_since = "1.48"
+signature = "impl FromRawFd for RawFd"
+methods = ["unsafe fn from_raw_fd(fd: RawFd) -> RawFd { fd }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.RawFd.html#impl-FromRawFd-for-RawFd"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<std::os::raw::RawFd as IntoRawFd>"]
+trait_ref = "IntoRawFd"
+previously_in = "std"
+previous_since = "1.48"
+signature = "impl IntoRawFd for RawFd"
+methods = ["fn into_raw_fd(self) -> RawFd { self }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.RawFd.html#impl-IntoRawFd-for-RawFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::os::unix::net::UnixDatagram"]
+signature = "impl AsFd for UnixDatagram"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.0.as_inner().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/unix/net/struct.UnixDatagram.html#impl-AsFd-for-UnixDatagram"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["std::os::unix::net::UnixDatagram"]
+signature = "impl From<OwnedFd> for UnixDatagram"
+methods = ["fn from(owned: OwnedFd) -> Self { unsafe { Self::from_raw_fd(owned.into_raw_fd()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/unix/net/struct.UnixDatagram.html#impl-From%3COwnedFd%3E-for-UnixDatagram"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::os::unix::net::UnixListener"]
+signature = "impl AsFd for UnixListener"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.0.as_inner().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/unix/net/struct.UnixListener.html#impl-AsFd-for-UnixListener"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["std::os::unix::net::UnixListener"]
+signature = "impl From<OwnedFd> for UnixListener"
+methods = ["fn from(fd: OwnedFd) -> UnixListener { UnixListener(Socket::from_inner(FromInner::from_inner(fd))) }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/unix/net/struct.UnixListener.html#impl-From%3COwnedFd%3E-for-UnixListener"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::os::unix::net::UnixStream"]
+signature = "impl AsFd for UnixStream"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.0.as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/unix/net/struct.UnixStream.html#impl-AsFd-for-UnixStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<OwnedFd>"
+self_types = ["std::os::unix::net::UnixStream"]
+signature = "impl From<OwnedFd> for UnixStream"
+methods = ["fn from(owned: OwnedFd) -> Self { unsafe { Self::from_raw_fd(owned.into_raw_fd()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/unix/net/struct.UnixStream.html#impl-From%3COwnedFd%3E-for-UnixStream"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::os::windows::io::BorrowedHandle"]
+signature = "impl AsHandle for BorrowedHandle<'_>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { *self }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#impl-AsHandle-for-BorrowedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawHandle"
+self_types = ["std::os::windows::io::BorrowedHandle"]
+signature = "impl AsRawHandle for BorrowedHandle<'_>"
+methods = ["fn as_raw_handle(&self) -> RawHandle { self.handle }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#impl-AsRawHandle-for-BorrowedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Send"
+self_types = ["std::os::windows::io::BorrowedHandle"]
+signature = "unsafe impl Send for BorrowedHandle<'_>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#impl-Send-for-BorrowedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::os::windows::io::BorrowedHandle"]
+signature = "unsafe impl Sync for BorrowedHandle<'_>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#impl-Sync-for-BorrowedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::os::windows::io::BorrowedHandle"]
+signature = "impl fmt::Debug for BorrowedHandle<'_>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("BorrowedHandle").field("handle", &self.handle).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#impl-Debug-for-BorrowedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawSocket"
+self_types = ["std::os::windows::io::BorrowedSocket"]
+signature = "impl AsRawSocket for BorrowedSocket<'_>"
+methods = ["fn as_raw_socket(&self) -> RawSocket { self.socket }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedSocket.html#impl-AsRawSocket-for-BorrowedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::os::windows::io::BorrowedSocket"]
+signature = "impl AsSocket for BorrowedSocket<'_>"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { *self }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedSocket.html#impl-AsSocket-for-BorrowedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::os::windows::io::BorrowedSocket"]
+signature = "impl fmt::Debug for BorrowedSocket<'_>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("BorrowedSocket").field("socket", &self.socket).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedSocket.html#impl-Debug-for-BorrowedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Send"
+self_types = ["std::os::windows::io::HandleOrInvalid"]
+signature = "unsafe impl Send for HandleOrInvalid"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrInvalid.html#impl-Send-for-HandleOrInvalid"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::os::windows::io::HandleOrInvalid"]
+signature = "unsafe impl Sync for HandleOrInvalid"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrInvalid.html#impl-Sync-for-HandleOrInvalid"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Send"
+self_types = ["std::os::windows::io::HandleOrNull"]
+signature = "unsafe impl Send for HandleOrNull"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrNull.html#impl-Send-for-HandleOrNull"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::os::windows::io::HandleOrNull"]
+signature = "unsafe impl Sync for HandleOrNull"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrNull.html#impl-Sync-for-HandleOrNull"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::os::windows::io::InvalidHandleError"]
+signature = "impl fmt::Display for InvalidHandleError"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { "A HandleOrInvalid could not be converted to a handle because it was INVALID_HANDLE_VALUE" .fmt(fmt) }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.InvalidHandleError.html#impl-Display-for-InvalidHandleError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "std::error::Error"
+self_types = ["std::os::windows::io::InvalidHandleError"]
+signature = "impl std::error::Error for InvalidHandleError"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.InvalidHandleError.html#impl-Error-for-InvalidHandleError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::os::windows::io::NullHandleError"]
+signature = "impl fmt::Display for NullHandleError"
+methods = ["""fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result { "A HandleOrNull could not be converted to a handle because it was null".fmt(fmt) }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.NullHandleError.html#impl-Display-for-NullHandleError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "std::error::Error"
+self_types = ["std::os::windows::io::NullHandleError"]
+signature = "impl std::error::Error for NullHandleError"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.NullHandleError.html#impl-Error-for-NullHandleError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl AsHandle for OwnedHandle"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-AsHandle-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawHandle"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl AsRawHandle for OwnedHandle"
+methods = ["fn as_raw_handle(&self) -> RawHandle { self.handle }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-AsRawHandle-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl Drop for OwnedHandle"
+methods = ["fn drop(&mut self) { unsafe { let _ = c::CloseHandle(self.handle); } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-Drop-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<fs::File>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<fs::File> for OwnedHandle"
+methods = ["fn from(file: fs::File) -> OwnedHandle { file.into_inner().into_inner().into_inner().into() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cfs::File%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<process::Child>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<process::Child> for OwnedHandle"
+methods = ["fn from(child: process::Child) -> OwnedHandle { child.into_inner().into_handle().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cprocess::Child%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::process::ChildStderr>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<std::process::ChildStderr> for OwnedHandle"
+methods = ["fn from(child_stderr: std::process::ChildStderr) -> OwnedHandle { unsafe { OwnedHandle::from_raw_handle(child_stderr.into_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cstd::process::ChildStderr%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::process::ChildStdin>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<std::process::ChildStdin> for OwnedHandle"
+methods = ["fn from(child_stdin: std::process::ChildStdin) -> OwnedHandle { unsafe { OwnedHandle::from_raw_handle(child_stdin.into_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cstd::process::ChildStdin%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::process::ChildStdout>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl From<std::process::ChildStdout> for OwnedHandle"
+methods = ["fn from(child_stdout: std::process::ChildStdout) -> OwnedHandle { unsafe { OwnedHandle::from_raw_handle(child_stdout.into_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cstd::process::ChildStdout%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::thread::JoinHandle<T>>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl<T> From<std::thread::JoinHandle<T>> for OwnedHandle"
+methods = ["fn from(join_handle: std::thread::JoinHandle<T>) -> OwnedHandle { join_handle.into_inner().into_handle().into_inner() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-From%3Cstd::thread::JoinHandle%3CT%3E%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawHandle"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl FromRawHandle for OwnedHandle"
+methods = ["unsafe fn from_raw_handle(handle: RawHandle) -> Self { Self { handle } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-FromRawHandle-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawHandle"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl IntoRawHandle for OwnedHandle"
+methods = ["fn into_raw_handle(self) -> RawHandle { let handle = self.handle; forget(self); handle }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-IntoRawHandle-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Send"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "unsafe impl Send for OwnedHandle"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-Send-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "unsafe impl Sync for OwnedHandle"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-Sync-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<HandleOrInvalid>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl TryFrom<HandleOrInvalid> for OwnedHandle"
+methods = ["fn try_from(handle_or_invalid: HandleOrInvalid) -> Result<Self, InvalidHandleError> { let owned_handle = handle_or_invalid.0; if owned_handle.handle == c::INVALID_HANDLE_VALUE { forget(owned_handle); Err(InvalidHandleError(())) } else { Ok(owned_handle) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-TryFrom%3CHandleOrInvalid%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<HandleOrNull>"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl TryFrom<HandleOrNull> for OwnedHandle"
+methods = ["fn try_from(handle_or_null: HandleOrNull) -> Result<Self, NullHandleError> { let owned_handle = handle_or_null.0; if owned_handle.handle.is_null() { forget(owned_handle); Err(NullHandleError(())) } else { Ok(owned_handle) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-TryFrom%3CHandleOrNull%3E-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl fmt::Debug for OwnedHandle"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("OwnedHandle").field("handle", &self.handle).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#impl-Debug-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawSocket"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl AsRawSocket for OwnedSocket"
+methods = ["fn as_raw_socket(&self) -> RawSocket { self.socket }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-AsRawSocket-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsSocket"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl AsSocket for OwnedSocket"
+methods = ["fn as_socket(&self) -> BorrowedSocket<'_> { unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-AsSocket-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl Drop for OwnedSocket"
+methods = ["fn drop(&mut self) { unsafe { let _ = c::closesocket(self.socket); } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-Drop-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::net::TcpListener>"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl From<std::net::TcpListener> for OwnedSocket"
+methods = ["fn from(tcp_listener: std::net::TcpListener) -> OwnedSocket { unsafe { OwnedSocket::from_raw_socket(tcp_listener.into_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-From%3Cstd::net::TcpListener%3E-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::net::TcpStream>"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl From<std::net::TcpStream> for OwnedSocket"
+methods = ["fn from(tcp_stream: std::net::TcpStream) -> OwnedSocket { unsafe { OwnedSocket::from_raw_socket(tcp_stream.into_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-From%3Cstd::net::TcpStream%3E-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<std::net::UdpSocket>"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl From<std::net::UdpSocket> for OwnedSocket"
+methods = ["fn from(udp_socket: std::net::UdpSocket) -> OwnedSocket { unsafe { OwnedSocket::from_raw_socket(udp_socket.into_raw_socket()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-From%3Cstd::net::UdpSocket%3E-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FromRawSocket"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl FromRawSocket for OwnedSocket"
+methods = ["unsafe fn from_raw_socket(socket: RawSocket) -> Self { debug_assert_ne!(socket, c::INVALID_SOCKET as RawSocket); Self { socket } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-FromRawSocket-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoRawSocket"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl IntoRawSocket for OwnedSocket"
+methods = ["fn into_raw_socket(self) -> RawSocket { let socket = self.socket; forget(self); socket }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-IntoRawSocket-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::os::windows::io::OwnedSocket"]
+signature = "impl fmt::Debug for OwnedSocket"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("OwnedSocket").field("socket", &self.socket).finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#impl-Debug-for-OwnedSocket"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::process::ChildStderr"]
+signature = "impl AsFd for std::process::ChildStderr"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/process/struct.ChildStderr.html#impl-AsFd-for-ChildStderr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::process::ChildStderr"]
+signature = "impl AsHandle for std::process::ChildStderr"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/process/struct.ChildStderr.html#impl-AsHandle-for-ChildStderr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::process::ChildStdin"]
+signature = "impl AsFd for std::process::ChildStdin"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/process/struct.ChildStdin.html#impl-AsFd-for-ChildStdin"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::process::ChildStdin"]
+signature = "impl AsHandle for std::process::ChildStdin"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/process/struct.ChildStdin.html#impl-AsHandle-for-ChildStdin"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::process::ChildStdout"]
+signature = "impl AsFd for std::process::ChildStdout"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { self.as_inner().as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/process/struct.ChildStdout.html#impl-AsFd-for-ChildStdout"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::process::ChildStdout"]
+signature = "impl AsHandle for std::process::ChildStdout"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/process/struct.ChildStdout.html#impl-AsHandle-for-ChildStdout"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsHandle"
+self_types = ["std::thread::JoinHandle"]
+signature = "impl<T> AsHandle for std::thread::JoinHandle<T>"
+methods = ["fn as_handle(&self) -> BorrowedHandle<'_> { unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) } }"]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.JoinHandle.html#impl-AsHandle-for-JoinHandle"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::owned::AsFd"]
+signature = "pub trait AsFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/trait.AsFd.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::owned::AsFd::as_fd"]
+signature = "pub fn as_fd(&self) -> BorrowedFd<'_>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.AsFd.html#tymethod.as_fd"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::owned::BorrowedFd"]
+signature = "pub struct BorrowedFd<'fd>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.BorrowedFd.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::owned::BorrowedFd::borrow_raw"]
+signature = "pub const unsafe fn borrow_raw(fd: RawFd) -> Self"
+body = "assert!(fd != u32::MAX as RawFd); unsafe { Self { fd, _phantom: PhantomData } }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.BorrowedFd.html#method.borrow_raw"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::owned::BorrowedFd::try_clone_to_owned"]
+signature = "pub fn try_clone_to_owned(&self) -> std::io::Result<OwnedFd>"
+body = '#[cfg(not(target_os = "espidf"))] let cmd = libc::F_DUPFD_CLOEXEC; #[cfg(target_os = "espidf")] let cmd = libc::F_DUPFD; let fd = cvt(unsafe { libc::fcntl(self.as_raw_fd(), cmd, 0) })?; Ok(unsafe { OwnedFd::from_raw_fd(fd) })'
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.BorrowedFd.html#method.try_clone_to_owned"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::owned::OwnedFd"]
+signature = "pub struct OwnedFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::owned::OwnedFd::try_clone"]
+signature = "pub fn try_clone(&self) -> std::io::Result<Self>"
+body = "self.as_fd().try_clone_to_owned()"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/owned/struct.OwnedFd.html#method.try_clone"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::AsRawFd"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub trait AsRawFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.AsRawFd.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::AsRawFd::as_raw_fd"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn as_raw_fd(&self) -> RawFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/AsRawFd/struct.as_raw_fd.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::FromRawFd"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub trait FromRawFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.FromRawFd.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::FromRawFd::from_raw_fd"]
+previously_in = "std"
+previous_since = "1.1"
+signature = "pub unsafe fn from_raw_fd(fd: RawFd) -> Self"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/FromRawFd/struct.from_raw_fd.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::IntoRawFd"]
+previously_in = "std"
+previous_since = "1.4"
+signature = "pub trait IntoRawFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.IntoRawFd.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::IntoRawFd::into_raw_fd"]
+previously_in = "std"
+previous_since = "1.4"
+signature = "pub fn into_raw_fd(self) -> RawFd"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/IntoRawFd/struct.into_raw_fd.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["std::os::raw::RawFd"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub type RawFd = raw::c_int"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/raw/struct.RawFd.html"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::windows::io::AsHandle"]
+signature = "pub trait AsHandle"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/trait.AsHandle.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::AsHandle::as_handle"]
+signature = "pub fn as_handle(&self) -> BorrowedHandle<'_>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.AsHandle.html#tymethod.as_handle"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::windows::io::AsSocket"]
+signature = "pub trait AsSocket"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/trait.AsSocket.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::AsSocket::as_socket"]
+signature = "pub fn as_socket(&self) -> BorrowedSocket<'_>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.AsSocket.html#tymethod.as_socket"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::BorrowedHandle"]
+signature = "pub struct BorrowedHandle<'handle>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::BorrowedHandle::borrow_raw"]
+signature = "pub const unsafe fn borrow_raw(handle: RawHandle) -> Self"
+body = "Self { handle, _phantom: PhantomData }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#method.borrow_raw"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::BorrowedHandle::try_clone_to_owned"]
+signature = "pub fn try_clone_to_owned(&self) -> std::io::Result<OwnedHandle>"
+body = "self.duplicate(0, false, c::DUPLICATE_SAME_ACCESS)"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedHandle.html#method.try_clone_to_owned"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::BorrowedSocket"]
+signature = "pub struct BorrowedSocket<'socket>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedSocket.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::BorrowedSocket::borrow_raw"]
+signature = "pub const unsafe fn borrow_raw(socket: RawSocket) -> Self"
+body = "assert!(socket != c::INVALID_SOCKET as RawSocket); Self { socket, _phantom: PhantomData }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedSocket.html#method.borrow_raw"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::BorrowedSocket::try_clone_to_owned"]
+signature = "pub fn try_clone_to_owned(&self) -> io::Result<OwnedSocket>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.BorrowedSocket.html#method.try_clone_to_owned"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::HandleOrInvalid"]
+signature = "pub struct HandleOrInvalid"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrInvalid.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::HandleOrInvalid::from_raw_handle"]
+signature = "pub unsafe fn from_raw_handle(handle: RawHandle) -> Self"
+body = "Self(OwnedHandle::from_raw_handle(handle))"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrInvalid.html#method.from_raw_handle"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::HandleOrNull"]
+signature = "pub struct HandleOrNull"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrNull.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::HandleOrNull::from_raw_handle"]
+signature = "pub unsafe fn from_raw_handle(handle: RawHandle) -> Self"
+body = "Self(OwnedHandle::from_raw_handle(handle))"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.HandleOrNull.html#method.from_raw_handle"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::InvalidHandleError"]
+signature = "pub struct InvalidHandleError"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::NullHandleError"]
+signature = "pub struct NullHandleError"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::OwnedHandle"]
+signature = "pub struct OwnedHandle"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::OwnedHandle::try_clone"]
+signature = "pub fn try_clone(&self) -> std::io::Result<Self>"
+body = "self.as_handle().try_clone_to_owned()"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedHandle.html#method.try_clone"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::os::windows::io::OwnedSocket"]
+signature = "pub struct OwnedSocket"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::io::OwnedSocket::try_clone"]
+signature = "pub fn try_clone(&self) -> io::Result<Self>"
+body = "self.as_socket().try_clone_to_owned()"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/os/windows/io/struct.OwnedSocket.html#method.try_clone"
+
+[[entry]]
+id = "1.63::lib::ipv6_to_ipv4_mapped"
+kind = "lib"
+feature = "ipv6_to_ipv4_mapped"
+since = "1.63"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::net::Ipv6Addr::to_ipv4_mapped"]
+signature = "pub fn to_ipv4_mapped(&self) -> Option<Ipv4Addr>"
+body = "match self.octets() { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d] => { Some(Ipv4Addr::new(a, b, c, d)) } _ => None, }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/net/struct.Ipv6Addr.html#method.to_ipv4_mapped"
+
+[[entry]]
+id = "1.63::lib::path_try_exists"
+kind = "lib"
+feature = "path_try_exists"
+since = "1.63"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::Path::try_exists"]
+signature = "pub fn try_exists(&self) -> io::Result<bool>"
+body = "fs::try_exists(self)"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/path/struct.Path.html#method.try_exists"
+
+[[entry]]
+id = "1.63::lib::scoped_threads"
+kind = "lib"
+feature = "scoped_threads"
+since = "1.63"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::thread::Scope"]
+signature = "impl fmt::Debug for Scope<'_, '_>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Scope") .field("num_running_threads", &self.data.num_running_threads.load(Ordering::Relaxed)) .field("a_thread_panicked", &self.data.a_thread_panicked.load(Ordering::Relaxed)) .field("main_thread", &self.data.main_thread) .finish_non_exhaustive() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.Scope.html#impl-Debug-for-Scope"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::thread::ScopedJoinHandle"]
+signature = "impl<'scope, T> fmt::Debug for ScopedJoinHandle<'scope, T>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("ScopedJoinHandle").finish_non_exhaustive() }"""]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.ScopedJoinHandle.html#impl-Debug-for-ScopedJoinHandle"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::Builder::spawn_scoped"]
+where_bounds = "where F: FnOnce() -> T + Send + 'scope, T: Send + 'scope"
+signature = "pub fn spawn_scoped<'scope, 'env, F, T>(self, scope: &'scope Scope<'scope, 'env>, f: F) -> io::Result<ScopedJoinHandle<'scope, T>> where F: FnOnce() -> T + Send + 'scope, T: Send + 'scope"
+body = "Ok(ScopedJoinHandle(unsafe { self.spawn_unchecked_(f, Some(scope.data.clone())) }?))"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.Builder.html#method.spawn_scoped"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::thread::Scope"]
+signature = "pub struct Scope<'scope, 'env: 'scope>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.Scope.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::Scope::spawn"]
+where_bounds = "where F: FnOnce() -> T + Send + 'scope, T: Send + 'scope"
+signature = "pub fn spawn<F, T>(&'scope self, f: F) -> ScopedJoinHandle<'scope, T> where F: FnOnce() -> T + Send + 'scope, T: Send + 'scope"
+body = 'Builder::new().spawn_scoped(self, f).expect("failed to spawn thread")'
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.Scope.html#method.spawn"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::thread::ScopedJoinHandle"]
+signature = "pub struct ScopedJoinHandle<'scope, T>"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.ScopedJoinHandle.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::ScopedJoinHandle::is_finished"]
+signature = "pub fn is_finished(&self) -> bool"
+body = "Arc::strong_count(&self.0.packet) == 1"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.ScopedJoinHandle.html#method.is_finished"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::ScopedJoinHandle::join"]
+signature = "pub fn join(self) -> Result<T>"
+body = "self.0.join()"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.ScopedJoinHandle.html#method.join"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::thread::ScopedJoinHandle::thread"]
+signature = "pub fn thread(&self) -> &Thread"
+body = "&self.0.thread"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/struct.ScopedJoinHandle.html#method.thread"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::thread::scope"]
+where_bounds = "where F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T"
+signature = "pub fn scope<'env, F, T>(f: F) -> T where F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/thread/fn.scope.html"
+
+[[entry]]
+id = "1.63::lib::slice_ptr_len_nonnull"
+kind = "lib"
+feature = "slice_ptr_len_nonnull"
+since = "1.63"
+const_since = "1.63"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull<[T]>::len"]
+signature = "pub const fn len(self) -> usize"
+body = "self.as_ptr().len()"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/ptr/struct.NonNull.html#method.len"
+
+[[entry]]
+id = "1.63::lib::toowned_clone_into"
+kind = "lib"
+feature = "toowned_clone_into"
+since = "1.63"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["CLONE_INTO"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::borrow::ToOwned::clone_into"]
+signature = "pub fn clone_into(&self, target: &mut Self::Owned)"
+body = "*target = self.to_owned();"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/borrow/struct.ToOwned.html#method.clone_into"
+
+[[entry]]
+id = "1.63::lib::try_reserve_2"
+kind = "lib"
+feature = "try_reserve_2"
+since = "1.63"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::BinaryHeap::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.data.try_reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/struct.BinaryHeap.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::BinaryHeap::try_reserve_exact"]
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.data.try_reserve_exact(additional)"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/struct.BinaryHeap.html#method.try_reserve_exact"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::OsString::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.inner.try_reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/ffi/struct.OsString.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::OsString::try_reserve_exact"]
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.inner.try_reserve_exact(additional)"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/ffi/struct.OsString.html#method.try_reserve_exact"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::PathBuf::try_reserve"]
+signature = "pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.inner.try_reserve(additional)"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/path/struct.PathBuf.html#method.try_reserve"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::PathBuf::try_reserve_exact"]
+signature = "pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError>"
+body = "self.inner.try_reserve_exact(additional)"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/path/struct.PathBuf.html#method.try_reserve_exact"
+
+[[entry]]
+id = "1.63::lib::vecdeque_read_write"
+kind = "lib"
+feature = "vecdeque_read_write"
+since = "1.63"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Read"
+self_types = ["std::io::VecDeque<u8, A>"]
+signature = "impl<A: Allocator> Read for VecDeque<u8, A>"
+methods = [
+    "fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { let (ref mut front, _) = self.as_slices(); let n = Read::read(front, buf)?; self.drain(..n); Ok(n) }",
+    "fn read_buf(&mut self, buf: &mut ReadBuf<'_>) -> io::Result<()> { let (ref mut front, _) = self.as_slices(); let n = cmp::min(buf.remaining(), front.len()); Read::read_buf(front, buf)?; self.drain(..n); Ok(()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.VecDeque.html#impl-Read-for-VecDeque%3Cu8,+A%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Write"
+self_types = ["std::io::VecDeque<u8, A>"]
+signature = "impl<A: Allocator> Write for VecDeque<u8, A>"
+methods = [
+    "fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.extend(buf); Ok(buf.len()) }",
+    "fn write_all(&mut self, buf: &[u8]) -> io::Result<()> { self.extend(buf); Ok(()) }",
+    "fn flush(&mut self) -> io::Result<()> { Ok(()) }",
+]
+docs_url = "https://doc.rust-lang.org/1.63.0/std/io/struct.VecDeque.html#impl-Write-for-VecDeque%3Cu8,+A%3E"
+
+[[entry]]
+id = "1.63::const::const_array_from_ref_shared"
+kind = "const"
+feature = "const_array_from_ref_shared"
+since = "1.63"
+const_since = "1.63"
+available_in = "core"
+triage_hint = "const_lifting"
+clippy_msrvs = ["CONST_SLICE_FROM_REF"]
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::array::from_ref"]
+signature = "pub const fn from_ref<T>(s: &T) -> &[T; 1]"
+body = "unsafe { &*(s as *const T).cast::<[T; 1]>() }"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/array/fn.from_ref.html"
+
+[[entry]]
+id = "1.63::const::const_intrinsic_copy"
+kind = "const"
+feature = "const_intrinsic_copy"
+since = "1.63"
+const_since = "1.63"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::copy_to"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.pointer.html#method.copy_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::copy_to_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to_nonoverlapping(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy_nonoverlapping(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.pointer.html#method.copy_to_nonoverlapping"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_from"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_from(self, src: *const T, count: usize) where T: Sized"
+body = "unsafe { copy(src, self, count) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.pointer.html#method.copy_from"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_from_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_from_nonoverlapping(self, src: *const T, count: usize) where T: Sized"
+body = "unsafe { copy_nonoverlapping(src, self, count) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.pointer.html#method.copy_from_nonoverlapping"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_to"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.pointer.html#method.copy_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_to_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to_nonoverlapping(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy_nonoverlapping(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/primitive.pointer.html#method.copy_to_nonoverlapping"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::copy"]
+signature = "pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize)"
+body = 'extern "rust-intrinsic" { #[rustc_const_stable(feature = "const_intrinsic_copy", since = "1.63.0")] fn copy<T>(src: *const T, dst: *mut T, count: usize); } unsafe { assert_unsafe_precondition!(is_aligned_and_not_null(src) && is_aligned_and_not_null(dst)); copy(src, dst, count) }'
+docs_url = "https://doc.rust-lang.org/1.63.0/core/ptr/fn.copy.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::copy_nonoverlapping"]
+signature = "pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize)"
+body = 'extern "rust-intrinsic" { #[rustc_const_stable(feature = "const_intrinsic_copy", since = "1.63.0")] pub fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize); } unsafe { assert_unsafe_precondition!(is_aligned_and_not_null(src) && is_aligned_and_not_null(dst) && is_nonoverlapping(src, dst, count)); copy_nonoverlapping(src, dst, count) }'
+docs_url = "https://doc.rust-lang.org/1.63.0/core/ptr/fn.copy_nonoverlapping.html"
+
+[[entry]]
+id = "1.63::const::const_locks"
+kind = "const"
+feature = "const_locks"
+since = "1.63"
+const_since = "1.63"
+available_in = "std"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::Condvar::new"]
+signature = "pub const fn new() -> Condvar"
+body = "Condvar { inner: sys::Condvar::new() }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/sync/struct.Condvar.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::Mutex::new"]
+signature = "pub const fn new(t: T) -> Mutex<T>"
+body = "Mutex { inner: sys::MovableMutex::new(), poison: poison::Flag::new(), data: UnsafeCell::new(t), }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/sync/struct.Mutex.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::RwLock::new"]
+signature = "pub const fn new(t: T) -> RwLock<T>"
+body = "RwLock { inner: sys::MovableRwLock::new(), poison: poison::Flag::new(), data: UnsafeCell::new(t), }"
+docs_url = "https://doc.rust-lang.org/1.63.0/std/sync/struct.RwLock.html#method.new"
+
+[[entry]]
+id = "1.63::const::const_slice_from_ref_shared"
+kind = "const"
+feature = "const_slice_from_ref_shared"
+since = "1.63"
+const_since = "1.63"
+available_in = "core"
+triage_hint = "const_lifting"
+clippy_msrvs = ["CONST_SLICE_FROM_REF"]
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::slice::from_ref"]
+signature = "pub const fn from_ref<T>(s: &T) -> &[T]"
+body = "array::from_ref(s)"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/slice/fn.from_ref.html"
+
+[[entry]]
+id = "1.63::const::const_str_from_utf8_shared"
+kind = "const"
+feature = "const_str_from_utf8_shared"
+since = "1.63"
+const_since = "1.63"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::str::Utf8Error::error_len"]
+signature = "pub const fn error_len(&self) -> Option<usize>"
+body = "match self.error_len { Some(len) => Some(len as usize), None => None, }"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/str/struct.Utf8Error.html#method.error_len"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::str::Utf8Error::valid_up_to"]
+signature = "pub const fn valid_up_to(&self) -> usize"
+body = "self.valid_up_to"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/str/struct.Utf8Error.html#method.valid_up_to"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::str::from_utf8"]
+signature = "pub const fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error>"
+body = "match run_utf8_validation(v) { Ok(_) => { Ok(unsafe { from_utf8_unchecked(v) }) } Err(err) => Err(err), }"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/str/fn.from_utf8.html"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_btree_map_occupiedentry"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::btree::map::OccupiedEntry"]
+before_signature = "pub struct OccupiedEntry<'a, K: 'a, V: 'a>"
+after_signature = "pub struct OccupiedEntry<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/btree/map/struct.OccupiedEntry.html"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_btree_map_vacantentry"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::btree::map::VacantEntry"]
+before_signature = "pub struct VacantEntry<'a, K: 'a, V: 'a>"
+after_signature = "pub struct VacantEntry<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/btree/map/struct.VacantEntry.html"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_map_itermut_as_doubleendediterator"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::collections::map::IterMut as DoubleEndedIterator>"]
+before_signature = "impl<'a, K: 'a, V: 'a> DoubleEndedIterator for IterMut<'a, K, V>"
+after_signature = "impl<'a, K, V> DoubleEndedIterator for IterMut<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/map/struct.IterMut.html#impl-DoubleEndedIterator-for-IterMut"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_map_itermut_as_iterator"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::collections::map::IterMut as Iterator>"]
+before_signature = "impl<'a, K: 'a, V: 'a> Iterator for IterMut<'a, K, V>"
+after_signature = "impl<'a, K, V> Iterator for IterMut<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/map/struct.IterMut.html#impl-Iterator-for-IterMut"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_map_keys"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::map::Keys"]
+before_signature = "pub struct Keys<'a, K: 'a, V: 'a>"
+after_signature = "pub struct Keys<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/map/struct.Keys.html"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_map_values"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::map::Values"]
+before_signature = "pub struct Values<'a, K: 'a, V: 'a>"
+after_signature = "pub struct Values<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/map/struct.Values.html"
+
+[[entry]]
+id = "1.63::relax::alloc_collections_map_valuesmut"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::collections::map::ValuesMut"]
+before_signature = "pub struct ValuesMut<'a, K: 'a, V: 'a>"
+after_signature = "pub struct ValuesMut<'a, K, V>"
+docs_url = "https://doc.rust-lang.org/1.63.0/alloc/collections/map/struct.ValuesMut.html"
+
+[[entry]]
+id = "1.63::relax::core_mem_needs_drop"
+kind = "bound_relaxation"
+since = "1.63"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::needs_drop"]
+before_signature = "pub const fn needs_drop<T>() -> bool"
+after_signature = "pub const fn needs_drop<T: ?Sized>() -> bool"
+docs_url = "https://doc.rust-lang.org/1.63.0/core/mem/fn.needs_drop.html"
+
+[[entry]]
+id = "1.63::note::cargo::pr10713"
+kind = "note"
+since = "1.63"
+section = "Cargo"
+summary = "Expose rust-version in the environment as `CARGO_PKG_RUST_VERSION`."
+pr_url = "https://github.com/rust-lang/cargo/pull/10713"
+
+[[entry]]
+id = "1.63::note::cargo::pr10755"
+kind = "note"
+since = "1.63"
+section = "Cargo"
+summary = "Stabilize the `--config path` command-line argument."
+pr_url = "https://github.com/rust-lang/cargo/pull/10755"
+
+[[entry]]
+id = "1.63::note::compatibility_notes::pr96051"
+kind = "note"
+since = "1.63"
+section = "Compatibility Notes"
+summary = "Rounding is now used when converting a float to a `Duration`. The converted duration can differ slightly from what it was."
+pr_url = "https://github.com/rust-lang/rust/pull/96051"
+
+[[entry]]
+id = "1.63::note::compatibility_notes::pr96885"
+kind = "note"
+since = "1.63"
+section = "Compatibility Notes"
+summary = "`#[link]` attributes are now checked more strictly, which may introduce errors for invalid attribute arguments that were previously ignored."
+pr_url = "https://github.com/rust-lang/rust/pull/96885"
+
+[[entry]]
+id = "1.63::note::language::pr95565"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "Remove migrate borrowck mode for pre-NLL errors."
+pr_url = "https://github.com/rust-lang/rust/pull/95565"
+
+[[entry]]
+id = "1.63::note::language::pr95953"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "Modify MIR building to drop repeat expressions with length zero."
+pr_url = "https://github.com/rust-lang/rust/pull/95953"
+
+[[entry]]
+id = "1.63::note::language::pr96296"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "Remove label/lifetime shadowing warnings."
+pr_url = "https://github.com/rust-lang/rust/pull/96296"
+
+[[entry]]
+id = "1.63::note::language::pr96868"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "Allow explicit generic arguments in the presence of `impl Trait` args."
+pr_url = "https://github.com/rust-lang/rust/pull/96868"
+
+[[entry]]
+id = "1.63::note::language::pr96959"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "Prevent unwinding when `-C panic=abort` is used regardless of declared ABI."
+pr_url = "https://github.com/rust-lang/rust/pull/96959"
+
+[[entry]]
+id = "1.63::note::language::pr97652"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "Make `cenum_impl_drop_cast` warnings deny-by-default."
+pr_url = "https://github.com/rust-lang/rust/pull/97652"
+
+[[entry]]
+id = "1.63::note::language::pr97867"
+kind = "note"
+since = "1.63"
+section = "Language"
+summary = "lub: don't bail out due to empty binders."
+pr_url = "https://github.com/rust-lang/rust/pull/97867"
+
+[[entry]]
+id = "1.63::note::libraries::pr94530"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Implement `Copy`, `Clone`, `PartialEq` and `Eq` for `core::fmt::Alignment`."
+pr_url = "https://github.com/rust-lang/rust/pull/94530"
+
+[[entry]]
+id = "1.63::note::libraries::pr94954"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Extend `ptr::null` and `null_mut` to all thin (including extern) types."
+pr_url = "https://github.com/rust-lang/rust/pull/94954"
+
+[[entry]]
+id = "1.63::note::libraries::pr95632"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "`impl Read and Write for VecDeque<u8>`."
+pr_url = "https://github.com/rust-lang/rust/pull/95632"
+
+[[entry]]
+id = "1.63::note::libraries::pr95897"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "STD support for the Nintendo 3DS."
+pr_url = "https://github.com/rust-lang/rust/pull/95897"
+
+[[entry]]
+id = "1.63::note::libraries::pr96051"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Use rounding in float to Duration conversion methods."
+pr_url = "https://github.com/rust-lang/rust/pull/96051"
+
+[[entry]]
+id = "1.63::note::libraries::pr96455"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Make write/print macros eagerly drop temporaries."
+pr_url = "https://github.com/rust-lang/rust/pull/96455"
+
+[[entry]]
+id = "1.63::note::libraries::pr96881"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Implement internal traits that enable `[OsStr]::join`."
+pr_url = "https://github.com/rust-lang/rust/pull/96881"
+
+[[entry]]
+id = "1.63::note::libraries::pr97034"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Implement `Hash` for `core::alloc::Layout`."
+pr_url = "https://github.com/rust-lang/rust/pull/97034"
+
+[[entry]]
+id = "1.63::note::libraries::pr97202"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Add capacity documentation for `OsString`."
+pr_url = "https://github.com/rust-lang/rust/pull/97202"
+
+[[entry]]
+id = "1.63::note::libraries::pr97316"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Put a bound on collection misbehavior."
+pr_url = "https://github.com/rust-lang/rust/pull/97316"
+
+[[entry]]
+id = "1.63::note::libraries::pr97675"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Make `std::mem::needs_drop` accept `?Sized`."
+pr_url = "https://github.com/rust-lang/rust/pull/97675"
+
+[[entry]]
+id = "1.63::note::libraries::pr97803"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "`impl Termination for Infallible` and then make the `Result` impls of `Termination` more generic."
+pr_url = "https://github.com/rust-lang/rust/pull/97803"
+
+[[entry]]
+id = "1.63::note::libraries::pr97837"
+kind = "note"
+since = "1.63"
+section = "Libraries"
+summary = "Document Rust's stance on `/proc/self/mem`."
+pr_url = "https://github.com/rust-lang/rust/pull/97837"
+
+[[entry]]
+id = "1.63::note::stabilized_apis::6b39bdf5"
+kind = "note"
+since = "1.63"
+section = "Stabilized APIs"
+summary = "[`unix::io::BorrowedFd<'fd>`]"
+
+[[entry]]
+id = "1.63::note::stabilized_apis::c96c25cc"
+kind = "note"
+since = "1.63"
+section = "Stabilized APIs"
+summary = "[`windows::io::BorrowedHandle<'handle>`]"
+
+[[entry]]
+id = "1.63::note::stabilized_apis::e512832c"
+kind = "note"
+since = "1.63"
+section = "Stabilized APIs"
+summary = "[`windows::io::BorrowedSocket<'handle>`]"

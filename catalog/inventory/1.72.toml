@@ -1,0 +1,487 @@
+schema_version = 1
+rust_version = "1.72"
+source_ref = "1.72.0"
+prev_ref = "1.71.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.72::lib::mpsc_sender_sync"
+kind = "lib"
+feature = "mpsc_sender_sync"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::sync::mpsc::Sender"]
+signature = "unsafe impl<T: Send> Sync for Sender<T>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/sync/mpsc/struct.Sender.html#impl-Sync-for-Sender"
+
+[[entry]]
+id = "1.72::lib::str_tryfrom_osstr_impl"
+kind = "lib"
+feature = "str_tryfrom_osstr_impl"
+since = "1.72"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "TryFrom<&'a OsStr>"
+self_types = ["&'a str"]
+signature = "impl<'a> TryFrom<&'a OsStr> for &'a str"
+methods = ["fn try_from(value: &'a OsStr) -> Result<Self, Self::Error> { value.inner.to_str() }"]
+docs_url = "https://doc.rust-lang.org/1.72.0/std/primitive.reference.html#impl-TryFrom%3C%26'a+OsStr%3E-for-%26'a+str"
+
+[[entry]]
+id = "1.72::lib::string_leak"
+kind = "lib"
+feature = "string_leak"
+since = "1.72"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::leak"]
+signature = "pub fn leak<'a>(self) -> &'a mut str"
+body = "let slice = self.vec.leak(); unsafe { from_utf8_unchecked_mut(slice) }"
+docs_url = "https://doc.rust-lang.org/1.72.0/alloc/string/struct.String.html#method.leak"
+
+[[entry]]
+id = "1.72::const::const_cstr_methods"
+kind = "const"
+feature = "const_cstr_methods"
+since = "1.72"
+const_since = "1.72"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::from_bytes_with_nul"]
+signature = "pub const fn from_bytes_with_nul(bytes: &[u8]) -> Result<&Self, FromBytesWithNulError>"
+body = "let nul_pos = memchr::memchr(0, bytes); match nul_pos { Some(nul_pos) if nul_pos + 1 == bytes.len() => { Ok(unsafe { Self::from_bytes_with_nul_unchecked(bytes) }) } Some(nul_pos) => Err(FromBytesWithNulError::interior_nul(nul_pos)), None => Err(FromBytesWithNulError::not_nul_terminated()), }"
+docs_url = "https://doc.rust-lang.org/1.72.0/core/ffi/struct.CStr.html#method.from_bytes_with_nul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::to_bytes"]
+signature = "pub const fn to_bytes(&self) -> &[u8]"
+body = "let bytes = self.to_bytes_with_nul(); unsafe { slice::from_raw_parts(bytes.as_ptr(), bytes.len() - 1) }"
+docs_url = "https://doc.rust-lang.org/1.72.0/core/ffi/struct.CStr.html#method.to_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::to_bytes_with_nul"]
+signature = "pub const fn to_bytes_with_nul(&self) -> &[u8]"
+body = "unsafe { &*(&self.inner as *const [c_char] as *const [u8]) }"
+docs_url = "https://doc.rust-lang.org/1.72.0/core/ffi/struct.CStr.html#method.to_bytes_with_nul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::to_str"]
+signature = "pub const fn to_str(&self) -> Result<&str, str::Utf8Error>"
+body = "str::from_utf8(self.to_bytes())"
+docs_url = "https://doc.rust-lang.org/1.72.0/core/ffi/struct.CStr.html#method.to_str"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufreader"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::io::buffered::BufReader"]
+before_signature = "pub struct BufReader<R>"
+after_signature = "pub struct BufReader<R: ?Sized>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufReader.html"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufreader_as_bufread"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufReader as BufRead>"]
+before_signature = "impl<R: Read> BufRead for BufReader<R>"
+after_signature = "impl<R: ?Sized + Read> BufRead for BufReader<R>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufReader.html#impl-BufRead-for-BufReader"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufreader_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufReader as fmt::Debug>"]
+before_signature = "impl<R> fmt::Debug for BufReader<R> where R: fmt::Debug"
+after_signature = "impl<R> fmt::Debug for BufReader<R> where R: ?Sized + fmt::Debug"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufReader.html#impl-Debug-for-BufReader"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufreader_as_read"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufReader as Read>"]
+before_signature = "impl<R: Read> Read for BufReader<R>"
+after_signature = "impl<R: ?Sized + Read> Read for BufReader<R>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufReader.html#impl-Read-for-BufReader"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufreader_as_seek"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufReader as Seek>"]
+before_signature = "impl<R: Seek> Seek for BufReader<R>"
+after_signature = "impl<R: ?Sized + Seek> Seek for BufReader<R>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufReader.html#impl-Seek-for-BufReader"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufwriter"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::io::buffered::BufWriter"]
+before_signature = "pub struct BufWriter<W: Write>"
+after_signature = "pub struct BufWriter<W: ?Sized + Write>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufWriter.html"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufwriter_as_drop"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufWriter as Drop>"]
+before_signature = "impl<W: Write> Drop for BufWriter<W>"
+after_signature = "impl<W: ?Sized + Write> Drop for BufWriter<W>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufWriter.html#impl-Drop-for-BufWriter"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufwriter_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufWriter as fmt::Debug>"]
+before_signature = "impl<W: Write> fmt::Debug for BufWriter<W> where W: fmt::Debug"
+after_signature = "impl<W: ?Sized + Write> fmt::Debug for BufWriter<W> where W: fmt::Debug"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufWriter.html#impl-Debug-for-BufWriter"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufwriter_as_seek"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufWriter as Seek>"]
+before_signature = "impl<W: Write + Seek> Seek for BufWriter<W>"
+after_signature = "impl<W: ?Sized + Write + Seek> Seek for BufWriter<W>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufWriter.html#impl-Seek-for-BufWriter"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_bufwriter_as_write"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::BufWriter as Write>"]
+before_signature = "impl<W: Write> Write for BufWriter<W>"
+after_signature = "impl<W: ?Sized + Write> Write for BufWriter<W>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.BufWriter.html#impl-Write-for-BufWriter"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_linewriter"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::io::buffered::LineWriter"]
+before_signature = "pub struct LineWriter<W: Write>"
+after_signature = "pub struct LineWriter<W: ?Sized + Write>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.LineWriter.html"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_linewriter_as_fmt_debug"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::LineWriter as fmt::Debug>"]
+before_signature = "impl<W: Write> fmt::Debug for LineWriter<W> where W: fmt::Debug"
+after_signature = "impl<W: ?Sized + Write> fmt::Debug for LineWriter<W> where W: fmt::Debug"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.LineWriter.html#impl-Debug-for-LineWriter"
+
+[[entry]]
+id = "1.72::relax::std_io_buffered_linewriter_as_write"
+kind = "bound_relaxation"
+since = "1.72"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::io::buffered::LineWriter as Write>"]
+before_signature = "impl<W: Write> Write for LineWriter<W>"
+after_signature = "impl<W: ?Sized + Write> Write for LineWriter<W>"
+docs_url = "https://doc.rust-lang.org/1.72.0/std/io/buffered/struct.LineWriter.html#impl-Write-for-LineWriter"
+
+[[entry]]
+id = "1.72::note::cargo::pr12221"
+kind = "note"
+since = "1.72"
+section = "Cargo"
+summary = "Enable `-Zdoctest-in-workspace` by default. When running each documentation test, the working directory is set to the root directory of the package the test belongs to. docs #12221 #12288"
+pr_url = "https://github.com/rust-lang/cargo/pull/12221"
+
+[[entry]]
+id = "1.72::note::cargo::pr12222"
+kind = "note"
+since = "1.72"
+section = "Cargo"
+summary = 'Add support of the "default" keyword to reset previously set `build.jobs` parallelism back to the default. #12222'
+pr_url = "https://github.com/rust-lang/cargo/pull/12222"
+
+[[entry]]
+id = "1.72::note::compatibility_notes::pr112606"
+kind = "note"
+since = "1.72"
+section = "Compatibility Notes"
+summary = "Alter `Display` for `Ipv6Addr` for IPv4-compatible addresses"
+pr_url = "https://github.com/rust-lang/rust/pull/112606"
+
+[[entry]]
+id = "1.72::note::compatibility_notes::pr113274"
+kind = "note"
+since = "1.72"
+section = "Compatibility Notes"
+summary = "Demoted `mips*-unknown-linux-gnu*` targets from host tier 2 to target tier 3 support."
+pr_url = "https://github.com/rust-lang/rust/pull/113274"
+
+[[entry]]
+id = "1.72::note::compatibility_notes::pr12291"
+kind = "note"
+since = "1.72"
+section = "Compatibility Notes"
+summary = "Cargo changed feature name validation check to a hard error. The warning was added in Rust 1.49. These extended characters aren't allowed on crates.io, so this should only impact users of other registries, or people who don't publish to a registry. #12291"
+pr_url = "https://github.com/rust-lang/cargo/pull/12291"
+
+[[entry]]
+id = "1.72::note::language::pr103877"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Replace const eval limit by a lint and add an exponential backoff warning"
+pr_url = "https://github.com/rust-lang/rust/pull/103877"
+
+[[entry]]
+id = "1.72::note::language::pr110141"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "expand: Change how `#![cfg(FALSE)]` behaves on crate root"
+pr_url = "https://github.com/rust-lang/rust/pull/110141"
+
+[[entry]]
+id = "1.72::note::language::pr111235"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Stabilize inline asm for LoongArch64"
+pr_url = "https://github.com/rust-lang/rust/pull/111235"
+
+[[entry]]
+id = "1.72::note::language::pr111530"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Uplift `clippy::undropped_manually_drops` lint"
+pr_url = "https://github.com/rust-lang/rust/pull/111530"
+
+[[entry]]
+id = "1.72::note::language::pr111543"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Uplift `clippy::invalid_utf8_in_unchecked` lint as `invalid_from_utf8_unchecked` and `invalid_from_utf8`"
+pr_url = "https://github.com/rust-lang/rust/pull/111543"
+
+[[entry]]
+id = "1.72::note::language::pr111567"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Uplift `clippy::cast_ref_to_mut` lint as `invalid_reference_casting`"
+pr_url = "https://github.com/rust-lang/rust/pull/111567"
+
+[[entry]]
+id = "1.72::note::language::pr111818"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Uplift `clippy::cmp_nan` lint as `invalid_nan_comparisons`"
+pr_url = "https://github.com/rust-lang/rust/pull/111818"
+
+[[entry]]
+id = "1.72::note::language::pr112086"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "resolve: Remove artificial import ambiguity errors"
+pr_url = "https://github.com/rust-lang/rust/pull/112086"
+
+[[entry]]
+id = "1.72::note::language::pr112319"
+kind = "note"
+since = "1.72"
+section = "Language"
+summary = "Don't require associated types with Self: Sized bounds in `dyn Trait` objects"
+pr_url = "https://github.com/rust-lang/rust/pull/112319"
+
+[[entry]]
+id = "1.72::note::libraries::pr104455"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Don't drain-on-drop in DrainFilter impls of various collections."
+pr_url = "https://github.com/rust-lang/rust/pull/104455"
+
+[[entry]]
+id = "1.72::note::libraries::pr106450"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Make `{Arc,Rc,Weak}::ptr_eq` ignore pointer metadata"
+pr_url = "https://github.com/rust-lang/rust/pull/106450"
+
+[[entry]]
+id = "1.72::note::libraries::pr107200"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "io: soften ‘at most one write attempt’ requirement in io::Write::write"
+pr_url = "https://github.com/rust-lang/rust/pull/107200"
+
+[[entry]]
+id = "1.72::note::libraries::pr107619"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Specify behavior of HashSet::insert"
+pr_url = "https://github.com/rust-lang/rust/pull/107619"
+
+[[entry]]
+id = "1.72::note::libraries::pr109953"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Use 128 bits for TypeId hash"
+pr_url = "https://github.com/rust-lang/rust/pull/109953"
+
+[[entry]]
+id = "1.72::note::libraries::pr111074"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Relax implicit `T: Sized` bounds on `BufReader<T>`, `BufWriter<T>` and `LineWriter<T>`"
+pr_url = "https://github.com/rust-lang/rust/pull/111074"
+
+[[entry]]
+id = "1.72::note::libraries::pr111974"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Update runtime guarantee for `select_nth_unstable`"
+pr_url = "https://github.com/rust-lang/rust/pull/111974"
+
+[[entry]]
+id = "1.72::note::libraries::pr112594"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Return `Ok` on kill if process has already exited"
+pr_url = "https://github.com/rust-lang/rust/pull/112594"
+
+[[entry]]
+id = "1.72::note::libraries::pr112632"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Implement PartialOrd for `Vec`s over different allocators"
+pr_url = "https://github.com/rust-lang/rust/pull/112632"
+
+[[entry]]
+id = "1.72::note::libraries::pr99587"
+kind = "note"
+since = "1.72"
+section = "Libraries"
+summary = "Document memory orderings of `thread::{park, unpark}`"
+pr_url = "https://github.com/rust-lang/rust/pull/99587"
+
+[[entry]]
+id = "1.72::note::rustdoc::pr108537"
+kind = "note"
+since = "1.72"
+section = "Rustdoc"
+summary = "Allow whitespace as path separator like double colon"
+pr_url = "https://github.com/rust-lang/rust/pull/108537"
+
+[[entry]]
+id = "1.72::note::rustdoc::pr110688"
+kind = "note"
+since = "1.72"
+section = "Rustdoc"
+summary = "Add search result item types after their name"
+pr_url = "https://github.com/rust-lang/rust/pull/110688"
+
+[[entry]]
+id = "1.72::note::rustdoc::pr111958"
+kind = "note"
+since = "1.72"
+section = "Rustdoc"
+summary = "Search for slices and arrays by type with `[]`"
+pr_url = "https://github.com/rust-lang/rust/pull/111958"
+
+[[entry]]
+id = "1.72::note::rustdoc::pr112233"
+kind = "note"
+since = "1.72"
+section = "Rustdoc"
+summary = 'Clean up type unification and "unboxing"'
+pr_url = "https://github.com/rust-lang/rust/pull/112233"
+
+[[entry]]
+id = "1.72::note::stabilized_apis::d8a38ad9"
+kind = "note"
+since = "1.72"
+section = "Stabilized APIs"
+summary = "`impl TryFrom<&OsStr> for &str`"

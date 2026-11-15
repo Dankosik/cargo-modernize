@@ -1,0 +1,1026 @@
+schema_version = 1
+rust_version = "1.100"
+source_ref = "1.100.0"
+prev_ref = "1.99.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.100::lang::abi_custom"
+kind = "lang"
+feature = "abi_custom"
+since = "1.100"
+summary = 'Allows `extern "custom" fn()`.'
+pr_url = "https://github.com/rust-lang/rust/issues/140829"
+
+[[entry]]
+id = "1.100::lang::never_type"
+kind = "lang"
+feature = "never_type"
+since = "1.100"
+summary = "Allows the `!` type."
+pr_url = "https://github.com/rust-lang/rust/issues/35121"
+
+[[entry]]
+id = "1.100::lib::allocator_api"
+kind = "lib"
+feature = "allocator_api"
+since = "1.100"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["&A"]
+where_bounds = "where A: Allocator + ?Sized"
+signature = "unsafe impl<A> Allocator for &A where A: Allocator + ?Sized"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate(layout) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate_zeroed(layout) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { unsafe { (**self).deallocate(ptr, layout) } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { (**self).grow(ptr, old_layout, new_layout) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.reference.html#impl-Allocator-for-%26A"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["&mut A"]
+where_bounds = "where A: Allocator + ?Sized"
+signature = "unsafe impl<A> Allocator for &mut A where A: Allocator + ?Sized"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate(layout) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate_zeroed(layout) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { unsafe { (**self).deallocate(ptr, layout) } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { (**self).grow(ptr, old_layout, new_layout) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.reference.html#impl-Allocator-for-%26mut+A"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["core::alloc::AllocError"]
+signature = "impl Error for AllocError"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/struct.AllocError.html#impl-Error-for-AllocError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["core::alloc::AllocError"]
+signature = "impl fmt::Display for AllocError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("memory allocation failed") }"""]
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/struct.AllocError.html#impl-Display-for-AllocError"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::alloc::AllocError"]
+signature = "pub struct AllocError"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["core::alloc::Allocator"]
+signature = "pub trait Allocator"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Allocator::allocate"]
+signature = "pub fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError>"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html#tymethod.allocate"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Allocator::allocate_zeroed"]
+signature = "pub fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError>"
+body = "let ptr = self.allocate(layout)?; unsafe { ptr.as_non_null_ptr().as_ptr().write_bytes(0, ptr.len()) } Ok(ptr)"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html#method.allocate_zeroed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Allocator::deallocate"]
+signature = "pub unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout)"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html#tymethod.deallocate"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Allocator::grow"]
+signature = "pub unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError>"
+body = 'debug_assert!(new_layout.size() >= old_layout.size(), "`new_layout.size()` must be greater than or equal to `old_layout.size()`"); let new_ptr = self.allocate(new_layout)?; unsafe { ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_mut_ptr(), old_layout.size()); self.deallocate(ptr, old_layout); } Ok(new_ptr)'
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html#method.grow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Allocator::grow_zeroed"]
+signature = "pub unsafe fn grow_zeroed(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError>"
+body = 'debug_assert!(new_layout.size() >= old_layout.size(), "`new_layout.size()` must be greater than or equal to `old_layout.size()`"); let new_ptr = self.allocate_zeroed(new_layout)?; unsafe { ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_mut_ptr(), old_layout.size()); self.deallocate(ptr, old_layout); } Ok(new_ptr)'
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html#method.grow_zeroed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Allocator::shrink"]
+signature = "pub unsafe fn shrink(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError>"
+body = 'debug_assert!(new_layout.size()<= old_layout.size(), "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"); let new_ptr = self.allocate(new_layout)?; unsafe { ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_mut_ptr(), new_layout.size()); self.deallocate(ptr, old_layout); } Ok(new_ptr)'
+docs_url = "https://doc.rust-lang.org/1.100.0/core/alloc/trait.Allocator.html#method.shrink"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["alloc::alloc::Global"]
+signature = "unsafe impl Allocator for Global"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { self.alloc_impl(layout, false) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { self.alloc_impl(layout, true) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { unsafe { self.deallocate_impl(ptr, layout) } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { self.grow_impl(ptr, old_layout, new_layout, false) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/alloc/struct.Global.html#impl-Allocator-for-Global"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["alloc::boxed::Box"]
+signature = "unsafe impl<T: ?Sized + Allocator, A: Allocator> Allocator for Box<T, A>"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate(layout) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate_zeroed(layout) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { unsafe { (**self).deallocate(ptr, layout) } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { (**self).grow(ptr, old_layout, new_layout) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#impl-Allocator-for-Box"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["alloc::rc::Rc"]
+signature = "unsafe impl<T: ?Sized + Allocator, A: Allocator> Allocator for Rc<T, A>"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate(layout) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate_zeroed(layout) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { unsafe { (**self).deallocate(ptr, layout) } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { (**self).grow(ptr, old_layout, new_layout) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/rc/struct.Rc.html#impl-Allocator-for-Rc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["alloc::sync::Arc"]
+signature = "unsafe impl<T: ?Sized + Allocator, A: Allocator> Allocator for Arc<T, A>"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate(layout) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { (**self).allocate_zeroed(layout) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { unsafe { (**self).deallocate(ptr, layout) } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { (**self).grow(ptr, old_layout, new_layout) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/sync/struct.Arc.html#impl-Allocator-for-Arc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::alloc::Global"]
+signature = "pub struct Global"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/alloc/struct.Global.html"
+
+[[entry.items]]
+item_kind = "type_param_default"
+paths = ["alloc::boxed::Box"]
+signature = "alloc::boxed::Box: <A: Allocator = Global>"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::allocator"]
+signature = "pub fn allocator(b: &Self) -> &A"
+body = "&b.1"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.allocator"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::from_non_null_in"]
+signature = "pub unsafe fn from_non_null_in(raw: NonNull<T>, alloc: A) -> Self"
+body = "unsafe { Box::from_raw_in(raw.as_ptr(), alloc) }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.from_non_null_in"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::from_raw_in"]
+signature = "pub unsafe fn from_raw_in(raw: *mut T, alloc: A) -> Self"
+body = "Box(unsafe { Unique::new_unchecked(raw) }, alloc)"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.from_raw_in"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::into_non_null_with_allocator"]
+signature = "pub fn into_non_null_with_allocator(b: Self) -> (NonNull<T>, A)"
+body = "let (ptr, alloc) = Box::into_raw_with_allocator(b); unsafe { (NonNull::new_unchecked(ptr), alloc) }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.into_non_null_with_allocator"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::into_raw_with_allocator"]
+signature = "pub fn into_raw_with_allocator(b: Self) -> (*mut T, A)"
+body = "let mut b = mem::ManuallyDrop::new(b); let ptr = &raw mut **b; let alloc = unsafe { ptr::read(&b.1) }; (ptr, alloc)"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.into_raw_with_allocator"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::new_in"]
+signature = "pub fn new_in(x: T, alloc: A) -> Self"
+body = "let mut boxed = Self::new_uninit_in(alloc); boxed.write(x); unsafe { boxed.assume_init() }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.new_in"
+
+[[entry.items]]
+item_kind = "type_param_default"
+paths = ["alloc::vec::Vec"]
+signature = "alloc::vec::Vec: <A: Allocator = Global>"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::allocator"]
+signature = "pub fn allocator(&self) -> &A"
+body = "self.buf.allocator()"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.allocator"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::from_parts_in"]
+signature = "pub unsafe fn from_parts_in(ptr: NonNull<T>, length: usize, capacity: usize, alloc: A) -> Self"
+body = 'ub_checks::assert_unsafe_precondition!(check_library_ub, "Vec::from_parts_in requires that length<= capacity", (length: usize = length, capacity: usize = capacity) => length<= capacity); unsafe { Vec { buf: RawVec::from_nonnull_in(ptr, capacity, alloc), len: length } }'
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.from_parts_in"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::from_raw_parts_in"]
+signature = "pub unsafe fn from_raw_parts_in(ptr: *mut T, length: usize, capacity: usize, alloc: A) -> Self"
+body = 'ub_checks::assert_unsafe_precondition!(check_library_ub, "Vec::from_raw_parts_in requires that length<= capacity", (length: usize = length, capacity: usize = capacity) => length<= capacity); unsafe { Vec { buf: RawVec::from_raw_parts_in(ptr, capacity, alloc), len: length } }'
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.from_raw_parts_in"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::into_parts_with_allocator"]
+signature = "pub fn into_parts_with_allocator(self) -> (NonNull<T>, usize, usize, A)"
+body = "let (ptr, len, capacity, alloc) = self.into_raw_parts_with_allocator(); (unsafe { NonNull::new_unchecked(ptr) }, len, capacity, alloc)"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.into_parts_with_allocator"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::into_raw_parts_with_allocator"]
+signature = "pub fn into_raw_parts_with_allocator(self) -> (*mut T, usize, usize, A)"
+body = "let mut me = ManuallyDrop::new(self); let len = me.len(); let capacity = me.capacity(); let ptr = me.as_mut_ptr(); let alloc = unsafe { ptr::read(me.allocator()) }; (ptr, len, capacity, alloc)"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.into_raw_parts_with_allocator"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::new_in"]
+signature = "pub fn new_in(alloc: A) -> Self"
+body = "Vec { buf: RawVec::new_in(alloc), len: 0 }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.new_in"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::with_capacity_in"]
+signature = "pub fn with_capacity_in(capacity: usize, alloc: A) -> Self"
+body = "Vec { buf: RawVec::with_capacity_in(capacity, alloc), len: 0 }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.with_capacity_in"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Allocator"
+self_types = ["std::alloc::System"]
+signature = "unsafe impl Allocator for System"
+methods = [
+    "fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { self.alloc_impl(layout, false) }",
+    "fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> { self.alloc_impl(layout, true) }",
+    "unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) { if layout.size() != 0 { unsafe { imp::dealloc(ptr.as_ptr(), layout) } } }",
+    "unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> Result<NonNull<[u8]>, AllocError> { unsafe { self.grow_impl(ptr, old_layout, new_layout, false) } }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/alloc/struct.System.html#impl-Allocator-for-System"
+
+[[entry]]
+id = "1.100::lib::bool_toggle"
+kind = "lib"
+feature = "bool_toggle"
+since = "1.100"
+const_since = "1.100"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["bool::toggle"]
+signature = "pub const fn toggle(&mut self)"
+body = "*self = !*self;"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.bool.html#method.toggle"
+
+[[entry]]
+id = "1.100::lib::box_take"
+kind = "lib"
+feature = "box_take"
+since = "1.100"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::take"]
+signature = "pub fn take(boxed: Self) -> (T, Box<mem::MaybeUninit<T>, A>)"
+body = "unsafe { let (raw, alloc) = Box::into_non_null_with_allocator(boxed); let value = raw.read(); let uninit = Box::from_non_null_in(raw.cast_uninit(), alloc); (value, uninit) }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.take"
+
+[[entry]]
+id = "1.100::lib::drop_guard"
+kind = "lib"
+feature = "drop_guard"
+since = "1.100"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Debug"
+self_types = ["core::mem::DropGuard"]
+where_bounds = "where T: Debug, F: FnOnce(T)"
+signature = "impl<T, F> Debug for DropGuard<T, F> where T: Debug, F: FnOnce(T)"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, f) }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#impl-Debug-for-DropGuard"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Deref"
+self_types = ["core::mem::DropGuard"]
+where_bounds = "where F: FnOnce(T)"
+signature = "impl<T, F> Deref for DropGuard<T, F> where F: FnOnce(T)"
+methods = ["fn deref(&self) -> &T { &self.inner }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#impl-Deref-for-DropGuard"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "DerefMut"
+self_types = ["core::mem::DropGuard"]
+where_bounds = "where F: FnOnce(T)"
+signature = "impl<T, F> DerefMut for DropGuard<T, F> where F: FnOnce(T)"
+methods = ["fn deref_mut(&mut self) -> &mut T { &mut self.inner }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#impl-DerefMut-for-DropGuard"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["core::mem::DropGuard"]
+where_bounds = "where F: FnOnce(T)"
+signature = "impl<T, F> Drop for DropGuard<T, F> where F: FnOnce(T)"
+methods = ["fn drop(&mut self) { let inner = unsafe { ManuallyDrop::take(&mut self.inner) }; let f = unsafe { ManuallyDrop::take(&mut self.f) }; f(inner); }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#impl-Drop-for-DropGuard"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::mem::DropGuard"]
+where_bounds = "where F: FnOnce(T)"
+signature = "pub struct DropGuard<T, F> where F: FnOnce(T)"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::DropGuard::dismiss"]
+signature = "pub fn dismiss(guard: Self) -> T"
+body = "let mut guard = ManuallyDrop::new(guard); let value = unsafe { ManuallyDrop::take(&mut guard.inner) }; unsafe { ManuallyDrop::drop(&mut guard.f) }; value"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#method.dismiss"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::DropGuard::new"]
+signature = "pub fn new(inner: T, f: F) -> Self"
+body = "Self { inner: ManuallyDrop::new(inner), f: ManuallyDrop::new(f) }"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#method.new"
+
+[[entry]]
+id = "1.100::lib::fmt_numbuffer"
+kind = "lib"
+feature = "fmt_numbuffer"
+since = "1.100"
+available_in = "alloc"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["alloc::fmt::NumBuffer"]
+reexport_of = "core::fmt::NumBuffer"
+signature = "pub use core::fmt::NumBuffer as NumBuffer"
+
+[[entry]]
+id = "1.100::lib::mem_conjure_zst"
+kind = "lib"
+feature = "mem_conjure_zst"
+since = "1.100"
+const_since = "1.100"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::conjure_zst"]
+signature = "pub const unsafe fn conjure_zst<T>() -> T"
+body = 'const_assert!(T::IS_ZST, "mem::conjure_zst invoked on a non-zero-sized type", "mem::conjure_zst invoked on type {name}, which is not zero-sized", name: &str = crate::any::type_name::<T>()); unsafe { #[allow(clippy::uninit_assumed_init)] MaybeUninit::uninit().assume_init() }'
+docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/fn.conjure_zst.html"
+
+[[entry]]
+id = "1.100::lib::never_type"
+kind = "lib"
+feature = "never_type"
+since = "1.100"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsMut<T>"
+self_types = ["!"]
+signature = "impl<T: ?Sized> AsMut<T> for !"
+methods = ["fn as_mut(&mut self) -> &mut T { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-AsMut%3CT%3E-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRef<T>"
+self_types = ["!"]
+signature = "impl<T: ?Sized> AsRef<T> for !"
+methods = ["fn as_ref(&self) -> &T { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-AsRef%3CT%3E-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["!"]
+signature = "impl Clone for !"
+methods = ["fn clone(&self) -> Self { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Clone-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Copy"
+self_types = ["!"]
+signature = "impl Copy for !"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Copy-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Debug"
+self_types = ["!"]
+signature = "impl Debug for !"
+methods = ["fn fmt(&self, _: &mut Formatter<'_>) -> Result { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Debug-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Display"
+self_types = ["!"]
+signature = "impl Display for !"
+methods = ["fn fmt(&self, _: &mut Formatter<'_>) -> Result { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Display-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Eq"
+self_types = ["!"]
+signature = "impl Eq for !"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Eq-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["!"]
+signature = "impl Error for !"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Error-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Ord"
+self_types = ["!"]
+signature = "impl Ord for !"
+methods = ["fn cmp(&self, _: &!) -> Ordering { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-Ord-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq"
+self_types = ["!"]
+signature = "impl PartialEq for !"
+methods = ["fn eq(&self, _: &!) -> bool { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-PartialEq-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialOrd"
+self_types = ["!"]
+signature = "impl PartialOrd for !"
+methods = ["fn partial_cmp(&self, _: &!) -> Option<Ordering> { *self }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.never.html#impl-PartialOrd-for-!"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<!>"
+self_types = ["core::num::TryFromIntError"]
+signature = "impl From<!> for TryFromIntError"
+methods = ["fn from(never: !) -> TryFromIntError { never }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/core/num/struct.TryFromIntError.html#impl-From%3C!%3E-for-TryFromIntError"
+
+[[entry]]
+id = "1.100::lib::once_default"
+kind = "lib"
+feature = "once_default"
+since = "1.100"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::sync::Once"]
+signature = "impl Default for Once"
+methods = ["fn default() -> Once { Once::new() }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/sync/struct.Once.html#impl-Default-for-Once"
+
+[[entry]]
+id = "1.100::lib::partialeq_cow_for_vec_and_slice"
+kind = "lib"
+feature = "partialeq_cow_for_vec_and_slice"
+since = "1.100"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<Cow<'_,[U]> >"
+self_types = ["&[T]"]
+where_bounds = "where T:PartialEq<U>, U:Clone"
+signature = "impl<T, U> PartialEq<Cow<'_,[U]> > for &[T] where T:PartialEq<U>, U:Clone"
+methods = [
+    "fn eq(&self, other: &Cow<'_,[U]>) -> bool { self[..]==other[..] }",
+    "fn ne(&self, other: &Cow<'_,[U]>) -> bool { self[..]!=other[..] }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.reference.html#impl-PartialEq%3CCow%3C'_,%5BU%5D%3E+%3E-for-%26%5BT%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<Cow<'_,[U]> >"
+self_types = ["&mut[T]"]
+where_bounds = "where T:PartialEq<U>, U:Clone"
+signature = "impl<T, U> PartialEq<Cow<'_,[U]> > for &mut[T] where T:PartialEq<U>, U:Clone"
+methods = [
+    "fn eq(&self, other: &Cow<'_,[U]>) -> bool { self[..]==other[..] }",
+    "fn ne(&self, other: &Cow<'_,[U]>) -> bool { self[..]!=other[..] }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.reference.html#impl-PartialEq%3CCow%3C'_,%5BU%5D%3E+%3E-for-%26mut%5BT%5D"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<Cow<'_,[U]> >"
+self_types = ["alloc::vec::Vec"]
+where_bounds = "where T:PartialEq<U>, U:Clone"
+signature = "impl<T, U, A:Allocator> PartialEq<Cow<'_,[U]> > for Vec<T,A> where T:PartialEq<U>, U:Clone"
+methods = [
+    "fn eq(&self, other: &Cow<'_,[U]>) -> bool { self[..]==other[..] }",
+    "fn ne(&self, other: &Cow<'_,[U]>) -> bool { self[..]!=other[..] }",
+]
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#impl-PartialEq%3CCow%3C'_,%5BU%5D%3E+%3E-for-Vec"
+
+[[entry]]
+id = "1.100::lib::smart_pointer_map"
+kind = "lib"
+feature = "smart_pointer_map"
+since = "1.100"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::map"]
+signature = "pub fn map<U>(this: Self, f: impl FnOnce(T) -> U) -> Box<U, A>"
+body = "let (value, allocation) = Box::take(this); let (raw, alloc) = Box::into_non_null_with_allocator(allocation); if size_of::<T>() == size_of::<U>() && align_of::<T>() == align_of::<U>() { let allocation = unsafe { Box::from_non_null_in(raw.cast::<MaybeUninit<U>>(), alloc) }; Box::write(allocation, f(value)) } else { if size_of::<T>() != 0 { unsafe { alloc.deallocate(raw.cast(), Layout::for_value(&value)) } } Box::new_in(f(value), alloc) }"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html#method.map"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc::map"]
+signature = "pub fn map<U>(this: Self, f: impl FnOnce(&T) -> U) -> Rc<U, A>"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/rc/struct.Rc.html#method.map"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc::map"]
+signature = "pub fn map<U>(this: Self, f: impl FnOnce(&T) -> U) -> Arc<U, A>"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/sync/struct.Arc.html#method.map"
+
+[[entry]]
+id = "1.100::lib::trim_prefix_suffix"
+kind = "lib"
+feature = "trim_prefix_suffix"
+since = "1.100"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::trim_prefix"]
+where_bounds = "where T: PartialEq"
+signature = "pub fn trim_prefix<P: SlicePattern<Item = T> + ?Sized>(&self, prefix: &P) -> &[T] where T: PartialEq"
+body = "let prefix = prefix.as_slice(); let n = prefix.len(); if n<= self.len() { let (head, tail) = self.split_at(n); if head == prefix { return tail; } } self"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.slice.html#method.trim_prefix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::trim_suffix"]
+where_bounds = "where T: PartialEq"
+signature = "pub fn trim_suffix<P: SlicePattern<Item = T> + ?Sized>(&self, suffix: &P) -> &[T] where T: PartialEq"
+body = "let suffix = suffix.as_slice(); let (len, n) = (self.len(), suffix.len()); if n<= len { let (head, tail) = self.split_at(len - n); if tail == suffix { return head; } } self"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.slice.html#method.trim_suffix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::trim_prefix"]
+signature = "pub fn trim_prefix<P: Pattern>(&self, prefix: P) -> &str"
+body = "prefix.strip_prefix_of(self).unwrap_or(self)"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.str.html#method.trim_prefix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::trim_suffix"]
+where_bounds = "where for<'a> P::Searcher<'a>: ReverseSearcher<'a>"
+signature = "pub fn trim_suffix<P: Pattern>(&self, suffix: P) -> &str where for<'a> P::Searcher<'a>: ReverseSearcher<'a>"
+body = "suffix.strip_suffix_of(self).unwrap_or(self)"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/primitive.str.html#method.trim_suffix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::Path::trim_prefix"]
+where_bounds = "where P: AsRef<Path>"
+signature = "pub fn trim_prefix<P>(&self, base: P) -> &Path where P: AsRef<Path>"
+body = "self._strip_prefix(base.as_ref()).unwrap_or(self)"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/path/struct.Path.html#method.trim_prefix"
+
+[[entry]]
+id = "1.100::lib::unsafe_cell_access"
+kind = "lib"
+feature = "unsafe_cell_access"
+since = "1.100"
+const_since = "1.100"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::as_mut_unchecked"]
+signature = "pub const unsafe fn as_mut_unchecked(&self) -> &mut T"
+body = "unsafe { self.get().as_mut_unchecked() }"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/cell/struct.UnsafeCell.html#method.as_mut_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::as_ref_unchecked"]
+signature = "pub const unsafe fn as_ref_unchecked(&self) -> &T"
+body = "unsafe { self.get().as_ref_unchecked() }"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/cell/struct.UnsafeCell.html#method.as_ref_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::replace"]
+signature = "pub const unsafe fn replace(&self, value: T) -> T"
+body = "unsafe { ptr::replace(self.get(), value) }"
+docs_url = "https://doc.rust-lang.org/1.100.0/core/cell/struct.UnsafeCell.html#method.replace"
+
+[[entry]]
+id = "1.100::lib::vec_from_fn"
+kind = "lib"
+feature = "vec_from_fn"
+since = "1.100"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::from_fn"]
+where_bounds = "where F: FnMut(usize) -> T"
+signature = "pub fn from_fn<F>(length: usize, f: F) -> Self where F: FnMut(usize) -> T"
+body = "(0..length).map(f).collect()"
+docs_url = "https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html#method.from_fn"
+
+[[entry]]
+id = "1.100::lib::windows_process_extensions_main_thread_handle"
+kind = "lib"
+feature = "windows_process_extensions_main_thread_handle"
+since = "1.100"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "ChildExt"
+self_types = ["process::Child"]
+signature = "impl ChildExt for process::Child"
+methods = ["fn main_thread_handle(&self) -> BorrowedHandle<'_> { self.handle.main_thread_handle() }"]
+docs_url = "https://doc.rust-lang.org/1.100.0/process/struct.Child.html#impl-ChildExt-for-Child"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::windows::process::ChildExt"]
+signature = "pub trait ChildExt"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/os/windows/process/trait.ChildExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::process::ChildExt::main_thread_handle"]
+signature = "pub fn main_thread_handle(&self) -> BorrowedHandle<'_>"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/os/windows/process/struct.ChildExt.html#tymethod.main_thread_handle"
+
+[[entry]]
+id = "1.100::lib::windows_process_extensions_show_window"
+kind = "lib"
+feature = "windows_process_extensions_show_window"
+since = "1.100"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::process::CommandExt::show_window"]
+signature = "pub fn show_window(&mut self, cmd_show: u16) -> &mut process::Command"
+docs_url = "https://doc.rust-lang.org/1.100.0/std/os/windows/process/struct.CommandExt.html#tymethod.show_window"
+
+[[entry]]
+id = "1.100::note::cargo::pr17298"
+kind = "note"
+since = "1.100"
+section = "Cargo"
+summary = "Introduced Cargo's own linting system: some Cargo warnings are now emitted as lints that users can control in the `[lints.cargo]` table. This includes a new built-in unused dependency check via the `cargo::unused_dependencies` lint. docs #17298"
+pr_url = "https://github.com/rust-lang/cargo/pull/17298"
+
+[[entry]]
+id = "1.100::note::cargo::pr17335"
+kind = "note"
+since = "1.100"
+section = "Cargo"
+summary = "Introduced minimum publish age configurations, also known as dependency cooldowns. When the relevant config is set, the resolver ignores versions published more recently than that, unless they are already in `Cargo.lock`. (RFC 3923) docs #17335"
+pr_url = "https://github.com/rust-lang/cargo/pull/17335"
+
+[[entry]]
+id = "1.100::note::cargo::pr17354"
+kind = "note"
+since = "1.100"
+section = "Cargo"
+summary = "Cargo now uses a new directory layout for intermediate build artifacts. Tools that inspect the build directory may need to use Cargo’s JSON messages to locate build artifacts instead of relying on the build directory layout. The layout is not a stable interface and is subject to change. (build cache doc) #17354"
+pr_url = "https://github.com/rust-lang/cargo/pull/17354"
+
+[[entry]]
+id = "1.100::note::cargo::pr17388"
+kind = "note"
+since = "1.100"
+section = "Cargo"
+summary = "cargo-install: now uses the existing lockfile in the `.crate` tarball by default. `--locked` in cargo install becomes a no-op. #17388"
+pr_url = "https://github.com/rust-lang/cargo/pull/17388"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::a7e644ed"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "The standard library now uses Unicode version 18.0.0"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr154210"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Closures now more precisely capture variables used in `if let`. This may cause new errors"
+pr_url = "https://github.com/rust-lang/rust/pull/154210"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr154992"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Check dyn-compatibility of trait objects in more places"
+pr_url = "https://github.com/rust-lang/rust/pull/154992"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr155499"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "`Infallible` is now a type alias to `!`"
+pr_url = "https://github.com/rust-lang/rust/pull/155499"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr155499_2"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "The never type fallback was changed to `!` on all editions"
+pr_url = "https://github.com/rust-lang/rust/pull/155499"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr156749"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "`box` patterns are no longer syntactically allowed"
+pr_url = "https://github.com/rust-lang/rust/pull/156749"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr157562"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Report Query Cycle errors in more cases when computing the layout of enums with explicit discriminants"
+pr_url = "https://github.com/rust-lang/rust/pull/157562"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr158303"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Always escape grapheme extenders in `str::escape_debug`"
+pr_url = "https://github.com/rust-lang/rust/pull/158303"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr158515"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Make let-else respect `macro_rules` `expr` metavariable grouping"
+pr_url = "https://github.com/rust-lang/rust/pull/158515"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr160203"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "`Iterator::{min,max}(_by_key)` changed which `Ord` methods they use. This cannot change behaviour (other than being potentially faster) for types correctly following the `Ord` rules, but may impact types with inconsistent trait implementations."
+pr_url = "https://github.com/rust-lang/rust/pull/160203"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr160302"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Emit an error when trying to enable SSE/AVX on an x86 (32bit or 64bit) softfloat target"
+pr_url = "https://github.com/rust-lang/rust/pull/160302"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr160643"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Require windowed (and exception) for Xtensa ABI"
+pr_url = "https://github.com/rust-lang/rust/pull/160643"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr160712"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "windows-gnullvm: always link libunwind statically"
+pr_url = "https://github.com/rust-lang/rust/pull/160712"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr160911"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "From version 1.94 up to 1.100 a number of ARMv7-A hardfloat targets required the `VFPv3-D32` FPU as a minimum, as they erroneously had the `d32` feature in their baseline list of features. Breakage introduced as a result of correcting this can be fixed by passing `-Ctarget-feature=+d32` to Rust."
+pr_url = "https://github.com/rust-lang/rust/pull/160911"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr161280"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "On ARM targets, `-Ctarget-feature`/`-Ctarget-cpu` values that would alter the ABI are rejected as hard errors now."
+pr_url = "https://github.com/rust-lang/rust/pull/161280"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr161583"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = 'Change "Rust" ABI on x86 to use SSE registers if they are always-available for the current target'
+pr_url = "https://github.com/rust-lang/rust/pull/161583"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr161805"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Make the `ambiguous_glob_imported_traits` lint fire in slightly more cases"
+pr_url = "https://github.com/rust-lang/rust/pull/161805"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr161886"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Make `+fix-cortex-a53-835769` a default feature for `aarch64-unknown-fuchsia`"
+pr_url = "https://github.com/rust-lang/rust/pull/161886"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr161946"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "Some impls on `Box` have been generalised to arbitrary allocators, which may cause new type inference errors"
+pr_url = "https://github.com/rust-lang/rust/pull/161946"
+
+[[entry]]
+id = "1.100::note::compatibility_notes::pr163809"
+kind = "note"
+since = "1.100"
+section = "Compatibility Notes"
+summary = "WASI SDK version was bumped from 33 to 34"
+pr_url = "https://github.com/rust-lang/rust/pull/163809"
+
+[[entry]]
+id = "1.100::note::language::pr155499"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = "Stabilize never type"
+pr_url = "https://github.com/rust-lang/rust/pull/155499"
+
+[[entry]]
+id = "1.100::note::language::pr157036"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = "Lint against repeated `#[repr(..)]` attributes"
+pr_url = "https://github.com/rust-lang/rust/pull/157036"
+
+[[entry]]
+id = "1.100::note::language::pr158504"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = 'Stabilize `extern "custom"`'
+pr_url = "https://github.com/rust-lang/rust/pull/158504"
+
+[[entry]]
+id = "1.100::note::language::pr160229"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = "Extend `dropping_references`, `dropping_copy_types` and `undropped_manually_drops` lints to `drop_in_place`"
+pr_url = "https://github.com/rust-lang/rust/pull/160229"
+
+[[entry]]
+id = "1.100::note::language::pr160564"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = "volatile: allow accesses to non-AM memory to trap"
+pr_url = "https://github.com/rust-lang/rust/pull/160564"
+
+[[entry]]
+id = "1.100::note::language::pr161005"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = "`unfulfilled_lint_expectations` no longer fires on `#[expect(dead_code)]` inside code that is covered by a dead parent's diagnostic"
+pr_url = "https://github.com/rust-lang/rust/pull/161005"
+
+[[entry]]
+id = "1.100::note::language::pr162160"
+kind = "note"
+since = "1.100"
+section = "Language"
+summary = "Turn the error for `repr(align)` fields in a `repr(packed)` type into a deny-by-default lint `aligned_fields_in_packed`"
+pr_url = "https://github.com/rust-lang/rust/pull/162160"
+
+[[entry]]
+id = "1.100::note::libraries::pr156882"
+kind = "note"
+since = "1.100"
+section = "Libraries"
+summary = "Stabilize custom allocators"
+pr_url = "https://github.com/rust-lang/rust/pull/156882"
+
+[[entry]]
+id = "1.100::note::libraries::pr158580"
+kind = "note"
+since = "1.100"
+section = "Libraries"
+summary = "Map `ENOTSUP` to `ErrorKind::Unsupported`"
+pr_url = "https://github.com/rust-lang/rust/pull/158580"
+
+[[entry]]
+id = "1.100::note::libraries::pr161334"
+kind = "note"
+since = "1.100"
+section = "Libraries"
+summary = "Fix soundness issues in `std::sys::pal::sgx::waitqueue::unsafe_list`"
+pr_url = "https://github.com/rust-lang/rust/pull/161334"
+
+[[entry]]
+id = "1.100::note::rustdoc::pr159583"
+kind = "note"
+since = "1.100"
+section = "Rustdoc"
+summary = "Add new `invalid_markdown_table` rustdoc lint"
+pr_url = "https://github.com/rust-lang/rust/pull/159583"
+
+[[entry]]
+id = "1.100::note::stabilized_apis::78891006"
+kind = "note"
+since = "1.100"
+section = "Stabilized APIs"
+summary = "`impl PartialEq<Cow<'_, [U]>> for &mut [T]`"

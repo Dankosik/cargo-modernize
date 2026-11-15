@@ -1,0 +1,22 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cargo-renew-core.workspace = true
+ra_ap_mbe = "=0.0.352"
+ra_ap_parser.workspace = true
+ra_ap_span = "=0.0.352"
+ra_ap_syntax.workspace = true
+ra_ap_syntax-bridge = "=0.0.352"
+ra_ap_tt = "=0.0.352"
+rustc-hash = "2.1.1"
+salsa = { version = "=0.28.2", default-features = false, features = ["rayon", "salsa_unstable", "macros", "inventory", "triomphe"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true

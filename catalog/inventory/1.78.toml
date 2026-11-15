@@ -1,0 +1,500 @@
+schema_version = 1
+rust_version = "1.78"
+source_ref = "1.78.0"
+prev_ref = "1.77.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.78::lang::cfg_target_abi"
+kind = "lang"
+feature = "cfg_target_abi"
+since = "1.78"
+summary = 'Allows `cfg(target_abi = "...")`.'
+pr_url = "https://github.com/rust-lang/rust/issues/80970"
+
+[[entry]]
+id = "1.78::lang::diagnostic_namespace"
+kind = "lang"
+feature = "diagnostic_namespace"
+since = "1.78"
+summary = "Allows using the `#[diagnostic]` attribute tool namespace"
+pr_url = "https://github.com/rust-lang/rust/issues/111996"
+
+[[entry]]
+id = "1.78::lib::io_error_from_try_reserve"
+kind = "lib"
+feature = "io_error_from_try_reserve"
+since = "1.78"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<alloc::collections::TryReserveError>"
+self_types = ["std::io::Error"]
+signature = "impl From<alloc::collections::TryReserveError> for Error"
+methods = ["fn from(_: alloc::collections::TryReserveError) -> Error { ErrorKind::OutOfMemory.into() }"]
+docs_url = "https://doc.rust-lang.org/1.78.0/std/io/trait.Error.html#impl-From%3Calloc::collections::TryReserveError%3E-for-Error"
+
+[[entry]]
+id = "1.78::lib::read_shared_stdin"
+kind = "lib"
+feature = "read_shared_stdin"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Read"
+self_types = ["&Stdin"]
+signature = "impl Read for &Stdin"
+methods = [
+    "fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.lock().read(buf) }",
+    "fn read_buf(&mut self, buf: BorrowedCursor<'_>) -> io::Result<()> { self.lock().read_buf(buf) }",
+    "fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> { self.lock().read_vectored(bufs) }",
+    "fn is_read_vectored(&self) -> bool { self.lock().is_read_vectored() }",
+]
+docs_url = "https://doc.rust-lang.org/1.78.0/std/primitive.reference.html#impl-Read-for-%26Stdin"
+
+[[entry]]
+id = "1.78::const::const_barrier"
+kind = "const"
+feature = "const_barrier"
+since = "1.78"
+const_since = "1.78"
+available_in = "std"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::Barrier::new"]
+signature = "pub const fn new(n: usize) -> Barrier"
+body = "Barrier { lock: Mutex::new(BarrierState { count: 0, generation_id: 0 }), cvar: Condvar::new(), num_threads: n, }"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/sync/struct.Barrier.html#method.new"
+
+[[entry]]
+id = "1.78::relax::alloc_box_as_future"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::Box as Future>"]
+before_signature = "impl<F: ?Sized + Future + Unpin, A: Allocator> Future for Box<F, A> where A: 'static"
+after_signature = "impl<F: ?Sized + Future + Unpin, A: Allocator> Future for Box<F, A>"
+docs_url = "https://doc.rust-lang.org/1.78.0/alloc/struct.Box.html#impl-Future-for-Box"
+
+[[entry]]
+id = "1.78::relax::alloc_box_as_unpin"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::Box as Unpin>"]
+before_signature = "impl<T: ?Sized, A: Allocator> Unpin for Box<T, A> where A: 'static"
+after_signature = "impl<T: ?Sized, A: Allocator> Unpin for Box<T, A>"
+docs_url = "https://doc.rust-lang.org/1.78.0/alloc/struct.Box.html#impl-Unpin-for-Box"
+
+[[entry]]
+id = "1.78::relax::mut_t_as_asfd"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<&mut T as AsFd>"]
+before_signature = "impl<T: AsFd> AsFd for &mut T"
+after_signature = "impl<T: AsFd + ?Sized> AsFd for &mut T"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/primitive.reference.html#impl-AsFd-for-%26mut+T"
+
+[[entry]]
+id = "1.78::relax::mut_t_as_ashandle"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<&mut T as AsHandle>"]
+before_signature = "impl<T: AsHandle> AsHandle for &mut T"
+after_signature = "impl<T: AsHandle + ?Sized> AsHandle for &mut T"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/primitive.reference.html#impl-AsHandle-for-%26mut+T"
+
+[[entry]]
+id = "1.78::relax::std_os_fd_box_as_asfd"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::os::fd::Box as AsFd>"]
+before_signature = "impl<T: AsFd> AsFd for Box<T>"
+after_signature = "impl<T: AsFd + ?Sized> AsFd for Box<T>"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/os/fd/struct.Box.html#impl-AsFd-for-Box"
+
+[[entry]]
+id = "1.78::relax::std_os_windows_io_box_as_ashandle"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::os::windows::io::Box as AsHandle>"]
+before_signature = "impl<T: AsHandle> AsHandle for Box<T>"
+after_signature = "impl<T: AsHandle + ?Sized> AsHandle for Box<T>"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/os/windows/io/struct.Box.html#impl-AsHandle-for-Box"
+
+[[entry]]
+id = "1.78::relax::std_rc_rc_as_asfd"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::rc::Rc as AsFd>"]
+before_signature = "impl<T: AsFd> AsFd for std::rc::Rc<T>"
+after_signature = "impl<T: AsFd + ?Sized> AsFd for std::rc::Rc<T>"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/rc/struct.Rc.html#impl-AsFd-for-Rc"
+
+[[entry]]
+id = "1.78::relax::std_rc_rc_as_ashandle"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::rc::Rc as AsHandle>"]
+before_signature = "impl<T: AsHandle> AsHandle for std::rc::Rc<T>"
+after_signature = "impl<T: AsHandle + ?Sized> AsHandle for std::rc::Rc<T>"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/rc/struct.Rc.html#impl-AsHandle-for-Rc"
+
+[[entry]]
+id = "1.78::relax::std_sync_arc_as_asfd"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::sync::Arc as AsFd>"]
+before_signature = "impl<T: AsFd> AsFd for std::sync::Arc<T>"
+after_signature = "impl<T: AsFd + ?Sized> AsFd for std::sync::Arc<T>"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/sync/struct.Arc.html#impl-AsFd-for-Arc"
+
+[[entry]]
+id = "1.78::relax::std_sync_arc_as_ashandle"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<std::sync::Arc as AsHandle>"]
+before_signature = "impl<T: AsHandle> AsHandle for std::sync::Arc<T>"
+after_signature = "impl<T: AsHandle + ?Sized> AsHandle for std::sync::Arc<T>"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/sync/struct.Arc.html#impl-AsHandle-for-Arc"
+
+[[entry]]
+id = "1.78::relax::t_as_asfd"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<&T as AsFd>"]
+before_signature = "impl<T: AsFd> AsFd for &T"
+after_signature = "impl<T: AsFd + ?Sized> AsFd for &T"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/primitive.reference.html#impl-AsFd-for-%26T"
+
+[[entry]]
+id = "1.78::relax::t_as_ashandle"
+kind = "bound_relaxation"
+since = "1.78"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<&T as AsHandle>"]
+before_signature = "impl<T: AsHandle> AsHandle for &T"
+after_signature = "impl<T: AsHandle + ?Sized> AsHandle for &T"
+docs_url = "https://doc.rust-lang.org/1.78.0/std/primitive.reference.html#impl-AsHandle-for-%26T"
+
+[[entry]]
+id = "1.78::note::cargo::pr12852"
+kind = "note"
+since = "1.78"
+section = "Cargo"
+summary = "Stabilize lockfile v4"
+pr_url = "https://github.com/rust-lang/cargo/pull/12852"
+
+[[entry]]
+id = "1.78::note::cargo::pr12861"
+kind = "note"
+since = "1.78"
+section = "Cargo"
+summary = "Respect `rust-version` when generating lockfile"
+pr_url = "https://github.com/rust-lang/cargo/pull/12861"
+
+[[entry]]
+id = "1.78::note::cargo::pr13197"
+kind = "note"
+since = "1.78"
+section = "Cargo"
+summary = "Support `target.<triple>.rustdocflags` officially"
+pr_url = "https://github.com/rust-lang/cargo/pull/13197"
+
+[[entry]]
+id = "1.78::note::cargo::pr13337"
+kind = "note"
+since = "1.78"
+section = "Cargo"
+summary = "Control `--charset` via auto-detecting config value"
+pr_url = "https://github.com/rust-lang/cargo/pull/13337"
+
+[[entry]]
+id = "1.78::note::cargo::pr13492"
+kind = "note"
+since = "1.78"
+section = "Cargo"
+summary = "Stabilize global cache data tracking"
+pr_url = "https://github.com/rust-lang/cargo/pull/13492"
+
+[[entry]]
+id = "1.78::note::compatibility_notes::757cde8a"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = 'Fix detection of potential interior mutability in `const` initializers This code was accidentally accepted. The fix can break generic code that borrows a value of unknown type, as there is currently no way to declare "this type has no interior mutability". In the future, stabilizing the `Freeze` trait will allow proper support for such code.'
+
+[[entry]]
+id = "1.78::note::compatibility_notes::pr118247"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = "Change equality of higher ranked types to not rely on subtyping"
+pr_url = "https://github.com/rust-lang/rust/pull/118247"
+
+[[entry]]
+id = "1.78::note::compatibility_notes::pr118882"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = "When called, additionally check bounds on normalized function return type"
+pr_url = "https://github.com/rust-lang/rust/pull/118882"
+
+[[entry]]
+id = "1.78::note::compatibility_notes::pr119432"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = "Expand coverage for `arithmetic_overflow` lint"
+pr_url = "https://github.com/rust-lang/rust/pull/119432"
+
+[[entry]]
+id = "1.78::note::compatibility_notes::pr120518"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = "riscv only supports split_debuginfo=off for now"
+pr_url = "https://github.com/rust-lang/rust/pull/120518"
+
+[[entry]]
+id = "1.78::note::compatibility_notes::pr120594"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = "Many unsafe precondition checks now run for user code with debug assertions enabled This change helps users catch undefined behavior in their code, though the details of how much is checked are generally not stable."
+pr_url = "https://github.com/rust-lang/rust/pull/120594"
+
+[[entry]]
+id = "1.78::note::compatibility_notes::pr121679"
+kind = "note"
+since = "1.78"
+section = "Compatibility Notes"
+summary = "Consistently check bounds on hidden types of `impl Trait`"
+pr_url = "https://github.com/rust-lang/rust/pull/121679"
+
+[[entry]]
+id = "1.78::note::language::pr116284"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Make matching on NaN a hard error, and remove the rest of `illegal_floating_point_literal_pattern`"
+pr_url = "https://github.com/rust-lang/rust/pull/116284"
+
+[[entry]]
+id = "1.78::note::language::pr117614"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "static mut: allow mutable reference to arbitrary types, not just slices and arrays"
+pr_url = "https://github.com/rust-lang/rust/pull/117614"
+
+[[entry]]
+id = "1.78::note::language::pr117918"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Add `wasm_c_abi` lint for use of older wasm-bindgen versions This lint currently only works when using Cargo."
+pr_url = "https://github.com/rust-lang/rust/pull/117918"
+
+[[entry]]
+id = "1.78::note::language::pr118879"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Add `non_contiguous_range_endpoints` lint for singleton gaps after exclusive ranges"
+pr_url = "https://github.com/rust-lang/rust/pull/118879"
+
+[[entry]]
+id = "1.78::note::language::pr118983"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Extend `invalid_reference_casting` to include references casting to bigger memory layout"
+pr_url = "https://github.com/rust-lang/rust/pull/118983"
+
+[[entry]]
+id = "1.78::note::language::pr119338"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "`trait Trait: Auto {}`: allow upcasting from `dyn Trait` to `dyn Trait + Auto`"
+pr_url = "https://github.com/rust-lang/rust/pull/119338"
+
+[[entry]]
+id = "1.78::note::language::pr119590"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Stabilize `#[cfg(target_abi = ...)]`"
+pr_url = "https://github.com/rust-lang/rust/pull/119590"
+
+[[entry]]
+id = "1.78::note::language::pr119849"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Remove unnecessary type inference when using associated types inside of higher ranked `where`-bounds"
+pr_url = "https://github.com/rust-lang/rust/pull/119849"
+
+[[entry]]
+id = "1.78::note::language::pr119888"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Stabilize the `#[diagnostic]` namespace and `#[diagnostic::on_unimplemented]` attribute"
+pr_url = "https://github.com/rust-lang/rust/pull/119888"
+
+[[entry]]
+id = "1.78::note::language::pr119989"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Weaken eager detection of cyclic types during type inference"
+pr_url = "https://github.com/rust-lang/rust/pull/119989"
+
+[[entry]]
+id = "1.78::note::language::pr120103"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Make async-fn-in-trait implementable with concrete signatures"
+pr_url = "https://github.com/rust-lang/rust/pull/120103"
+
+[[entry]]
+id = "1.78::note::language::pr120423"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Update `indirect_structural_match` and `pointer_structural_match` lints to match RFC"
+pr_url = "https://github.com/rust-lang/rust/pull/120423"
+
+[[entry]]
+id = "1.78::note::language::pr120805"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Make non-`PartialEq`-typed consts as patterns a hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/120805"
+
+[[entry]]
+id = "1.78::note::language::pr121720"
+kind = "note"
+since = "1.78"
+section = "Language"
+summary = "Split `refining_impl_trait` lint into `_reachable`, `_internal` variants"
+pr_url = "https://github.com/rust-lang/rust/pull/121720"
+
+[[entry]]
+id = "1.78::note::libraries::pr100603"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "Optimize away poison guards when std is built with panic=abort"
+pr_url = "https://github.com/rust-lang/rust/pull/100603"
+
+[[entry]]
+id = "1.78::note::libraries::pr110211"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "Replace pthread `RwLock` with custom implementation"
+pr_url = "https://github.com/rust-lang/rust/pull/110211"
+
+[[entry]]
+id = "1.78::note::libraries::pr115386"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "PartialEq, PartialOrd: document expectations for transitive chains"
+pr_url = "https://github.com/rust-lang/rust/pull/115386"
+
+[[entry]]
+id = "1.78::note::libraries::pr120777"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "Bump Unicode to version 15.1.0, regenerate tables"
+pr_url = "https://github.com/rust-lang/rust/pull/120777"
+
+[[entry]]
+id = "1.78::note::libraries::pr121138"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "Add ASCII fast-path for `char::is_grapheme_extended`"
+pr_url = "https://github.com/rust-lang/rust/pull/121138"
+
+[[entry]]
+id = "1.78::note::libraries::pr121201"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "Make align_offset, align_to well-behaved in all cases"
+pr_url = "https://github.com/rust-lang/rust/pull/121201"
+
+[[entry]]
+id = "1.78::note::libraries::pr121768"
+kind = "note"
+since = "1.78"
+section = "Libraries"
+summary = "Implement unwind safety for Condvar on all platforms"
+pr_url = "https://github.com/rust-lang/rust/pull/121768"
+
+[[entry]]
+id = "1.78::note::stabilized_apis::pr114655"
+kind = "note"
+since = "1.78"
+section = "Stabilized APIs"
+summary = "Make `impl<Fd: AsFd>` impl take `?Sized`"
+pr_url = "https://github.com/rust-lang/rust/pull/114655"

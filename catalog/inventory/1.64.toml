@@ -1,0 +1,1803 @@
+schema_version = 1
+rust_version = "1.64"
+source_ref = "1.64.0"
+prev_ref = "1.63.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.64::lib::alloc_c_string"
+kind = "lib"
+feature = "alloc_c_string"
+since = "1.64"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::ffi::CString"]
+signature = "pub struct CString"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::ffi::FromVecWithNulError"]
+signature = "pub struct FromVecWithNulError"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::ffi::IntoStringError"]
+signature = "pub struct IntoStringError"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["alloc::ffi::NulError"]
+signature = "pub struct NulError"
+
+[[entry]]
+id = "1.64::lib::alloc_ffi"
+kind = "lib"
+feature = "alloc_ffi"
+since = "1.64"
+available_in = "alloc"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::Box<CStr> as Clone>"]
+trait_ref = "Clone"
+previously_in = "std"
+previous_since = "1.29"
+signature = "impl Clone for Box<CStr>"
+methods = ["fn clone(&self) -> Self { (**self).into() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/struct.Box.html#impl-Clone-for-Box%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::Box<CStr> as Default>"]
+trait_ref = "Default"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl Default for Box<CStr>"
+methods = ["fn default() -> Box<CStr> { let boxed: Box<[u8]> = Box::from([0]); unsafe { Box::from_raw(Box::into_raw(boxed) as *mut CStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/struct.Box.html#impl-Default-for-Box%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::Box<CStr> as From<&CStr>>"]
+trait_ref = "From<&CStr>"
+previously_in = "std"
+previous_since = "1.17"
+signature = "impl From<&CStr> for Box<CStr>"
+methods = ["fn from(s: &CStr) -> Box<CStr> { let boxed: Box<[u8]> = Box::from(s.to_bytes_with_nul()); unsafe { Box::from_raw(Box::into_raw(boxed) as *mut CStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/struct.Box.html#impl-From%3C%26CStr%3E-for-Box%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::Box<CStr> as From<CString>>"]
+trait_ref = "From<CString>"
+previously_in = "std"
+previous_since = "1.20"
+signature = "impl From<CString> for Box<CStr>"
+methods = ["fn from(s: CString) -> Box<CStr> { s.into_boxed_c_str() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/struct.Box.html#impl-From%3CCString%3E-for-Box%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::Box<CStr> as From<Cow<'_, CStr>>>"]
+trait_ref = "From<Cow<'_, CStr>>"
+previously_in = "std"
+previous_since = "1.45"
+signature = "impl From<Cow<'_, CStr>> for Box<CStr>"
+methods = ["fn from(cow: Cow<'_, CStr>) -> Box<CStr> { match cow { Cow::Borrowed(s) => Box::from(s), Cow::Owned(s) => Box::from(s), } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/struct.Box.html#impl-From%3CCow%3C'_,+CStr%3E%3E-for-Box%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::borrow::Cow<'a, CStr> as From<&'a CStr>>"]
+trait_ref = "From<&'a CStr>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<&'a CStr> for Cow<'a, CStr>"
+methods = ["fn from(s: &'a CStr) -> Cow<'a, CStr> { Cow::Borrowed(s) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/borrow/enum.Cow.html#impl-From%3C%26'a+CStr%3E-for-Cow%3C'a,+CStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::borrow::Cow<'a, CStr> as From<&'a CString>>"]
+trait_ref = "From<&'a CString>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<&'a CString> for Cow<'a, CStr>"
+methods = ["fn from(s: &'a CString) -> Cow<'a, CStr> { Cow::Borrowed(s.as_c_str()) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/borrow/enum.Cow.html#impl-From%3C%26'a+CString%3E-for-Cow%3C'a,+CStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::borrow::Cow<'a, CStr> as From<CString>>"]
+trait_ref = "From<CString>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<CString> for Cow<'a, CStr>"
+methods = ["fn from(s: CString) -> Cow<'a, CStr> { Cow::Owned(s) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/borrow/enum.Cow.html#impl-From%3CCString%3E-for-Cow%3C'a,+CStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CStr as ToOwned>"]
+trait_ref = "ToOwned"
+previously_in = "std"
+previous_since = "1.3"
+signature = "impl ToOwned for CStr"
+methods = [
+    "fn to_owned(&self) -> CString { CString { inner: self.to_bytes_with_nul().into() } }",
+    "fn clone_into(&self, target: &mut CString) { let mut b = into_vec(mem::take(&mut target.inner)); self.to_bytes_with_nul().clone_into(&mut b); target.inner = b.into_boxed_slice(); }",
+]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CStr.html#impl-ToOwned-for-CStr"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as AsRef<CStr>>"]
+trait_ref = "AsRef<CStr>"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl AsRef<CStr> for CString"
+methods = ["fn as_ref(&self) -> &CStr { self }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-AsRef%3CCStr%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as Borrow<CStr>>"]
+trait_ref = "Borrow<CStr>"
+previously_in = "std"
+previous_since = "1.3"
+signature = "impl Borrow<CStr> for CString"
+methods = ["fn borrow(&self) -> &CStr { self }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-Borrow%3CCStr%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as Default>"]
+trait_ref = "Default"
+previously_in = "std"
+previous_since = "1.10"
+signature = "impl Default for CString"
+methods = ["fn default() -> CString { let a: &CStr = Default::default(); a.to_owned() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-Default-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as Drop>"]
+trait_ref = "Drop"
+previously_in = "std"
+previous_since = "1.13"
+signature = "impl Drop for CString"
+methods = ["fn drop(&mut self) { unsafe { *self.inner.get_unchecked_mut(0) = 0; } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-Drop-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as From<&CStr>>"]
+trait_ref = "From<&CStr>"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl From<&CStr> for CString"
+methods = ["fn from(s: &CStr) -> CString { s.to_owned() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-From%3C%26CStr%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as From<Box<CStr>>>"]
+trait_ref = "From<Box<CStr>>"
+previously_in = "std"
+previous_since = "1.18"
+signature = "impl From<Box<CStr>> for CString"
+methods = ["fn from(s: Box<CStr>) -> CString { let raw = Box::into_raw(s) as *mut [u8]; CString { inner: unsafe { Box::from_raw(raw) } } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-From%3CBox%3CCStr%3E%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as From<Cow<'a, CStr>>>"]
+trait_ref = "From<Cow<'a, CStr>>"
+previously_in = "std"
+previous_since = "1.28"
+signature = "impl<'a> From<Cow<'a, CStr>> for CString"
+methods = ["fn from(s: Cow<'a, CStr>) -> Self { s.into_owned() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-From%3CCow%3C'a,+CStr%3E%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as From<Vec<NonZeroU8>>>"]
+trait_ref = "From<Vec<NonZeroU8>>"
+previously_in = "std"
+previous_since = "1.43"
+signature = "impl From<Vec<NonZeroU8>> for CString"
+methods = ["fn from(v: Vec<NonZeroU8>) -> CString { unsafe { let v: Vec<u8> = { let (ptr, len, cap): (*mut NonZeroU8, _, _) = Vec::into_raw_parts(v); Vec::from_raw_parts(ptr.cast::<u8>(), len, cap) }; Self::_from_vec_unchecked(v) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-From%3CVec%3CNonZeroU8%3E%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as fmt::Debug>"]
+trait_ref = "fmt::Debug"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Debug for CString"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, f) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-Debug-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as ops::Deref>"]
+trait_ref = "ops::Deref"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl ops::Deref for CString"
+methods = ["fn deref(&self) -> &CStr { unsafe { CStr::from_bytes_with_nul_unchecked(self.as_bytes_with_nul()) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-Deref-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::CString as ops::Index<ops::RangeFull>>"]
+trait_ref = "ops::Index<ops::RangeFull>"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl ops::Index<ops::RangeFull> for CString"
+methods = ["fn index(&self, _index: ops::RangeFull) -> &CStr { self }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.CString.html#impl-Index%3Cops::RangeFull%3E-for-CString"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::FromVecWithNulError as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.58"
+signature = "impl fmt::Display for FromVecWithNulError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.error_kind { FromBytesWithNulErrorKind::InteriorNul(pos) => { write!(f, "data provided contains an interior nul byte at pos {pos}") } FromBytesWithNulErrorKind::NotNulTerminated => { write!(f, "data provided is not nul terminated") } } }"""]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.FromVecWithNulError.html#impl-Display-for-FromVecWithNulError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::IntoStringError as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl fmt::Display for IntoStringError"
+methods = ["fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.description().fmt(f) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.IntoStringError.html#impl-Display-for-IntoStringError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::ffi::NulError as fmt::Display>"]
+trait_ref = "fmt::Display"
+previously_in = "std"
+previous_since = "1.0"
+signature = "impl fmt::Display for NulError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "nul byte found in provided data at position: {}", self.0) }"""]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/struct.NulError.html#impl-Display-for-NulError"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::rc::Rc<CStr> as From<&CStr>>"]
+trait_ref = "From<&CStr>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<&CStr> for Rc<CStr>"
+methods = ["fn from(s: &CStr) -> Rc<CStr> { let rc: Rc<[u8]> = Rc::from(s.to_bytes_with_nul()); unsafe { Rc::from_raw(Rc::into_raw(rc) as *const CStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/rc/struct.Rc.html#impl-From%3C%26CStr%3E-for-Rc%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::rc::Rc<CStr> as From<CString>>"]
+trait_ref = "From<CString>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<CString> for Rc<CStr>"
+methods = ["fn from(s: CString) -> Rc<CStr> { let rc: Rc<[u8]> = Rc::from(s.into_inner()); unsafe { Rc::from_raw(Rc::into_raw(rc) as *const CStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/rc/struct.Rc.html#impl-From%3CCString%3E-for-Rc%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::sync::Arc<CStr> as From<&CStr>>"]
+trait_ref = "From<&CStr>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<&CStr> for Arc<CStr>"
+methods = ["fn from(s: &CStr) -> Arc<CStr> { let arc: Arc<[u8]> = Arc::from(s.to_bytes_with_nul()); unsafe { Arc::from_raw(Arc::into_raw(arc) as *const CStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/sync/struct.Arc.html#impl-From%3C%26CStr%3E-for-Arc%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::sync::Arc<CStr> as From<CString>>"]
+trait_ref = "From<CString>"
+previously_in = "std"
+previous_since = "1.24"
+signature = "impl From<CString> for Arc<CStr>"
+methods = ["fn from(s: CString) -> Arc<CStr> { let arc: Arc<[u8]> = Arc::from(s.into_inner()); unsafe { Arc::from_raw(Arc::into_raw(arc) as *const CStr) } }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/sync/struct.Arc.html#impl-From%3CCString%3E-for-Arc%3CCStr%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["<alloc::vec::Vec<u8> as From<CString>>"]
+trait_ref = "From<CString>"
+previously_in = "std"
+previous_since = "1.7"
+signature = "impl From<CString> for Vec<u8>"
+methods = ["fn from(s: CString) -> Vec<u8> { s.into_bytes() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/vec/struct.Vec.html#impl-From%3CCString%3E-for-Vec%3Cu8%3E"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CStr::into_c_string"]
+previously_in = "std"
+previous_since = "1.20"
+signature = "pub fn into_c_string(self: Box<Self>) -> CString"
+body = "CString::from(self)"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CStr/struct.into_c_string.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CStr::to_string_lossy"]
+previously_in = "std"
+previous_since = "1.4"
+signature = "pub fn to_string_lossy(&self) -> Cow<'_, str>"
+body = "String::from_utf8_lossy(self.to_bytes())"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CStr/struct.to_string_lossy.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::as_bytes"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn as_bytes(&self) -> &[u8]"
+body = "unsafe { self.inner.get_unchecked(..self.inner.len() - 1) }"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.as_bytes.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::as_bytes_with_nul"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn as_bytes_with_nul(&self) -> &[u8]"
+body = "&self.inner"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.as_bytes_with_nul.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::as_c_str"]
+previously_in = "std"
+previous_since = "1.20"
+signature = "pub fn as_c_str(&self) -> &CStr"
+body = "&*self"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.as_c_str.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::from_raw"]
+previously_in = "std"
+previous_since = "1.4"
+signature = "pub unsafe fn from_raw(ptr: *mut c_char) -> CString"
+body = 'unsafe { extern "C" { /// Provided by libc or compiler_builtins. fn strlen(s: *const c_char) -> usize; } let len = strlen(ptr) + 1; let slice = slice::from_raw_parts_mut(ptr, len as usize); CString { inner: Box::from_raw(slice as *mut [c_char] as *mut [u8]) } }'
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.from_raw.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::from_vec_unchecked"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub unsafe fn from_vec_unchecked(v: Vec<u8>) -> Self"
+body = "debug_assert!(memchr::memchr(0, &v).is_none()); unsafe { Self::_from_vec_unchecked(v) }"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.from_vec_unchecked.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::from_vec_with_nul"]
+previously_in = "std"
+previous_since = "1.58"
+signature = "pub fn from_vec_with_nul(v: Vec<u8>) -> Result<Self, FromVecWithNulError>"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.from_vec_with_nul.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::from_vec_with_nul_unchecked"]
+previously_in = "std"
+previous_since = "1.58"
+signature = "pub unsafe fn from_vec_with_nul_unchecked(v: Vec<u8>) -> Self"
+body = "debug_assert!(memchr::memchr(0, &v).unwrap() + 1 == v.len()); unsafe { Self::_from_vec_with_nul_unchecked(v) }"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.from_vec_with_nul_unchecked.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::into_boxed_c_str"]
+previously_in = "std"
+previous_since = "1.20"
+signature = "pub fn into_boxed_c_str(self) -> Box<CStr>"
+body = "unsafe { Box::from_raw(Box::into_raw(self.into_inner()) as *mut CStr) }"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.into_boxed_c_str.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::into_bytes"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn into_bytes(self) -> Vec<u8>"
+body = "let mut vec = into_vec(self.into_inner()); let _nul = vec.pop(); debug_assert_eq!(_nul, Some(0u8)); vec"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.into_bytes.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::into_bytes_with_nul"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn into_bytes_with_nul(self) -> Vec<u8>"
+body = "into_vec(self.into_inner())"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.into_bytes_with_nul.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::into_raw"]
+previously_in = "std"
+previous_since = "1.4"
+signature = "pub fn into_raw(self) -> *mut c_char"
+body = "Box::into_raw(self.into_inner()) as *mut c_char"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.into_raw.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::into_string"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn into_string(self) -> Result<String, IntoStringError>"
+body = "String::from_utf8(self.into_bytes()).map_err(|e| IntoStringError { error: e.utf8_error(), inner: unsafe { Self::_from_vec_unchecked(e.into_bytes()) }, })"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.into_string.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::CString::new"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn new<T: Into<Vec<u8>>>(t: T) -> Result<CString, NulError>"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/CString/struct.new.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::FromVecWithNulError::as_bytes"]
+previously_in = "std"
+previous_since = "1.58"
+signature = "pub fn as_bytes(&self) -> &[u8]"
+body = "&self.bytes[..]"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/FromVecWithNulError/struct.as_bytes.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::FromVecWithNulError::into_bytes"]
+previously_in = "std"
+previous_since = "1.58"
+signature = "pub fn into_bytes(self) -> Vec<u8>"
+body = "self.bytes"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/FromVecWithNulError/struct.into_bytes.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::IntoStringError::into_cstring"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn into_cstring(self) -> CString"
+body = "self.inner"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/IntoStringError/struct.into_cstring.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::IntoStringError::utf8_error"]
+previously_in = "std"
+previous_since = "1.7"
+signature = "pub fn utf8_error(&self) -> Utf8Error"
+body = "self.error"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/IntoStringError/struct.utf8_error.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::NulError::into_vec"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn into_vec(self) -> Vec<u8>"
+body = "self.1"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/NulError/struct.into_vec.html"
+
+[[entry.items]]
+item_kind = "crate_promotion"
+paths = ["alloc::ffi::NulError::nul_position"]
+previously_in = "std"
+previous_since = "1.0"
+signature = "pub fn nul_position(&self) -> usize"
+body = "self.0"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/ffi/NulError/struct.nul_position.html"
+
+[[entry]]
+id = "1.64::lib::asfd_ptrs"
+kind = "lib"
+feature = "asfd_ptrs"
+since = "1.64"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::os::owned::Box"]
+signature = "impl<T: AsFd> AsFd for Box<T>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/std/os/owned/struct.Box.html#impl-AsFd-for-Box"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::sync::Arc"]
+signature = "impl<T: AsFd> AsFd for std::sync::Arc<T>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/std/sync/struct.Arc.html#impl-AsFd-for-Arc"
+
+[[entry]]
+id = "1.64::lib::btree_unwindsafe"
+kind = "lib"
+feature = "btree_unwindsafe"
+since = "1.64"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "core::panic::UnwindSafe"
+self_types = ["alloc::collections::map::BTreeMap"]
+where_bounds = "where A: core::panic::UnwindSafe, K: core::panic::RefUnwindSafe, V: core::panic::RefUnwindSafe"
+signature = "impl<K, V, A: Allocator + Clone> core::panic::UnwindSafe for BTreeMap<K, V, A> where A: core::panic::UnwindSafe, K: core::panic::RefUnwindSafe, V: core::panic::RefUnwindSafe"
+docs_url = "https://doc.rust-lang.org/1.64.0/alloc/collections/map/struct.BTreeMap.html#impl-UnwindSafe-for-BTreeMap"
+
+[[entry]]
+id = "1.64::lib::core_c_str"
+kind = "lib"
+feature = "core_c_str"
+since = "1.64"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::ffi::CStr"]
+signature = "pub struct CStr"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/struct.CStr.html"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::ffi::FromBytesWithNulError"]
+signature = "pub struct FromBytesWithNulError"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::ffi::FromBytesUntilNulError"]
+reexport_of = "core::ffi::FromBytesUntilNulError"
+signature = "pub use core::ffi::FromBytesUntilNulError as FromBytesUntilNulError"
+
+[[entry]]
+id = "1.64::lib::core_ffi_c"
+kind = "lib"
+feature = "core_ffi_c"
+since = "1.64"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_char"]
+signature = "pub type c_char = c_char_definition::c_char"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_char.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_double"]
+signature = "pub type c_double = f64"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_double.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_float"]
+signature = "pub type c_float = f32"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_float.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_int"]
+signature = "pub type c_int = c_int_definition::c_int"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_int.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_long"]
+signature = "pub type c_long = c_long_definition::c_long"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_long.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_longlong"]
+signature = "pub type c_longlong = i64"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_longlong.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_schar"]
+signature = "pub type c_schar = i8"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_schar.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_short"]
+signature = "pub type c_short = i16"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_short.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_uchar"]
+signature = "pub type c_uchar = u8"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_uchar.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_uint"]
+signature = "pub type c_uint = c_int_definition::c_uint"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_uint.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_ulong"]
+signature = "pub type c_ulong = c_long_definition::c_ulong"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_ulong.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_ulonglong"]
+signature = "pub type c_ulonglong = u64"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_ulonglong.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::ffi::c_ushort"]
+signature = "pub type c_ushort = u16"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ffi/type.c_ushort.html"
+
+[[entry]]
+id = "1.64::lib::future_poll_fn"
+kind = "lib"
+feature = "future_poll_fn"
+since = "1.64"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Future"
+self_types = ["core::future::PollFn"]
+where_bounds = "where F: FnMut(&mut Context<'_>) -> Poll<T>"
+signature = "impl<T, F> Future for PollFn<F> where F: FnMut(&mut Context<'_>) -> Poll<T>"
+methods = ["fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> { (&mut self.f)(cx) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/struct.PollFn.html#impl-Future-for-PollFn"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Unpin"
+self_types = ["core::future::PollFn"]
+signature = "impl<F> Unpin for PollFn<F>"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/struct.PollFn.html#impl-Unpin-for-PollFn"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::future::PollFn"]
+signature = "impl<F> fmt::Debug for PollFn<F>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("PollFn").finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/struct.PollFn.html#impl-Debug-for-PollFn"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::future::PollFn"]
+signature = "pub struct PollFn<F>"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/struct.PollFn.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::future::poll_fn"]
+where_bounds = "where F: FnMut(&mut Context<'_>) -> Poll<T>"
+signature = "pub fn poll_fn<T, F>(f: F) -> PollFn<F> where F: FnMut(&mut Context<'_>) -> Poll<T>"
+body = "PollFn { f }"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/fn.poll_fn.html"
+
+[[entry]]
+id = "1.64::lib::into_future"
+kind = "lib"
+feature = "into_future"
+since = "1.64"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IntoFuture"
+self_types = ["core::future::F"]
+signature = "impl<F: Future> IntoFuture for F"
+methods = ["fn into_future(self) -> Self::IntoFuture { self }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/struct.F.html#impl-IntoFuture-for-F"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["core::future::IntoFuture"]
+signature = "pub trait IntoFuture"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/trait.IntoFuture.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::future::IntoFuture::IntoFuture"]
+signature = "pub type IntoFuture"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/IntoFuture/type.IntoFuture.html"
+
+[[entry.items]]
+item_kind = "type_alias"
+paths = ["core::future::IntoFuture::Output"]
+signature = "pub type Output"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/IntoFuture/type.Output.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::future::IntoFuture::into_future"]
+signature = "pub fn into_future(self) -> Self::IntoFuture"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/future/struct.IntoFuture.html#tymethod.into_future"
+
+[[entry]]
+id = "1.64::lib::nonzero_checked_ops"
+kind = "lib"
+feature = "nonzero_checked_ops"
+since = "1.64"
+const_since = "1.64"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::abs"]
+signature = "pub const fn abs(self) -> NonZeroI128"
+body = "unsafe{NonZeroI128::new_unchecked(self.get().abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::checked_abs"]
+signature = "pub const fn checked_abs(self) -> Option<NonZeroI128>"
+body = "if let Some(nz)=self.get().checked_abs(){Some(unsafe{NonZeroI128::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.checked_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroI128) -> Option<NonZeroI128>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroI128::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroI128>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroI128::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::overflowing_abs"]
+signature = "pub const fn overflowing_abs(self) -> (NonZeroI128,bool)"
+body = "let(nz,flag)=self.get().overflowing_abs();(unsafe{NonZeroI128::new_unchecked(nz)},flag,)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.overflowing_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::saturating_abs"]
+signature = "pub const fn saturating_abs(self) -> NonZeroI128"
+body = "unsafe{NonZeroI128::new_unchecked(self.get().saturating_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.saturating_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroI128) -> NonZeroI128"
+body = "unsafe{NonZeroI128::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroI128"
+body = "unsafe{NonZeroI128::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::unsigned_abs"]
+signature = "pub const fn unsigned_abs(self) -> NonZeroU128"
+body = "unsafe{NonZeroU128::new_unchecked(self.get().unsigned_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.unsigned_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI128::wrapping_abs"]
+signature = "pub const fn wrapping_abs(self) -> NonZeroI128"
+body = "unsafe{NonZeroI128::new_unchecked(self.get().wrapping_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI128.html#method.wrapping_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::abs"]
+signature = "pub const fn abs(self) -> NonZeroI16"
+body = "unsafe{NonZeroI16::new_unchecked(self.get().abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::checked_abs"]
+signature = "pub const fn checked_abs(self) -> Option<NonZeroI16>"
+body = "if let Some(nz)=self.get().checked_abs(){Some(unsafe{NonZeroI16::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.checked_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroI16) -> Option<NonZeroI16>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroI16::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroI16>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroI16::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::overflowing_abs"]
+signature = "pub const fn overflowing_abs(self) -> (NonZeroI16,bool)"
+body = "let(nz,flag)=self.get().overflowing_abs();(unsafe{NonZeroI16::new_unchecked(nz)},flag,)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.overflowing_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::saturating_abs"]
+signature = "pub const fn saturating_abs(self) -> NonZeroI16"
+body = "unsafe{NonZeroI16::new_unchecked(self.get().saturating_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.saturating_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroI16) -> NonZeroI16"
+body = "unsafe{NonZeroI16::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroI16"
+body = "unsafe{NonZeroI16::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::unsigned_abs"]
+signature = "pub const fn unsigned_abs(self) -> NonZeroU16"
+body = "unsafe{NonZeroU16::new_unchecked(self.get().unsigned_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.unsigned_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI16::wrapping_abs"]
+signature = "pub const fn wrapping_abs(self) -> NonZeroI16"
+body = "unsafe{NonZeroI16::new_unchecked(self.get().wrapping_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI16.html#method.wrapping_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::abs"]
+signature = "pub const fn abs(self) -> NonZeroI32"
+body = "unsafe{NonZeroI32::new_unchecked(self.get().abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::checked_abs"]
+signature = "pub const fn checked_abs(self) -> Option<NonZeroI32>"
+body = "if let Some(nz)=self.get().checked_abs(){Some(unsafe{NonZeroI32::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.checked_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroI32) -> Option<NonZeroI32>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroI32::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroI32>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroI32::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::overflowing_abs"]
+signature = "pub const fn overflowing_abs(self) -> (NonZeroI32,bool)"
+body = "let(nz,flag)=self.get().overflowing_abs();(unsafe{NonZeroI32::new_unchecked(nz)},flag,)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.overflowing_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::saturating_abs"]
+signature = "pub const fn saturating_abs(self) -> NonZeroI32"
+body = "unsafe{NonZeroI32::new_unchecked(self.get().saturating_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.saturating_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroI32) -> NonZeroI32"
+body = "unsafe{NonZeroI32::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroI32"
+body = "unsafe{NonZeroI32::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::unsigned_abs"]
+signature = "pub const fn unsigned_abs(self) -> NonZeroU32"
+body = "unsafe{NonZeroU32::new_unchecked(self.get().unsigned_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.unsigned_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI32::wrapping_abs"]
+signature = "pub const fn wrapping_abs(self) -> NonZeroI32"
+body = "unsafe{NonZeroI32::new_unchecked(self.get().wrapping_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI32.html#method.wrapping_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::abs"]
+signature = "pub const fn abs(self) -> NonZeroI64"
+body = "unsafe{NonZeroI64::new_unchecked(self.get().abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::checked_abs"]
+signature = "pub const fn checked_abs(self) -> Option<NonZeroI64>"
+body = "if let Some(nz)=self.get().checked_abs(){Some(unsafe{NonZeroI64::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.checked_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroI64) -> Option<NonZeroI64>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroI64::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroI64>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroI64::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::overflowing_abs"]
+signature = "pub const fn overflowing_abs(self) -> (NonZeroI64,bool)"
+body = "let(nz,flag)=self.get().overflowing_abs();(unsafe{NonZeroI64::new_unchecked(nz)},flag,)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.overflowing_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::saturating_abs"]
+signature = "pub const fn saturating_abs(self) -> NonZeroI64"
+body = "unsafe{NonZeroI64::new_unchecked(self.get().saturating_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.saturating_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroI64) -> NonZeroI64"
+body = "unsafe{NonZeroI64::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroI64"
+body = "unsafe{NonZeroI64::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::unsigned_abs"]
+signature = "pub const fn unsigned_abs(self) -> NonZeroU64"
+body = "unsafe{NonZeroU64::new_unchecked(self.get().unsigned_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.unsigned_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI64::wrapping_abs"]
+signature = "pub const fn wrapping_abs(self) -> NonZeroI64"
+body = "unsafe{NonZeroI64::new_unchecked(self.get().wrapping_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI64.html#method.wrapping_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::abs"]
+signature = "pub const fn abs(self) -> NonZeroI8"
+body = "unsafe{NonZeroI8::new_unchecked(self.get().abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::checked_abs"]
+signature = "pub const fn checked_abs(self) -> Option<NonZeroI8>"
+body = "if let Some(nz)=self.get().checked_abs(){Some(unsafe{NonZeroI8::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.checked_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroI8) -> Option<NonZeroI8>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroI8::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroI8>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroI8::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::overflowing_abs"]
+signature = "pub const fn overflowing_abs(self) -> (NonZeroI8,bool)"
+body = "let(nz,flag)=self.get().overflowing_abs();(unsafe{NonZeroI8::new_unchecked(nz)},flag,)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.overflowing_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::saturating_abs"]
+signature = "pub const fn saturating_abs(self) -> NonZeroI8"
+body = "unsafe{NonZeroI8::new_unchecked(self.get().saturating_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.saturating_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroI8) -> NonZeroI8"
+body = "unsafe{NonZeroI8::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroI8"
+body = "unsafe{NonZeroI8::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::unsigned_abs"]
+signature = "pub const fn unsigned_abs(self) -> NonZeroU8"
+body = "unsafe{NonZeroU8::new_unchecked(self.get().unsigned_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.unsigned_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroI8::wrapping_abs"]
+signature = "pub const fn wrapping_abs(self) -> NonZeroI8"
+body = "unsafe{NonZeroI8::new_unchecked(self.get().wrapping_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroI8.html#method.wrapping_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::abs"]
+signature = "pub const fn abs(self) -> NonZeroIsize"
+body = "unsafe{NonZeroIsize::new_unchecked(self.get().abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::checked_abs"]
+signature = "pub const fn checked_abs(self) -> Option<NonZeroIsize>"
+body = "if let Some(nz)=self.get().checked_abs(){Some(unsafe{NonZeroIsize::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.checked_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroIsize) -> Option<NonZeroIsize>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroIsize::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroIsize>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroIsize::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::overflowing_abs"]
+signature = "pub const fn overflowing_abs(self) -> (NonZeroIsize,bool)"
+body = "let(nz,flag)=self.get().overflowing_abs();(unsafe{NonZeroIsize::new_unchecked(nz)},flag,)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.overflowing_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::saturating_abs"]
+signature = "pub const fn saturating_abs(self) -> NonZeroIsize"
+body = "unsafe{NonZeroIsize::new_unchecked(self.get().saturating_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.saturating_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroIsize) -> NonZeroIsize"
+body = "unsafe{NonZeroIsize::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroIsize"
+body = "unsafe{NonZeroIsize::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::unsigned_abs"]
+signature = "pub const fn unsigned_abs(self) -> NonZeroUsize"
+body = "unsafe{NonZeroUsize::new_unchecked(self.get().unsigned_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.unsigned_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroIsize::wrapping_abs"]
+signature = "pub const fn wrapping_abs(self) -> NonZeroIsize"
+body = "unsafe{NonZeroIsize::new_unchecked(self.get().wrapping_abs())}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroIsize.html#method.wrapping_abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::checked_add"]
+signature = "pub const fn checked_add(self, other:u128) -> Option<NonZeroU128>"
+body = "if let Some(result)=self.get().checked_add(other){Some(unsafe{NonZeroU128::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroU128) -> Option<NonZeroU128>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroU128::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::checked_next_power_of_two"]
+signature = "pub const fn checked_next_power_of_two(self) -> Option<NonZeroU128>"
+body = "if let Some(nz)=self.get().checked_next_power_of_two(){Some(unsafe{NonZeroU128::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.checked_next_power_of_two"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroU128>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroU128::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::saturating_add"]
+signature = "pub const fn saturating_add(self, other:u128) -> NonZeroU128"
+body = "unsafe{NonZeroU128::new_unchecked(self.get().saturating_add(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroU128) -> NonZeroU128"
+body = "unsafe{NonZeroU128::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU128::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroU128"
+body = "unsafe{NonZeroU128::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU128.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::checked_add"]
+signature = "pub const fn checked_add(self, other:u16) -> Option<NonZeroU16>"
+body = "if let Some(result)=self.get().checked_add(other){Some(unsafe{NonZeroU16::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroU16) -> Option<NonZeroU16>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroU16::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::checked_next_power_of_two"]
+signature = "pub const fn checked_next_power_of_two(self) -> Option<NonZeroU16>"
+body = "if let Some(nz)=self.get().checked_next_power_of_two(){Some(unsafe{NonZeroU16::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.checked_next_power_of_two"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroU16>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroU16::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::saturating_add"]
+signature = "pub const fn saturating_add(self, other:u16) -> NonZeroU16"
+body = "unsafe{NonZeroU16::new_unchecked(self.get().saturating_add(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroU16) -> NonZeroU16"
+body = "unsafe{NonZeroU16::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU16::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroU16"
+body = "unsafe{NonZeroU16::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU16.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::checked_add"]
+signature = "pub const fn checked_add(self, other:u32) -> Option<NonZeroU32>"
+body = "if let Some(result)=self.get().checked_add(other){Some(unsafe{NonZeroU32::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroU32) -> Option<NonZeroU32>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroU32::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::checked_next_power_of_two"]
+signature = "pub const fn checked_next_power_of_two(self) -> Option<NonZeroU32>"
+body = "if let Some(nz)=self.get().checked_next_power_of_two(){Some(unsafe{NonZeroU32::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.checked_next_power_of_two"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroU32>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroU32::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::saturating_add"]
+signature = "pub const fn saturating_add(self, other:u32) -> NonZeroU32"
+body = "unsafe{NonZeroU32::new_unchecked(self.get().saturating_add(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroU32) -> NonZeroU32"
+body = "unsafe{NonZeroU32::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU32::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroU32"
+body = "unsafe{NonZeroU32::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU32.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::checked_add"]
+signature = "pub const fn checked_add(self, other:u64) -> Option<NonZeroU64>"
+body = "if let Some(result)=self.get().checked_add(other){Some(unsafe{NonZeroU64::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroU64) -> Option<NonZeroU64>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroU64::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::checked_next_power_of_two"]
+signature = "pub const fn checked_next_power_of_two(self) -> Option<NonZeroU64>"
+body = "if let Some(nz)=self.get().checked_next_power_of_two(){Some(unsafe{NonZeroU64::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.checked_next_power_of_two"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroU64>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroU64::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::saturating_add"]
+signature = "pub const fn saturating_add(self, other:u64) -> NonZeroU64"
+body = "unsafe{NonZeroU64::new_unchecked(self.get().saturating_add(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroU64) -> NonZeroU64"
+body = "unsafe{NonZeroU64::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU64::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroU64"
+body = "unsafe{NonZeroU64::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU64.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::checked_add"]
+signature = "pub const fn checked_add(self, other:u8) -> Option<NonZeroU8>"
+body = "if let Some(result)=self.get().checked_add(other){Some(unsafe{NonZeroU8::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroU8) -> Option<NonZeroU8>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroU8::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::checked_next_power_of_two"]
+signature = "pub const fn checked_next_power_of_two(self) -> Option<NonZeroU8>"
+body = "if let Some(nz)=self.get().checked_next_power_of_two(){Some(unsafe{NonZeroU8::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.checked_next_power_of_two"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroU8>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroU8::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::saturating_add"]
+signature = "pub const fn saturating_add(self, other:u8) -> NonZeroU8"
+body = "unsafe{NonZeroU8::new_unchecked(self.get().saturating_add(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroU8) -> NonZeroU8"
+body = "unsafe{NonZeroU8::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroU8::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroU8"
+body = "unsafe{NonZeroU8::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroU8.html#method.saturating_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::checked_add"]
+signature = "pub const fn checked_add(self, other:usize) -> Option<NonZeroUsize>"
+body = "if let Some(result)=self.get().checked_add(other){Some(unsafe{NonZeroUsize::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.checked_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::checked_mul"]
+signature = "pub const fn checked_mul(self, other:NonZeroUsize) -> Option<NonZeroUsize>"
+body = "if let Some(result)=self.get().checked_mul(other.get()){Some(unsafe{NonZeroUsize::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.checked_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::checked_next_power_of_two"]
+signature = "pub const fn checked_next_power_of_two(self) -> Option<NonZeroUsize>"
+body = "if let Some(nz)=self.get().checked_next_power_of_two(){Some(unsafe{NonZeroUsize::new_unchecked(nz)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.checked_next_power_of_two"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::checked_pow"]
+signature = "pub const fn checked_pow(self, other:u32) -> Option<NonZeroUsize>"
+body = "if let Some(result)=self.get().checked_pow(other){Some(unsafe{NonZeroUsize::new_unchecked(result)})}else{None}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.checked_pow"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::saturating_add"]
+signature = "pub const fn saturating_add(self, other:usize) -> NonZeroUsize"
+body = "unsafe{NonZeroUsize::new_unchecked(self.get().saturating_add(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.saturating_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::saturating_mul"]
+signature = "pub const fn saturating_mul(self, other:NonZeroUsize) -> NonZeroUsize"
+body = "unsafe{NonZeroUsize::new_unchecked(self.get().saturating_mul(other.get()))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.saturating_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::num::NonZeroUsize::saturating_pow"]
+signature = "pub const fn saturating_pow(self, other:u32) -> NonZeroUsize"
+body = "unsafe{NonZeroUsize::new_unchecked(self.get().saturating_pow(other))}"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/num/struct.NonZeroUsize.html#method.saturating_pow"
+
+[[entry]]
+id = "1.64::lib::os_string_fmt_write"
+kind = "lib"
+feature = "os_string_fmt_write"
+since = "1.64"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Write"
+self_types = ["std::ffi::OsString"]
+signature = "impl fmt::Write for OsString"
+methods = ["fn write_str(&mut self, s: &str) -> fmt::Result { self.push(s); Ok(()) }"]
+docs_url = "https://doc.rust-lang.org/1.64.0/std/ffi/struct.OsString.html#impl-Write-for-OsString"
+
+[[entry]]
+id = "1.64::lib::process_set_process_group"
+kind = "lib"
+feature = "process_set_process_group"
+since = "1.64"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::process::CommandExt::process_group"]
+signature = "pub fn process_group(&mut self, pgroup: i32) -> &mut process::Command"
+docs_url = "https://doc.rust-lang.org/1.64.0/std/os/unix/process/struct.CommandExt.html#tymethod.process_group"
+
+[[entry]]
+id = "1.64::lib::ready_macro"
+kind = "lib"
+feature = "ready_macro"
+since = "1.64"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "macro"
+paths = ["core::task::ready"]
+signature = "macro_rules! ready"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/task/macro.ready.html"
+
+[[entry]]
+id = "1.64::lib::tcp_listener_incoming_fused_iterator"
+kind = "lib"
+feature = "tcp_listener_incoming_fused_iterator"
+since = "1.64"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FusedIterator"
+self_types = ["std::net::Incoming"]
+signature = "impl FusedIterator for Incoming<'_>"
+docs_url = "https://doc.rust-lang.org/1.64.0/std/net/struct.Incoming.html#impl-FusedIterator-for-Incoming"
+
+[[entry]]
+id = "1.64::lib::windows_file_type_ext"
+kind = "lib"
+feature = "windows_file_type_ext"
+since = "1.64"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "FileTypeExt"
+self_types = ["fs::FileType"]
+signature = "impl FileTypeExt for fs::FileType"
+methods = [
+    "fn is_symlink_dir(&self) -> bool { self.as_inner().is_symlink_dir() }",
+    "fn is_symlink_file(&self) -> bool { self.as_inner().is_symlink_file() }",
+]
+docs_url = "https://doc.rust-lang.org/1.64.0/fs/struct.FileType.html#impl-FileTypeExt-for-FileType"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["fs::FileType"]
+signature = "impl Sealed for fs::FileType"
+docs_url = "https://doc.rust-lang.org/1.64.0/fs/struct.FileType.html#impl-Sealed-for-FileType"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::windows::fs::FileTypeExt"]
+signature = "pub trait FileTypeExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.64.0/std/os/windows/fs/trait.FileTypeExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::fs::FileTypeExt::is_symlink_dir"]
+signature = "pub fn is_symlink_dir(&self) -> bool"
+docs_url = "https://doc.rust-lang.org/1.64.0/std/os/windows/fs/struct.FileTypeExt.html#tymethod.is_symlink_dir"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::windows::fs::FileTypeExt::is_symlink_file"]
+signature = "pub fn is_symlink_file(&self) -> bool"
+docs_url = "https://doc.rust-lang.org/1.64.0/std/os/windows/fs/struct.FileTypeExt.html#tymethod.is_symlink_file"
+
+[[entry]]
+id = "1.64::const::const_slice_from_raw_parts"
+kind = "const"
+feature = "const_slice_from_raw_parts"
+since = "1.64"
+const_since = "1.64"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::slice_from_raw_parts"]
+signature = "pub const fn slice_from_raw_parts<T>(data: *const T, len: usize) -> *const [T]"
+body = "from_raw_parts(data.cast(), len)"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/ptr/fn.slice_from_raw_parts.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::slice::from_raw_parts"]
+signature = "pub const unsafe fn from_raw_parts<'a, T>(data: *const T, len: usize) -> &'a [T]"
+body = "unsafe { assert_unsafe_precondition!(is_aligned_and_not_null(data) && crate::mem::size_of::<T>().saturating_mul(len)<= isize::MAX as usize); &*ptr::slice_from_raw_parts(data, len) }"
+docs_url = "https://doc.rust-lang.org/1.64.0/core/slice/fn.from_raw_parts.html"
+
+[[entry]]
+id = "1.64::note::cargo::pr10079"
+kind = "note"
+since = "1.64"
+section = "Cargo"
+summary = "Significantly improved the performance fetching git dependencies from GitHub when using a hash in the `rev` field."
+pr_url = "https://github.com/rust-lang/cargo/pull/10079"
+
+[[entry]]
+id = "1.64::note::cargo::pr10766"
+kind = "note"
+since = "1.64"
+section = "Cargo"
+summary = "Cargo commands can now accept multiple `--target` flags to build for multiple targets at once, and the `build.target` config option may now take an array of multiple targets."
+pr_url = "https://github.com/rust-lang/cargo/pull/10766"
+
+[[entry]]
+id = "1.64::note::cargo::pr10838"
+kind = "note"
+since = "1.64"
+section = "Cargo"
+summary = "Added the `--crate-type` flag to `cargo rustc` to override the crate type."
+pr_url = "https://github.com/rust-lang/cargo/pull/10838"
+
+[[entry]]
+id = "1.64::note::cargo::pr10844"
+kind = "note"
+since = "1.64"
+section = "Cargo"
+summary = "The `--jobs` argument can now take a negative number to count backwards from the max CPUs."
+pr_url = "https://github.com/rust-lang/cargo/pull/10844"
+
+[[entry]]
+id = "1.64::note::cargo::pr10859"
+kind = "note"
+since = "1.64"
+section = "Cargo"
+summary = "Packages can now inherit settings from the workspace so that the settings can be centralized in one place. See `workspace.package` and `workspace.dependencies` for more details on how to define these common settings."
+pr_url = "https://github.com/rust-lang/cargo/pull/10859"
+
+[[entry]]
+id = "1.64::note::cargo::pr10902"
+kind = "note"
+since = "1.64"
+section = "Cargo"
+summary = "`cargo add` will now update `Cargo.lock`."
+pr_url = "https://github.com/rust-lang/cargo/pull/10902"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr78802"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "Network primitives are now implemented with the ideal Rust layout, not the C system layout. This can cause problems when transmuting the types."
+pr_url = "https://github.com/rust-lang/rust/pull/78802"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr95026"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "The minimum required versions for all `-linux-gnu` targets are now at least kernel 3.2 and glibc 2.17, for targets that previously supported older versions: Increase the minimum linux-gnu versions"
+pr_url = "https://github.com/rust-lang/rust/pull/95026"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr96862"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "The Drop behavior of C-like enums cast to ints has changed. These are already discouraged by a compiler warning."
+pr_url = "https://github.com/rust-lang/rust/pull/96862"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr97346"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "`impl Trait` was accidentally accepted as the associated type value of return-position `impl Trait`, without fulfilling all the trait bounds of that associated type, as long as the hidden type satisfies said bounds. This has been fixed."
+pr_url = "https://github.com/rust-lang/rust/pull/97346"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr97743"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "Errors at const-eval time are now in future incompatibility reports"
+pr_url = "https://github.com/rust-lang/rust/pull/97743"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr98835"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "Relate late-bound closure lifetimes to parent fn in NLL"
+pr_url = "https://github.com/rust-lang/rust/pull/98835"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr98839"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "Add assertion that `transmute_copy`'s `U` is not larger than `T`"
+pr_url = "https://github.com/rust-lang/rust/pull/98839"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr99155"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "On the `thumbv6m-none-eabi` target, some incorrect `asm!` statements were erroneously accepted if they used the high registers (r8 to r14) as an input/output operand. This is no longer accepted."
+pr_url = "https://github.com/rust-lang/rust/pull/99155"
+
+[[entry]]
+id = "1.64::note::compatibility_notes::pr99413"
+kind = "note"
+since = "1.64"
+section = "Compatibility Notes"
+summary = "A soundness bug in `BTreeMap` was fixed that allowed data it was borrowing to be dropped before the container."
+pr_url = "https://github.com/rust-lang/rust/pull/99413"
+
+[[entry]]
+id = "1.64::note::language::pr95977"
+kind = "note"
+since = "1.64"
+section = "Language"
+summary = "Unused tuple struct fields are now warned against in an allow-by-default lint, `unused_tuple_struct_fields`, similar to the existing warning for unused struct fields. This lint will become warn-by-default in the future."
+pr_url = "https://github.com/rust-lang/rust/pull/95977"
+
+[[entry]]
+id = "1.64::note::language::pr97995"
+kind = "note"
+since = "1.64"
+section = "Language"
+summary = "Unions with mutable references or tuples of allowed types are now allowed"
+pr_url = "https://github.com/rust-lang/rust/pull/97995"
+
+[[entry]]
+id = "1.64::note::language::pr98017"
+kind = "note"
+since = "1.64"
+section = "Language"
+summary = "It is now considered valid to deallocate memory pointed to by a shared reference `&T` if every byte in `T` is inside an `UnsafeCell`"
+pr_url = "https://github.com/rust-lang/rust/pull/98017"
+
+[[entry]]
+id = "1.64::note::libraries::pr96820"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "Make RwLockReadGuard covariant"
+pr_url = "https://github.com/rust-lang/rust/pull/96820"
+
+[[entry]]
+id = "1.64::note::libraries::pr97300"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "Implement `FusedIterator` for `std::net::[Into]Incoming`"
+pr_url = "https://github.com/rust-lang/rust/pull/97300"
+
+[[entry]]
+id = "1.64::note::libraries::pr97437"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "`impl<T: AsRawFd> AsRawFd for {Arc,Box}<T>`"
+pr_url = "https://github.com/rust-lang/rust/pull/97437"
+
+[[entry]]
+id = "1.64::note::libraries::pr97712"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "`ptr::copy` and `ptr::swap` are doing untyped copies"
+pr_url = "https://github.com/rust-lang/rust/pull/97712"
+
+[[entry]]
+id = "1.64::note::libraries::pr97915"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "You can now `write!` or `writeln!` into an `OsString`: Implement `fmt::Write` for `OsString`"
+pr_url = "https://github.com/rust-lang/rust/pull/97915"
+
+[[entry]]
+id = "1.64::note::libraries::pr97925"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "Add cgroupv1 support to `available_parallelism`"
+pr_url = "https://github.com/rust-lang/rust/pull/97925"
+
+[[entry]]
+id = "1.64::note::libraries::pr98383"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "Remove restrictions on compare-exchange memory ordering."
+pr_url = "https://github.com/rust-lang/rust/pull/98383"
+
+[[entry]]
+id = "1.64::note::libraries::pr99182"
+kind = "note"
+since = "1.64"
+section = "Libraries"
+summary = "Mitigate many incorrect uses of `mem::uninitialized`"
+pr_url = "https://github.com/rust-lang/rust/pull/99182"
+
+[[entry]]
+id = "1.64::note::stabilized_apis::42b92fc3"
+kind = "note"
+since = "1.64"
+section = "Stabilized APIs"
+summary = "`task::ready!`"

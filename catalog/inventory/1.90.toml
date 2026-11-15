@@ -1,0 +1,1386 @@
+schema_version = 1
+rust_version = "1.90"
+source_ref = "1.90.0"
+prev_ref = "1.89.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.90::lib::c_string_eq_c_str"
+kind = "lib"
+feature = "c_string_eq_c_str"
+since = "1.90"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<&Self>"
+self_types = ["core::ffi::CStr"]
+signature = "impl PartialEq<&Self> for CStr"
+methods = [
+    "fn eq(&self, other: &&Self) -> bool { *self == **other }",
+    "fn ne(&self, other: &&Self) -> bool { *self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/core/ffi/struct.CStr.html#impl-PartialEq%3C%26Self%3E-for-CStr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<&CStr>"
+self_types = ["alloc::borrow::Cow<'_, CStr>"]
+signature = "impl PartialEq<&CStr> for Cow<'_, CStr>"
+methods = [
+    "fn eq(&self, other: &&CStr) -> bool { **self == **other }",
+    "fn ne(&self, other: &&CStr) -> bool { **self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/borrow/enum.Cow.html#impl-PartialEq%3C%26CStr%3E-for-Cow%3C'_,+CStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<CStr>"
+self_types = ["alloc::borrow::Cow<'_, CStr>"]
+signature = "impl PartialEq<CStr> for Cow<'_, CStr>"
+methods = [
+    "fn eq(&self, other: &CStr) -> bool { **self == *other }",
+    "fn ne(&self, other: &CStr) -> bool { **self != *other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/borrow/enum.Cow.html#impl-PartialEq%3CCStr%3E-for-Cow%3C'_,+CStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<CString>"
+self_types = ["alloc::borrow::Cow<'_, CStr>"]
+signature = "impl PartialEq<CString> for Cow<'_, CStr>"
+methods = [
+    "fn eq(&self, other: &CString) -> bool { **self == **other }",
+    "fn ne(&self, other: &CString) -> bool { **self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/borrow/enum.Cow.html#impl-PartialEq%3CCString%3E-for-Cow%3C'_,+CStr%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<&CStr>"
+self_types = ["alloc::ffi::CString"]
+signature = "impl PartialEq<&CStr> for CString"
+methods = [
+    "fn eq(&self, other: &&CStr) -> bool { **self == **other }",
+    "fn ne(&self, other: &&CStr) -> bool { **self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/ffi/struct.CString.html#impl-PartialEq%3C%26CStr%3E-for-CString"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<CStr>"
+self_types = ["alloc::ffi::CString"]
+signature = "impl PartialEq<CStr> for CString"
+methods = [
+    "fn eq(&self, other: &CStr) -> bool { **self == *other }",
+    "fn ne(&self, other: &CStr) -> bool { **self != *other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/ffi/struct.CString.html#impl-PartialEq%3CCStr%3E-for-CString"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<Cow<'_, CStr>>"
+self_types = ["alloc::ffi::CString"]
+signature = "impl PartialEq<Cow<'_, CStr>> for CString"
+methods = [
+    "fn eq(&self, other: &Cow<'_, CStr>) -> bool { **self == **other }",
+    "fn ne(&self, other: &Cow<'_, CStr>) -> bool { **self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/ffi/struct.CString.html#impl-PartialEq%3CCow%3C'_,+CStr%3E%3E-for-CString"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<CString>"
+self_types = ["alloc::ffi::c_str::CStr"]
+signature = "impl PartialEq<CString> for CStr"
+methods = [
+    "fn eq(&self, other: &CString) -> bool { *self == **other }",
+    "fn ne(&self, other: &CString) -> bool { *self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/ffi/c_str/struct.CStr.html#impl-PartialEq%3CCString%3E-for-CStr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq<Cow<'_, Self>>"
+self_types = ["alloc::ffi::c_str::CStr"]
+signature = "impl PartialEq<Cow<'_, Self>> for CStr"
+methods = [
+    "fn eq(&self, other: &Cow<'_, Self>) -> bool { *self == **other }",
+    "fn ne(&self, other: &Cow<'_, Self>) -> bool { *self != **other }",
+]
+docs_url = "https://doc.rust-lang.org/1.90.0/alloc/ffi/c_str/struct.CStr.html#impl-PartialEq%3CCow%3C'_,+Self%3E%3E-for-CStr"
+
+[[entry]]
+id = "1.90::lib::mixed_integer_ops_unsigned_sub"
+kind = "lib"
+feature = "mixed_integer_ops_unsigned_sub"
+since = "1.90"
+const_since = "1.90"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::checked_sub_signed",
+    "u16::checked_sub_signed",
+    "u32::checked_sub_signed",
+    "u64::checked_sub_signed",
+    "u128::checked_sub_signed",
+    "usize::checked_sub_signed",
+]
+signature = "pub const fn checked_sub_signed(self, rhs:i32) -> Option<Self>"
+body = "let(res,overflow)=self.overflowing_sub_signed(rhs);if!overflow{Some(res)}else{None}"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.u32.html#method.checked_sub_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::overflowing_sub_signed",
+    "u16::overflowing_sub_signed",
+    "u32::overflowing_sub_signed",
+    "u64::overflowing_sub_signed",
+    "u128::overflowing_sub_signed",
+    "usize::overflowing_sub_signed",
+]
+signature = "pub const fn overflowing_sub_signed(self, rhs:i32) -> (Self,bool)"
+body = "let(res,overflow)=self.overflowing_sub(rhs as Self);(res,overflow^(rhs<0))"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.u32.html#method.overflowing_sub_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::saturating_sub_signed",
+    "u16::saturating_sub_signed",
+    "u32::saturating_sub_signed",
+    "u64::saturating_sub_signed",
+    "u128::saturating_sub_signed",
+    "usize::saturating_sub_signed",
+]
+signature = "pub const fn saturating_sub_signed(self, rhs:i32) -> Self"
+body = "let(res,overflow)=self.overflowing_sub_signed(rhs);if!overflow{res}else if rhs<0{Self::MAX}else{0}"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.u32.html#method.saturating_sub_signed"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::wrapping_sub_signed",
+    "u16::wrapping_sub_signed",
+    "u32::wrapping_sub_signed",
+    "u64::wrapping_sub_signed",
+    "u128::wrapping_sub_signed",
+    "usize::wrapping_sub_signed",
+]
+signature = "pub const fn wrapping_sub_signed(self, rhs:i32) -> Self"
+body = "self.wrapping_sub(rhs as Self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.u32.html#method.wrapping_sub_signed"
+
+[[entry]]
+id = "1.90::const::const_float_round_methods"
+kind = "const"
+feature = "const_float_round_methods"
+since = "1.90"
+const_since = "1.90"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::ceil",
+    "f64::ceil",
+]
+signature = "pub const fn ceil(self) -> f64"
+body = "core::f64::math::ceil(self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.f64.html#method.ceil"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::floor",
+    "f64::floor",
+]
+signature = "pub const fn floor(self) -> f64"
+body = "core::f64::math::floor(self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.f64.html#method.floor"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::fract",
+    "f64::fract",
+]
+signature = "pub const fn fract(self) -> f64"
+body = "core::f64::math::fract(self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.f64.html#method.fract"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::round",
+    "f64::round",
+]
+signature = "pub const fn round(self) -> f64"
+body = "core::f64::math::round(self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.f64.html#method.round"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::round_ties_even",
+    "f64::round_ties_even",
+]
+signature = "pub const fn round_ties_even(self) -> f64"
+body = "core::f64::math::round_ties_even(self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.f64.html#method.round_ties_even"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::trunc",
+    "f64::trunc",
+]
+signature = "pub const fn trunc(self) -> f64"
+body = "core::f64::math::trunc(self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.f64.html#method.trunc"
+
+[[entry]]
+id = "1.90::const::const_slice_reverse"
+kind = "const"
+feature = "const_slice_reverse"
+since = "1.90"
+const_since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::reverse"]
+signature = "pub const fn reverse(&mut self)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.slice.html#method.reverse"
+
+[[entry]]
+id = "1.90::relax::a_z_y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(A,Z,Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::a_z_y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(A,Z,Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::a_z_y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(A,Z,Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::a_z_y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(A,Z,Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (A,Z,Y,X,W,V,U,T,) where last_type!(A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::b_a_z_y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(B,A,Z,Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::b_a_z_y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(B,A,Z,Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::b_a_z_y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(B,A,Z,Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::b_a_z_y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(B,A,Z,Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (B,A,Z,Y,X,W,V,U,T,) where last_type!(B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::c_b_a_z_y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(C,B,A,Z,Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<C:Debug, B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<C:Debug, B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::c_b_a_z_y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(C,B,A,Z,Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<C:Eq, B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<C:Eq, B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::c_b_a_z_y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(C,B,A,Z,Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<C:Ord, B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<C:Ord, B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::c_b_a_z_y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(C,B,A,Z,Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<C:PartialEq, B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<C:PartialEq, B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::c_b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(C,B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (C,B,A,Z,Y,X,W,V,U,T,) where last_type!(C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::d_c_b_a_z_y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(D,C,B,A,Z,Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<D:Debug, C:Debug, B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<D:Debug, C:Debug, B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::d_c_b_a_z_y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(D,C,B,A,Z,Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<D:Eq, C:Eq, B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<D:Eq, C:Eq, B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::d_c_b_a_z_y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(D,C,B,A,Z,Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<D:Ord, C:Ord, B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<D:Ord, C:Ord, B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::d_c_b_a_z_y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(D,C,B,A,Z,Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<D:PartialEq, C:PartialEq, B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<D:PartialEq, C:PartialEq, B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::d_c_b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(D,C,B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<D:PartialOrd, C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<D:PartialOrd, C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::e_d_c_b_a_z_y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(E,D,C,B,A,Z,Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<E:Debug, D:Debug, C:Debug, B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<E:Debug, D:Debug, C:Debug, B:Debug, A:Debug, Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::e_d_c_b_a_z_y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(E,D,C,B,A,Z,Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<E:Eq, D:Eq, C:Eq, B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<E:Eq, D:Eq, C:Eq, B:Eq, A:Eq, Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::e_d_c_b_a_z_y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(E,D,C,B,A,Z,Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<E:Ord, D:Ord, C:Ord, B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<E:Ord, D:Ord, C:Ord, B:Ord, A:Ord, Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::e_d_c_b_a_z_y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(E,D,C,B,A,Z,Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<E:PartialEq, D:PartialEq, C:PartialEq, B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<E:PartialEq, D:PartialEq, C:PartialEq, B:PartialEq, A:PartialEq, Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::e_d_c_b_a_z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(E,D,C,B,A,Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<E:PartialOrd, D:PartialOrd, C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (E,D,C,B,A,Z,Y,X,W,V,U,T,) where last_type!(E,D,C,B,A,Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<E:PartialOrd, D:PartialOrd, C:PartialOrd, B:PartialOrd, A:PartialOrd, Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(E,D,C,B,A,Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as Debug>"]
+before_signature = "impl<T:Debug> Debug for (T,) where last_type!(T,): ?Sized"
+after_signature = "impl<T:Debug> Debug for (T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(T,)"
+
+[[entry]]
+id = "1.90::relax::t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as Eq>"]
+before_signature = "impl<T:Eq> Eq for (T,) where last_type!(T,):?Sized"
+after_signature = "impl<T:Eq> Eq for (T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(T,)"
+
+[[entry]]
+id = "1.90::relax::t_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as Hash>"]
+before_signature = "impl<T:Hash> Hash for (T,) where last_type!(T,): ?Sized"
+after_signature = "impl<T:Hash> Hash for (T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,)"
+
+[[entry]]
+id = "1.90::relax::t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as Ord>"]
+before_signature = "impl<T:Ord> Ord for (T,) where last_type!(T,):?Sized"
+after_signature = "impl<T:Ord> Ord for (T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(T,)"
+
+[[entry]]
+id = "1.90::relax::t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as PartialEq>"]
+before_signature = "impl<T:PartialEq> PartialEq for (T,) where last_type!(T,):?Sized"
+after_signature = "impl<T:PartialEq> PartialEq for (T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(T,)"
+
+[[entry]]
+id = "1.90::relax::t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,) as PartialOrd>"]
+before_signature = "impl<T:PartialOrd> PartialOrd for (T,) where last_type!(T,):?Sized"
+after_signature = "impl<T:PartialOrd> PartialOrd for (T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(T,)"
+
+[[entry]]
+id = "1.90::relax::t_b_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash> Hash for (T,B,) where last_type!(T,B,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash> Hash for (T,B,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash> Hash for (T,B,C,) where last_type!(T,B,C,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash> Hash for (T,B,C,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash> Hash for (T,B,C,D,) where last_type!(T,B,C,D,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash> Hash for (T,B,C,D,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash> Hash for (T,B,C,D,E,) where last_type!(T,B,C,D,E,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash> Hash for (T,B,C,D,E,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash> Hash for (T,B,C,D,E,F,) where last_type!(T,B,C,D,E,F,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash> Hash for (T,B,C,D,E,F,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_g_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,G,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash> Hash for (T,B,C,D,E,F,G,) where last_type!(T,B,C,D,E,F,G,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash> Hash for (T,B,C,D,E,F,G,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,G,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_g_h_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,G,H,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash> Hash for (T,B,C,D,E,F,G,H,) where last_type!(T,B,C,D,E,F,G,H,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash> Hash for (T,B,C,D,E,F,G,H,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,G,H,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_g_h_i_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,G,H,I,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash> Hash for (T,B,C,D,E,F,G,H,I,) where last_type!(T,B,C,D,E,F,G,H,I,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash> Hash for (T,B,C,D,E,F,G,H,I,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,G,H,I,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_g_h_i_j_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,G,H,I,J,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash, J:Hash> Hash for (T,B,C,D,E,F,G,H,I,J,) where last_type!(T,B,C,D,E,F,G,H,I,J,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash, J:Hash> Hash for (T,B,C,D,E,F,G,H,I,J,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,G,H,I,J,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_g_h_i_j_k_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,G,H,I,J,K,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash, J:Hash, K:Hash> Hash for (T,B,C,D,E,F,G,H,I,J,K,) where last_type!(T,B,C,D,E,F,G,H,I,J,K,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash, J:Hash, K:Hash> Hash for (T,B,C,D,E,F,G,H,I,J,K,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,G,H,I,J,K,)"
+
+[[entry]]
+id = "1.90::relax::t_b_c_d_e_f_g_h_i_j_k_l_as_hash"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(T,B,C,D,E,F,G,H,I,J,K,L,) as Hash>"]
+before_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash, J:Hash, K:Hash, L:Hash> Hash for (T,B,C,D,E,F,G,H,I,J,K,L,) where last_type!(T,B,C,D,E,F,G,H,I,J,K,L,): ?Sized"
+after_signature = "impl<T:Hash, B:Hash, C:Hash, D:Hash, E:Hash, F:Hash, G:Hash, H:Hash, I:Hash, J:Hash, K:Hash, L:Hash> Hash for (T,B,C,D,E,F,G,H,I,J,K,L,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Hash-for-(T,B,C,D,E,F,G,H,I,J,K,L,)"
+
+[[entry]]
+id = "1.90::relax::u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(U,T,) as Debug>"]
+before_signature = "impl<U:Debug, T:Debug> Debug for (U,T,) where last_type!(U,T,): ?Sized"
+after_signature = "impl<U:Debug, T:Debug> Debug for (U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(U,T,)"
+
+[[entry]]
+id = "1.90::relax::u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(U,T,) as Eq>"]
+before_signature = "impl<U:Eq, T:Eq> Eq for (U,T,) where last_type!(U,T,):?Sized"
+after_signature = "impl<U:Eq, T:Eq> Eq for (U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(U,T,)"
+
+[[entry]]
+id = "1.90::relax::u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(U,T,) as Ord>"]
+before_signature = "impl<U:Ord, T:Ord> Ord for (U,T,) where last_type!(U,T,):?Sized"
+after_signature = "impl<U:Ord, T:Ord> Ord for (U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(U,T,)"
+
+[[entry]]
+id = "1.90::relax::u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(U,T,) as PartialEq>"]
+before_signature = "impl<U:PartialEq, T:PartialEq> PartialEq for (U,T,) where last_type!(U,T,):?Sized"
+after_signature = "impl<U:PartialEq, T:PartialEq> PartialEq for (U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(U,T,)"
+
+[[entry]]
+id = "1.90::relax::u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(U,T,) as PartialOrd>"]
+before_signature = "impl<U:PartialOrd, T:PartialOrd> PartialOrd for (U,T,) where last_type!(U,T,):?Sized"
+after_signature = "impl<U:PartialOrd, T:PartialOrd> PartialOrd for (U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(U,T,)"
+
+[[entry]]
+id = "1.90::relax::v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(V,U,T,) as Debug>"]
+before_signature = "impl<V:Debug, U:Debug, T:Debug> Debug for (V,U,T,) where last_type!(V,U,T,): ?Sized"
+after_signature = "impl<V:Debug, U:Debug, T:Debug> Debug for (V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(V,U,T,) as Eq>"]
+before_signature = "impl<V:Eq, U:Eq, T:Eq> Eq for (V,U,T,) where last_type!(V,U,T,):?Sized"
+after_signature = "impl<V:Eq, U:Eq, T:Eq> Eq for (V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(V,U,T,) as Ord>"]
+before_signature = "impl<V:Ord, U:Ord, T:Ord> Ord for (V,U,T,) where last_type!(V,U,T,):?Sized"
+after_signature = "impl<V:Ord, U:Ord, T:Ord> Ord for (V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(V,U,T,) as PartialEq>"]
+before_signature = "impl<V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (V,U,T,) where last_type!(V,U,T,):?Sized"
+after_signature = "impl<V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(V,U,T,) as PartialOrd>"]
+before_signature = "impl<V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (V,U,T,) where last_type!(V,U,T,):?Sized"
+after_signature = "impl<V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(W,V,U,T,) as Debug>"]
+before_signature = "impl<W:Debug, V:Debug, U:Debug, T:Debug> Debug for (W,V,U,T,) where last_type!(W,V,U,T,): ?Sized"
+after_signature = "impl<W:Debug, V:Debug, U:Debug, T:Debug> Debug for (W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(W,V,U,T,) as Eq>"]
+before_signature = "impl<W:Eq, V:Eq, U:Eq, T:Eq> Eq for (W,V,U,T,) where last_type!(W,V,U,T,):?Sized"
+after_signature = "impl<W:Eq, V:Eq, U:Eq, T:Eq> Eq for (W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(W,V,U,T,) as Ord>"]
+before_signature = "impl<W:Ord, V:Ord, U:Ord, T:Ord> Ord for (W,V,U,T,) where last_type!(W,V,U,T,):?Sized"
+after_signature = "impl<W:Ord, V:Ord, U:Ord, T:Ord> Ord for (W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(W,V,U,T,) as PartialEq>"]
+before_signature = "impl<W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (W,V,U,T,) where last_type!(W,V,U,T,):?Sized"
+after_signature = "impl<W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (W,V,U,T,) where last_type!(W,V,U,T,):?Sized"
+after_signature = "impl<W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(X,W,V,U,T,) as Debug>"]
+before_signature = "impl<X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (X,W,V,U,T,) where last_type!(X,W,V,U,T,): ?Sized"
+after_signature = "impl<X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(X,W,V,U,T,) as Eq>"]
+before_signature = "impl<X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (X,W,V,U,T,) where last_type!(X,W,V,U,T,):?Sized"
+after_signature = "impl<X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(X,W,V,U,T,) as Ord>"]
+before_signature = "impl<X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (X,W,V,U,T,) where last_type!(X,W,V,U,T,):?Sized"
+after_signature = "impl<X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (X,W,V,U,T,) where last_type!(X,W,V,U,T,):?Sized"
+after_signature = "impl<X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (X,W,V,U,T,) where last_type!(X,W,V,U,T,):?Sized"
+after_signature = "impl<X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (Y,X,W,V,U,T,) where last_type!(Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::z_y_x_w_v_u_t_as_debug"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Z,Y,X,W,V,U,T,) as Debug>"]
+before_signature = "impl<Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,): ?Sized"
+after_signature = "impl<Z:Debug, Y:Debug, X:Debug, W:Debug, V:Debug, U:Debug, T:Debug> Debug for (Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Debug-for-(Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::z_y_x_w_v_u_t_as_eq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Z,Y,X,W,V,U,T,) as Eq>"]
+before_signature = "impl<Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Z:Eq, Y:Eq, X:Eq, W:Eq, V:Eq, U:Eq, T:Eq> Eq for (Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Eq-for-(Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::z_y_x_w_v_u_t_as_ord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Z,Y,X,W,V,U,T,) as Ord>"]
+before_signature = "impl<Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Z:Ord, Y:Ord, X:Ord, W:Ord, V:Ord, U:Ord, T:Ord> Ord for (Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-Ord-for-(Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::z_y_x_w_v_u_t_as_partialeq"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Z,Y,X,W,V,U,T,) as PartialEq>"]
+before_signature = "impl<Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Z:PartialEq, Y:PartialEq, X:PartialEq, W:PartialEq, V:PartialEq, U:PartialEq, T:PartialEq> PartialEq for (Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialEq-for-(Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::relax::z_y_x_w_v_u_t_as_partialord"
+kind = "bound_relaxation"
+since = "1.90"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<(Z,Y,X,W,V,U,T,) as PartialOrd>"]
+before_signature = "impl<Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (Z,Y,X,W,V,U,T,) where last_type!(Z,Y,X,W,V,U,T,):?Sized"
+after_signature = "impl<Z:PartialOrd, Y:PartialOrd, X:PartialOrd, W:PartialOrd, V:PartialOrd, U:PartialOrd, T:PartialOrd> PartialOrd for (Z,Y,X,W,V,U,T,)"
+docs_url = "https://doc.rust-lang.org/1.90.0/std/primitive.tuple.html#impl-PartialOrd-for-(Z,Y,X,W,V,U,T,)"
+
+[[entry]]
+id = "1.90::note::cargo::pr15374"
+kind = "note"
+since = "1.90"
+section = "Cargo"
+summary = "Add `http.proxy-cainfo` config for proxy certs"
+pr_url = "https://github.com/rust-lang/cargo/pull/15374"
+
+[[entry]]
+id = "1.90::note::cargo::pr15534"
+kind = "note"
+since = "1.90"
+section = "Cargo"
+summary = "Use `gix` for `cargo package`"
+pr_url = "https://github.com/rust-lang/cargo/pull/15534"
+
+[[entry]]
+id = "1.90::note::cargo::pr15636"
+kind = "note"
+since = "1.90"
+section = "Cargo"
+summary = "feat(publish): Stabilize multi-package publishing"
+pr_url = "https://github.com/rust-lang/cargo/pull/15636"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr140005"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = "Set `MSG_NOSIGNAL` for `UnixStream` This may change program behavior but results in the same behavior as other primitives (e.g., stdout, network sockets). Programs relying on signals to terminate them should update handling of sockets to handle errors on write by exiting."
+pr_url = "https://github.com/rust-lang/rust/pull/140005"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr140525"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = "Use `lld` by default on `x86_64-unknown-linux-gnu`. See also <https://blog.rust-lang.org/2025/09/01/rust-lld-on-1.90.0-stable/>."
+pr_url = "https://github.com/rust-lang/rust/pull/140525"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr140985"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = "Make `core::iter::Fuse`'s `Default` impl construct `I::default()` internally as promised in the docs instead of always being empty"
+pr_url = "https://github.com/rust-lang/rust/pull/140985"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr141840"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = "On Unix `std::env::home_dir` will use the fallback if the `HOME` environment variable is empty"
+pr_url = "https://github.com/rust-lang/rust/pull/141840"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr142134"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = """We now reject unsupported `extern "{abi}"`s consistently in all positions. This primarily affects the use of implementing traits on an `extern "{abi}"` function pointer, like `extern "stdcall" fn()`, on a platform that doesn't support that, like aarch64-unknown-linux-gnu. Direct usage of these unsupported ABI strings by declaring or defining functions was already rejected, so this is only a change for consistency."""
+pr_url = "https://github.com/rust-lang/rust/pull/142134"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr143084"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = "const-eval: error when initializing a static writes to that static"
+pr_url = "https://github.com/rust-lang/rust/pull/143084"
+
+[[entry]]
+id = "1.90::note::compatibility_notes::pr143607"
+kind = "note"
+since = "1.90"
+section = "Compatibility Notes"
+summary = "Check that the `proc_macro_derive` macro has correct arguments when applied to the crate root"
+pr_url = "https://github.com/rust-lang/rust/pull/143607"
+
+[[entry]]
+id = "1.90::note::language::pr140717"
+kind = "note"
+since = "1.90"
+section = "Language"
+summary = "Split up the `unknown_or_malformed_diagnostic_attributes` lint. This lint has been split up into four finer-grained lints, with `unknown_or_malformed_diagnostic_attributes` now being the lint group that contains these lints: 1. `unknown_diagnostic_attributes`: unknown to the current compiler 2. `misplaced_diagnostic_attributes`: placed on the wrong item 3. `malformed_diagnostic_attributes`: malformed attribute syntax or options 4. `malformed_diagnostic_format_literals`: malformed format string literal"
+pr_url = "https://github.com/rust-lang/rust/pull/140717"
+
+[[entry]]
+id = "1.90::note::language::pr140942"
+kind = "note"
+since = "1.90"
+section = "Language"
+summary = "Allow constants whose final value has references to mutable/external memory, but reject such constants as patterns"
+pr_url = "https://github.com/rust-lang/rust/pull/140942"
+
+[[entry]]
+id = "1.90::note::language::pr141260"
+kind = "note"
+since = "1.90"
+section = "Language"
+summary = "Allow volatile access to non-Rust memory, including address 0"
+pr_url = "https://github.com/rust-lang/rust/pull/141260"
+
+[[entry]]
+id = "1.90::note::libraries::ee20bd4d"
+kind = "note"
+since = "1.90"
+section = "Libraries"
+summary = "Stabilize `u*::{checked,overflowing,saturating,wrapping}_sub_signed`"
+
+[[entry]]
+id = "1.90::note::libraries::pr137268"
+kind = "note"
+since = "1.90"
+section = "Libraries"
+summary = "Allow comparisons between `CStr`, `CString`, and `Cow<CStr>`"
+pr_url = "https://github.com/rust-lang/rust/pull/137268"
+
+[[entry]]
+id = "1.90::note::libraries::pr138340"
+kind = "note"
+since = "1.90"
+section = "Libraries"
+summary = "Remove some unsized tuple impls since unsized tuples can't be constructed"
+pr_url = "https://github.com/rust-lang/rust/pull/138340"
+
+[[entry]]
+id = "1.90::note::libraries::pr140005"
+kind = "note"
+since = "1.90"
+section = "Libraries"
+summary = "Set `MSG_NOSIGNAL` for `UnixStream`"
+pr_url = "https://github.com/rust-lang/rust/pull/140005"
+
+[[entry]]
+id = "1.90::note::libraries::pr141996"
+kind = "note"
+since = "1.90"
+section = "Libraries"
+summary = "`proc_macro::Ident::new` now supports `$crate`."
+pr_url = "https://github.com/rust-lang/rust/pull/141996"
+
+[[entry]]
+id = "1.90::note::libraries::pr143859"
+kind = "note"
+since = "1.90"
+section = "Libraries"
+summary = "Guarantee the pointer returned from `Thread::into_raw` has at least 8 bytes of alignment"
+pr_url = "https://github.com/rust-lang/rust/pull/143859"
+
+[[entry]]
+id = "1.90::note::rustdoc::pr141663"
+kind = "note"
+since = "1.90"
+section = "Rustdoc"
+summary = 'Add ways to collapse all impl blocks. Previously the "Summary" button and "-" keyboard shortcut would never collapse `impl` blocks, now they do when shift is held'
+pr_url = "https://github.com/rust-lang/rust/pull/141663"
+
+[[entry]]
+id = "1.90::note::rustdoc::pr143662"
+kind = "note"
+since = "1.90"
+section = "Rustdoc"
+summary = "Display unsafe attributes with `unsafe()` wrappers"
+pr_url = "https://github.com/rust-lang/rust/pull/143662"
+
+[[entry]]
+id = "1.90::note::stabilized_apis::b4833bd4"
+kind = "note"
+since = "1.90"
+section = "Stabilized APIs"
+summary = "`impl Hash for IntErrorKind`"
+
+[[entry]]
+id = "1.90::note::stabilized_apis::e73f2c01"
+kind = "note"
+since = "1.90"
+section = "Stabilized APIs"
+summary = "`impl Copy for IntErrorKind`"

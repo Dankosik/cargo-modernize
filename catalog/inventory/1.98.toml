@@ -1,0 +1,992 @@
+schema_version = 1
+rust_version = "1.98"
+source_ref = "1.98.0"
+prev_ref = "1.97.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.98::lib::atomic_from_mut"
+kind = "lib"
+feature = "atomic_from_mut"
+since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::from_mut"]
+signature = "pub fn from_mut(v: &mut bool) -> &mut Self"
+body = "unsafe { &mut *(v as *mut bool as *mut Self) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicBool.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut [bool]) -> &mut [Self]"
+body = "unsafe { &mut *(v as *mut [bool] as *mut [Self]) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicBool.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut [Self]) -> &mut [bool]"
+body = "unsafe { &mut *(this as *mut [Self] as *mut [bool]) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicBool.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::from_mut"]
+signature = "pub fn from_mut(v: &mut i128) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<i128>()];unsafe{&mut*(v as*mut i128 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI128.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[i128]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<i128>()];unsafe{&mut*(v as*mut[i128]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI128.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[i128]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[i128])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI128.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::from_mut"]
+signature = "pub fn from_mut(v: &mut i16) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<i16>()];unsafe{&mut*(v as*mut i16 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI16.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[i16]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<i16>()];unsafe{&mut*(v as*mut[i16]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI16.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[i16]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[i16])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI16.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::from_mut"]
+signature = "pub fn from_mut(v: &mut i32) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<i32>()];unsafe{&mut*(v as*mut i32 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI32.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[i32]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<i32>()];unsafe{&mut*(v as*mut[i32]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI32.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[i32]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[i32])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI32.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::from_mut"]
+signature = "pub fn from_mut(v: &mut i64) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<i64>()];unsafe{&mut*(v as*mut i64 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI64.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[i64]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<i64>()];unsafe{&mut*(v as*mut[i64]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI64.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[i64]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[i64])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI64.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::from_mut"]
+signature = "pub fn from_mut(v: &mut i8) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<i8>()];unsafe{&mut*(v as*mut i8 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI8.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[i8]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<i8>()];unsafe{&mut*(v as*mut[i8]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI8.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[i8]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[i8])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicI8.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::from_mut"]
+signature = "pub fn from_mut(v: &mut isize) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<isize>()];unsafe{&mut*(v as*mut isize as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicIsize.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[isize]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<isize>()];unsafe{&mut*(v as*mut[isize]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicIsize.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[isize]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[isize])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicIsize.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::from_mut"]
+signature = "pub fn from_mut(v: &mut *mut T) -> &mut Self"
+body = "let [] = [(); align_of::<AtomicPtr<()>>() - align_of::<*mut ()>()]; unsafe { &mut *(v as *mut *mut T as *mut Self) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicPtr.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut [*mut T]) -> &mut [Self]"
+body = "unsafe { &mut *(v as *mut [*mut T] as *mut [Self]) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicPtr.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut [Self]) -> &mut [*mut T]"
+body = "unsafe { &mut *(this as *mut [Self] as *mut [*mut T]) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicPtr.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::from_mut"]
+signature = "pub fn from_mut(v: &mut u128) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<u128>()];unsafe{&mut*(v as*mut u128 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU128.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[u128]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<u128>()];unsafe{&mut*(v as*mut[u128]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU128.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[u128]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[u128])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU128.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::from_mut"]
+signature = "pub fn from_mut(v: &mut u16) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<u16>()];unsafe{&mut*(v as*mut u16 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU16.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[u16]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<u16>()];unsafe{&mut*(v as*mut[u16]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU16.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[u16]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[u16])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU16.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::from_mut"]
+signature = "pub fn from_mut(v: &mut u32) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<u32>()];unsafe{&mut*(v as*mut u32 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU32.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[u32]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<u32>()];unsafe{&mut*(v as*mut[u32]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU32.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[u32]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[u32])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU32.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::from_mut"]
+signature = "pub fn from_mut(v: &mut u64) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<u64>()];unsafe{&mut*(v as*mut u64 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU64.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[u64]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<u64>()];unsafe{&mut*(v as*mut[u64]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU64.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[u64]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[u64])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU64.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::from_mut"]
+signature = "pub fn from_mut(v: &mut u8) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<u8>()];unsafe{&mut*(v as*mut u8 as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU8.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[u8]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<u8>()];unsafe{&mut*(v as*mut[u8]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU8.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[u8]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[u8])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicU8.html#method.get_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::from_mut"]
+signature = "pub fn from_mut(v: &mut usize) -> &mut Self"
+body = "let[]=[();align_of::<Self>()-align_of::<usize>()];unsafe{&mut*(v as*mut usize as*mut Self)}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicUsize.html#method.from_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::from_mut_slice"]
+signature = "pub fn from_mut_slice(v: &mut[usize]) -> &mut[Self]"
+body = "let[]=[();align_of::<Self>()-align_of::<usize>()];unsafe{&mut*(v as*mut[usize]as*mut[Self])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicUsize.html#method.from_mut_slice"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::get_mut_slice"]
+signature = "pub fn get_mut_slice(this: &mut[Self]) -> &mut[usize]"
+body = "unsafe{&mut*(this as*mut[Self]as*mut[usize])}"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/sync/atomic/struct.AtomicUsize.html#method.get_mut_slice"
+
+[[entry]]
+id = "1.98::lib::bool_to_result"
+kind = "lib"
+feature = "bool_to_result"
+since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["bool::ok_or"]
+signature = "pub fn ok_or<E>(self, err: E) -> Result<(), E>"
+body = "if self { Ok(()) } else { Err(err) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.bool.html#method.ok_or"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["bool::ok_or_else"]
+signature = "pub fn ok_or_else<E, F: FnOnce() -> E>(self, f: F) -> Result<(), E>"
+body = "if self { Ok(()) } else { Err(f()) }"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.bool.html#method.ok_or_else"
+
+[[entry]]
+id = "1.98::lib::box_as_ptr"
+kind = "lib"
+feature = "box_as_ptr"
+since = "1.98"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::as_mut_ptr"]
+signature = "pub fn as_mut_ptr(b: &mut Self) -> *mut T"
+body = "&raw mut **b"
+docs_url = "https://doc.rust-lang.org/1.98.0/alloc/boxed/struct.Box.html#method.as_mut_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::boxed::Box::as_ptr"]
+signature = "pub fn as_ptr(b: &Self) -> *const T"
+body = "&raw const **b"
+docs_url = "https://doc.rust-lang.org/1.98.0/alloc/boxed/struct.Box.html#method.as_ptr"
+
+[[entry]]
+id = "1.98::lib::env_vars_unimpl_send_sync"
+kind = "lib"
+feature = "env_vars_unimpl_send_sync"
+since = "1.98"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Send"
+self_types = ["std::env::VarsOs"]
+signature = "impl !Send for VarsOs"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/env/struct.VarsOs.html#impl-Send-for-VarsOs"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::env::VarsOs"]
+signature = "impl !Sync for VarsOs"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/env/struct.VarsOs.html#impl-Sync-for-VarsOs"
+
+[[entry]]
+id = "1.98::lib::float_algebraic"
+kind = "lib"
+feature = "float_algebraic"
+since = "1.98"
+const_since = "1.98"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::algebraic_add",
+    "f64::algebraic_add",
+]
+signature = "pub const fn algebraic_add(self, rhs: f64) -> f64"
+body = "intrinsics::fadd_algebraic(self, rhs)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#method.algebraic_add"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::algebraic_div",
+    "f64::algebraic_div",
+]
+signature = "pub const fn algebraic_div(self, rhs: f64) -> f64"
+body = "intrinsics::fdiv_algebraic(self, rhs)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#method.algebraic_div"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::algebraic_mul",
+    "f64::algebraic_mul",
+]
+signature = "pub const fn algebraic_mul(self, rhs: f64) -> f64"
+body = "intrinsics::fmul_algebraic(self, rhs)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#method.algebraic_mul"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::algebraic_rem",
+    "f64::algebraic_rem",
+]
+signature = "pub const fn algebraic_rem(self, rhs: f64) -> f64"
+body = "intrinsics::frem_algebraic(self, rhs)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#method.algebraic_rem"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::algebraic_sub",
+    "f64::algebraic_sub",
+]
+signature = "pub const fn algebraic_sub(self, rhs: f64) -> f64"
+body = "intrinsics::fsub_algebraic(self, rhs)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.f64.html#method.algebraic_sub"
+
+[[entry]]
+id = "1.98::lib::int_format_into"
+kind = "lib"
+feature = "int_format_into"
+since = "1.98"
+const_since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::format_into",
+    "u16::format_into",
+    "u32::format_into",
+    "u64::format_into",
+    "u128::format_into",
+    "usize::format_into",
+]
+signature = "pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str"
+body = 'let offset;#[cfg(not(feature="optimize_for_size"))]unsafe{offset=self._fmt_inner(&mut buf.buf);}#[cfg(feature="optimize_for_size")]{offset=display_u64_in_buf_small(self as u64, &mut buf.buf);}unsafe{slice_buffer_to_str(&buf.buf,offset)}'
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.u32.html#method.format_into"
+
+[[entry.items]]
+item_kind = "trait_impl"
+family = "uint_primitives"
+trait_ref = "NumBufferTrait"
+self_types = [
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+]
+signature = "impl NumBufferTrait for u32"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.u32.html#impl-NumBufferTrait-for-u32"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "int_primitives"
+paths = [
+    "i8::format_into",
+    "i16::format_into",
+    "i32::format_into",
+    "i64::format_into",
+    "i128::format_into",
+    "isize::format_into",
+]
+signature = "pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str"
+body = """let mut offset;#[cfg(not(feature="optimize_for_size"))]unsafe{offset=self.unsigned_abs()._fmt_inner(&mut buf.buf);}#[cfg(feature="optimize_for_size")]{offset=display_u64_in_buf_small(self.unsigned_abs()as u64, &mut buf.buf);}if self<0{offset-=1;buf.buf[offset].write(b'-');}unsafe{slice_buffer_to_str(&buf.buf,offset)}"""
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.i32.html#method.format_into"
+
+[[entry.items]]
+item_kind = "trait_impl"
+family = "int_primitives"
+trait_ref = "NumBufferTrait"
+self_types = [
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+]
+signature = "impl NumBufferTrait for i32"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.i32.html#impl-NumBufferTrait-for-i32"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "core::fmt::Debug"
+self_types = ["core::fmt::NumBuffer"]
+signature = "impl<T: NumBufferTrait> core::fmt::Debug for NumBuffer<T>"
+methods = ["""fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.debug_struct("NumBuffer").finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.98.0/core/fmt/struct.NumBuffer.html#impl-Debug-for-NumBuffer"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::fmt::NumBuffer"]
+signature = "pub struct NumBuffer<T: NumBufferTrait>"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/fmt/struct.NumBuffer.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::fmt::NumBuffer::new"]
+signature = "pub const fn new() -> Self"
+body = "NumBuffer { buf: T::DEFAULT, phantom: core::marker::PhantomData }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/fmt/struct.NumBuffer.html#method.new"
+
+[[entry]]
+id = "1.98::lib::new_range_api_exports"
+kind = "lib"
+feature = "new_range_api_exports"
+since = "1.98"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::range::RangeFull"]
+reexport_of = "core::range::RangeFull"
+signature = "pub use core::range::RangeFull as RangeFull"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::range::RangeTo"]
+reexport_of = "core::range::RangeTo"
+signature = "pub use core::range::RangeTo as RangeTo"
+
+[[entry]]
+id = "1.98::lib::new_range_api_legacy"
+kind = "lib"
+feature = "new_range_api_legacy"
+since = "1.98"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::range::legacy::Range"]
+reexport_of = "core::range::legacy::Range"
+signature = "pub use core::range::legacy::Range as Range"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::range::legacy::RangeFrom"]
+reexport_of = "core::range::legacy::RangeFrom"
+signature = "pub use core::range::legacy::RangeFrom as RangeFrom"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::range::legacy::RangeInclusive"]
+reexport_of = "core::range::legacy::RangeInclusive"
+signature = "pub use core::range::legacy::RangeInclusive as RangeInclusive"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::range::legacy::RangeToInclusive"]
+reexport_of = "core::range::legacy::RangeToInclusive"
+signature = "pub use core::range::legacy::RangeToInclusive as RangeToInclusive"
+
+[[entry]]
+id = "1.98::lib::nonzero_from_str_radix"
+kind = "lib"
+feature = "nonzero_from_str_radix"
+since = "1.98"
+const_since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::from_str_radix",
+    "core::num::NonZero<u16>::from_str_radix",
+    "core::num::NonZero<u32>::from_str_radix",
+    "core::num::NonZero<u64>::from_str_radix",
+    "core::num::NonZero<u128>::from_str_radix",
+    "core::num::NonZero<usize>::from_str_radix",
+]
+signature = "pub const fn from_str_radix(src: &str, radix:u32) -> Result<Self,ParseIntError>"
+body = "Self::from_ascii_radix(src.as_bytes(),radix)"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/num/struct.NonZero.html#method.from_str_radix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_int"
+paths = [
+    "core::num::NonZero<i8>::from_str_radix",
+    "core::num::NonZero<i16>::from_str_radix",
+    "core::num::NonZero<i32>::from_str_radix",
+    "core::num::NonZero<i64>::from_str_radix",
+    "core::num::NonZero<i128>::from_str_radix",
+    "core::num::NonZero<isize>::from_str_radix",
+]
+signature = "pub const fn from_str_radix(src: &str, radix:u32) -> Result<Self,ParseIntError>"
+body = "Self::from_ascii_radix(src.as_bytes(),radix)"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/num/struct.NonZero.html#method.from_str_radix"
+
+[[entry]]
+id = "1.98::lib::path_is_empty"
+kind = "lib"
+feature = "path_is_empty"
+since = "1.98"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::Path::is_empty"]
+signature = "pub fn is_empty(&self) -> bool"
+body = "self.as_os_str().is_empty()"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/path/struct.Path.html#method.is_empty"
+
+[[entry]]
+id = "1.98::lib::pathbuf_into_string"
+kind = "lib"
+feature = "pathbuf_into_string"
+since = "1.98"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::PathBuf::into_string"]
+signature = "pub fn into_string(self) -> Result<String, PathBuf>"
+body = "self.into_os_string().into_string().map_err(PathBuf::from)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/path/struct.PathBuf.html#method.into_string"
+
+[[entry]]
+id = "1.98::lib::result_option_map_or_default"
+kind = "lib"
+feature = "result_option_map_or_default"
+since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["MAP_OR_DEFAULT"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::map_or_default"]
+where_bounds = "where U: Default, F: FnOnce(T) -> U"
+signature = "pub fn map_or_default<U, F>(self, f: F) -> U where U: Default, F: FnOnce(T) -> U"
+body = "match self { Some(t) => f(t), None => U::default(), }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/option/enum.Option.html#method.map_or_default"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::map_or_default"]
+where_bounds = "where F: FnOnce(T) -> U, U: Default"
+signature = "pub fn map_or_default<U, F>(self, f: F) -> U where F: FnOnce(T) -> U, U: Default"
+body = "match self { Ok(t) => f(t), Err(_) => U::default(), }"
+docs_url = "https://doc.rust-lang.org/1.98.0/core/result/enum.Result.html#method.map_or_default"
+
+[[entry]]
+id = "1.98::lib::str_from_utf16_endian"
+kind = "lib"
+feature = "str_from_utf16_endian"
+since = "1.98"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::from_utf16be"]
+signature = "pub fn from_utf16be(v: &[u8]) -> Result<String, FromUtf16Error>"
+body = 'let (chunks, []) = v.as_chunks::<2>() else { return Err(FromUtf16Error { kind: FromUtf16ErrorKind::OddBytes }); }; match (cfg!(target_endian = "big"), unsafe { v.align_to::<u16>() }) { (true, ([], v, [])) => Self::from_utf16(v), _ => char::decode_utf16(chunks.iter().copied().map(u16::from_be_bytes)) .collect::<Result<_, _>>() .map_err(|_| FromUtf16Error { kind: FromUtf16ErrorKind::LoneSurrogate }), }'
+docs_url = "https://doc.rust-lang.org/1.98.0/alloc/string/struct.String.html#method.from_utf16be"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::from_utf16be_lossy"]
+signature = "pub fn from_utf16be_lossy(v: &[u8]) -> String"
+body = 'match (cfg!(target_endian = "big"), unsafe { v.align_to::<u16>() }) { (true, ([], v, [])) => Self::from_utf16_lossy(v), (true, ([], v, [_remainder])) => Self::from_utf16_lossy(v) + "\u{FFFD}", _ => { let (chunks, remainder) = v.as_chunks::<2>(); let string = char::decode_utf16(chunks.iter().copied().map(u16::from_be_bytes)) .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)) .collect(); if remainder.is_empty() { string } else { string + "\u{FFFD}" } } }'
+docs_url = "https://doc.rust-lang.org/1.98.0/alloc/string/struct.String.html#method.from_utf16be_lossy"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::from_utf16le"]
+signature = "pub fn from_utf16le(v: &[u8]) -> Result<String, FromUtf16Error>"
+body = 'let (chunks, []) = v.as_chunks::<2>() else { return Err(FromUtf16Error { kind: FromUtf16ErrorKind::OddBytes }); }; match (cfg!(target_endian = "little"), unsafe { v.align_to::<u16>() }) { (true, ([], v, [])) => Self::from_utf16(v), _ => char::decode_utf16(chunks.iter().copied().map(u16::from_le_bytes)) .collect::<Result<_, _>>() .map_err(|_| FromUtf16Error { kind: FromUtf16ErrorKind::LoneSurrogate }), }'
+docs_url = "https://doc.rust-lang.org/1.98.0/alloc/string/struct.String.html#method.from_utf16le"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::from_utf16le_lossy"]
+signature = "pub fn from_utf16le_lossy(v: &[u8]) -> String"
+body = 'match (cfg!(target_endian = "little"), unsafe { v.align_to::<u16>() }) { (true, ([], v, [])) => Self::from_utf16_lossy(v), (true, ([], v, [_remainder])) => Self::from_utf16_lossy(v) + "\u{FFFD}", _ => { let (chunks, remainder) = v.as_chunks::<2>(); let string = char::decode_utf16(chunks.iter().copied().map(u16::from_le_bytes)) .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)) .collect(); if remainder.is_empty() { string } else { string + "\u{FFFD}" } } }'
+docs_url = "https://doc.rust-lang.org/1.98.0/alloc/string/struct.String.html#method.from_utf16le_lossy"
+
+[[entry]]
+id = "1.98::lib::strip_circumfix"
+kind = "lib"
+feature = "strip_circumfix"
+since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::strip_circumfix"]
+where_bounds = "where T: PartialEq, S: SlicePattern<Item = T> + ?Sized, P: SlicePattern<Item = T> + ?Sized"
+signature = "pub fn strip_circumfix<S, P>(&self, prefix: &P, suffix: &S) -> Option<&[T]> where T: PartialEq, S: SlicePattern<Item = T> + ?Sized, P: SlicePattern<Item = T> + ?Sized"
+body = "self.strip_prefix(prefix)?.strip_suffix(suffix)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.slice.html#method.strip_circumfix"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::strip_circumfix"]
+where_bounds = "where for<'a> S::Searcher<'a>: ReverseSearcher<'a>"
+signature = "pub fn strip_circumfix<P: Pattern, S: Pattern>(&self, prefix: P, suffix: S) -> Option<&str> where for<'a> S::Searcher<'a>: ReverseSearcher<'a>"
+body = "self.strip_prefix(prefix)?.strip_suffix(suffix)"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.str.html#method.strip_circumfix"
+
+[[entry]]
+id = "1.98::lib::substr_range"
+kind = "lib"
+feature = "substr_range"
+since = "1.98"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::subslice_range"]
+signature = "pub fn subslice_range(&self, subslice: &[T]) -> Option<core::range::Range<usize>>"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.slice.html#method.subslice_range"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::substr_range"]
+signature = "pub fn substr_range(&self, substr: &str) -> Option<Range<usize>>"
+body = "self.as_bytes().subslice_range(substr.as_bytes())"
+docs_url = "https://doc.rust-lang.org/1.98.0/std/primitive.str.html#method.substr_range"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::dbc58e62"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Closed a hole in the pattern matching structural equality check, preventing cases where a match of a constant would be allowed, despite disagreeing with a manually written `PartialEq` implementation, when a `derive(PartialEq)` implementation for that type also exists."
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr129543"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "If fully elided, lifetime bounds of trait object types may now resolve differently or even get rejected in very specific niche scenarios"
+pr_url = "https://github.com/rust-lang/rust/pull/129543"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr145108"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Error in more cases of ambiguous imports"
+pr_url = "https://github.com/rust-lang/rust/pull/145108"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr148799"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Switch the destructors implementation for thread locals on Windows to use Fiber Local Storage (FLS)"
+pr_url = "https://github.com/rust-lang/rust/pull/148799"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr149195"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Convert some cases of the `ambiguous_glob_imports` lint into a hard error"
+pr_url = "https://github.com/rust-lang/rust/pull/149195"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr153513"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Where-bounds of the form `Type = Type` and `Type == Type` are no longer syntactically allowed"
+pr_url = "https://github.com/rust-lang/rust/pull/153513"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155153"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Ensure Send/Sync is not implemented for std::env::Vars{,Os}"
+pr_url = "https://github.com/rust-lang/rust/pull/155153"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155193"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Fix that in some attributes, arguments were not properly rejected"
+pr_url = "https://github.com/rust-lang/rust/pull/155193"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155299"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = '`repr(transparent)` is now more strict about which fields have "trivial" layout and hence can be ignored: `repr(C)` types, types with private fields, and `#[non_exhaustive]` types are no longer considered "trivial"'
+pr_url = "https://github.com/rust-lang/rust/pull/155299"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155418"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Correctly check whether types have equal size in `transmute()` when some `repr` attributes are involved."
+pr_url = "https://github.com/rust-lang/rust/pull/155418"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155527"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "More characters are escaped when printing strings and chars"
+pr_url = "https://github.com/rust-lang/rust/pull/155527"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155598"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Implement fast path for `derive(PartialOrd)` when deriving `Ord` This can break crates in practice where a type's PartialOrd and Ord impls were inconsistent with each other."
+pr_url = "https://github.com/rust-lang/rust/pull/155598"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr155739"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Add temporary scope to `assert_eq` and `assert_ne`"
+pr_url = "https://github.com/rust-lang/rust/pull/155739"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr156928"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "On Emscripten the WASM exception handling ABI is now unconditionally used The `-Zemscripten-wasm-eh=false` flag to switch back to JS exceptions has been removed."
+pr_url = "https://github.com/rust-lang/rust/pull/156928"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr157201"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "The UNSAFE_CODE lint is now consistently emitted for all unsafe attributes"
+pr_url = "https://github.com/rust-lang/rust/pull/157201"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr157509"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = 'Solaris: remove `File::lock` implementation, it has the wrong semantics (return "unsupported" instead)'
+pr_url = "https://github.com/rust-lang/rust/pull/157509"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr158020"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "Windows-gnu targets now specify baseline tools versions"
+pr_url = "https://github.com/rust-lang/rust/pull/158020"
+
+[[entry]]
+id = "1.98::note::compatibility_notes::pr158372"
+kind = "note"
+since = "1.98"
+section = "Compatibility Notes"
+summary = "rustfmt now discovers module files that are defined in `cfg_select!` This may cause more code to be formatted which was previously ignored."
+pr_url = "https://github.com/rust-lang/rust/pull/158372"
+
+[[entry]]
+id = "1.98::note::language::c3ac286e"
+kind = "note"
+since = "1.98"
+section = "Language"
+summary = "The lints currently specifically targets `core` runtime symbols like `memcmp`, `memset`, `strlen`, ... and is planned to be expanded in the next few releases."
+
+[[entry]]
+id = "1.98::note::language::pr149219"
+kind = "note"
+since = "1.98"
+section = "Language"
+summary = "Allow shortening lifetime of `&mut` when unsize-coercing, even in an invariant position. For example, you can now coerce a `Cell<&'long mut i32>` to a `Cell<&'short mut dyn Send>`. Such shortenings were already previously allowed when coercing a `&mut` to a `&`, or coercing a `&` to a `&`."
+pr_url = "https://github.com/rust-lang/rust/pull/149219"
+
+[[entry]]
+id = "1.98::note::language::pr155521"
+kind = "note"
+since = "1.98"
+section = "Language"
+summary = "Add deny-by-default `invalid_runtime_symbol_definitions` lint and warn-by-default `suspicious_runtime_symbol_definitions` lint"
+pr_url = "https://github.com/rust-lang/rust/pull/155521"
+
+[[entry]]
+id = "1.98::note::language::pr156379"
+kind = "note"
+since = "1.98"
+section = "Language"
+summary = "Add warn-by-default `c_void_returns` lint to check `core::ffi::c_void` as a return type"
+pr_url = "https://github.com/rust-lang/rust/pull/156379"
+
+[[entry]]
+id = "1.98::note::libraries::48af7f62"
+kind = "note"
+since = "1.98"
+section = "Libraries"
+summary = "Stabilize LoongArch CRC Intrinsics"
+
+[[entry]]
+id = "1.98::note::libraries::875fb987"
+kind = "note"
+since = "1.98"
+section = "Libraries"
+summary = "The `derive` macro is available at `{core,std}::derive`. This was previously unintentionally stabilized in 1.96, but is now explicitly accepted as a stabilized API."
+
+[[entry]]
+id = "1.98::note::libraries::b1c9ad4c"
+kind = "note"
+since = "1.98"
+section = "Libraries"
+summary = "Please note that the MSRV for `{core,std}::derive` will be 1.96, and not 1.98."
+
+[[entry]]
+id = "1.98::note::libraries::pr146561"
+kind = "note"
+since = "1.98"
+section = "Libraries"
+summary = "Change `Location<'_>` lifetime to `'static` in `Panic[Hook]Info`"
+pr_url = "https://github.com/rust-lang/rust/pull/146561"
+
+[[entry]]
+id = "1.98::note::libraries::pr155421"
+kind = "note"
+since = "1.98"
+section = "Libraries"
+summary = "Document panic in `RangeInclusive::from(legacy::RangeInclusive)`"
+pr_url = "https://github.com/rust-lang/rust/pull/155421"
+
+[[entry]]
+id = "1.98::note::libraries::pr155750"
+kind = "note"
+since = "1.98"
+section = "Libraries"
+summary = "Document that `ManuallyDrop`'s `Box` interaction has been fixed"
+pr_url = "https://github.com/rust-lang/rust/pull/155750"
+
+[[entry]]
+id = "1.98::note::stabilized_apis::1fb84928"
+kind = "note"
+since = "1.98"
+section = "Stabilized APIs"
+summary = "`std::range::legacy`"
+
+[[entry]]
+id = "1.98::note::stabilized_apis::2640355f"
+kind = "note"
+since = "1.98"
+section = "Stabilized APIs"
+summary = "`Send/Sync for std::process::CommandArgs`"
+
+[[entry]]
+id = "1.98::note::stabilized_apis::6845400f"
+kind = "note"
+since = "1.98"
+section = "Stabilized APIs"
+summary = "`arch::{arm,aarch64}::vdot*`: NEON dot product intrinsics"

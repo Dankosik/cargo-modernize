@@ -1,0 +1,1302 @@
+schema_version = 1
+rust_version = "1.70"
+source_ref = "1.70.0"
+prev_ref = "1.69.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.70::lang::movbe_target_feature"
+kind = "lang"
+feature = "movbe_target_feature"
+since = "1.70"
+summary = "Allows using the MOVBE target feature."
+pr_url = "https://github.com/rust-lang/rust/issues/44839"
+
+[[entry]]
+id = "1.70::lib::arc_into_inner"
+kind = "lib"
+feature = "arc_into_inner"
+since = "1.70"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::sync::Arc::into_inner"]
+signature = "pub fn into_inner(this: Self) -> Option<T>"
+body = "let mut this = mem::ManuallyDrop::new(this); if this.inner().strong.fetch_sub(1, Release) != 1 { return None; } acquire!(this.inner().strong); let inner = unsafe { ptr::read(Self::get_mut_unchecked(&mut this)) }; drop(Weak { ptr: this.ptr }); Some(inner)"
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/sync/struct.Arc.html#method.into_inner"
+
+[[entry]]
+id = "1.70::lib::atomic_as_ptr"
+kind = "lib"
+feature = "atomic_as_ptr"
+since = "1.70"
+const_since = "1.70"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicBool::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut bool"
+body = "self.v.get().cast()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicBool.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI128::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut i128"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicI128.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI16::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut i16"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicI16.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI32::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut i32"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicI32.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI64::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut i64"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicI64.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicI8::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut i8"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicI8.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicIsize::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut isize"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicIsize.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicPtr::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut *mut T"
+body = "self.p.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicPtr.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU128::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut u128"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicU128.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU16::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut u16"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicU16.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU32::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut u32"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicU32.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU64::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut u64"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicU64.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicU8::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut u8"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicU8.html#method.as_ptr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::sync::atomic::AtomicUsize::as_ptr"]
+signature = "pub const fn as_ptr(&self) -> *mut usize"
+body = "self.v.get()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/sync/atomic/struct.AtomicUsize.html#method.as_ptr"
+
+[[entry]]
+id = "1.70::lib::binary_heap_retain"
+kind = "lib"
+feature = "binary_heap_retain"
+since = "1.70"
+available_in = "alloc"
+clippy_msrvs = ["BINARY_HEAP_RETAIN"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::BinaryHeap::retain"]
+where_bounds = "where F: FnMut(&T) -> bool"
+signature = "pub fn retain<F>(&mut self, mut f: F) where F: FnMut(&T) -> bool"
+body = "let mut guard = RebuildOnDrop { rebuild_from: self.len(), heap: self }; let mut i = 0; guard.heap.data.retain(|e| { let keep = f(e); if !keep && i<guard.rebuild_from { guard.rebuild_from = i; } i += 1; keep });"
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/struct.BinaryHeap.html#method.retain"
+
+[[entry]]
+id = "1.70::lib::default_iters"
+kind = "lib"
+feature = "default_iters"
+since = "1.70"
+available_in = "core"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Chain"]
+signature = "impl<A: Default, B: Default> Default for Chain<A, B>"
+methods = ["fn default() -> Self { Chain::new(Default::default(), Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Chain.html#impl-Default-for-Chain"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Cloned"]
+signature = "impl<I: Default> Default for Cloned<I>"
+methods = ["fn default() -> Self { Self::new(Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Cloned.html#impl-Default-for-Cloned"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Copied"]
+signature = "impl<I: Default> Default for Copied<I>"
+methods = ["fn default() -> Self { Self::new(Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Copied.html#impl-Default-for-Copied"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Enumerate"]
+signature = "impl<I: Default> Default for Enumerate<I>"
+methods = ["fn default() -> Self { Enumerate::new(Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Enumerate.html#impl-Default-for-Enumerate"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Flatten"]
+where_bounds = "where I: Default + Iterator<Item: IntoIterator>"
+signature = "impl<I> Default for Flatten<I> where I: Default + Iterator<Item: IntoIterator>"
+methods = ["fn default() -> Self { Flatten::new(Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Flatten.html#impl-Default-for-Flatten"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Fuse"]
+signature = "impl<I: Default> Default for Fuse<I>"
+methods = ["fn default() -> Self { Fuse { iter: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Fuse.html#impl-Default-for-Fuse"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::iter::adapters::Rev"]
+signature = "impl<I: Default> Default for Rev<I>"
+methods = ["fn default() -> Self { Rev::new(Default::default()) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/iter/adapters/struct.Rev.html#impl-Default-for-Rev"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::slice::Iter"]
+signature = "impl<T> Default for Iter<'_,T>"
+methods = ["fn default() -> Self { (&[]).into_iter() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/slice/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::slice::IterMut"]
+signature = "impl<T> Default for IterMut<'_,T>"
+methods = ["fn default() -> Self { (&mut[]).into_iter() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/slice/struct.IterMut.html#impl-Default-for-IterMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::binary_heap::IntoIter"]
+signature = "impl<T> Default for IntoIter<T>"
+methods = ["fn default() -> Self { IntoIter { iter: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/binary_heap/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::linked_list::IntoIter"]
+signature = "impl<T> Default for IntoIter<T>"
+methods = ["fn default() -> Self { LinkedList::new().into_iter() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/linked_list/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::linked_list::Iter"]
+signature = "impl<T> Default for Iter<'_, T>"
+methods = ["fn default() -> Self { Iter { head: None, tail: None, len: 0, marker: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/linked_list/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::linked_list::IterMut"]
+signature = "impl<T> Default for IterMut<'_, T>"
+methods = ["fn default() -> Self { IterMut { head: None, tail: None, len: 0, marker: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/linked_list/struct.IterMut.html#impl-Default-for-IterMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::IntoIter"]
+where_bounds = "where A: Allocator + Default + Clone"
+signature = "impl<K, V, A> Default for IntoIter<K, V, A> where A: Allocator + Default + Clone"
+methods = ["fn default() -> Self { IntoIter { range: Default::default(), length: 0, alloc: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::IntoKeys"]
+where_bounds = "where A: Allocator + Default + Clone"
+signature = "impl<K, V, A> Default for IntoKeys<K, V, A> where A: Allocator + Default + Clone"
+methods = ["fn default() -> Self { IntoKeys { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.IntoKeys.html#impl-Default-for-IntoKeys"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::IntoValues"]
+where_bounds = "where A: Allocator + Default + Clone"
+signature = "impl<K, V, A> Default for IntoValues<K, V, A> where A: Allocator + Default + Clone"
+methods = ["fn default() -> Self { IntoValues { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.IntoValues.html#impl-Default-for-IntoValues"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::Iter"]
+signature = "impl<'a, K: 'a, V: 'a> Default for Iter<'a, K, V>"
+methods = ["fn default() -> Self { Iter { range: Default::default(), length: 0 } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::IterMut"]
+signature = "impl<'a, K: 'a, V: 'a> Default for IterMut<'a, K, V>"
+methods = ["fn default() -> Self { IterMut { range: Default::default(), length: 0, _marker: PhantomData {} } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.IterMut.html#impl-Default-for-IterMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::Keys"]
+signature = "impl<K, V> Default for Keys<'_, K, V>"
+methods = ["fn default() -> Self { Keys { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.Keys.html#impl-Default-for-Keys"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::Range"]
+signature = "impl<K, V> Default for Range<'_, K, V>"
+methods = ["fn default() -> Self { Range { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.Range.html#impl-Default-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::map::Values"]
+signature = "impl<K, V> Default for Values<'_, K, V>"
+methods = ["fn default() -> Self { Values { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/map/struct.Values.html#impl-Default-for-Values"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::set::IntoIter"]
+where_bounds = "where A: Allocator + Default + Clone"
+signature = "impl<T, A> Default for IntoIter<T, A> where A: Allocator + Default + Clone"
+methods = ["fn default() -> Self { IntoIter { iter: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/set/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::set::Iter"]
+signature = "impl<T> Default for Iter<'_, T>"
+methods = ["fn default() -> Self { Iter { iter: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/set/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::collections::set::Range"]
+signature = "impl<T> Default for Range<'_, T>"
+methods = ["fn default() -> Self { Range { iter: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/collections/set/struct.Range.html#impl-Default-for-Range"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["alloc::vec::IntoIter"]
+where_bounds = "where A: Allocator + Default"
+signature = "impl<T, A> Default for IntoIter<T, A> where A: Allocator + Default"
+methods = ["fn default() -> Self { super::Vec::new_in(Default::default()).into_iter() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/vec/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry]]
+id = "1.70::lib::is_some_and"
+kind = "lib"
+feature = "is_some_and"
+since = "1.70"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::is_some_and"]
+signature = "pub fn is_some_and(self, f: impl FnOnce(T) -> bool) -> bool"
+body = "match self { None => false, Some(x) => f(x), }"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/option/enum.Option.html#method.is_some_and"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::is_err_and"]
+signature = "pub fn is_err_and(self, f: impl FnOnce(E) -> bool) -> bool"
+body = "match self { Ok(_) => false, Err(e) => f(e), }"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/result/enum.Result.html#method.is_err_and"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::is_ok_and"]
+signature = "pub fn is_ok_and(self, f: impl FnOnce(T) -> bool) -> bool"
+body = "match self { Err(_) => false, Ok(x) => f(x), }"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/result/enum.Result.html#method.is_ok_and"
+
+[[entry]]
+id = "1.70::lib::is_terminal"
+kind = "lib"
+feature = "is_terminal"
+since = "1.70"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::File"]
+signature = "impl IsTerminal for File"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.File.html#impl-IsTerminal-for-File"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::Stderr"]
+signature = "impl IsTerminal for Stderr"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.Stderr.html#impl-IsTerminal-for-Stderr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::StderrLock"]
+signature = "impl IsTerminal for StderrLock<'_>"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.StderrLock.html#impl-IsTerminal-for-StderrLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::Stdin"]
+signature = "impl IsTerminal for Stdin"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.Stdin.html#impl-IsTerminal-for-Stdin"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::StdinLock"]
+signature = "impl IsTerminal for StdinLock<'_>"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.StdinLock.html#impl-IsTerminal-for-StdinLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::Stdout"]
+signature = "impl IsTerminal for Stdout"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.Stdout.html#impl-IsTerminal-for-Stdout"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "IsTerminal"
+self_types = ["std::io::StdoutLock"]
+signature = "impl IsTerminal for StdoutLock<'_>"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/struct.StdoutLock.html#impl-IsTerminal-for-StdoutLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "std::io::IsTerminal"
+self_types = ["std::os::fd::BorrowedFd"]
+signature = "impl std::io::IsTerminal for BorrowedFd<'_>"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/fd/struct.BorrowedFd.html#impl-IsTerminal-for-BorrowedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "std::io::IsTerminal"
+self_types = ["std::os::fd::OwnedFd"]
+signature = "impl std::io::IsTerminal for OwnedFd"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/fd/struct.OwnedFd.html#impl-IsTerminal-for-OwnedFd"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "std::io::IsTerminal"
+self_types = ["std::os::windows::io::BorrowedHandle"]
+signature = "impl std::io::IsTerminal for BorrowedHandle<'_>"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/windows/io/struct.BorrowedHandle.html#impl-IsTerminal-for-BorrowedHandle"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "std::io::IsTerminal"
+self_types = ["std::os::windows::io::OwnedHandle"]
+signature = "impl std::io::IsTerminal for OwnedHandle"
+methods = ["fn is_terminal(&self) -> bool { crate::sys::io::is_terminal(self) }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/windows/io/struct.OwnedHandle.html#impl-IsTerminal-for-OwnedHandle"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::io::IsTerminal"]
+signature = "pub trait IsTerminal: std::sealed::Sealed"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/trait.IsTerminal.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::IsTerminal::is_terminal"]
+signature = "pub fn is_terminal(&self) -> bool"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/io/trait.IsTerminal.html#tymethod.is_terminal"
+
+[[entry]]
+id = "1.70::lib::nonnull_slice_from_raw_parts"
+kind = "lib"
+feature = "nonnull_slice_from_raw_parts"
+since = "1.70"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull<[T]>::slice_from_raw_parts"]
+signature = "pub fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self"
+body = "unsafe { Self::new_unchecked(super::slice_from_raw_parts_mut(data.as_ptr(), len)) }"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/ptr/struct.NonNull.html#method.slice_from_raw_parts"
+
+[[entry]]
+id = "1.70::lib::nonzero_min_max"
+kind = "lib"
+feature = "nonzero_min_max"
+since = "1.70"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI128::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI128.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI128::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI128.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI16::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI16.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI16::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI16.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI32::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI32.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI32::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI32.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI64::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI64.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI64::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI64.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI8::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI8.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroI8::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroI8.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroIsize::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroIsize.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroIsize::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroIsize.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU128::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU128.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU128::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU128.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU16::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU16.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU16::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU16.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU32::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU32.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU32::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU32.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU64::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU64.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU64::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU64.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU8::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU8.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroU8::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroU8.html#associatedconstant.MIN"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroUsize::MAX"]
+signature = "pub const MAX: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroUsize.html#associatedconstant.MAX"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::num::NonZeroUsize::MIN"]
+signature = "pub const MIN: Self"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/num/struct.NonZeroUsize.html#associatedconstant.MIN"
+
+[[entry]]
+id = "1.70::lib::once_cell"
+kind = "lib"
+feature = "once_cell"
+since = "1.70"
+const_since = "1.70"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T: Clone> Clone for OnceCell<T>"
+methods = ["fn clone(&self) -> OnceCell<T> { let res = OnceCell::new(); if let Some(value) = self.get() { match res.set(value.clone()) { Ok(()) => (), Err(_) => unreachable!(), } } res }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-Clone-for-OnceCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T> Default for OnceCell<T>"
+methods = ["fn default() -> Self { Self::new() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-Default-for-OnceCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Eq"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T: Eq> Eq for OnceCell<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-Eq-for-OnceCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<T>"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T> From<T> for OnceCell<T>"
+methods = ["fn from(value: T) -> Self { OnceCell { inner: UnsafeCell::new(Some(value)) } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-From%3CT%3E-for-OnceCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T: PartialEq> PartialEq for OnceCell<T>"
+methods = ["fn eq(&self, other: &Self) -> bool { self.get() == other.get() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-PartialEq-for-OnceCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T> !Sync for OnceCell<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-Sync-for-OnceCell"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["core::cell::OnceCell"]
+signature = "impl<T: fmt::Debug> fmt::Debug for OnceCell<T>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.get() { Some(v) => f.debug_tuple("OnceCell").field(v).finish(), None => f.write_str("OnceCell(Uninit)"), } }"""]
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#impl-Debug-for-OnceCell"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::cell::OnceCell"]
+signature = "pub struct OnceCell<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::get"]
+signature = "pub fn get(&self) -> Option<&T>"
+body = "unsafe { &*self.inner.get() }.as_ref()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.get"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::get_mut"]
+signature = "pub fn get_mut(&mut self) -> Option<&mut T>"
+body = "self.inner.get_mut().as_mut()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.get_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::get_or_init"]
+where_bounds = "where F: FnOnce() -> T"
+signature = "pub fn get_or_init<F>(&self, f: F) -> &T where F: FnOnce() -> T"
+body = "match self.get_or_try_init(|| Ok::<T, !>(f())) { Ok(val) => val, }"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.get_or_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::into_inner"]
+signature = "pub fn into_inner(self) -> Option<T>"
+body = "self.inner.into_inner()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::new"]
+signature = "pub const fn new() -> OnceCell<T>"
+body = "OnceCell { inner: UnsafeCell::new(None) }"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::set"]
+signature = "pub fn set(&self, value: T) -> Result<(), T>"
+body = "let slot = unsafe { &*self.inner.get() }; if slot.is_some() { return Err(value); } let slot = unsafe { &mut *self.inner.get() }; *slot = Some(value); Ok(())"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.set"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::take"]
+signature = "pub fn take(&mut self) -> Option<T>"
+body = "mem::take(self).into_inner()"
+docs_url = "https://doc.rust-lang.org/1.70.0/core/cell/struct.OnceCell.html#method.take"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Clone"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T: Clone> Clone for OnceLock<T>"
+methods = ["fn clone(&self) -> OnceLock<T> { let cell = Self::new(); if let Some(value) = self.get() { match cell.set(value.clone()) { Ok(()) => (), Err(_) => unreachable!(), } } cell }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Clone-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T> Default for OnceLock<T>"
+methods = ["fn default() -> OnceLock<T> { OnceLock::new() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Default-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Drop"
+self_types = ["std::sync::OnceLock"]
+signature = "unsafe impl<T> Drop for OnceLock<T>"
+methods = ["fn drop(&mut self) { if self.is_initialized() { unsafe { (&mut *self.value.get()).assume_init_drop() }; } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Drop-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Eq"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T: Eq> Eq for OnceLock<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Eq-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<T>"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T> From<T> for OnceLock<T>"
+methods = ["fn from(value: T) -> Self { let cell = Self::new(); match cell.set(value) { Ok(()) => cell, Err(_) => unreachable!(), } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-From%3CT%3E-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "PartialEq"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T: PartialEq> PartialEq for OnceLock<T>"
+methods = ["fn eq(&self, other: &OnceLock<T>) -> bool { self.get() == other.get() }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-PartialEq-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "RefUnwindSafe"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T: RefUnwindSafe + UnwindSafe> RefUnwindSafe for OnceLock<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-RefUnwindSafe-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Send"
+self_types = ["std::sync::OnceLock"]
+signature = "unsafe impl<T: Send> Send for OnceLock<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Send-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sync"
+self_types = ["std::sync::OnceLock"]
+signature = "unsafe impl<T: Sync + Send> Sync for OnceLock<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Sync-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "UnwindSafe"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T: UnwindSafe> UnwindSafe for OnceLock<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-UnwindSafe-for-OnceLock"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::sync::OnceLock"]
+signature = "impl<T: fmt::Debug> fmt::Debug for OnceLock<T>"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.get() { Some(v) => f.debug_tuple("Once").field(v).finish(), None => f.write_str("Once(Uninit)"), } }"""]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#impl-Debug-for-OnceLock"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::sync::OnceLock"]
+signature = "pub struct OnceLock<T>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::get"]
+signature = "pub fn get(&self) -> Option<&T>"
+body = "if self.is_initialized() { Some(unsafe { self.get_unchecked() }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.get"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::get_mut"]
+signature = "pub fn get_mut(&mut self) -> Option<&mut T>"
+body = "if self.is_initialized() { Some(unsafe { self.get_unchecked_mut() }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.get_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::get_or_init"]
+where_bounds = "where F: FnOnce() -> T"
+signature = "pub fn get_or_init<F>(&self, f: F) -> &T where F: FnOnce() -> T"
+body = "match self.get_or_try_init(|| Ok::<T, !>(f())) { Ok(val) => val, }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.get_or_init"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::into_inner"]
+signature = "pub fn into_inner(mut self) -> Option<T>"
+body = "self.take()"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::new"]
+signature = "pub const fn new() -> OnceLock<T>"
+body = "OnceLock { once: Once::new(), value: UnsafeCell::new(MaybeUninit::uninit()), _marker: PhantomData, }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::set"]
+signature = "pub fn set(&self, value: T) -> Result<(), T>"
+body = "let mut value = Some(value); self.get_or_init(|| value.take().unwrap()); match value { None => Ok(()), Some(value) => Err(value), }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.set"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::sync::OnceLock::take"]
+signature = "pub fn take(&mut self) -> Option<T>"
+body = "if self.is_initialized() { self.once = Once::new(); unsafe { Some((&mut *self.value.get()).assume_init_read()) } } else { None }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/sync/struct.OnceLock.html#method.take"
+
+[[entry]]
+id = "1.70::lib::path_as_mut_os_str"
+kind = "lib"
+feature = "path_as_mut_os_str"
+since = "1.70"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::Path::as_mut_os_str"]
+signature = "pub fn as_mut_os_str(&mut self) -> &mut OsStr"
+body = "&mut self.inner"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/path/struct.Path.html#method.as_mut_os_str"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::PathBuf::as_mut_os_string"]
+signature = "pub fn as_mut_os_string(&mut self) -> &mut OsString"
+body = "&mut self.inner"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/path/struct.PathBuf.html#method.as_mut_os_string"
+
+[[entry]]
+id = "1.70::lib::rc_into_inner"
+kind = "lib"
+feature = "rc_into_inner"
+since = "1.70"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::rc::Rc::into_inner"]
+signature = "pub fn into_inner(this: Self) -> Option<T>"
+body = "Rc::try_unwrap(this).ok()"
+docs_url = "https://doc.rust-lang.org/1.70.0/alloc/rc/struct.Rc.html#method.into_inner"
+
+[[entry]]
+id = "1.70::lib::unix_socket_abstract"
+kind = "lib"
+feature = "unix_socket_abstract"
+since = "1.70"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Sealed"
+self_types = ["std::os::unix::net::SocketAddr"]
+signature = "impl Sealed for SocketAddr"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.SocketAddr.html#impl-Sealed-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "linux_ext::addr::SocketAddrExt"
+self_types = ["std::os::unix::net::SocketAddr"]
+signature = "impl linux_ext::addr::SocketAddrExt for SocketAddr"
+methods = ["fn as_abstract_name(&self) -> Option<&[u8]> { if let AddressKind::Abstract(name) = self.address() { Some(name) } else { None } }"]
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.SocketAddr.html#impl-SocketAddrExt-for-SocketAddr"
+
+[[entry.items]]
+item_kind = "trait"
+paths = ["std::os::android::net::SocketAddrExt"]
+signature = "pub trait SocketAddrExt: Sealed"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/android/net/trait.SocketAddrExt.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::android::net::SocketAddrExt::as_abstract_name"]
+signature = "pub fn as_abstract_name(&self) -> Option<&[u8]>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/android/net/struct.SocketAddrExt.html#tymethod.as_abstract_name"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::android::net::SocketAddrExt::from_abstract_name"]
+where_bounds = "where N: AsRef<[u8]>"
+signature = "pub fn from_abstract_name<N>(name: N) -> std::io::Result<SocketAddr> where N: AsRef<[u8]>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/android/net/struct.SocketAddrExt.html#tymethod.from_abstract_name"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::net::UnixDatagram::bind_addr"]
+signature = "pub fn bind_addr(socket_addr: &SocketAddr) -> io::Result<UnixDatagram>"
+body = "unsafe { let socket = UnixDatagram::unbound()?; cvt(libc::bind(socket.as_raw_fd(), &socket_addr.addr as *const _ as *const _, socket_addr.len as _,))?; Ok(socket) }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.UnixDatagram.html#method.bind_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::net::UnixDatagram::connect_addr"]
+signature = "pub fn connect_addr(&self, socket_addr: &SocketAddr) -> io::Result<()>"
+body = "unsafe { cvt(libc::connect(self.as_raw_fd(), &socket_addr.addr as *const _ as *const _, socket_addr.len,))?; } Ok(())"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.UnixDatagram.html#method.connect_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::net::UnixDatagram::send_to_addr"]
+signature = "pub fn send_to_addr(&self, buf: &[u8], socket_addr: &SocketAddr) -> io::Result<usize>"
+body = "unsafe { let count = cvt(libc::sendto(self.as_raw_fd(), buf.as_ptr() as *const _, buf.len(), MSG_NOSIGNAL, &socket_addr.addr as *const _ as *const _, socket_addr.len,))?; Ok(count as usize) }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.UnixDatagram.html#method.send_to_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::net::UnixListener::bind_addr"]
+signature = "pub fn bind_addr(socket_addr: &SocketAddr) -> io::Result<UnixListener>"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.UnixListener.html#method.bind_addr"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::os::unix::net::UnixStream::connect_addr"]
+signature = "pub fn connect_addr(socket_addr: &SocketAddr) -> io::Result<UnixStream>"
+body = "unsafe { let inner = Socket::new_raw(libc::AF_UNIX, libc::SOCK_STREAM)?; cvt(libc::connect(inner.as_raw_fd(), &socket_addr.addr as *const _ as *const _, socket_addr.len,))?; Ok(UnixStream(inner)) }"
+docs_url = "https://doc.rust-lang.org/1.70.0/std/os/unix/net/struct.UnixStream.html#method.connect_addr"
+
+[[entry]]
+id = "1.70::note::cargo::pr11645"
+kind = "note"
+since = "1.70"
+section = "Cargo"
+summary = "Add `CARGO_PKG_README`"
+pr_url = "https://github.com/rust-lang/cargo/pull/11645"
+
+[[entry]]
+id = "1.70::note::cargo::pr11791"
+kind = "note"
+since = "1.70"
+section = "Cargo"
+summary = "Make `sparse` the default protocol for crates.io"
+pr_url = "https://github.com/rust-lang/cargo/pull/11791"
+
+[[entry]]
+id = "1.70::note::cargo::pr11839"
+kind = "note"
+since = "1.70"
+section = "Cargo"
+summary = "Accurately show status when downgrading dependencies"
+pr_url = "https://github.com/rust-lang/cargo/pull/11839"
+
+[[entry]]
+id = "1.70::note::cargo::pr11949"
+kind = "note"
+since = "1.70"
+section = "Cargo"
+summary = "Use registry.default for login/logout"
+pr_url = "https://github.com/rust-lang/cargo/pull/11949"
+
+[[entry]]
+id = "1.70::note::cargo::pr11950"
+kind = "note"
+since = "1.70"
+section = "Cargo"
+summary = "Stabilize `cargo logout`"
+pr_url = "https://github.com/rust-lang/cargo/pull/11950"
+
+[[entry]]
+id = "1.70::note::compatibility_notes::bb41cd1b"
+kind = "note"
+since = "1.70"
+section = "Compatibility Notes"
+summary = "WebAssembly targets enable `sign-ext` and `mutable-globals` features in codegen This may cause incompatibility with older execution environments."
+
+[[entry]]
+id = "1.70::note::compatibility_notes::pr102256"
+kind = "note"
+since = "1.70"
+section = "Compatibility Notes"
+summary = "Perform const and unsafe checking for expressions in `let _ = expr` position."
+pr_url = "https://github.com/rust-lang/rust/pull/102256"
+
+[[entry]]
+id = "1.70::note::compatibility_notes::pr109044"
+kind = "note"
+since = "1.70"
+section = "Compatibility Notes"
+summary = "Prevent stable `libtest` from supporting `-Zunstable-options`"
+pr_url = "https://github.com/rust-lang/rust/pull/109044"
+
+[[entry]]
+id = "1.70::note::compatibility_notes::pr98112"
+kind = "note"
+since = "1.70"
+section = "Compatibility Notes"
+summary = "Insert alignment checks for pointer dereferences as debug assertions This catches undefined behavior at runtime, and may cause existing code to fail."
+pr_url = "https://github.com/rust-lang/rust/pull/98112"
+
+[[entry]]
+id = "1.70::note::language::pr102256"
+kind = "note"
+since = "1.70"
+section = "Language"
+summary = "Perform const and unsafe checking for expressions in `let _ = expr` position."
+pr_url = "https://github.com/rust-lang/rust/pull/102256"
+
+[[entry]]
+id = "1.70::note::language::pr105798"
+kind = "note"
+since = "1.70"
+section = "Language"
+summary = "Relax ordering rules for `asm!` operands"
+pr_url = "https://github.com/rust-lang/rust/pull/105798"
+
+[[entry]]
+id = "1.70::note::language::pr106505"
+kind = "note"
+since = "1.70"
+section = "Language"
+summary = "Properly allow macro expanded `format_args` invocations to uses captures"
+pr_url = "https://github.com/rust-lang/rust/pull/106505"
+
+[[entry]]
+id = "1.70::note::language::pr107880"
+kind = "note"
+since = "1.70"
+section = "Language"
+summary = "Lint ambiguous glob re-exports"
+pr_url = "https://github.com/rust-lang/rust/pull/107880"
+
+[[entry]]
+id = "1.70::note::libraries::pr100311"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Fix handling of trailing bare CR in str::lines"
+pr_url = "https://github.com/rust-lang/rust/pull/100311"
+
+[[entry]]
+id = "1.70::note::libraries::pr105587"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Partial stabilization of `once_cell`"
+pr_url = "https://github.com/rust-lang/rust/pull/105587"
+
+[[entry]]
+id = "1.70::note::libraries::pr106633"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Stabilize `nonzero_min_max`"
+pr_url = "https://github.com/rust-lang/rust/pull/106633"
+
+[[entry]]
+id = "1.70::note::libraries::pr106824"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Flatten/inline format_args!() and (string and int) literal arguments into format_args!()"
+pr_url = "https://github.com/rust-lang/rust/pull/106824"
+
+[[entry]]
+id = "1.70::note::libraries::pr106844"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "allow negative numeric literals in `concat!`"
+pr_url = "https://github.com/rust-lang/rust/pull/106844"
+
+[[entry]]
+id = "1.70::note::libraries::pr106921"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Add documentation about the memory layout of `Cell`"
+pr_url = "https://github.com/rust-lang/rust/pull/106921"
+
+[[entry]]
+id = "1.70::note::libraries::pr107711"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Stabilize movbe target feature"
+pr_url = "https://github.com/rust-lang/rust/pull/107711"
+
+[[entry]]
+id = "1.70::note::libraries::pr108080"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Add a builtin unstable `FnPtr` trait that is implemented for all function pointers This extends `Debug`, `Pointer`, `Hash`, `PartialEq`, `Eq`, `PartialOrd`, and `Ord` implementations for function pointers with all ABIs."
+pr_url = "https://github.com/rust-lang/rust/pull/108080"
+
+[[entry]]
+id = "1.70::note::libraries::pr108157"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Use `partial_cmp` to implement tuple `lt`/`le`/`ge`/`gt`"
+pr_url = "https://github.com/rust-lang/rust/pull/108157"
+
+[[entry]]
+id = "1.70::note::libraries::pr108283"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "don't splice from files into pipes in io::copy"
+pr_url = "https://github.com/rust-lang/rust/pull/108283"
+
+[[entry]]
+id = "1.70::note::libraries::pr108419"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Stabilize `atomic_as_ptr`"
+pr_url = "https://github.com/rust-lang/rust/pull/108419"
+
+[[entry]]
+id = "1.70::note::libraries::pr94786"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Document NonZeroXxx layout guarantees"
+pr_url = "https://github.com/rust-lang/rust/pull/94786"
+
+[[entry]]
+id = "1.70::note::libraries::pr96391"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Windows: make `Command` prefer non-verbatim paths"
+pr_url = "https://github.com/rust-lang/rust/pull/96391"
+
+[[entry]]
+id = "1.70::note::libraries::pr97506"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Stabilize `nonnull_slice_from_raw_parts`"
+pr_url = "https://github.com/rust-lang/rust/pull/97506"
+
+[[entry]]
+id = "1.70::note::libraries::pr99929"
+kind = "note"
+since = "1.70"
+section = "Libraries"
+summary = "Implement Default for some alloc/core iterators"
+pr_url = "https://github.com/rust-lang/rust/pull/99929"
+
+[[entry]]
+id = "1.70::note::stabilized_apis::1dc899a9"
+kind = "note"
+since = "1.70"
+section = "Stabilized APIs"
+summary = "`Default for std::collections::btree_set::{IntoIter, Iter}`"
+
+[[entry]]
+id = "1.70::note::stabilized_apis::240def06"
+kind = "note"
+since = "1.70"
+section = "Stabilized APIs"
+summary = "`Default for std::collections::btree_map::{IntoKeys, Keys}`"
+
+[[entry]]
+id = "1.70::note::stabilized_apis::3c6af421"
+kind = "note"
+since = "1.70"
+section = "Stabilized APIs"
+summary = "`Default for std::collections::btree_map::{IntoValues, Values}`"
+
+[[entry]]
+id = "1.70::note::stabilized_apis::4e139427"
+kind = "note"
+since = "1.70"
+section = "Stabilized APIs"
+summary = "`Default for std::collections::btree_map::{IntoIter, Iter, IterMut}`"
+
+[[entry]]
+id = "1.70::note::stabilized_apis::7d62704f"
+kind = "note"
+since = "1.70"
+section = "Stabilized APIs"
+summary = "`NonZero*::MIN/MAX`"
+
+[[entry]]
+id = "1.70::note::stabilized_apis::c8e3ce94"
+kind = "note"
+since = "1.70"
+section = "Stabilized APIs"
+summary = "`Default for std::collections::linked_list::{IntoIter, Iter, IterMut}`"

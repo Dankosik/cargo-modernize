@@ -1,0 +1,386 @@
+schema_version = 1
+rust_version = "1.65"
+source_ref = "1.65.0"
+prev_ref = "1.64.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.65::lang::generic_associated_types"
+kind = "lang"
+feature = "generic_associated_types"
+since = "1.65"
+summary = "Allows associated types to be generic, e.g., `type Foo<T>;` (RFC 1598)."
+pr_url = "https://github.com/rust-lang/rust/issues/44265"
+
+[[entry]]
+id = "1.65::lang::label_break_value"
+kind = "lang"
+feature = "label_break_value"
+since = "1.65"
+summary = "Allows `'a: { break 'a; }`."
+pr_url = "https://github.com/rust-lang/rust/issues/48594"
+
+[[entry]]
+id = "1.65::lang::let_else"
+kind = "lang"
+feature = "let_else"
+since = "1.65"
+clippy_msrvs = ["LET_ELSE"]
+summary = "Allows `let...else` statements."
+pr_url = "https://github.com/rust-lang/rust/issues/87335"
+
+[[entry]]
+id = "1.65::lib::backtrace"
+kind = "lib"
+feature = "backtrace"
+since = "1.65"
+const_since = "1.65"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::backtrace::Backtrace"]
+signature = "impl fmt::Debug for Backtrace"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html#impl-Debug-for-Backtrace"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::backtrace::Backtrace"]
+signature = "impl fmt::Display for Backtrace"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html#impl-Display-for-Backtrace"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::backtrace::Backtrace"]
+signature = "pub struct Backtrace"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::backtrace::Backtrace::capture"]
+signature = "pub fn capture() -> Backtrace"
+body = "if !Backtrace::enabled() { return Backtrace { inner: Inner::Disabled }; } Backtrace::create(Backtrace::capture as usize)"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html#method.capture"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::backtrace::Backtrace::disabled"]
+signature = "pub const fn disabled() -> Backtrace"
+body = "Backtrace { inner: Inner::Disabled }"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html#method.disabled"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::backtrace::Backtrace::force_capture"]
+signature = "pub fn force_capture() -> Backtrace"
+body = "Backtrace::create(Backtrace::force_capture as usize)"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html#method.force_capture"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::backtrace::Backtrace::status"]
+signature = "pub fn status(&self) -> BacktraceStatus"
+body = "match self.inner { Inner::Unsupported => BacktraceStatus::Unsupported, Inner::Disabled => BacktraceStatus::Disabled, Inner::Captured(_) => BacktraceStatus::Captured, }"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/struct.Backtrace.html#method.status"
+
+[[entry.items]]
+item_kind = "enum"
+paths = ["std::backtrace::BacktraceStatus"]
+signature = "pub enum BacktraceStatus"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/backtrace/enum.BacktraceStatus.html"
+
+[[entry]]
+id = "1.65::lib::bound_as_ref_shared"
+kind = "lib"
+feature = "bound_as_ref_shared"
+since = "1.65"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::Bound::as_ref"]
+signature = "pub fn as_ref(&self) -> Bound<&T>"
+body = "match *self { Included(ref x) => Included(x), Excluded(ref x) => Excluded(x), Unbounded => Unbounded, }"
+docs_url = "https://doc.rust-lang.org/1.65.0/core/ops/enum.Bound.html#method.as_ref"
+
+[[entry]]
+id = "1.65::lib::io_read_to_string"
+kind = "lib"
+feature = "io_read_to_string"
+since = "1.65"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::io::read_to_string"]
+signature = "pub fn read_to_string<R: Read>(mut reader: R) -> Result<String>"
+body = "let mut buf = String::new(); reader.read_to_string(&mut buf)?; Ok(buf)"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/io/fn.read_to_string.html"
+
+[[entry]]
+id = "1.65::lib::ptr_const_cast"
+kind = "lib"
+feature = "ptr_const_cast"
+since = "1.65"
+const_since = "1.65"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::cast_mut"]
+signature = "pub const fn cast_mut(self) -> *mut T"
+body = "self as _"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/primitive.pointer.html#method.cast_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::cast_const"]
+signature = "pub const fn cast_const(self) -> *const T"
+body = "self as _"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/primitive.pointer.html#method.cast_const"
+
+[[entry]]
+id = "1.65::const::const_ptr_offset_from"
+kind = "const"
+feature = "const_ptr_offset_from"
+since = "1.65"
+const_since = "1.65"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::offset_from"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset_from(self, origin: *const T) -> isize where T: Sized"
+body = "let pointee_size = mem::size_of::<T>(); assert!(0<pointee_size && pointee_size<= isize::MAX as usize); unsafe { intrinsics::ptr_offset_from(self, origin) }"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/primitive.pointer.html#method.offset_from"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::offset_from"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn offset_from(self, origin: *const T) -> isize where T: Sized"
+body = "unsafe { (self as *const T).offset_from(origin) }"
+docs_url = "https://doc.rust-lang.org/1.65.0/std/primitive.pointer.html#method.offset_from"
+
+[[entry]]
+id = "1.65::note::cargo::pr10807"
+kind = "note"
+since = "1.65"
+section = "Cargo"
+summary = "Apply GitHub fast path even for partial hashes"
+pr_url = "https://github.com/rust-lang/cargo/pull/10807"
+
+[[entry]]
+id = "1.65::note::cargo::pr11023"
+kind = "note"
+since = "1.65"
+section = "Cargo"
+summary = "Do not add home bin path to PATH if it's already there"
+pr_url = "https://github.com/rust-lang/cargo/pull/11023"
+
+[[entry]]
+id = "1.65::note::cargo::pr11032"
+kind = "note"
+since = "1.65"
+section = "Cargo"
+summary = "Take priority into account within the pending queue. This slightly optimizes job scheduling by Cargo, with typically small improvements on larger crate graph builds."
+pr_url = "https://github.com/rust-lang/cargo/pull/11032"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::0a123870"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Combining three or more languages (e.g. Objective C, C++ and Rust) into one binary may hit linker limitations when using `lld`. For more information, see issue 102754."
+pr_url = "https://github.com/rust-lang/rust/issues/102754"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr100460"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM to 13"
+pr_url = "https://github.com/rust-lang/rust/pull/100460"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr100863"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Sunset RLS"
+pr_url = "https://github.com/rust-lang/rust/pull/100863"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr101072"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "`llvm-has-rust-patches` allows setting the build system to treat the LLVM as having Rust-specific patches This option may need to be set for distributions that are building Rust with a patched LLVM via `llvm-config`, not the built-in LLVM."
+pr_url = "https://github.com/rust-lang/rust/pull/101072"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr101426"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Don't duplicate file descriptors into stdio fds"
+pr_url = "https://github.com/rust-lang/rust/pull/101426"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr102737"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "`PollFn` now only implements `Unpin` if the closure is `Unpin`. This is a possible breaking change if users were relying on the blanket unpin implementation. See discussion on the PR for details of why this change was made."
+pr_url = "https://github.com/rust-lang/rust/pull/102737"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr103450"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Do not consider a single repeated lifetime eligible for elision in the return type This behavior was unintentionally changed in 1.64.0, and this release reverts that change by making this an error again."
+pr_url = "https://github.com/rust-lang/rust/pull/103450"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr95295"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "`std::layout::Layout` size must not overflow `isize::MAX` when rounded up to `align`. This also changes the safety conditions on `Layout::from_size_align_unchecked`."
+pr_url = "https://github.com/rust-lang/rust/pull/95295"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr99784"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Deny usage of `#![cfg_attr(..., crate_type = ...)]` to set the crate type This strengthens the forward compatibility lint deprecated_cfg_attr_crate_type_name to deny."
+pr_url = "https://github.com/rust-lang/rust/pull/99784"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr99880"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Drop ExactSizeIterator impl from std::char::EscapeAscii This is a backwards-incompatible change to the standard library's surface area, but is unlikely to affect real world usage."
+pr_url = "https://github.com/rust-lang/rust/pull/99880"
+
+[[entry]]
+id = "1.65::note::compatibility_notes::pr99935"
+kind = "note"
+since = "1.65"
+section = "Compatibility Notes"
+summary = "Reenable disabled early syntax gates as future-incompatibility lints"
+pr_url = "https://github.com/rust-lang/rust/pull/99935"
+
+[[entry]]
+id = "1.65::note::language::pr92744"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Error on `as` casts of enums with `#[non_exhaustive]` variants"
+pr_url = "https://github.com/rust-lang/rust/pull/92744"
+
+[[entry]]
+id = "1.65::note::language::pr93628"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Stabilize `let else`"
+pr_url = "https://github.com/rust-lang/rust/pull/93628"
+
+[[entry]]
+id = "1.65::note::language::pr96709"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Stabilize generic associated types (GATs)"
+pr_url = "https://github.com/rust-lang/rust/pull/96709"
+
+[[entry]]
+id = "1.65::note::language::pr97739"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Add lints `let_underscore_drop` and `let_underscore_lock` from Clippy"
+pr_url = "https://github.com/rust-lang/rust/pull/97739"
+
+[[entry]]
+id = "1.65::note::language::pr98919"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Uninitialized integers, floats, and raw pointers are now considered immediate UB. Usage of `MaybeUninit` is the correct way to work with uninitialized memory."
+pr_url = "https://github.com/rust-lang/rust/pull/98919"
+
+[[entry]]
+id = "1.65::note::language::pr99332"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = 'Stabilize `break`ing from arbitrary labeled blocks ("label-break-value")'
+pr_url = "https://github.com/rust-lang/rust/pull/99332"
+
+[[entry]]
+id = "1.65::note::language::pr99576"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Do not allow `Drop` impl on foreign ADTs"
+pr_url = "https://github.com/rust-lang/rust/pull/99576"
+
+[[entry]]
+id = "1.65::note::language::pr99916"
+kind = "note"
+since = "1.65"
+section = "Language"
+summary = "Stabilize raw-dylib for Windows x86_64, aarch64, and thumbv7a"
+pr_url = "https://github.com/rust-lang/rust/pull/99916"
+
+[[entry]]
+id = "1.65::note::libraries::pr101325"
+kind = "note"
+since = "1.65"
+section = "Libraries"
+summary = "Windows RNG: Use `BCRYPT_RNG_ALG_HANDLE` by default"
+pr_url = "https://github.com/rust-lang/rust/pull/101325"
+
+[[entry]]
+id = "1.65::note::libraries::pr101394"
+kind = "note"
+since = "1.65"
+section = "Libraries"
+summary = "Forbid mixing `System` with direct system allocator calls"
+pr_url = "https://github.com/rust-lang/rust/pull/101394"
+
+[[entry]]
+id = "1.65::note::libraries::pr101416"
+kind = "note"
+since = "1.65"
+section = "Libraries"
+summary = "Document no support for writing to non-blocking stdio/stderr"
+pr_url = "https://github.com/rust-lang/rust/pull/101416"
+
+[[entry]]
+id = "1.65::note::libraries::pr95295"
+kind = "note"
+since = "1.65"
+section = "Libraries"
+summary = "`std::layout::Layout` size must not overflow `isize::MAX` when rounded up to `align` This also changes the safety conditions on `Layout::from_size_align_unchecked`."
+pr_url = "https://github.com/rust-lang/rust/pull/95295"
+
+[[entry]]
+id = "1.65::note::libraries::pr98655"
+kind = "note"
+since = "1.65"
+section = "Libraries"
+summary = "Don't generate `PartialEq::ne` in derive(PartialEq)"
+pr_url = "https://github.com/rust-lang/rust/pull/98655"

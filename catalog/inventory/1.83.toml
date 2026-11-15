@@ -1,0 +1,1605 @@
+schema_version = 1
+rust_version = "1.83"
+source_ref = "1.83.0"
+prev_ref = "1.82.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.83::lang::const_extern_fn"
+kind = "lang"
+feature = "const_extern_fn"
+since = "1.83"
+clippy_msrvs = ["CONST_EXTERN_FN"]
+summary = "Allows the definition of `const extern fn` and `const unsafe extern fn`."
+pr_url = "https://github.com/rust-lang/rust/issues/64926"
+
+[[entry]]
+id = "1.83::lang::const_mut_refs"
+kind = "lang"
+feature = "const_mut_refs"
+since = "1.83"
+clippy_msrvs = ["CONST_MUT_REFS"]
+summary = "Allows using `&mut` in constant functions."
+pr_url = "https://github.com/rust-lang/rust/issues/57349"
+
+[[entry]]
+id = "1.83::lang::const_refs_to_cell"
+kind = "lang"
+feature = "const_refs_to_cell"
+since = "1.83"
+summary = "Allows references to types with interior mutability within constants"
+pr_url = "https://github.com/rust-lang/rust/issues/80384"
+
+[[entry]]
+id = "1.83::lang::const_refs_to_static"
+kind = "lang"
+feature = "const_refs_to_static"
+since = "1.83"
+summary = "Allows creating pointers and references to `static` items in constants."
+pr_url = "https://github.com/rust-lang/rust/issues/119618"
+
+[[entry]]
+id = "1.83::lang::expr_fragment_specifier_2024"
+kind = "lang"
+feature = "expr_fragment_specifier_2024"
+since = "1.83"
+summary = "Uses 2024 rules for matching `expr` fragments in macros. Also enables `expr_2021` fragment."
+pr_url = "https://github.com/rust-lang/rust/issues/123742"
+
+[[entry]]
+id = "1.83::lib::bufread_skip_until"
+kind = "lib"
+feature = "bufread_skip_until"
+since = "1.83"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::BufRead::skip_until"]
+signature = "pub fn skip_until(&mut self, byte: u8) -> Result<usize>"
+body = "skip_until(self, byte)"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/io/trait.BufRead.html#method.skip_until"
+
+[[entry]]
+id = "1.83::lib::char_min"
+kind = "lib"
+feature = "char_min"
+since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["char::MIN"]
+signature = "pub const MIN: char"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.char.html#associatedconstant.MIN"
+
+[[entry]]
+id = "1.83::lib::control_flow_enum"
+kind = "lib"
+feature = "control_flow_enum"
+since = "1.83"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::break_value"]
+signature = "pub fn break_value(self) -> Option<B>"
+body = "match self { ControlFlow::Continue(..) => None, ControlFlow::Break(x) => Some(x), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ops/enum.ControlFlow.html#method.break_value"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::continue_value"]
+signature = "pub fn continue_value(self) -> Option<C>"
+body = "match self { ControlFlow::Continue(x) => Some(x), ControlFlow::Break(..) => None, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ops/enum.ControlFlow.html#method.continue_value"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::map_break"]
+signature = "pub fn map_break<T>(self, f: impl FnOnce(B) -> T) -> ControlFlow<T, C>"
+body = "match self { ControlFlow::Continue(x) => ControlFlow::Continue(x), ControlFlow::Break(x) => ControlFlow::Break(f(x)), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ops/enum.ControlFlow.html#method.map_break"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ops::ControlFlow::map_continue"]
+signature = "pub fn map_continue<T>(self, f: impl FnOnce(C) -> T) -> ControlFlow<B, T>"
+body = "match self { ControlFlow::Continue(x) => ControlFlow::Continue(f(x)), ControlFlow::Break(x) => ControlFlow::Break(x), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ops/enum.ControlFlow.html#method.map_continue"
+
+[[entry]]
+id = "1.83::lib::debug_more_non_exhaustive"
+kind = "lib"
+feature = "debug_more_non_exhaustive"
+since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::fmt::DebugList::finish_non_exhaustive"]
+signature = "pub fn finish_non_exhaustive(&mut self) -> fmt::Result"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/fmt/struct.DebugList.html#method.finish_non_exhaustive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::fmt::DebugMap::finish_non_exhaustive"]
+signature = "pub fn finish_non_exhaustive(&mut self) -> fmt::Result"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/fmt/struct.DebugMap.html#method.finish_non_exhaustive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::fmt::DebugSet::finish_non_exhaustive"]
+signature = "pub fn finish_non_exhaustive(&mut self) -> fmt::Result"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/fmt/struct.DebugSet.html#method.finish_non_exhaustive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::fmt::DebugTuple::finish_non_exhaustive"]
+signature = "pub fn finish_non_exhaustive(&mut self) -> fmt::Result"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/fmt/struct.DebugTuple.html#method.finish_non_exhaustive"
+
+[[entry]]
+id = "1.83::lib::default_iters_hash"
+kind = "lib"
+feature = "default_iters_hash"
+since = "1.83"
+available_in = "std"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::IntoIter"]
+signature = "impl<K, V> Default for IntoIter<K, V>"
+methods = ["fn default() -> Self { IntoIter { base: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::IntoKeys"]
+signature = "impl<K, V> Default for IntoKeys<K, V>"
+methods = ["fn default() -> Self { IntoKeys { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.IntoKeys.html#impl-Default-for-IntoKeys"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::IntoValues"]
+signature = "impl<K, V> Default for IntoValues<K, V>"
+methods = ["fn default() -> Self { IntoValues { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.IntoValues.html#impl-Default-for-IntoValues"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::Iter"]
+signature = "impl<K, V> Default for Iter<'_, K, V>"
+methods = ["fn default() -> Self { Iter { base: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::IterMut"]
+signature = "impl<K, V> Default for IterMut<'_, K, V>"
+methods = ["fn default() -> Self { IterMut { base: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.IterMut.html#impl-Default-for-IterMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::Keys"]
+signature = "impl<K, V> Default for Keys<'_, K, V>"
+methods = ["fn default() -> Self { Keys { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.Keys.html#impl-Default-for-Keys"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::Values"]
+signature = "impl<K, V> Default for Values<'_, K, V>"
+methods = ["fn default() -> Self { Values { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.Values.html#impl-Default-for-Values"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::map::ValuesMut"]
+signature = "impl<K, V> Default for ValuesMut<'_, K, V>"
+methods = ["fn default() -> Self { ValuesMut { inner: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.ValuesMut.html#impl-Default-for-ValuesMut"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::set::IntoIter"]
+signature = "impl<K> Default for IntoIter<K>"
+methods = ["fn default() -> Self { IntoIter { base: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/set/struct.IntoIter.html#impl-Default-for-IntoIter"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Default"
+self_types = ["std::collections::set::Iter"]
+signature = "impl<K> Default for Iter<'_, K>"
+methods = ["fn default() -> Self { Iter { base: Default::default() } }"]
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/set/struct.Iter.html#impl-Default-for-Iter"
+
+[[entry]]
+id = "1.83::lib::entry_insert"
+kind = "lib"
+feature = "entry_insert"
+since = "1.83"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::Entry::insert_entry"]
+signature = "pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V>"
+body = "match self { Occupied(mut entry) => { entry.insert(value); entry } Vacant(entry) => entry.insert_entry(value), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/enum.Entry.html#method.insert_entry"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::VacantEntry::insert_entry"]
+signature = "pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V>"
+body = "let base = self.base.insert_entry(value); OccupiedEntry { base }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/collections/map/struct.VacantEntry.html#method.insert_entry"
+
+[[entry]]
+id = "1.83::lib::option_get_or_insert_default"
+kind = "lib"
+feature = "option_get_or_insert_default"
+since = "1.83"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::get_or_insert_default"]
+where_bounds = "where T: Default"
+signature = "pub fn get_or_insert_default(&mut self) -> &mut T where T: Default"
+body = "self.get_or_insert_with(T::default)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.get_or_insert_default"
+
+[[entry]]
+id = "1.83::lib::waker_getters"
+kind = "lib"
+feature = "waker_getters"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Waker::data"]
+signature = "pub fn data(&self) -> *const ()"
+body = "self.waker.data"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/task/struct.Waker.html#method.data"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Waker::new"]
+signature = "pub const unsafe fn new(data: *const (), vtable: &'static RawWakerVTable) -> Self"
+body = "Waker { waker: RawWaker { data, vtable } }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/task/struct.Waker.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Waker::vtable"]
+signature = "pub fn vtable(&self) -> &'static RawWakerVTable"
+body = "self.waker.vtable"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/task/struct.Waker.html#method.vtable"
+
+[[entry]]
+id = "1.83::const::const_array_from_ref"
+kind = "const"
+feature = "const_array_from_ref"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::array::from_mut"]
+signature = "pub const fn from_mut<T>(s: &mut T) -> &mut [T; 1]"
+body = "unsafe { &mut *(s as *mut T).cast::<[T; 1]>() }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/array/fn.from_mut.html"
+
+[[entry]]
+id = "1.83::const::const_cell_into_inner"
+kind = "const"
+feature = "const_cell_into_inner"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::Cell::into_inner"]
+signature = "pub const fn into_inner(self) -> T"
+body = "self.value.into_inner()"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/cell/struct.Cell.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::OnceCell::into_inner"]
+signature = "pub const fn into_inner(self) -> Option<T>"
+body = "self.inner.into_inner()"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/cell/struct.OnceCell.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::RefCell::into_inner"]
+signature = "pub const fn into_inner(self) -> T"
+body = "self.value.into_inner()"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/cell/struct.RefCell.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::into_inner"]
+signature = "pub const fn into_inner(self) -> T"
+body = "self.value"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/cell/struct.UnsafeCell.html#method.into_inner"
+
+[[entry]]
+id = "1.83::const::const_char_encode_utf8"
+kind = "const"
+feature = "const_char_encode_utf8"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["char::encode_utf8"]
+signature = "pub const fn encode_utf8(self, dst: &mut [u8]) -> &mut str"
+body = "unsafe { from_utf8_unchecked_mut(encode_utf8_raw(self as u32, dst)) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.char.html#method.encode_utf8"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::char::encode_utf8_raw"]
+signature = "pub const fn encode_utf8_raw(code: u32, dst: &mut [u8]) -> &mut [u8]"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/char/fn.encode_utf8_raw.html"
+
+[[entry]]
+id = "1.83::const::const_float_bits_conv"
+kind = "const"
+feature = "const_float_bits_conv"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+clippy_msrvs = ["CONST_FLOAT_BITS_CONV"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::from_be_bytes",
+    "f64::from_be_bytes",
+]
+signature = "pub const fn from_be_bytes(bytes: [u8; 8]) -> Self"
+body = "Self::from_bits(u64::from_be_bytes(bytes))"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.from_be_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::from_bits",
+    "f64::from_bits",
+]
+signature = "pub const fn from_bits(v: u64) -> Self"
+body = "unsafe { mem::transmute(v) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.from_bits"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::from_le_bytes",
+    "f64::from_le_bytes",
+]
+signature = "pub const fn from_le_bytes(bytes: [u8; 8]) -> Self"
+body = "Self::from_bits(u64::from_le_bytes(bytes))"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.from_le_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::from_ne_bytes",
+    "f64::from_ne_bytes",
+]
+signature = "pub const fn from_ne_bytes(bytes: [u8; 8]) -> Self"
+body = "Self::from_bits(u64::from_ne_bytes(bytes))"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.from_ne_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::to_be_bytes",
+    "f64::to_be_bytes",
+]
+signature = "pub const fn to_be_bytes(self) -> [u8; 8]"
+body = "self.to_bits().to_be_bytes()"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.to_be_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::to_bits",
+    "f64::to_bits",
+]
+signature = "pub const fn to_bits(self) -> u64"
+body = "unsafe { mem::transmute(self) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.to_bits"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::to_le_bytes",
+    "f64::to_le_bytes",
+]
+signature = "pub const fn to_le_bytes(self) -> [u8; 8]"
+body = "self.to_bits().to_le_bytes()"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.to_le_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::to_ne_bytes",
+    "f64::to_ne_bytes",
+]
+signature = "pub const fn to_ne_bytes(self) -> [u8; 8]"
+body = "self.to_bits().to_ne_bytes()"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.to_ne_bytes"
+
+[[entry]]
+id = "1.83::const::const_float_classify"
+kind = "const"
+feature = "const_float_classify"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+clippy_msrvs = ["CONST_FLOAT_CLASSIFY"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::classify",
+    "f64::classify",
+]
+signature = "pub const fn classify(self) -> FpCategory"
+body = "let b = self.to_bits(); match (b & Self::MAN_MASK, b & Self::EXP_MASK) { (0, Self::EXP_MASK) => FpCategory::Infinite, (_, Self::EXP_MASK) => FpCategory::Nan, (0, 0) => FpCategory::Zero, (_, 0) => FpCategory::Subnormal, _ => FpCategory::Normal, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.classify"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_finite",
+    "f64::is_finite",
+]
+signature = "pub const fn is_finite(self) -> bool"
+body = "self.abs_private()<Self::INFINITY"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_finite"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_infinite",
+    "f64::is_infinite",
+]
+signature = "pub const fn is_infinite(self) -> bool"
+body = "(self == f64::INFINITY) | (self == f64::NEG_INFINITY)"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_infinite"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_nan",
+    "f64::is_nan",
+]
+signature = "pub const fn is_nan(self) -> bool"
+body = "self != self"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_nan"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_normal",
+    "f64::is_normal",
+]
+signature = "pub const fn is_normal(self) -> bool"
+body = "matches!(self.classify(), FpCategory::Normal)"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_normal"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_sign_negative",
+    "f64::is_sign_negative",
+]
+signature = "pub const fn is_sign_negative(self) -> bool"
+body = "unsafe { mem::transmute::<f64, u64>(self) & Self::SIGN_MASK != 0 }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_sign_negative"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_sign_positive",
+    "f64::is_sign_positive",
+]
+signature = "pub const fn is_sign_positive(self) -> bool"
+body = "!self.is_sign_negative()"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_sign_positive"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::is_subnormal",
+    "f64::is_subnormal",
+]
+signature = "pub const fn is_subnormal(self) -> bool"
+body = "matches!(self.classify(), FpCategory::Subnormal)"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.f64.html#method.is_subnormal"
+
+[[entry]]
+id = "1.83::const::const_intrinsic_copy"
+kind = "const"
+feature = "const_intrinsic_copy"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::copy_to"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.copy_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::copy_to_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to_nonoverlapping(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy_nonoverlapping(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.copy_to_nonoverlapping"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_from"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_from(self, src: *const T, count: usize) where T: Sized"
+body = "unsafe { copy(src, self, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.copy_from"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_from_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_from_nonoverlapping(self, src: *const T, count: usize) where T: Sized"
+body = "unsafe { copy_nonoverlapping(src, self, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.copy_from_nonoverlapping"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_to"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.copy_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::copy_to_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to_nonoverlapping(self, dest: *mut T, count: usize) where T: Sized"
+body = "unsafe { copy_nonoverlapping(self, dest, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.copy_to_nonoverlapping"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::copy_from"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_from(self, src: NonNull<T>, count: usize) where T: Sized"
+body = "unsafe { ptr::copy(src.pointer, self.as_ptr(), count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.copy_from"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::copy_from_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_from_nonoverlapping(self, src: NonNull<T>, count: usize) where T: Sized"
+body = "unsafe { ptr::copy_nonoverlapping(src.pointer, self.as_ptr(), count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.copy_from_nonoverlapping"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::copy_to"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to(self, dest: NonNull<T>, count: usize) where T: Sized"
+body = "unsafe { ptr::copy(self.pointer, dest.as_ptr(), count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.copy_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::copy_to_nonoverlapping"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn copy_to_nonoverlapping(self, dest: NonNull<T>, count: usize) where T: Sized"
+body = "unsafe { ptr::copy_nonoverlapping(self.pointer, dest.as_ptr(), count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.copy_to_nonoverlapping"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::copy"]
+signature = "pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.copy.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::copy_nonoverlapping"]
+signature = "pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.copy_nonoverlapping.html"
+
+[[entry]]
+id = "1.83::const::const_maybe_uninit_as_mut_ptr"
+kind = "const"
+feature = "const_maybe_uninit_as_mut_ptr"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::as_mut_ptr"]
+signature = "pub const fn as_mut_ptr(&mut self) -> *mut T"
+body = "self as *mut _ as *mut T"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/mem/struct.MaybeUninit.html#method.as_mut_ptr"
+
+[[entry]]
+id = "1.83::const::const_option"
+kind = "const"
+feature = "const_option"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+clippy_msrvs = ["CONST_UNWRAP"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::as_mut"]
+signature = "pub const fn as_mut(&mut self) -> Option<&mut T>"
+body = "match *self { Some(ref mut x) => Some(x), None => None, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.as_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::expect"]
+signature = "pub const fn expect(self, msg: &str) -> T"
+body = "match self { Some(val) => val, None => expect_failed(msg), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.expect"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::replace"]
+signature = "pub const fn replace(&mut self, value: T) -> Option<T>"
+body = "mem::replace(self, Some(value))"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.replace"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::take"]
+signature = "pub const fn take(&mut self) -> Option<T>"
+body = "mem::replace(self, None)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.take"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::unwrap"]
+signature = "pub const fn unwrap(self) -> T"
+body = "match self { Some(val) => val, None => unwrap_failed(), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.unwrap"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option::unwrap_unchecked"]
+signature = "pub const unsafe fn unwrap_unchecked(self) -> T"
+body = "match self { Some(val) => val, None => unsafe { hint::unreachable_unchecked() }, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.unwrap_unchecked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option<&T>::copied"]
+where_bounds = "where T: Copy"
+signature = "pub const fn copied(self) -> Option<T> where T: Copy"
+body = "match self { Some(&v) => Some(v), None => None, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.copied"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option<&mut T>::copied"]
+where_bounds = "where T: Copy"
+signature = "pub const fn copied(self) -> Option<T> where T: Copy"
+body = "match self { Some(&mut t) => Some(t), None => None, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.copied"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option<Option<T>>::flatten"]
+signature = "pub const fn flatten(self) -> Option<T>"
+body = "match self { Some(inner) => inner, None => None, }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.flatten"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::option::Option<Result<T, E>>::transpose"]
+signature = "pub const fn transpose(self) -> Result<Option<T>, E>"
+body = "match self { Some(Ok(x)) => Ok(Some(x)), Some(Err(e)) => Err(e), None => Ok(None), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/option/enum.Option.html#method.transpose"
+
+[[entry]]
+id = "1.83::const::const_ptr_as_ref"
+kind = "const"
+feature = "const_ptr_as_ref"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::as_mut"]
+signature = "pub const unsafe fn as_mut<'a>(&mut self) -> &'a mut T"
+body = "unsafe { &mut *self.as_ptr() }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.as_mut"
+
+[[entry]]
+id = "1.83::const::const_ptr_write"
+kind = "const"
+feature = "const_ptr_write"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::write"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn write(self, val: T) where T: Sized"
+body = "unsafe { write(self, val) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.write"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::write_bytes"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn write_bytes(self, val: u8, count: usize) where T: Sized"
+body = "unsafe { write_bytes(self, val, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.write_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::write_unaligned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn write_unaligned(self, val: T) where T: Sized"
+body = "unsafe { write_unaligned(self, val) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.write_unaligned"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::write"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn write(self, val: T) where T: Sized"
+body = "unsafe { ptr::write(self.as_ptr(), val) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.write"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::write_bytes"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn write_bytes(self, val: u8, count: usize) where T: Sized"
+body = "unsafe { ptr::write_bytes(self.as_ptr(), val, count) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.write_bytes"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::write_unaligned"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn write_unaligned(self, val: T) where T: Sized"
+body = "unsafe { ptr::write_unaligned(self.as_ptr(), val) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.write_unaligned"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::write"]
+signature = "pub const unsafe fn write<T>(dst: *mut T, src: T)"
+body = 'unsafe { #[cfg(debug_assertions)] ub_checks::assert_unsafe_precondition!(check_language_ub, "ptr::write requires that the pointer argument is aligned and non-null", (addr: *mut () = dst as *mut (), align: usize = align_of::<T>(),) => ub_checks::is_aligned_and_not_null(addr, align)); intrinsics::write_via_move(dst, src) }'
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.write.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::write_bytes"]
+signature = "pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.write_bytes.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::write_unaligned"]
+signature = "pub const unsafe fn write_unaligned<T>(dst: *mut T, src: T)"
+body = "unsafe { copy_nonoverlapping((&raw const src) as *const u8, dst as *mut u8, mem::size_of::<T>()); intrinsics::forget(src); }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.write_unaligned.html"
+
+[[entry]]
+id = "1.83::const::const_replace"
+kind = "const"
+feature = "const_replace"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::replace"]
+signature = "pub const fn replace<T>(dest: &mut T, src: T) -> T"
+body = "unsafe { let result = ptr::read(dest); ptr::write(dest, src); result }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/mem/fn.replace.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::replace"]
+signature = "pub const unsafe fn replace<T>(dst: *mut T, src: T) -> T"
+body = 'unsafe { ub_checks::assert_unsafe_precondition!(check_language_ub, "ptr::replace requires that the pointer argument is aligned and non-null", (addr: *const () = dst as *const (), align: usize = align_of::<T>(),) => ub_checks::is_aligned_and_not_null(addr, align)); mem::replace(&mut *dst, src) }'
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.replace.html"
+
+[[entry]]
+id = "1.83::const::const_result"
+kind = "const"
+feature = "const_result"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result::as_mut"]
+signature = "pub const fn as_mut(&mut self) -> Result<&mut T, &mut E>"
+body = "match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/result/enum.Result.html#method.as_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result<&T, E>::copied"]
+where_bounds = "where T: Copy"
+signature = "pub const fn copied(self) -> Result<T, E> where T: Copy"
+body = "match self { Ok(&v) => Ok(v), Err(e) => Err(e), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/result/enum.Result.html#method.copied"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result<&mut T, E>::copied"]
+where_bounds = "where T: Copy"
+signature = "pub const fn copied(self) -> Result<T, E> where T: Copy"
+body = "match self { Ok(&mut v) => Ok(v), Err(e) => Err(e), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/result/enum.Result.html#method.copied"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::result::Result<Option<T>, E>::transpose"]
+signature = "pub const fn transpose(self) -> Option<Result<T, E>>"
+body = "match self { Ok(Some(x)) => Some(Ok(x)), Ok(None) => None, Err(e) => Some(Err(e)), }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/result/enum.Result.html#method.transpose"
+
+[[entry]]
+id = "1.83::const::const_slice_first_last"
+kind = "const"
+feature = "const_slice_first_last"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::first_mut"]
+signature = "pub const fn first_mut(&mut self) -> Option<&mut T>"
+body = "if let [first, ..] = self { Some(first) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.first_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::last_mut"]
+signature = "pub const fn last_mut(&mut self) -> Option<&mut T>"
+body = "if let [.., last] = self { Some(last) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.last_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_first_mut"]
+signature = "pub const fn split_first_mut(&mut self) -> Option<(&mut T, &mut [T])>"
+body = "if let [first, tail @ ..] = self { Some((first, tail)) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_first_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_last_mut"]
+signature = "pub const fn split_last_mut(&mut self) -> Option<(&mut T, &mut [T])>"
+body = "if let [init @ .., last] = self { Some((last, init)) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_last_mut"
+
+[[entry]]
+id = "1.83::const::const_slice_first_last_chunk"
+kind = "const"
+feature = "const_slice_first_last_chunk"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::first_chunk_mut"]
+signature = "pub const fn first_chunk_mut<const N: usize>(&mut self) -> Option<&mut [T; N]>"
+body = "if self.len()<N { None } else { Some(unsafe { &mut *(self.as_mut_ptr().cast::<[T; N]>()) }) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.first_chunk_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::last_chunk_mut"]
+signature = "pub const fn last_chunk_mut<const N: usize>(&mut self) -> Option<&mut [T; N]>"
+body = "if self.len()<N { None } else { let last = unsafe { self.split_at_mut_unchecked(self.len() - N).1 }; Some(unsafe { &mut *(last.as_mut_ptr().cast::<[T; N]>()) }) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.last_chunk_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_first_chunk_mut"]
+signature = "pub const fn split_first_chunk_mut<const N: usize>(&mut self) -> Option<(&mut [T; N], &mut [T])>"
+body = "if self.len()<N { None } else { let (first, tail) = unsafe { self.split_at_mut_unchecked(N) }; Some((unsafe { &mut *(first.as_mut_ptr().cast::<[T; N]>()) }, tail)) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_first_chunk_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_last_chunk_mut"]
+signature = "pub const fn split_last_chunk_mut<const N: usize>(&mut self) -> Option<(&mut [T], &mut [T; N])>"
+body = "if self.len()<N { None } else { let (init, last) = unsafe { self.split_at_mut_unchecked(self.len() - N) }; Some((init, unsafe { &mut *(last.as_mut_ptr().cast::<[T; N]>()) })) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_last_chunk_mut"
+
+[[entry]]
+id = "1.83::const::const_slice_from_raw_parts_mut"
+kind = "const"
+feature = "const_slice_from_raw_parts_mut"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull<[T]>::slice_from_raw_parts"]
+signature = "pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self"
+body = "unsafe { Self::new_unchecked(super::slice_from_raw_parts_mut(data.as_ptr(), len)) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/struct.NonNull.html#method.slice_from_raw_parts"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::slice_from_raw_parts_mut"]
+signature = "pub const fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize) -> *mut [T]"
+body = "from_raw_parts_mut(data, len)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.slice_from_raw_parts_mut.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::slice::from_raw_parts_mut"]
+signature = "pub const unsafe fn from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T]"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/slice/fn.from_raw_parts_mut.html"
+
+[[entry]]
+id = "1.83::const::const_slice_from_ref"
+kind = "const"
+feature = "const_slice_from_ref"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::slice::from_mut"]
+signature = "pub const fn from_mut<T>(s: &mut T) -> &mut [T]"
+body = "array::from_mut(s)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/slice/fn.from_mut.html"
+
+[[entry]]
+id = "1.83::const::const_slice_split_at_mut"
+kind = "const"
+feature = "const_slice_split_at_mut"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_at_mut"]
+signature = "pub const fn split_at_mut(&mut self, mid: usize) -> (&mut [T], &mut [T])"
+body = 'match self.split_at_mut_checked(mid) { Some(pair) => pair, None => panic!("mid > len"), }'
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_at_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_at_mut_checked"]
+signature = "pub const fn split_at_mut_checked(&mut self, mid: usize) -> Option<(&mut [T], &mut [T])>"
+body = "if mid<= self.len() { Some(unsafe { self.split_at_mut_unchecked(mid) }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_at_mut_checked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_at_mut_unchecked"]
+signature = "pub const unsafe fn split_at_mut_unchecked(&mut self, mid: usize) -> (&mut [T], &mut [T])"
+body = 'let len = self.len(); let ptr = self.as_mut_ptr(); assert_unsafe_precondition!(check_library_ub, "slice::split_at_mut_unchecked requires the index to be within the slice", (mid: usize = mid, len: usize = len) => mid<= len,); unsafe { (from_raw_parts_mut(ptr, mid), from_raw_parts_mut(ptr.add(mid), unchecked_sub(len, mid)),) }'
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.slice.html#method.split_at_mut_unchecked"
+
+[[entry]]
+id = "1.83::const::const_str_as_mut"
+kind = "const"
+feature = "const_str_as_mut"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::as_bytes_mut"]
+signature = "pub const unsafe fn as_bytes_mut(&mut self) -> &mut [u8]"
+body = "unsafe { &mut *(self as *mut str as *mut [u8]) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.str.html#method.as_bytes_mut"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["str::as_mut_ptr"]
+signature = "pub const fn as_mut_ptr(&mut self) -> *mut u8"
+body = "self as *mut str as *mut u8"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.str.html#method.as_mut_ptr"
+
+[[entry]]
+id = "1.83::const::const_str_from_utf8_unchecked_mut"
+kind = "const"
+feature = "const_str_from_utf8_unchecked_mut"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::str::from_utf8_unchecked_mut"]
+signature = "pub const unsafe fn from_utf8_unchecked_mut(v: &mut [u8]) -> &mut str"
+body = "unsafe { &mut *(v as *mut [u8] as *mut str) }"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/str/fn.from_utf8_unchecked_mut.html"
+
+[[entry]]
+id = "1.83::const::const_unsafecell_get_mut"
+kind = "const"
+feature = "const_unsafecell_get_mut"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::get_mut"]
+signature = "pub const fn get_mut(&mut self) -> &mut T"
+body = "&mut self.value"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/cell/struct.UnsafeCell.html#method.get_mut"
+
+[[entry]]
+id = "1.83::const::duration_consts_float"
+kind = "const"
+feature = "duration_consts_float"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::as_secs_f32"]
+signature = "pub const fn as_secs_f32(&self) -> f32"
+body = "(self.secs as f32) + (self.nanos.0 as f32) / (NANOS_PER_SEC as f32)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/time/struct.Duration.html#method.as_secs_f32"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::as_secs_f64"]
+signature = "pub const fn as_secs_f64(&self) -> f64"
+body = "(self.secs as f64) + (self.nanos.0 as f64) / (NANOS_PER_SEC as f64)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/time/struct.Duration.html#method.as_secs_f64"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::div_duration_f32"]
+signature = "pub const fn div_duration_f32(self, rhs: Duration) -> f32"
+body = "let self_nanos = (self.secs as f32) * (NANOS_PER_SEC as f32) + (self.nanos.0 as f32); let rhs_nanos = (rhs.secs as f32) * (NANOS_PER_SEC as f32) + (rhs.nanos.0 as f32); self_nanos / rhs_nanos"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/time/struct.Duration.html#method.div_duration_f32"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::time::Duration::div_duration_f64"]
+signature = "pub const fn div_duration_f64(self, rhs: Duration) -> f64"
+body = "let self_nanos = (self.secs as f64) * (NANOS_PER_SEC as f64) + (self.nanos.0 as f64); let rhs_nanos = (rhs.secs as f64) * (NANOS_PER_SEC as f64) + (rhs.nanos.0 as f64); self_nanos / rhs_nanos"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/time/struct.Duration.html#method.div_duration_f64"
+
+[[entry]]
+id = "1.83::const::ptr_metadata_const"
+kind = "const"
+feature = "ptr_metadata_const"
+since = "1.83"
+const_since = "1.83"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*const T::with_metadata_of"]
+where_bounds = "where U: ?Sized"
+signature = "pub const fn with_metadata_of<U>(self, meta: *const U) -> *const U where U: ?Sized"
+body = "from_raw_parts::<U>(self as *const (), metadata(meta))"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.with_metadata_of"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::with_metadata_of"]
+where_bounds = "where U: ?Sized"
+signature = "pub const fn with_metadata_of<U>(self, meta: *const U) -> *mut U where U: ?Sized"
+body = "from_raw_parts_mut::<U>(self as *mut (), metadata(meta))"
+docs_url = "https://doc.rust-lang.org/1.83.0/std/primitive.pointer.html#method.with_metadata_of"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::intrinsics::aggregate_raw_ptr"]
+signature = "pub const fn aggregate_raw_ptr<P: AggregateRawPtr<D, Metadata = M>, D, M>(_data: D, _meta: M) -> P"
+body = "unreachable!()"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/intrinsics/fn.aggregate_raw_ptr.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::intrinsics::ptr_metadata"]
+signature = "pub const fn ptr_metadata<P: ptr::Pointee<Metadata = M> + ?Sized, M>(_ptr: *const P) -> M"
+body = "unreachable!()"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/intrinsics/fn.ptr_metadata.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::from_raw_parts"]
+signature = "pub const fn from_raw_parts<T: ?Sized>(data_pointer: *const impl Thin, metadata:<T as Pointee>::Metadata) -> *const T"
+body = "aggregate_raw_ptr(data_pointer, metadata)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.from_raw_parts.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::from_raw_parts_mut"]
+signature = "pub const fn from_raw_parts_mut<T: ?Sized>(data_pointer: *mut impl Thin, metadata:<T as Pointee>::Metadata) -> *mut T"
+body = "aggregate_raw_ptr(data_pointer, metadata)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.from_raw_parts_mut.html"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::metadata"]
+signature = "pub const fn metadata<T: ?Sized>(ptr: *const T) -> <T as Pointee>::Metadata"
+body = "ptr_metadata(ptr)"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/ptr/fn.metadata.html"
+
+[[entry]]
+id = "1.83::relax::core_cmp_ord_clamp"
+kind = "bound_relaxation"
+since = "1.83"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cmp::Ord::clamp"]
+before_signature = "pub fn clamp(self, min: Self, max: Self) -> Self where Self: Sized, Self: PartialOrd"
+after_signature = "pub fn clamp(self, min: Self, max: Self) -> Self where Self: Sized"
+docs_url = "https://doc.rust-lang.org/1.83.0/core/cmp/struct.Ord.html#method.clamp"
+
+[[entry]]
+id = "1.83::note::cargo::pr14404"
+kind = "note"
+since = "1.83"
+section = "Cargo"
+summary = "Introduced a new `CARGO_MANIFEST_PATH` environment variable, similar to `CARGO_MANIFEST_DIR` but pointing directly to the manifest file."
+pr_url = "https://github.com/rust-lang/cargo/pull/14404"
+
+[[entry]]
+id = "1.83::note::cargo::pr14591"
+kind = "note"
+since = "1.83"
+section = "Cargo"
+summary = "Added `package.autolib` to the manifest, allowing `[lib]` auto-discovery to be disabled."
+pr_url = "https://github.com/rust-lang/cargo/pull/14591"
+
+[[entry]]
+id = "1.83::note::cargo::pr14599"
+kind = "note"
+since = "1.83"
+section = "Cargo"
+summary = "Declare new Intentional Artifacts as 'small' changes."
+pr_url = "https://github.com/rust-lang/cargo/pull/14599"
+
+[[entry]]
+id = "1.83::note::cargo::pr14600"
+kind = "note"
+since = "1.83"
+section = "Cargo"
+summary = "Declare support level for each crate in Cargo's Charter / crate docs."
+pr_url = "https://github.com/rust-lang/cargo/pull/14600"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::16cdb3af"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Until now, paths into the sysroot were always prefixed with `/rustc/$hash` in diagnostics, codegen, backtrace, e.g. RFC 3127 said > We want to change this behaviour such that, when `rust-src` source files can be discovered, the virtual path is discarded and therefore the local path will be embedded, unless there is a `--remap-path-prefix` that causes this local path to be remapped in the usual way."
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr128784"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Warn against function pointers using unsupported ABI strings."
+pr_url = "https://github.com/rust-lang/rust/pull/128784"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr129021"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Check well-formedness of the source type's signature in fn pointer casts. This partly closes a soundness hole that comes when casting a function item to function pointer"
+pr_url = "https://github.com/rust-lang/rust/pull/129021"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr129073"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Use equality instead of subtyping when resolving type dependent paths."
+pr_url = "https://github.com/rust-lang/rust/pull/129073"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr129369"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Linking on macOS now correctly includes Rust's default deployment target. Due to a linker bug, you might have to pass `MACOSX_DEPLOYMENT_TARGET` or fix your `#[link]` attributes to point to the correct frameworks. See <https://github.com/rust-lang/rust/pull/129369>."
+pr_url = "https://github.com/rust-lang/rust/pull/129369"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr129422"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Rust will now correctly raise an error for `repr(Rust)` written on non-`struct`/`enum`/`union` items, since it previously did not have any effect."
+pr_url = "https://github.com/rust-lang/rust/pull/129422"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr129670"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = 'The future incompatibility lint `deprecated_cfg_attr_crate_type_name` has been made into a hard error. It was used to deny usage of `#![crate_type]` and `#![crate_name]` attributes in `#![cfg_attr]`, which required a hack in the compiler to be able to change the used crate type and crate name after cfg expansion. Users can use `--crate-type` instead of `#![cfg_attr(..., crate_type = "...")]` and `--crate-name` instead of `#![cfg_attr(..., crate_name = "...")]` when running `rustc`/`cargo rustc` on the command line. Use of those two attributes outside of `#![cfg_attr]` continue to be fully supported.'
+pr_url = "https://github.com/rust-lang/rust/pull/129670"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr130025"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "The allow-by-default `missing_docs` lint used to disable itself when invoked through `rustc --test`/`cargo test`, resulting in `#[expect(missing_docs)]` emitting false positives due to the expectation being wrongly unfulfilled. This behavior has now been removed, which allows `#[expect(missing_docs)]` to be fulfilled in all scenarios, but will also report new `missing_docs` diagnostics for publicly reachable `#[cfg(test)]` items, integration test crate-level documentation, and publicly reachable items in integration tests."
+pr_url = "https://github.com/rust-lang/rust/pull/130025"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr130295"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "The `armv8r-none-eabihf` target now uses the Armv8-R required set of floating-point features."
+pr_url = "https://github.com/rust-lang/rust/pull/130295"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr130367"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Fix a soundness bug where rustc wouldn't detect unconstrained higher-ranked lifetimes in a `dyn Trait`'s associated types that occur due to supertraits."
+pr_url = "https://github.com/rust-lang/rust/pull/130367"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr130487"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM version to 18."
+pr_url = "https://github.com/rust-lang/rust/pull/130487"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr130657"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Remove `aarch64-fuchsia` and `x86_64-fuchsia` target aliases in favor of `aarch64-unknown-fuchsia` and `x86_64-unknown-fuchsia` respectively."
+pr_url = "https://github.com/rust-lang/rust/pull/130657"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr130897"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "The ABI-level exception class of a Rust panic is now encoded with native-endian bytes, so it is legible in hex dumps."
+pr_url = "https://github.com/rust-lang/rust/pull/130897"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr131070"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "Visual Studio 2013 is no longer supported for MSVC targets."
+pr_url = "https://github.com/rust-lang/rust/pull/131070"
+
+[[entry]]
+id = "1.83::note::compatibility_notes::pr131188"
+kind = "note"
+since = "1.83"
+section = "Compatibility Notes"
+summary = "The sysroot no longer contains the `std` dynamic library in its top-level `lib/` dir."
+pr_url = "https://github.com/rust-lang/rust/pull/131188"
+
+[[entry]]
+id = "1.83::note::language::pr126452"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Implement raw lifetimes and labels (`'r#ident`)."
+pr_url = "https://github.com/rust-lang/rust/pull/126452"
+
+[[entry]]
+id = "1.83::note::language::pr127117"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "The `non_local_definitions` lint now fires on less code and warns by default."
+pr_url = "https://github.com/rust-lang/rust/pull/127117"
+
+[[entry]]
+id = "1.83::note::language::pr128778"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Define behavior when atomic and non-atomic reads race."
+pr_url = "https://github.com/rust-lang/rust/pull/128778"
+
+[[entry]]
+id = "1.83::note::language::pr128934"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Non-exhaustive structs may now be empty."
+pr_url = "https://github.com/rust-lang/rust/pull/128934"
+
+[[entry]]
+id = "1.83::note::language::pr129195"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Stabilize `&mut`, `*mut`, `&Cell`, and `*const Cell` in const."
+pr_url = "https://github.com/rust-lang/rust/pull/129195"
+
+[[entry]]
+id = "1.83::note::language::pr129392"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Disallow implicit coercions from places of type `!`"
+pr_url = "https://github.com/rust-lang/rust/pull/129392"
+
+[[entry]]
+id = "1.83::note::language::pr129753"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "`const extern` functions can now be defined for other calling conventions."
+pr_url = "https://github.com/rust-lang/rust/pull/129753"
+
+[[entry]]
+id = "1.83::note::language::pr129759"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Allow creating references to statics in `const` initializers."
+pr_url = "https://github.com/rust-lang/rust/pull/129759"
+
+[[entry]]
+id = "1.83::note::language::pr129972"
+kind = "note"
+since = "1.83"
+section = "Language"
+summary = "Stabilize `expr_2021` macro fragment specifier in all editions."
+pr_url = "https://github.com/rust-lang/rust/pull/129972"
+
+[[entry]]
+id = "1.83::note::libraries::pr127633"
+kind = "note"
+since = "1.83"
+section = "Libraries"
+summary = "Implement `PartialEq` for `ExitCode`."
+pr_url = "https://github.com/rust-lang/rust/pull/127633"
+
+[[entry]]
+id = "1.83::note::libraries::pr128321"
+kind = "note"
+since = "1.83"
+section = "Libraries"
+summary = "Document that `catch_unwind` can deal with foreign exceptions without UB, although the exact behavior is unspecified."
+pr_url = "https://github.com/rust-lang/rust/pull/128321"
+
+[[entry]]
+id = "1.83::note::libraries::pr128711"
+kind = "note"
+since = "1.83"
+section = "Libraries"
+summary = "Implement `Default` for `HashMap`/`HashSet` iterators that don't already have it."
+pr_url = "https://github.com/rust-lang/rust/pull/128711"
+
+[[entry]]
+id = "1.83::note::libraries::pr130183"
+kind = "note"
+since = "1.83"
+section = "Libraries"
+summary = "Bump Unicode to version 16.0.0."
+pr_url = "https://github.com/rust-lang/rust/pull/130183"
+
+[[entry]]
+id = "1.83::note::libraries::pr130229"
+kind = "note"
+since = "1.83"
+section = "Libraries"
+summary = "Change documentation of `ptr::add`/`sub` to not claim equivalence with `offset`."
+pr_url = "https://github.com/rust-lang/rust/pull/130229"
+
+[[entry]]
+id = "1.83::note::rustdoc::pr120736"
+kind = "note"
+since = "1.83"
+section = "Rustdoc"
+summary = "The sidebar / hamburger menu table of contents now includes the `# headers` from the main item's doc comment. This is similar to a third-party feature provided by the rustdoc-search-enhancements browser extension."
+pr_url = "https://github.com/rust-lang/rust/pull/120736"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::04b140fe"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::NetworkUnreachable`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::1e867aef"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::StaleNetworkFileHandle`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::2e597ed3"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::NetworkDown`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::3407d128"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::HostUnreachable`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::4ae5541e"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::Deadlock`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::56ae0b0d"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::TooManyLinks`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::6bcbbdfd"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::StorageFull`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::7f126593"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::ArgumentListTooLong`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::7fbdb22c"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::DirectoryNotEmpty`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::885cc55d"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::IsADirectory`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::937b1e8a"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::NotADirectory`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::96dfb47d"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::ReadOnlyFilesystem`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::9acb1feb"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::ResourceBusy`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::d48b52e3"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::FileTooLarge`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::eff44e8f"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::NotSeekable`"
+
+[[entry]]
+id = "1.83::note::stabilized_apis::f077599a"
+kind = "note"
+since = "1.83"
+section = "Stabilized APIs"
+summary = "`ErrorKind::ExecutableFileBusy`"

@@ -1,0 +1,496 @@
+schema_version = 1
+rust_version = "1.56"
+source_ref = "1.56.0"
+prev_ref = "1.55.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.56::lang::bindings_after_at"
+kind = "lang"
+feature = "bindings_after_at"
+since = "1.56"
+summary = "Allows bindings in the subpattern of a binding pattern. For example, you can write `x @ Some(y)`."
+pr_url = "https://github.com/rust-lang/rust/issues/65490"
+
+[[entry]]
+id = "1.56::lang::const_fn_transmute"
+kind = "lang"
+feature = "const_fn_transmute"
+since = "1.56"
+summary = "Allows calling `transmute` in const fn"
+pr_url = "https://github.com/rust-lang/rust/issues/53605"
+
+[[entry]]
+id = "1.56::lang::const_fn_union"
+kind = "lang"
+feature = "const_fn_union"
+since = "1.56"
+clippy_msrvs = ["CONST_FN_UNION"]
+summary = "Allows accessing fields of unions inside `const` functions."
+pr_url = "https://github.com/rust-lang/rust/issues/51909"
+
+[[entry]]
+id = "1.56::lib::bufwriter_into_parts"
+kind = "lib"
+feature = "bufwriter_into_parts"
+since = "1.56"
+available_in = "std"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "error::Error"
+self_types = ["std::io::buffered::WriterPanicked"]
+signature = "impl error::Error for WriterPanicked"
+methods = ["fn description(&self) -> &str { Self::DESCRIPTION }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/std/io/buffered/struct.WriterPanicked.html#impl-Error-for-WriterPanicked"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Debug"
+self_types = ["std::io::buffered::WriterPanicked"]
+signature = "impl fmt::Debug for WriterPanicked"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("WriterPanicked") .field("buffer", &format_args!("{}/{}", self.buf.len(), self.buf.capacity())) .finish() }"""]
+docs_url = "https://doc.rust-lang.org/1.56.0/std/io/buffered/struct.WriterPanicked.html#impl-Debug-for-WriterPanicked"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["std::io::buffered::WriterPanicked"]
+signature = "impl fmt::Display for WriterPanicked"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", Self::DESCRIPTION) }"""]
+docs_url = "https://doc.rust-lang.org/1.56.0/std/io/buffered/struct.WriterPanicked.html#impl-Display-for-WriterPanicked"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::buffered::BufWriter::into_parts"]
+signature = "pub fn into_parts(mut self) -> (W, Result<Vec<u8>, WriterPanicked>)"
+body = "let buf = mem::take(&mut self.buf); let buf = if !self.panicked { Ok(buf) } else { Err(WriterPanicked { buf }) }; let inner = unsafe { ptr::read(&mut self.inner) }; mem::forget(self); (inner, buf)"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/io/buffered/struct.BufWriter.html#method.into_parts"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["std::io::buffered::WriterPanicked"]
+signature = "pub struct WriterPanicked"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/io/buffered/struct.WriterPanicked.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::io::buffered::WriterPanicked::into_inner"]
+signature = "pub fn into_inner(self) -> Vec<u8>"
+body = "self.buf"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/io/buffered/struct.WriterPanicked.html#method.into_inner"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["std::io::WriterPanicked"]
+reexport_of = "std::io::WriterPanicked"
+signature = "pub use std::io::WriterPanicked as WriterPanicked"
+
+[[entry]]
+id = "1.56::lib::extend_for_tuple"
+kind = "lib"
+feature = "extend_for_tuple"
+since = "1.56"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Extend<(A, B)>"
+self_types = ["(ExtendA, ExtendB)"]
+where_bounds = "where ExtendA: Extend<A>, ExtendB: Extend<B>"
+signature = "impl<A, B, ExtendA, ExtendB> Extend<(A, B)> for (ExtendA, ExtendB) where ExtendA: Extend<A>, ExtendB: Extend<B>"
+methods = [
+    "fn extend_one(&mut self, item: (A, B)) { self.0.extend_one(item.0); self.1.extend_one(item.1); }",
+    "fn extend_reserve(&mut self, additional: usize) { self.0.extend_reserve(additional); self.1.extend_reserve(additional); }",
+]
+docs_url = "https://doc.rust-lang.org/1.56.0/std/primitive.tuple.html#impl-Extend%3C(A,+B)%3E-for-(ExtendA,+ExtendB)"
+
+[[entry]]
+id = "1.56::lib::shrink_to"
+kind = "lib"
+feature = "shrink_to"
+since = "1.56"
+available_in = "alloc"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::BinaryHeap::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.data.shrink_to(min_capacity)"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/struct.BinaryHeap.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::VecDeque::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/struct.VecDeque.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::string::String::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.vec.shrink_to(min_capacity)"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/string/struct.String.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::vec::Vec::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "if self.capacity() > min_capacity { self.buf.shrink_to_fit(cmp::max(self.len, min_capacity)); }"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/vec/struct.Vec.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::HashMap::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.base.shrink_to(min_capacity);"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/collections/map/struct.HashMap.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::set::HashSet::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.base.shrink_to(min_capacity)"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/collections/set/struct.HashSet.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::ffi::OsString::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.inner.shrink_to(min_capacity)"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/ffi/struct.OsString.html#method.shrink_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::path::PathBuf::shrink_to"]
+signature = "pub fn shrink_to(&mut self, min_capacity: usize)"
+body = "self.inner.shrink_to(min_capacity)"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/path/struct.PathBuf.html#method.shrink_to"
+
+[[entry]]
+id = "1.56::lib::std_collections_from_array"
+kind = "lib"
+feature = "std_collections_from_array"
+since = "1.56"
+available_in = "alloc"
+triage_hint = "trait_conversion"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T; N]>"
+self_types = ["alloc::collections::BinaryHeap"]
+signature = "impl<T: Ord, const N: usize> From<[T; N]> for BinaryHeap<T>"
+methods = ["fn from(arr: [T; N]) -> Self { core::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/struct.BinaryHeap.html#impl-From%3C%5BT;+N%5D%3E-for-BinaryHeap"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T; N]>"
+self_types = ["alloc::collections::LinkedList"]
+signature = "impl<T, const N: usize> From<[T; N]> for LinkedList<T>"
+methods = ["fn from(arr: [T; N]) -> Self { core::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/struct.LinkedList.html#impl-From%3C%5BT;+N%5D%3E-for-LinkedList"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T; N]>"
+self_types = ["alloc::collections::VecDeque"]
+signature = "impl<T, const N: usize> From<[T; N]> for VecDeque<T>"
+methods = ["fn from(arr: [T; N]) -> Self { core::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/struct.VecDeque.html#impl-From%3C%5BT;+N%5D%3E-for-VecDeque"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[(K, V); N]>"
+self_types = ["alloc::collections::map::BTreeMap"]
+signature = "impl<K: Ord, V, const N: usize> From<[(K, V); N]> for BTreeMap<K, V>"
+methods = ["fn from(arr: [(K, V); N]) -> Self { core::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/map/struct.BTreeMap.html#impl-From%3C%5B(K,+V);+N%5D%3E-for-BTreeMap"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T; N]>"
+self_types = ["alloc::collections::set::BTreeSet"]
+signature = "impl<T: Ord, const N: usize> From<[T; N]> for BTreeSet<T>"
+methods = ["fn from(arr: [T; N]) -> Self { core::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/set/struct.BTreeSet.html#impl-From%3C%5BT;+N%5D%3E-for-BTreeSet"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[(K, V); N]>"
+self_types = ["std::collections::map::HashMap<K, V, RandomState>"]
+where_bounds = "where K: Eq + Hash"
+signature = "impl<K, V, const N: usize> From<[(K, V); N]> for HashMap<K, V, RandomState> where K: Eq + Hash"
+methods = ["fn from(arr: [(K, V); N]) -> Self { crate::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/std/collections/map/struct.HashMap.html#impl-From%3C%5B(K,+V);+N%5D%3E-for-HashMap%3CK,+V,+RandomState%3E"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "From<[T; N]>"
+self_types = ["std::collections::set::HashSet<T, RandomState>"]
+where_bounds = "where T: Eq + Hash"
+signature = "impl<T, const N: usize> From<[T; N]> for HashSet<T, RandomState> where T: Eq + Hash"
+methods = ["fn from(arr: [T; N]) -> Self { crate::array::IntoIter::new(arr).collect() }"]
+docs_url = "https://doc.rust-lang.org/1.56.0/std/collections/set/struct.HashSet.html#impl-From%3C%5BT;+N%5D%3E-for-HashSet%3CT,+RandomState%3E"
+
+[[entry]]
+id = "1.56::lib::unix_chroot"
+kind = "lib"
+feature = "unix_chroot"
+since = "1.56"
+available_in = "std"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["std::os::unix::fs::chroot"]
+signature = "pub fn chroot<P: AsRef<Path>>(dir: P) -> io::Result<()>"
+body = "sys::fs::chroot(dir.as_ref())"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/os/unix/fs/fn.chroot.html"
+
+[[entry]]
+id = "1.56::lib::unsafe_cell_raw_get"
+kind = "lib"
+feature = "unsafe_cell_raw_get"
+since = "1.56"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::cell::UnsafeCell::raw_get"]
+signature = "pub fn raw_get(this: *const Self) -> *mut T"
+body = "this as *const T as *mut T"
+docs_url = "https://doc.rust-lang.org/1.56.0/core/cell/struct.UnsafeCell.html#method.raw_get"
+
+[[entry]]
+id = "1.56::const::const_slice_first_last_not_mut"
+kind = "const"
+feature = "const_slice_first_last_not_mut"
+since = "1.56"
+const_since = "1.56"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::first"]
+signature = "pub const fn first(&self) -> Option<&T>"
+body = "if let [first, ..] = self { Some(first) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/primitive.slice.html#method.first"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::last"]
+signature = "pub const fn last(&self) -> Option<&T>"
+body = "if let [.., last] = self { Some(last) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/primitive.slice.html#method.last"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_first"]
+signature = "pub const fn split_first(&self) -> Option<(&T, &[T])>"
+body = "if let [first, tail @ ..] = self { Some((first, tail)) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/primitive.slice.html#method.split_first"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::split_last"]
+signature = "pub const fn split_last(&self) -> Option<(&T, &[T])>"
+body = "if let [init @ .., last] = self { Some((last, init)) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.56.0/std/primitive.slice.html#method.split_last"
+
+[[entry]]
+id = "1.56::relax::alloc_collections_map_btreemap_as_default"
+kind = "bound_relaxation"
+since = "1.56"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::collections::map::BTreeMap as Default>"]
+before_signature = "impl<K: Ord, V> Default for BTreeMap<K, V>"
+after_signature = "impl<K, V> Default for BTreeMap<K, V>"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/map/struct.BTreeMap.html#impl-Default-for-BTreeMap"
+
+[[entry]]
+id = "1.56::relax::alloc_collections_map_btreemap_new"
+kind = "bound_relaxation"
+since = "1.56"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::map::BTreeMap::new"]
+before_signature = "pub fn new() -> BTreeMap<K, V> where K: Ord"
+after_signature = "pub fn new() -> BTreeMap<K, V>"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/map/struct.BTreeMap.html#method.new"
+
+[[entry]]
+id = "1.56::relax::alloc_collections_set_btreeset_as_default"
+kind = "bound_relaxation"
+since = "1.56"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+paths = ["<alloc::collections::set::BTreeSet as Default>"]
+before_signature = "impl<T: Ord> Default for BTreeSet<T>"
+after_signature = "impl<T> Default for BTreeSet<T>"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/set/struct.BTreeSet.html#impl-Default-for-BTreeSet"
+
+[[entry]]
+id = "1.56::relax::alloc_collections_set_btreeset_new"
+kind = "bound_relaxation"
+since = "1.56"
+available_in = "alloc"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["alloc::collections::set::BTreeSet::new"]
+before_signature = "pub fn new() -> BTreeSet<T> where T: Ord"
+after_signature = "pub fn new() -> BTreeSet<T>"
+docs_url = "https://doc.rust-lang.org/1.56.0/alloc/collections/set/struct.BTreeSet.html#method.new"
+
+[[entry]]
+id = "1.56::note::cargo::76e46b36"
+kind = "note"
+since = "1.56"
+section = "Cargo"
+summary = "Cargo supports specifying a minimum supported Rust version in Cargo.toml. This has no effect at present on dependency version selection. We encourage crates to specify their minimum supported Rust version, and we encourage CI systems that support Rust code to include a crate's specified minimum version in the test matrix for that crate by default."
+pr_url = "https://doc.rust-lang.org/nightly/cargo/reference/manifest.html#the-rust-version-field"
+
+[[entry]]
+id = "1.56::note::compatibility_notes::pr81825"
+kind = "note"
+since = "1.56"
+section = "Compatibility Notes"
+summary = "Calls to `libc::getpid` / `std::process::id` from `Command::pre_exec` may return different values on glibc <= 2.24. Rust now invokes the `clone3` system call directly, when available, to use new functionality available via that system call. Older versions of glibc cache the result of `getpid`, and only update that cache when calling glibc's clone/fork functions, so a direct system call bypasses that cache update. glibc 2.25 and newer no longer cache `getpid` for exactly this reason."
+pr_url = "https://github.com/rust-lang/rust/pull/81825#issuecomment-808406918"
+
+[[entry]]
+id = "1.56::note::compatibility_notes::pr87385"
+kind = "note"
+since = "1.56"
+section = "Compatibility Notes"
+summary = "Make `SEMICOLON_IN_EXPRESSIONS_FROM_MACROS` warn by default"
+pr_url = "https://github.com/rust-lang/rust/pull/87385"
+
+[[entry]]
+id = "1.56::note::compatibility_notes::pr87580"
+kind = "note"
+since = "1.56"
+section = "Compatibility Notes"
+summary = "Update to new argument parsing rules on Windows. This adjusts Rust's standard library to match the behavior of the standard libraries for C/C++. The rules have changed slightly over time, and this PR brings us to the latest set of rules (changed in 2008)."
+pr_url = "https://github.com/rust-lang/rust/pull/87580"
+
+[[entry]]
+id = "1.56::note::compatibility_notes::pr87671"
+kind = "note"
+since = "1.56"
+section = "Compatibility Notes"
+summary = "Warn when an escaped newline skips multiple lines."
+pr_url = "https://github.com/rust-lang/rust/pull/87671"
+
+[[entry]]
+id = "1.56::note::compatibility_notes::pr88399"
+kind = "note"
+since = "1.56"
+section = "Compatibility Notes"
+summary = "Disallow the aapcs calling convention on aarch64 This was already not supported by LLVM; this change surfaces this lack of support with a better error message."
+pr_url = "https://github.com/rust-lang/rust/pull/88399"
+
+[[entry]]
+id = "1.56::note::language::pr85305"
+kind = "note"
+since = "1.56"
+section = "Language"
+summary = "The pattern in `binding @ pattern` can now also introduce new bindings."
+pr_url = "https://github.com/rust-lang/rust/pull/85305"
+
+[[entry]]
+id = "1.56::note::language::pr85769"
+kind = "note"
+since = "1.56"
+section = "Language"
+summary = "Union field access is permitted in `const fn`."
+pr_url = "https://github.com/rust-lang/rust/pull/85769#issuecomment-854363720"
+
+[[entry]]
+id = "1.56::note::language::pr88100"
+kind = "note"
+since = "1.56"
+section = "Language"
+summary = "The 2021 Edition is now stable. See the edition guide for more details."
+pr_url = "https://github.com/rust-lang/rust/pull/88100"
+
+[[entry]]
+id = "1.56::note::libraries::pr81363"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "Remove `P: Unpin` bound on impl Future for Pin."
+pr_url = "https://github.com/rust-lang/rust/pull/81363"
+
+[[entry]]
+id = "1.56::note::libraries::pr83093"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "Prefer `AtomicU{64,128}` over Mutex for Instant backsliding protection. For this use case, atomics scale much better under contention."
+pr_url = "https://github.com/rust-lang/rust/pull/83093"
+
+[[entry]]
+id = "1.56::note::libraries::pr83342"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "Allow writing of incomplete UTF-8 sequences via stdout/stderr on Windows. The Windows console still requires valid Unicode, but this change allows splitting a UTF-8 character across multiple write calls. This allows, for instance, programs that just read and write data buffers (e.g. copying a file to stdout) without regard for Unicode or character boundaries."
+pr_url = "https://github.com/rust-lang/rust/pull/83342"
+
+[[entry]]
+id = "1.56::note::libraries::pr84111"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "`impl From<[(K, V); N]>` for all collections."
+pr_url = "https://github.com/rust-lang/rust/pull/84111"
+
+[[entry]]
+id = "1.56::note::libraries::pr85835"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "Implement `Extend<(A, B)>` for `(Extend<A>, Extend<B>)`"
+pr_url = "https://github.com/rust-lang/rust/pull/85835"
+
+[[entry]]
+id = "1.56::note::libraries::pr86183"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "Treat invalid environment variable names as nonexistent. Previously, the environment functions would panic if given a variable name with an internal null character or equal sign (`=`). Now, these functions will just treat such names as nonexistent variables, since the OS cannot represent the existence of a variable with such a name."
+pr_url = "https://github.com/rust-lang/rust/pull/86183"
+
+[[entry]]
+id = "1.56::note::libraries::pr86744"
+kind = "note"
+since = "1.56"
+section = "Libraries"
+summary = "impl Default, Copy, Clone for std::io::Sink and std::io::Empty"
+pr_url = "https://github.com/rust-lang/rust/pull/86744"
+
+[[entry]]
+id = "1.56::note::stabilized_apis::324a9488"
+kind = "note"
+since = "1.56"
+section = "Stabilized APIs"
+summary = "[`std::mem::transmute`]"
+
+[[entry]]
+id = "1.56::note::stabilized_apis::35c3cc25"
+kind = "note"
+since = "1.56"
+section = "Stabilized APIs"
+summary = "[`core::panic::{UnwindSafe, RefUnwindSafe, AssertUnwindSafe}`] These APIs were previously stable in `std`, but are now also available in `core`."

@@ -1,0 +1,372 @@
+schema_version = 1
+rust_version = "1.69"
+source_ref = "1.69.0"
+prev_ref = "1.68.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.69::lang::cmpxchg16b_target_feature"
+kind = "lang"
+feature = "cmpxchg16b_target_feature"
+since = "1.69"
+summary = "Allows using the CMPXCHG16B target feature."
+pr_url = "https://github.com/rust-lang/rust/issues/44839"
+
+[[entry]]
+id = "1.69::lib::asfd_rc"
+kind = "lib"
+feature = "asfd_rc"
+since = "1.69"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsFd"
+self_types = ["std::rc::Rc"]
+signature = "impl<T: AsFd> AsFd for std::rc::Rc<T>"
+methods = ["fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.69.0/std/rc/struct.Rc.html#impl-AsFd-for-Rc"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "AsRawFd"
+self_types = ["std::rc::Rc"]
+signature = "impl<T: AsRawFd> AsRawFd for std::rc::Rc<T>"
+methods = ["fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }"]
+docs_url = "https://doc.rust-lang.org/1.69.0/std/rc/struct.Rc.html#impl-AsRawFd-for-Rc"
+
+[[entry]]
+id = "1.69::lib::cstr_from_bytes_until_nul"
+kind = "lib"
+feature = "cstr_from_bytes_until_nul"
+since = "1.69"
+const_since = "1.69"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "Error"
+self_types = ["core::ffi::FromBytesUntilNulError"]
+signature = "impl Error for core::ffi::FromBytesUntilNulError"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/ffi/struct.FromBytesUntilNulError.html#impl-Error-for-FromBytesUntilNulError"
+
+[[entry.items]]
+item_kind = "trait_impl"
+trait_ref = "fmt::Display"
+self_types = ["core::ffi::FromBytesUntilNulError"]
+signature = "impl fmt::Display for FromBytesUntilNulError"
+methods = ["""fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "data provided does not contain a nul") }"""]
+docs_url = "https://doc.rust-lang.org/1.69.0/core/ffi/struct.FromBytesUntilNulError.html#impl-Display-for-FromBytesUntilNulError"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ffi::CStr::from_bytes_until_nul"]
+signature = "pub const fn from_bytes_until_nul(bytes: &[u8]) -> Result<&CStr, FromBytesUntilNulError>"
+body = "let nul_pos = memchr::memchr(0, bytes); match nul_pos { Some(nul_pos) => { let subslice = &bytes[..nul_pos + 1]; Ok(unsafe { CStr::from_bytes_with_nul_unchecked(subslice) }) } None => Err(FromBytesUntilNulError(())), }"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/ffi/struct.CStr.html#method.from_bytes_until_nul"
+
+[[entry.items]]
+item_kind = "struct"
+paths = ["core::ffi::FromBytesUntilNulError"]
+signature = "pub struct FromBytesUntilNulError"
+
+[[entry]]
+id = "1.69::const::const_socketaddr"
+kind = "const"
+feature = "const_socketaddr"
+since = "1.69"
+const_since = "1.69"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::ip"]
+signature = "pub const fn ip(&self) -> IpAddr"
+body = "match *self { SocketAddr::V4(ref a) => IpAddr::V4(*a.ip()), SocketAddr::V6(ref a) => IpAddr::V6(*a.ip()), }"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddr.html#method.ip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::is_ipv4"]
+signature = "pub const fn is_ipv4(&self) -> bool"
+body = "matches!(*self, SocketAddr::V4(_))"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddr.html#method.is_ipv4"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::is_ipv6"]
+signature = "pub const fn is_ipv6(&self) -> bool"
+body = "matches!(*self, SocketAddr::V6(_))"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddr.html#method.is_ipv6"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::new"]
+signature = "pub const fn new(ip: IpAddr, port: u16) -> SocketAddr"
+body = "match ip { IpAddr::V4(a) => SocketAddr::V4(SocketAddrV4::new(a, port)), IpAddr::V6(a) => SocketAddr::V6(SocketAddrV6::new(a, port, 0, 0)), }"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddr.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddr::port"]
+signature = "pub const fn port(&self) -> u16"
+body = "match *self { SocketAddr::V4(ref a) => a.port(), SocketAddr::V6(ref a) => a.port(), }"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddr.html#method.port"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV4::ip"]
+signature = "pub const fn ip(&self) -> &Ipv4Addr"
+body = "&self.ip"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV4.html#method.ip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV4::new"]
+signature = "pub const fn new(ip: Ipv4Addr, port: u16) -> SocketAddrV4"
+body = "SocketAddrV4 { ip, port }"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV4.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV4::port"]
+signature = "pub const fn port(&self) -> u16"
+body = "self.port"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV4.html#method.port"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::flowinfo"]
+signature = "pub const fn flowinfo(&self) -> u32"
+body = "self.flowinfo"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV6.html#method.flowinfo"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::ip"]
+signature = "pub const fn ip(&self) -> &Ipv6Addr"
+body = "&self.ip"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV6.html#method.ip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::new"]
+signature = "pub const fn new(ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32) -> SocketAddrV6"
+body = "SocketAddrV6 { ip, port, flowinfo, scope_id }"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV6.html#method.new"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::port"]
+signature = "pub const fn port(&self) -> u16"
+body = "self.port"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV6.html#method.port"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::net::SocketAddrV6::scope_id"]
+signature = "pub const fn scope_id(&self) -> u32"
+body = "self.scope_id"
+docs_url = "https://doc.rust-lang.org/1.69.0/core/net/struct.SocketAddrV6.html#method.scope_id"
+
+[[entry]]
+id = "1.69::note::cargo::pr11410"
+kind = "note"
+since = "1.69"
+section = "Cargo"
+summary = "Cargo now suggests `cargo add` if you try to install a library crate."
+pr_url = "https://github.com/rust-lang/cargo/pull/11410"
+
+[[entry]]
+id = "1.69::note::cargo::pr11558"
+kind = "note"
+since = "1.69"
+section = "Cargo"
+summary = "Cargo now suggests `cargo fix` or `cargo clippy --fix` when compilation warnings are auto-fixable."
+pr_url = "https://github.com/rust-lang/cargo/pull/11558"
+
+[[entry]]
+id = "1.69::note::cargo::pr11705"
+kind = "note"
+since = "1.69"
+section = "Cargo"
+summary = "Cargo now sets the `CARGO_BIN_NAME` environment variable also for binary examples."
+pr_url = "https://github.com/rust-lang/cargo/pull/11705"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr101841"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "The `rust-analysis` component from `rustup` now only contains a warning placeholder. This was primarily intended for RLS, and the corresponding `-Zsave-analysis` flag has been removed from the compiler as well."
+pr_url = "https://github.com/rust-lang/rust/pull/101841"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr102513"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "Unaligned references to packed fields are now a hard error. This has been a warning since 1.53, and denied by default with a future-compatibility warning since 1.62."
+pr_url = "https://github.com/rust-lang/rust/pull/102513"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr106886"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = 'The Rust distribution no longer always includes rustdoc If `tools = [...]` is set in bootstrap.toml, we will respect a missing rustdoc in that list. By default rustdoc remains included. To retain the prior behavior explicitly add `"rustdoc"` to the list.'
+pr_url = "https://github.com/rust-lang/rust/pull/106886"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr107573"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "Update the minimum external LLVM to 14."
+pr_url = "https://github.com/rust-lang/rust/pull/107573"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr11252"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "Debuginfo for build dependencies is now off if not explicitly set. This is expected to improve the overall build time."
+pr_url = "https://github.com/rust-lang/cargo/pull/11252"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr11409"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "When `default-features` is set to false of a workspace dependency, and an inherited dependency of a member has `default-features = true`, Cargo will enable default features of that dependency."
+pr_url = "https://github.com/rust-lang/cargo/pull/11409"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr11600"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "Cargo now emits errors on invalid characters in a registry token."
+pr_url = "https://github.com/rust-lang/cargo/pull/11600"
+
+[[entry]]
+id = "1.69::note::compatibility_notes::pr11644"
+kind = "note"
+since = "1.69"
+section = "Compatibility Notes"
+summary = "Cargo denies `CARGO_HOME` in the `[env]` configuration table. Cargo itself doesn't pick up this value, but recursive calls to cargo would, which was not intended."
+pr_url = "https://github.com/rust-lang/cargo/pull/11644"
+
+[[entry]]
+id = "1.69::note::language::pr103695"
+kind = "note"
+since = "1.69"
+section = "Language"
+summary = "Improve analysis of trait bounds for associated types."
+pr_url = "https://github.com/rust-lang/rust/pull/103695"
+
+[[entry]]
+id = "1.69::note::language::pr104429"
+kind = "note"
+since = "1.69"
+section = "Language"
+summary = "Deriving built-in traits on packed structs works with `Copy` fields."
+pr_url = "https://github.com/rust-lang/rust/pull/104429"
+
+[[entry]]
+id = "1.69::note::language::pr106774"
+kind = "note"
+since = "1.69"
+section = "Language"
+summary = "Stabilize the `cmpxchg16b` target feature on x86 and x86_64."
+pr_url = "https://github.com/rust-lang/rust/pull/106774"
+
+[[entry]]
+id = "1.69::note::language::pr106938"
+kind = "note"
+since = "1.69"
+section = "Language"
+summary = "Allow associated types to be used as union fields."
+pr_url = "https://github.com/rust-lang/rust/pull/106938"
+
+[[entry]]
+id = "1.69::note::language::pr107082"
+kind = "note"
+since = "1.69"
+section = "Language"
+summary = "Allow `Self: Autotrait` bounds on dyn-safe trait methods."
+pr_url = "https://github.com/rust-lang/rust/pull/107082"
+
+[[entry]]
+id = "1.69::note::language::pr107941"
+kind = "note"
+since = "1.69"
+section = "Language"
+summary = "Treat `str` as containing `[u8]` for auto trait purposes."
+pr_url = "https://github.com/rust-lang/rust/pull/107941"
+
+[[entry]]
+id = "1.69::note::libraries::pr106823"
+kind = "note"
+since = "1.69"
+section = "Libraries"
+summary = "Document that `fmt::Arguments::as_str()` may return `Some(_)` in more cases after optimization, subject to change."
+pr_url = "https://github.com/rust-lang/rust/pull/106823"
+
+[[entry]]
+id = "1.69::note::libraries::pr107317"
+kind = "note"
+since = "1.69"
+section = "Libraries"
+summary = "Implement `AsFd` and `AsRawFd` for `Rc`."
+pr_url = "https://github.com/rust-lang/rust/pull/107317"
+
+[[entry]]
+id = "1.69::note::libraries::pr97373"
+kind = "note"
+since = "1.69"
+section = "Libraries"
+summary = "Implement the unstable `DispatchFromDyn` for cell types, allowing downstream experimentation with custom method receivers."
+pr_url = "https://github.com/rust-lang/rust/pull/97373"
+
+[[entry]]
+id = "1.69::note::rustdoc::pr102842"
+kind = "note"
+since = "1.69"
+section = "Rustdoc"
+summary = "Vertically compact trait bound formatting."
+pr_url = "https://github.com/rust-lang/rust/pull/102842"
+
+[[entry]]
+id = "1.69::note::rustdoc::pr106316"
+kind = "note"
+since = "1.69"
+section = "Rustdoc"
+summary = "Only include stable lints in `rustdoc::all` group."
+pr_url = "https://github.com/rust-lang/rust/pull/106316"
+
+[[entry]]
+id = "1.69::note::rustdoc::pr107141"
+kind = "note"
+since = "1.69"
+section = "Rustdoc"
+summary = "Compute maximum Levenshtein distance based on the query."
+pr_url = "https://github.com/rust-lang/rust/pull/107141"
+
+[[entry]]
+id = "1.69::note::rustdoc::pr107490"
+kind = "note"
+since = "1.69"
+section = "Rustdoc"
+summary = "Remove inconsistently-present sidebar tooltips."
+pr_url = "https://github.com/rust-lang/rust/pull/107490"
+
+[[entry]]
+id = "1.69::note::rustdoc::pr108143"
+kind = "note"
+since = "1.69"
+section = "Rustdoc"
+summary = "Search by macro when query ends with `!`."
+pr_url = "https://github.com/rust-lang/rust/pull/108143"

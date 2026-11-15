@@ -1,0 +1,621 @@
+schema_version = 1
+rust_version = "1.85"
+source_ref = "1.85.0"
+prev_ref = "1.84.0"
+releases_md_status = "complete"
+
+[[entry]]
+id = "1.85::lang::async_closure"
+kind = "lang"
+feature = "async_closure"
+since = "1.85"
+summary = "Allows `async || body` closures."
+pr_url = "https://github.com/rust-lang/rust/issues/62290"
+
+[[entry]]
+id = "1.85::lang::do_not_recommend"
+kind = "lang"
+feature = "do_not_recommend"
+since = "1.85"
+summary = "Controls errors in trait implementations."
+pr_url = "https://github.com/rust-lang/rust/issues/51992"
+
+[[entry]]
+id = "1.85::lib::build_hasher_default_const_new"
+kind = "lib"
+feature = "build_hasher_default_const_new"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::hash::BuildHasherDefault::new"]
+signature = "pub const fn new() -> Self"
+body = "BuildHasherDefault(marker::PhantomData)"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/hash/struct.BuildHasherDefault.html#method.new"
+
+[[entry]]
+id = "1.85::lib::noop_waker"
+kind = "lib"
+feature = "noop_waker"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["WAKER_NOOP"]
+
+[[entry.items]]
+item_kind = "assoc_const"
+paths = ["core::task::RawWaker::NOOP"]
+signature = "pub const NOOP: RawWaker"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/task/struct.RawWaker.html#associatedconstant.NOOP"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::task::Waker::noop"]
+signature = "pub const fn noop() -> &'static Waker"
+body = "const WAKER: &Waker = &Waker { waker: RawWaker::NOOP }; WAKER"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/task/struct.Waker.html#method.noop"
+
+[[entry]]
+id = "1.85::lib::num_midpoint"
+kind = "lib"
+feature = "num_midpoint"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+triage_hint = "has_trivial_body"
+clippy_msrvs = ["UINT_FLOAT_MIDPOINT"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "uint_primitives"
+paths = [
+    "u8::midpoint",
+    "u16::midpoint",
+    "u32::midpoint",
+    "u64::midpoint",
+    "u128::midpoint",
+    "usize::midpoint",
+]
+signature = "pub const fn midpoint(self, rhs:u32) -> u32"
+body = "((self as u64+rhs as u64)/2)as u32"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.u32.html#method.midpoint"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::midpoint",
+    "f64::midpoint",
+]
+signature = "pub const fn midpoint(self, other: f64) -> f64"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.midpoint"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "nonzero_uint"
+paths = [
+    "core::num::NonZero<u8>::midpoint",
+    "core::num::NonZero<u16>::midpoint",
+    "core::num::NonZero<u32>::midpoint",
+    "core::num::NonZero<u64>::midpoint",
+    "core::num::NonZero<u128>::midpoint",
+    "core::num::NonZero<usize>::midpoint",
+]
+signature = "pub const fn midpoint(self, rhs:Self) -> Self"
+body = "unsafe{Self::new_unchecked(self.get().midpoint(rhs.get()))}"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/num/struct.NonZero.html#method.midpoint"
+
+[[entry]]
+id = "1.85::lib::prelude_2024"
+kind = "lib"
+feature = "prelude_2024"
+since = "1.85"
+available_in = "core"
+triage_hint = "prelude_or_promotion"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::prelude::rust_2024::Future"]
+reexport_of = "core::future::Future"
+is_prelude = true
+signature = "pub use core::future::Future as Future"
+
+[[entry.items]]
+item_kind = "reexport"
+paths = ["core::prelude::rust_2024::IntoFuture"]
+reexport_of = "core::future::IntoFuture"
+is_prelude = true
+signature = "pub use core::future::IntoFuture as IntoFuture"
+
+[[entry]]
+id = "1.85::lib::ptr_fn_addr_eq"
+kind = "lib"
+feature = "ptr_fn_addr_eq"
+since = "1.85"
+available_in = "core"
+triage_hint = "has_trivial_body"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::fn_addr_eq"]
+signature = "pub fn fn_addr_eq<T: FnPtr, U: FnPtr>(f: T, g: U) -> bool"
+body = "f.addr() == g.addr()"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/ptr/fn.fn_addr_eq.html"
+
+[[entry]]
+id = "1.85::const::const_align_of_val"
+kind = "const"
+feature = "const_align_of_val"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::align_of_val"]
+signature = "pub const fn align_of_val<T: ?Sized>(val: &T) -> usize"
+body = "unsafe { intrinsics::min_align_of_val(val) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/mem/fn.align_of_val.html"
+
+[[entry]]
+id = "1.85::const::const_alloc_layout"
+kind = "const"
+feature = "const_alloc_layout"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::align_to"]
+signature = "pub const fn align_to(&self, align: usize) -> Result<Self, LayoutError>"
+body = "if let Some(align) = Alignment::new(align) { Layout::from_size_alignment(self.size, Alignment::max(self.align, align)) } else { Err(LayoutError) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/alloc/struct.Layout.html#method.align_to"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::array"]
+signature = "pub const fn array<T>(n: usize) -> Result<Self, LayoutError>"
+body = "return inner(T::LAYOUT, n); #[inline] const fn inner(element_layout: Layout, n: usize) -> Result<Layout, LayoutError> { let Layout { size: element_size, align } = element_layout; if element_size != 0 && n > Layout::max_size_for_align(align) / element_size { return Err(LayoutError); } let array_size = unsafe { unchecked_mul(element_size, n) }; unsafe { Ok(Layout::from_size_align_unchecked(array_size, align.as_usize())) } }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/alloc/struct.Layout.html#method.array"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::extend"]
+signature = "pub const fn extend(&self, next: Self) -> Result<(Self, usize), LayoutError>"
+body = "let new_align = Alignment::max(self.align, next.align); let offset = self.size_rounded_up_to_custom_align(next.align); let new_size = unsafe { unchecked_add(offset, next.size) }; if let Ok(layout) = Layout::from_size_alignment(new_size, new_align) { Ok((layout, offset)) } else { Err(LayoutError) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/alloc/struct.Layout.html#method.extend"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::for_value"]
+signature = "pub const fn for_value<T: ?Sized>(t: &T) -> Self"
+body = "let (size, align) = (mem::size_of_val(t), mem::align_of_val(t)); unsafe { Layout::from_size_align_unchecked(size, align) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/alloc/struct.Layout.html#method.for_value"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::alloc::Layout::pad_to_align"]
+signature = "pub const fn pad_to_align(&self) -> Layout"
+body = "let new_size = self.size_rounded_up_to_custom_align(self.align); unsafe { Layout::from_size_align_unchecked(new_size, self.align()) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/alloc/struct.Layout.html#method.pad_to_align"
+
+[[entry]]
+id = "1.85::const::const_collections_with_hasher"
+kind = "const"
+feature = "const_collections_with_hasher"
+since = "1.85"
+const_since = "1.85"
+available_in = "std"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::map::HashMap::with_hasher"]
+signature = "pub const fn with_hasher(hash_builder: S) -> HashMap<K, V, S>"
+body = "HashMap { base: base::HashMap::with_hasher(hash_builder) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/collections/map/struct.HashMap.html#method.with_hasher"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["std::collections::set::HashSet::with_hasher"]
+signature = "pub const fn with_hasher(hasher: S) -> HashSet<T, S>"
+body = "HashSet { base: base::HashSet::with_hasher(hasher) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/collections/set/struct.HashSet.html#method.with_hasher"
+
+[[entry]]
+id = "1.85::const::const_float_methods"
+kind = "const"
+feature = "const_float_methods"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::abs",
+    "f64::abs",
+]
+signature = "pub const fn abs(self) -> f64"
+body = "unsafe { intrinsics::fabsf64(self) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.abs"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::clamp",
+    "f64::clamp",
+]
+signature = "pub const fn clamp(mut self, min: f64, max: f64) -> f64"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.clamp"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::copysign",
+    "f64::copysign",
+]
+signature = "pub const fn copysign(self, sign: f64) -> f64"
+body = "unsafe { intrinsics::copysignf64(self, sign) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.copysign"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::max",
+    "f64::max",
+]
+signature = "pub const fn max(self, other: f64) -> f64"
+body = "intrinsics::maxnumf64(self, other)"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.max"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::min",
+    "f64::min",
+]
+signature = "pub const fn min(self, other: f64) -> f64"
+body = "intrinsics::minnumf64(self, other)"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.min"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::recip",
+    "f64::recip",
+]
+signature = "pub const fn recip(self) -> f64"
+body = "1.0 / self"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.recip"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::signum",
+    "f64::signum",
+]
+signature = "pub const fn signum(self) -> f64"
+body = "if self.is_nan() { Self::NAN } else { 1.0_f64.copysign(self) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.signum"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::to_degrees",
+    "f64::to_degrees",
+]
+signature = "pub const fn to_degrees(self) -> f64"
+body = "self * (180.0f64 / consts::PI)"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.to_degrees"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+family = "float_primitives"
+paths = [
+    "f32::to_radians",
+    "f64::to_radians",
+]
+signature = "pub const fn to_radians(self) -> f64"
+body = "const RADS_PER_DEG: f64 = consts::PI / 180.0; self * RADS_PER_DEG"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.f64.html#method.to_radians"
+
+[[entry]]
+id = "1.85::const::const_maybe_uninit_write"
+kind = "const"
+feature = "const_maybe_uninit_write"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::mem::MaybeUninit::write"]
+signature = "pub const fn write(&mut self, val: T) -> &mut T"
+body = "*self = MaybeUninit::new(val); unsafe { self.assume_init_mut() }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/mem/struct.MaybeUninit.html#method.write"
+
+[[entry]]
+id = "1.85::const::const_nonnull_new"
+kind = "const"
+feature = "const_nonnull_new"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+triage_hint = "const_lifting"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::new"]
+signature = "pub const fn new(ptr: *mut T) -> Option<Self>"
+body = "if !ptr.is_null() { Some(unsafe { Self::new_unchecked(ptr) }) } else { None }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/ptr/struct.NonNull.html#method.new"
+
+[[entry]]
+id = "1.85::const::const_size_of_val"
+kind = "const"
+feature = "const_size_of_val"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+clippy_msrvs = ["CONST_SIZE_OF_VAL"]
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::size_of_val"]
+signature = "pub const fn size_of_val<T: ?Sized>(val: &T) -> usize"
+body = "unsafe { intrinsics::size_of_val(val) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/mem/fn.size_of_val.html"
+
+[[entry]]
+id = "1.85::const::const_swap"
+kind = "const"
+feature = "const_swap"
+since = "1.85"
+const_since = "1.85"
+available_in = "core"
+clippy_msrvs = ["CONST_MEM_SWAP"]
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["*mut T::swap"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn swap(self, with: *mut T) where T: Sized"
+body = "unsafe { swap(self, with) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.pointer.html#method.swap"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["[T]::swap"]
+signature = "pub const fn swap(&mut self, a: usize, b: usize)"
+body = "let pa = &raw mut self[a]; let pb = &raw mut self[b]; unsafe { ptr::swap(pa, pb); }"
+docs_url = "https://doc.rust-lang.org/1.85.0/std/primitive.slice.html#method.swap"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::mem::swap"]
+signature = "pub const fn swap<T>(x: &mut T, y: &mut T)"
+body = "unsafe { intrinsics::typed_swap_nonoverlapping(x, y) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/mem/fn.swap.html"
+
+[[entry.items]]
+item_kind = "assoc_fn"
+paths = ["core::ptr::NonNull::swap"]
+where_bounds = "where T: Sized"
+signature = "pub const unsafe fn swap(self, with: NonNull<T>) where T: Sized"
+body = "unsafe { ptr::swap(self.as_ptr(), with.as_ptr()) }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/ptr/struct.NonNull.html#method.swap"
+
+[[entry.items]]
+item_kind = "fn"
+paths = ["core::ptr::swap"]
+signature = "pub const unsafe fn swap<T>(x: *mut T, y: *mut T)"
+body = "let mut tmp = MaybeUninit::<T>::uninit(); unsafe { copy_nonoverlapping(x, tmp.as_mut_ptr(), 1); copy(y, x, 1); copy_nonoverlapping(tmp.as_ptr(), y, 1); }"
+docs_url = "https://doc.rust-lang.org/1.85.0/core/ptr/fn.swap.html"
+
+[[entry]]
+id = "1.85::note::cargo::pr14671"
+kind = "note"
+since = "1.85"
+section = "Cargo"
+summary = "Add future-incompatibility warning against keywords in cfgs and add raw-idents"
+pr_url = "https://github.com/rust-lang/cargo/pull/14671"
+
+[[entry]]
+id = "1.85::note::cargo::pr14900"
+kind = "note"
+since = "1.85"
+section = "Cargo"
+summary = "Stabilize higher precedence trailing flags"
+pr_url = "https://github.com/rust-lang/cargo/pull/14900"
+
+[[entry]]
+id = "1.85::note::cargo::pr14902"
+kind = "note"
+since = "1.85"
+section = "Cargo"
+summary = "Pass `CARGO_CFG_FEATURE` to build scripts"
+pr_url = "https://github.com/rust-lang/cargo/pull/14902"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::a953760f"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "`std::env::home_dir()` has been deprecated for years, because it can give surprising results in some Windows configurations if the `HOME` environment variable is set (which is not the normal configuration on Windows). We had previously avoided changing its behavior, out of concern for compatibility with code depending on this non-standard configuration. Given how long this function has been deprecated, we're now fixing its behavior as a bugfix. A subsequent release will remove the deprecation for this function."
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr131729"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "`rustc` no longer treats the `test` cfg as a well known check-cfg, instead it is up to the build systems and users of `--check-cfg`[^check-cfg] to set it as a well known cfg using `--check-cfg=cfg(test)`."
+pr_url = "https://github.com/rust-lang/rust/pull/131729"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr132325"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "Disable potentially incorrect type inference if there are trivial and non-trivial where-clauses"
+pr_url = "https://github.com/rust-lang/rust/pull/132325"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr132975"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "Make `core::ffi::c_char` signedness more closely match that of the platform-default `char`"
+pr_url = "https://github.com/rust-lang/rust/pull/132975"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr133274"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "When compiling a nested `macro_rules` macro from an external crate, the content of the inner `macro_rules` is now built with the edition of the external crate, not the local crate."
+pr_url = "https://github.com/rust-lang/rust/pull/133274"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr133293"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "Increase `sparcv9-sun-solaris` and `x86_64-pc-solaris` Solaris baseline to 11.4."
+pr_url = "https://github.com/rust-lang/rust/pull/133293"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr133374"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "Show `abi_unsupported_vector_types` lint in future breakage reports"
+pr_url = "https://github.com/rust-lang/rust/pull/133374"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr133392"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "Error if multiple super-trait instantiations of `dyn Trait` need associated types to be specified but only one is provided"
+pr_url = "https://github.com/rust-lang/rust/pull/133392"
+
+[[entry]]
+id = "1.85::note::compatibility_notes::pr133811"
+kind = "note"
+since = "1.85"
+section = "Compatibility Notes"
+summary = "Change `powerpc64-ibm-aix` default `codemodel` to large"
+pr_url = "https://github.com/rust-lang/rust/pull/133811"
+
+[[entry]]
+id = "1.85::note::language::pr118833"
+kind = "note"
+since = "1.85"
+section = "Language"
+summary = "Add `unpredictable_function_pointer_comparisons` lint to warn against function pointer comparisons"
+pr_url = "https://github.com/rust-lang/rust/pull/118833"
+
+[[entry]]
+id = "1.85::note::language::pr131558"
+kind = "note"
+since = "1.85"
+section = "Language"
+summary = "Lint on combining `#[no_mangle]` and `#[export_name]` attributes."
+pr_url = "https://github.com/rust-lang/rust/pull/131558"
+
+[[entry]]
+id = "1.85::note::language::pr132056"
+kind = "note"
+since = "1.85"
+section = "Language"
+summary = "Stabilize `#[diagnostic::do_not_recommend]`"
+pr_url = "https://github.com/rust-lang/rust/pull/132056"
+
+[[entry]]
+id = "1.85::note::language::pr132706"
+kind = "note"
+since = "1.85"
+section = "Language"
+summary = "Stabilize async closures See RFC 3668 for more details."
+pr_url = "https://github.com/rust-lang/rust/pull/132706"
+
+[[entry]]
+id = "1.85::note::language::pr133349"
+kind = "note"
+since = "1.85"
+section = "Language"
+summary = "The 2024 Edition is now stable. See the edition guide for more details."
+pr_url = "https://github.com/rust-lang/rust/pull/133349"
+
+[[entry]]
+id = "1.85::note::libraries::pr132390"
+kind = "note"
+since = "1.85"
+section = "Libraries"
+summary = "Panics in the standard library now have a leading `library/` in their path"
+pr_url = "https://github.com/rust-lang/rust/pull/132390"
+
+[[entry]]
+id = "1.85::note::libraries::pr132515"
+kind = "note"
+since = "1.85"
+section = "Libraries"
+summary = "`std::env::home_dir()` on Windows now ignores the non-standard `$HOME` environment variable"
+pr_url = "https://github.com/rust-lang/rust/pull/132515"
+
+[[entry]]
+id = "1.85::note::libraries::pr132611"
+kind = "note"
+since = "1.85"
+section = "Libraries"
+summary = "Add `AsyncFn*` to the prelude in all editions."
+pr_url = "https://github.com/rust-lang/rust/pull/132611"
+
+[[entry]]
+id = "1.85::note::rustdoc::pr132155"
+kind = "note"
+since = "1.85"
+section = "Rustdoc"
+summary = "Doc comment on impl blocks shows the first line, even when the impl block is collapsed"
+pr_url = "https://github.com/rust-lang/rust/pull/132155"
+
+[[entry]]
+id = "1.85::note::stabilized_apis::629dfce7"
+kind = "note"
+since = "1.85"
+section = "Stabilized APIs"
+summary = "`FromIterator<(A, ...)>` for tuples with arity 1 through 12%3E-for-(A,))"
+
+[[entry]]
+id = "1.85::note::stabilized_apis::73192a1d"
+kind = "note"
+since = "1.85"
+section = "Stabilized APIs"
+summary = "`io::ErrorKind::CrossesDevices`"
+
+[[entry]]
+id = "1.85::note::stabilized_apis::b7c2164e"
+kind = "note"
+since = "1.85"
+section = "Stabilized APIs"
+summary = "`io::ErrorKind::QuotaExceeded`"
+
+[[entry]]
+id = "1.85::note::stabilized_apis::ec49a9ea"
+kind = "note"
+since = "1.85"
+section = "Stabilized APIs"
+summary = "impl `std::iter::Extend` for tuples with arity 1 through 12%3E-for-(EA,))"

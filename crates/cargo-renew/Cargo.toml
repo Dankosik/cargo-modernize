@@ -1,0 +1,17 @@
+[package]
+name = "cargo-renew"
+description = "Rust workspace modernization scanner for std, language, Cargo, and edition changes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cargo-renew"
+path = "src/main.rs"
+
+[dependencies]
+cargo-renew-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
