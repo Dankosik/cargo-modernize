@@ -513,6 +513,7 @@ pub fn target_leaf(opt: Option<usize>) -> bool {
     let scope = ScanScope {
         packages: BTreeSet::new(),
         paths: vec![PathBuf::from("src/nested_custom/mid/wrapper/leaf.rs")],
+        paths_are_exhaustive: true,
     };
     let report = scan_workspace(&ws, &catalog, &config, &scope).unwrap();
 

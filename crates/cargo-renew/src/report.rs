@@ -294,6 +294,20 @@ fn format_summary_line(
         pluralize(distinct_rules, "rule", "rules")
     ));
 
+    if stats.suppressed_by_keep > 0 {
+        parts.push(format!(
+            "suppressed by keep: {}",
+            pluralize(stats.suppressed_by_keep, "site", "sites")
+        ));
+    }
+
+    if stats.suppressed_by_clippy > 0 {
+        parts.push(format!(
+            "suppressed by Clippy: {}",
+            pluralize(stats.suppressed_by_clippy, "site", "sites")
+        ));
+    }
+
     if !stats.off_by_default_rule_sites.is_empty() {
         let off_rules_count = stats.off_by_default_rule_sites.len();
         let off_sites_total: usize = stats.off_by_default_rule_sites.values().sum();
@@ -306,6 +320,51 @@ fn format_summary_line(
 
     if !clippy_messages_supplied {
         parts.push("Clippy messages not supplied".to_string());
+    }
+
+    if stats.stale_fingerprint_count > 0 {
+        let stale_desc: Vec<String> = stats
+            .stale_fingerprints
+            .iter()
+            .take(5)
+            .map(|sf| format!("{}:{} {}", sf.rel_path, sf.line, sf.rule_id))
+            .collect();
+        let suffix = if stats.stale_fingerprints.len() > 5 {
+            ", ..."
+        } else {
+            ""
+        };
+        parts.push(format!(
+            "stale-fingerprint: {} ({}{suffix})",
+            stats.stale_fingerprint_count,
+            stale_desc.join(", ")
+        ));
+    }
+
+    if stats.unused_keep_count > 0 {
+        let unused_desc: Vec<String> = stats.unused_keeps.iter().take(5).cloned().collect();
+        let suffix = if stats.unused_keeps.len() > 5 {
+            ", ..."
+        } else {
+            ""
+        };
+        parts.push(format!(
+            "unused keep: {} ({}{suffix})",
+            stats.unused_keep_count,
+            unused_desc.join(", ")
+        ));
+    }
+
+    if !stats.msrv_deltas.is_empty() {
+        let total_unlocked: usize = stats
+            .msrv_deltas
+            .iter()
+            .map(|d| d.unlocked_rules_count)
+            .sum();
+        parts.push(format!(
+            "MSRV/edition delta unlocked: {}",
+            pluralize(total_unlocked, "rule", "rules")
+        ));
     }
 
     // Failure & skip signals (`design.md §6`):

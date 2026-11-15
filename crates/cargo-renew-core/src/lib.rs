@@ -9,6 +9,7 @@ pub mod context;
 pub mod detectors;
 pub mod docs;
 pub mod engine;
+pub mod filters;
 pub mod fingerprint;
 pub mod fragments;
 pub mod inventory;
@@ -24,20 +25,24 @@ pub mod syntax_adapter;
 pub mod template;
 pub mod text_rules;
 pub mod triage;
+pub mod vcs;
 pub mod workspace;
 
 pub use catalog::CatalogBundle;
 pub use config::{
-    CONFIG_FILE_NAME, ConfigLayer, EffectiveConfig, KeepMapValue, KeepSection, KeepTableEntry,
-    KeepVerdict, RawRenewConfig, ResolvedKeepRule,
+    CONFIG_FILE_NAME, ConfigLayer, EffectiveConfig, KeepMapDetailed, KeepMapValue, KeepSection,
+    KeepTableEntry, KeepVerdict, RawRenewConfig, ResolvedKeepRule,
 };
 pub use context::{
     EnvTier, FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
-    detect_crate_root_env_tier,
+    apply_lint_attr_to_allowed_clippy, detect_crate_root_env_tier, normalize_clippy_lint_name,
 };
 pub use engine::{
     FileScanStats, Finding, FindingOrigin, ScanFileOutput, SelectedAfter, scan_file,
     scan_file_default,
+};
+pub use filters::{
+    ClippyMessagesIndex, FileInlineKeeps, apply_post_scan_filters, extract_file_inline_keeps,
 };
 pub use fingerprint::{FingerprintV1, normalize_pkg_rel_path_unix, scope_chain_matches_selector};
 pub use manifest_rules::{
@@ -55,8 +60,8 @@ pub use rule::{
     SemverImpact, VerifiedBy, validate_rule_set,
 };
 pub use scan_scope::{
-    BasisGroup, MAX_FILE_BYTES, RuleTrack, ScanScope, WORKER_STACK_BYTES, WorkspaceFinding,
-    WorkspaceScanReport, WorkspaceScanStats, scan_workspace,
+    BasisGroup, MAX_FILE_BYTES, MsrvDeltaNotice, RuleTrack, ScanScope, StaleFingerprintNotice,
+    WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats, scan_workspace,
 };
 pub use scope::{ModuleScopeSummary, ParentScopeLoader, Res, summarize_source_file_scopes};
 pub use scope_cache::{ParentAttachment, WorkspaceScopeCache};
@@ -67,9 +72,10 @@ pub use text_rules::{
     scan_text_file,
 };
 pub use triage::{TriageEntry, TriageFile, TriageOutcome};
+pub use vcs::{ChangedLines, DiffSpec, ResolvedDiff, VcsOptions, parse_hunk_header, resolve_diff};
 pub use workspace::{
     DiscoveryOptions, PackageModel, TargetModel, ToolchainChannel, ToolchainSpec, VersionBasis,
-    WorkspaceModel,
+    WorkspaceModel, parse_clippy_msrv_str,
 };
 
 // Compile-time guarantee that compiled rules, scope summaries, findings, and scan outputs are `Send + Sync`.

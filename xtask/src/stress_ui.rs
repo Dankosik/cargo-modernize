@@ -304,6 +304,7 @@ fn run_one_buffer(
         prefer_core_prefix: false,
         dep_renames: BTreeMap::new(),
         known_deps: None,
+        crate_allowed_clippy_lints: std::collections::BTreeSet::new(),
     };
 
     let t0 = Instant::now();

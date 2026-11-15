@@ -5,10 +5,11 @@
 use crate::catalog::CatalogBundle;
 use crate::config::EffectiveConfig;
 use crate::context::{
-    EnvTier, FileContext, SemverPosition, TargetKind, compact_attr_tokens,
-    detect_crate_root_env_tier,
+    EnvTier, FileContext, SemverPosition, TargetKind, apply_lint_attr_to_allowed_clippy,
+    compact_attr_tokens, detect_crate_root_env_tier, normalize_clippy_lint_name,
 };
 use crate::engine::{FileScanStats, Finding, FindingOrigin, scan_file};
+use crate::filters::{FileInlineKeeps, extract_file_inline_keeps};
 use crate::fingerprint::{FingerprintV1, normalize_pkg_rel_path_unix};
 use crate::fragments::{FragmentStats, extract_fragments_from_tree};
 use crate::inventory::RustMinorVersion;
@@ -94,12 +95,40 @@ pub struct ScanScope {
     pub packages: BTreeSet<String>,
     /// Optional positional `<paths>` or `--diff` changed file paths.
     pub paths: Vec<PathBuf>,
+    /// True when `paths` is an exhaustive allowlist (e.g. `--diff` even when 0 files changed).
+    pub paths_are_exhaustive: bool,
 }
 
 impl ScanScope {
     pub fn is_narrowed(&self) -> bool {
-        !self.packages.is_empty() || !self.paths.is_empty()
+        self.paths_are_exhaustive || !self.packages.is_empty() || !self.paths.is_empty()
     }
+}
+
+/// Diagnostic emitted when a configured `fingerprint` in `.cargo-renew.toml` no longer matches
+/// the unique finding in `(path, rule, scope)` (`design.md §4.6`, `T05`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleFingerprintNotice {
+    pub config_file: String,
+    pub rel_path: String,
+    pub rule_id: String,
+    pub scope_selector: Option<String>,
+    pub old_fingerprint: String,
+    pub new_fingerprint_short: String,
+    pub new_fingerprint_full: String,
+    pub line: usize,
+}
+
+/// Notice emitted by `--diff` when `Cargo.toml`, `clippy.toml`, or `rust-toolchain[.toml]` raised
+/// MSRV or edition, unlocking additional catalog rules across untouched code (`design.md §4.6`, `T05`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MsrvDeltaNotice {
+    pub packages: Vec<String>,
+    pub old_msrv: Option<RustMinorVersion>,
+    pub new_msrv: RustMinorVersion,
+    pub old_edition: Option<RustEdition>,
+    pub new_edition: RustEdition,
+    pub unlocked_rules_count: usize,
 }
 
 /// Provenance track of a workspace finding.
@@ -154,6 +183,8 @@ pub struct WorkspaceFinding {
     pub scope_chain: String,
     pub structural_sketch: String,
     pub clippy_lints: Vec<ClippyLintSpec>,
+    pub allowed_clippy_lints: BTreeSet<String>,
+    pub enclosing_anchor_lines: Vec<usize>,
     pub msrv_reliable: bool,
     pub ast_detail: Option<Finding>,
 }
@@ -187,6 +218,17 @@ pub struct WorkspaceScanStats {
     pub panicked_locations: Vec<String>,
     /// Rules with `default = "off"` that were not enabled, mapped to their suppressed site count (`design.md §4.7`).
     pub off_by_default_rule_sites: BTreeMap<String, usize>,
+    /// Total findings suppressed by Clippy (`--clippy-messages` + `same-fix` `allow`/`expect`) (`T05`).
+    pub suppressed_by_clippy: usize,
+    pub suppressed_by_clippy_messages: usize,
+    pub suppressed_by_clippy_allow: usize,
+    /// Total findings suppressed by owner `keep` entries or inline `// cargo-renew: keep` (`T05`).
+    pub suppressed_by_keep: usize,
+    pub unused_keep_count: usize,
+    pub unused_keeps: Vec<String>,
+    pub stale_fingerprint_count: usize,
+    pub stale_fingerprints: Vec<StaleFingerprintNotice>,
+    pub msrv_deltas: Vec<MsrvDeltaNotice>,
 }
 
 /// Group of packages sharing an identical `(VersionBasis, RustEdition)` for `basis:` header lines.
@@ -208,6 +250,10 @@ pub struct WorkspaceScanReport {
     pub stats: WorkspaceScanStats,
     /// Set of workspace-relative `/` paths actually scanned in this run (used by `T05` unused-`keep` audit).
     pub scanned_rel_paths: BTreeSet<String>,
+    /// Set of `(rel_path, canonical_rule_id)` pairs actually scanned in this run (`T05`).
+    pub scanned_file_rules: BTreeSet<(String, String)>,
+    /// Extracted inline `// cargo-renew: keep` directives per scanned file (`T05`).
+    pub inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
 }
 
 // ============================================================================
@@ -245,7 +291,7 @@ pub fn scan_workspace(
             if !scope.packages.is_empty() && !scope.packages.contains(&pkg.name) {
                 return false;
             }
-            if !explicit_paths.is_empty() {
+            if scope.paths_are_exhaustive || !explicit_paths.is_empty() {
                 return explicit_paths
                     .iter()
                     .any(|ep| ep.starts_with(&pkg.pkg_dir) || pkg.pkg_dir.starts_with(ep));
@@ -255,7 +301,7 @@ pub fn scan_workspace(
         .collect();
 
     // Build `basis:` groups and check catalog ceiling (`covers[1]`).
-    let basis_groups = build_basis_groups(&active_packages, ws);
+    let basis_groups = build_basis_groups(&active_packages, ws, scope);
     let max_cov = catalog.triage.max_covered();
     let min_cov = catalog.triage.min_covered();
     let mut warned_newer = BTreeSet::new();
@@ -269,7 +315,14 @@ pub fn scan_workspace(
     }
 
     // 3. Plan Rust module files, manifests, and text files!
-    let plan = plan_workspace_files(ws, &active_packages, config, &explicit_paths, &mut stats);
+    let plan = plan_workspace_files(
+        ws,
+        &active_packages,
+        config,
+        &explicit_paths,
+        scope.paths_are_exhaustive,
+        &mut stats,
+    );
 
     // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`).
     let scope_cache = Arc::new(WorkspaceScopeCache::new(
@@ -285,6 +338,8 @@ pub fn scan_workspace(
 
     let mut all_findings: Vec<WorkspaceFinding> = Vec::new();
     let mut scanned_rel_paths: BTreeSet<String> = BTreeSet::new();
+    let mut scanned_file_rules: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut inline_keeps_by_file: BTreeMap<String, FileInlineKeeps> = BTreeMap::new();
     let mut crate_root_unconditional_lints: HashMap<PathBuf, Vec<String>> = HashMap::new();
 
     for outcome in ast_outcomes {
@@ -306,6 +361,12 @@ pub fn scan_workspace(
             RustTaskResult::Scanned(done) => {
                 stats.rust_files_scanned += 1;
                 scanned_rel_paths.insert(done.planned.rel_path.clone());
+                for rid in done.scanned_rules {
+                    scanned_file_rules.insert((done.planned.rel_path.clone(), rid));
+                }
+                if !done.inline_keeps.is_empty() {
+                    inline_keeps_by_file.insert(done.planned.rel_path.clone(), done.inline_keeps);
+                }
                 if done.file_stats.parse_errors > 0 {
                     stats.files_with_parse_errors += 1;
                 }
@@ -352,6 +413,8 @@ pub fn scan_workspace(
             &crate_root_unconditional_lints,
             &mut stats,
             &mut scanned_rel_paths,
+            &mut scanned_file_rules,
+            &mut inline_keeps_by_file,
             &mut all_findings,
         );
     }
@@ -365,6 +428,8 @@ pub fn scan_workspace(
                 config,
                 &mut stats,
                 &mut scanned_rel_paths,
+                &mut scanned_file_rules,
+                &mut inline_keeps_by_file,
                 &mut all_findings,
             );
         }
@@ -386,15 +451,24 @@ pub fn scan_workspace(
         findings: all_findings,
         stats,
         scanned_rel_paths,
+        scanned_file_rules,
+        inline_keeps_by_file,
     })
 }
 
-fn build_basis_groups(active_packages: &[&PackageModel], ws: &WorkspaceModel) -> Vec<BasisGroup> {
+fn build_basis_groups(
+    active_packages: &[&PackageModel],
+    ws: &WorkspaceModel,
+    scope: &ScanScope,
+) -> Vec<BasisGroup> {
     let mut grouped: BTreeMap<(VersionBasis, RustEdition), Vec<String>> = BTreeMap::new();
-    let pkgs: Vec<&PackageModel> = if active_packages.is_empty() {
-        ws.packages.iter().collect()
-    } else {
+    let pkgs: Vec<&PackageModel> = if !active_packages.is_empty() {
         active_packages.to_vec()
+    } else {
+        ws.packages
+            .iter()
+            .filter(|p| scope.packages.is_empty() || scope.packages.contains(&p.name))
+            .collect()
     };
     for p in pkgs {
         grouped
@@ -504,6 +578,7 @@ fn plan_workspace_files(
     active_packages: &[&PackageModel],
     config: &EffectiveConfig,
     explicit_paths: &[PathBuf],
+    paths_are_exhaustive: bool,
     stats: &mut WorkspaceScanStats,
 ) -> ScanPlan {
     let mut parse_cache: HashMap<PathBuf, ParsedDiscoveryFile> = HashMap::new();
@@ -512,7 +587,7 @@ fn plan_workspace_files(
     let mut file_targets: BTreeMap<PathBuf, Vec<TargetEnvInfo>> = BTreeMap::new();
     let mut included_files: BTreeSet<PathBuf> = BTreeSet::new();
 
-    let restricted_mode = !explicit_paths.is_empty();
+    let restricted_mode = paths_are_exhaustive || !explicit_paths.is_empty();
 
     if !restricted_mode {
         // Full mode: top-down module tree discovery from every `Target.src_path` in active packages.
@@ -896,6 +971,7 @@ fn intersect_target_envs_for_file(
         .dep_renames_for(active_packages[first.pkg_idx].targets[first.target_idx].kind)
         .clone();
     let mut known_deps = BTreeSet::new();
+    let mut crate_allowed_clippy_lints: Option<BTreeSet<String>> = None;
 
     for ti in t_infos {
         let p = active_packages[ti.pkg_idx];
@@ -913,6 +989,19 @@ fn intersect_target_envs_for_file(
         if t.src_path == disk_path {
             is_crate_root = true;
             unconditional_root_lints.extend(ti.unconditional_root_lints.iter().cloned());
+        }
+
+        let mut target_allowed: BTreeSet<String> = p
+            .manifest_allowed_clippy_lints
+            .iter()
+            .map(|s| normalize_clippy_lint_name(s))
+            .collect();
+        for root_attr in &ti.unconditional_root_lints {
+            apply_lint_attr_to_allowed_clippy(root_attr, &mut target_allowed);
+        }
+        match &mut crate_allowed_clippy_lints {
+            None => crate_allowed_clippy_lints = Some(target_allowed),
+            Some(acc) => acc.retain(|lint| target_allowed.contains(lint)),
         }
 
         let t_renames = p.dep_renames_for(t.kind);
@@ -939,6 +1028,7 @@ fn intersect_target_envs_for_file(
         prefer_core_prefix,
         dep_renames,
         known_deps: Some(known_deps),
+        crate_allowed_clippy_lints: crate_allowed_clippy_lints.unwrap_or_default(),
     };
 
     Some(PlannedRustFile {
@@ -1349,12 +1439,13 @@ fn parse_discovery_file(
             {
                 prefer_core_from_attrs = true;
             }
-            // Unconditional crate-root lint attributes (`#![warn(...)]`, `#![deny(...)]`, `#![forbid(...)]`, `#![allow(...)]`),
+            // Unconditional crate-root lint attributes (`#![warn(...)]`, `#![deny(...)]`, `#![forbid(...)]`, `#![allow(...)]`, `#![expect(...)]`),
             // strictly excluding `#![cfg_attr(...)]`!
             if compact.starts_with("#![warn(")
                 || compact.starts_with("#![deny(")
                 || compact.starts_with("#![forbid(")
                 || compact.starts_with("#![allow(")
+                || compact.starts_with("#![expect(")
             {
                 unconditional_root_lints.push(compact);
             }
@@ -1656,6 +1747,8 @@ struct ScannedRustDone {
     file_stats: FileScanStats,
     off_by_default_counts: BTreeMap<String, usize>,
     unconditional_root_lints: Vec<String>,
+    scanned_rules: Vec<String>,
+    inline_keeps: FileInlineKeeps,
 }
 
 enum RustTaskResult {
@@ -1759,6 +1852,25 @@ fn execute_single_rust_file(
             off_rules.push(r.clone());
         }
     }
+
+    let scanned_rules: Vec<String> = active_rules
+        .iter()
+        .filter(|r| {
+            planned.file_ctx.msrv >= r.since
+                && r.edition
+                    .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
+                && (r.targets.is_empty() || r.targets.contains(&planned.file_ctx.target_kind))
+                && match (&r.requires_dependency, &planned.file_ctx.known_deps) {
+                    (Some(dep), Some(deps)) => {
+                        let norm = dep.replace('-', "_");
+                        deps.contains(&norm) || deps.contains(dep)
+                    }
+                    _ => true,
+                }
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    let inline_keeps = extract_file_inline_keeps(raw_text, &planned.rel_path, RuleTrack::Ast);
 
     let scan_outcome = run_with_silent_catch_unwind(|| {
         let out = scan_file(
@@ -1874,6 +1986,8 @@ fn execute_single_rust_file(
             scope_chain: f.scope_chain.clone(),
             structural_sketch: f.structural_sketch.clone(),
             clippy_lints: f.clippy_lints.clone(),
+            allowed_clippy_lints: f.allowed_clippy_lints.clone(),
+            enclosing_anchor_lines: f.enclosing_anchor_lines.clone(),
             msrv_reliable: planned.file_ctx.is_msrv_reliable,
             ast_detail: Some(f),
         });
@@ -1889,6 +2003,8 @@ fn execute_single_rust_file(
         } else {
             Vec::new()
         },
+        scanned_rules,
+        inline_keeps,
     }))
 }
 
@@ -1923,6 +2039,8 @@ fn run_manifest_file_scan(
     crate_root_lints: &HashMap<PathBuf, Vec<String>>,
     stats: &mut WorkspaceScanStats,
     scanned_rel_paths: &mut BTreeSet<String>,
+    scanned_file_rules: &mut BTreeSet<(String, String)>,
+    inline_keeps_by_file: &mut BTreeMap<String, FileInlineKeeps>,
     out_findings: &mut Vec<WorkspaceFinding>,
 ) {
     let Ok(bytes) = fs::read(&task.disk_path) else {
@@ -1939,6 +2057,10 @@ fn run_manifest_file_scan(
 
     stats.manifest_files_scanned += 1;
     scanned_rel_paths.insert(task.rel_path.clone());
+    let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Manifest);
+    if !inline_keeps.is_empty() {
+        inline_keeps_by_file.insert(task.rel_path.clone(), inline_keeps);
+    }
 
     let mut active = Vec::new();
     let mut off_rules = Vec::new();
@@ -1946,6 +2068,12 @@ fn run_manifest_file_scan(
         let (en, only_off) =
             config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&task.pkg_dir));
         if en {
+            if task.effective_msrv >= r.since
+                && r.edition
+                    .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
+            {
+                scanned_file_rules.insert((task.rel_path.clone(), r.id.clone()));
+            }
             active.push(r.clone());
         } else if only_off {
             off_rules.push(r.clone());
@@ -2040,18 +2168,23 @@ fn run_manifest_file_scan(
             scope_chain: h.scope_chain,
             structural_sketch: h.structural_sketch,
             clippy_lints: Vec::new(),
+            allowed_clippy_lints: BTreeSet::new(),
+            enclosing_anchor_lines: vec![h.start.line],
             msrv_reliable: task.msrv_reliable,
             ast_detail: None,
         });
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_text_file_scan(
     task: &PlannedTextFile,
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
     stats: &mut WorkspaceScanStats,
     scanned_rel_paths: &mut BTreeSet<String>,
+    scanned_file_rules: &mut BTreeSet<(String, String)>,
+    inline_keeps_by_file: &mut BTreeMap<String, FileInlineKeeps>,
     out_findings: &mut Vec<WorkspaceFinding>,
 ) {
     // Pre-check if ANY rule matches `task.rel_path` before reading disk bytes!
@@ -2081,6 +2214,10 @@ fn run_text_file_scan(
 
     stats.text_files_scanned += 1;
     scanned_rel_paths.insert(task.rel_path.clone());
+    let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Text);
+    if !inline_keeps.is_empty() {
+        inline_keeps_by_file.insert(task.rel_path.clone(), inline_keeps);
+    }
 
     let mut active = Vec::new();
     let mut off_rules = Vec::new();
@@ -2093,6 +2230,13 @@ fn run_text_file_scan(
             task.pkg_dir.as_deref(),
         );
         if en {
+            if task.effective_msrv >= r.spec.since
+                && r.spec
+                    .edition
+                    .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
+            {
+                scanned_file_rules.insert((task.rel_path.clone(), r.spec.id.clone()));
+            }
             active.push(r.clone());
         } else if only_off {
             off_rules.push(r.clone());
@@ -2184,6 +2328,8 @@ fn run_text_file_scan(
             scope_chain: String::new(),
             structural_sketch: h.structural_sketch,
             clippy_lints: Vec::new(),
+            allowed_clippy_lints: BTreeSet::new(),
+            enclosing_anchor_lines: vec![h.start.line],
             msrv_reliable: task.msrv_reliable,
             ast_detail: None,
         });

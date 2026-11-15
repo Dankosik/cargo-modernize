@@ -21,20 +21,26 @@ pub enum KeepVerdict {
     NotApplicable,
 }
 
-/// Value inside `[keep."<path>"]`: either a shorthand reason string or a structured table.
+/// Structured table value inside `[keep."<path>"]` (`design.md §4.6`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct KeepMapDetailed {
+    #[serde(default)]
+    pub verdict: KeepVerdict,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub contains: Option<String>,
+    pub reason: String,
+}
+
+/// Value inside `[keep."<path>"]`: shorthand reason string, structured table, or list of structured tables.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum KeepMapValue {
     Reason(String),
-    Detailed {
-        #[serde(default)]
-        verdict: KeepVerdict,
-        #[serde(default)]
-        fingerprint: Option<String>,
-        #[serde(default)]
-        contains: Option<String>,
-        reason: String,
-    },
+    Detailed(KeepMapDetailed),
+    Many(Vec<KeepMapDetailed>),
 }
 
 /// Explicit `[[keep]]` table entry (`design.md §4.6`).
@@ -80,6 +86,45 @@ pub struct ResolvedKeepRule {
     pub fingerprint: Option<String>,
     pub verdict: KeepVerdict,
     pub reason: String,
+}
+
+impl ResolvedKeepRule {
+    /// True if `rel_path_pattern` contains glob metacharacters (`*`, `?`, `[`, `{`).
+    pub fn is_glob(&self) -> bool {
+        self.rel_path_pattern.contains(['*', '?', '[', '{'])
+    }
+
+    /// Checks whether `disk_path` matches `self.base_dir` + `self.rel_path_pattern`.
+    pub fn matches_disk_path(&self, disk_path: &Path) -> bool {
+        let Ok(rel) = disk_path.strip_prefix(&self.base_dir) else {
+            return false;
+        };
+        let rel_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&rel.to_string_lossy());
+        let pat_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&self.rel_path_pattern);
+        if !self.is_glob() {
+            return rel_unix == pat_unix;
+        }
+        Glob::new(&pat_unix)
+            .ok()
+            .is_some_and(|g| g.compile_matcher().is_match(&rel_unix))
+    }
+
+    /// When `!self.is_glob()`, resolves the exact workspace-relative `/` path for this `keep` entry.
+    pub fn exact_workspace_rel_path(&self, workspace_root: &Path) -> Option<String> {
+        if self.is_glob() {
+            return None;
+        }
+        let pat_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&self.rel_path_pattern);
+        let full = self.base_dir.join(&pat_unix);
+        let full_canon = full.canonicalize().unwrap_or(full);
+        let ws_canon = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
+        let rel = full_canon.strip_prefix(&ws_canon).ok()?;
+        Some(crate::fingerprint::normalize_pkg_rel_path_unix(
+            &rel.to_string_lossy(),
+        ))
+    }
 }
 
 /// Raw `.cargo-renew.toml` file schema.
@@ -172,9 +217,24 @@ impl ConfigLayer {
         match raw.keep {
             KeepSection::ByPath(by_path) => {
                 for (path_key, selectors) in by_path {
+                    if path_key.trim().is_empty() {
+                        return Err(format!(
+                            "{}: `keep` table key `<path>` must not be empty",
+                            cfg_path.display()
+                        ));
+                    }
                     for (selector, val) in selectors {
                         let (rule_id, scope_selector) = match selector.split_once('@') {
-                            Some((r, s)) => (r.trim().to_string(), Some(s.trim().to_string())),
+                            Some((r, s)) => {
+                                let sc = s.trim();
+                                if sc.is_empty() {
+                                    return Err(format!(
+                                        "{}: empty `@scope` in `[keep.\"{path_key}\"]` selector `{selector}`",
+                                        cfg_path.display()
+                                    ));
+                                }
+                                (r.trim().to_string(), Some(sc.to_string()))
+                            }
                             None => (selector.trim().to_string(), None),
                         };
                         if rule_id.is_empty() {
@@ -183,43 +243,75 @@ impl ConfigLayer {
                                 cfg_path.display()
                             ));
                         }
-                        let (verdict, fingerprint, contains, reason) = match val {
-                            KeepMapValue::Reason(r) => (KeepVerdict::Keep, None, None, r),
-                            KeepMapValue::Detailed {
-                                verdict,
-                                fingerprint,
-                                contains,
-                                reason,
-                            } => (verdict, fingerprint, contains, reason),
-                        };
-                        if reason.trim().is_empty() {
+                        if looks_like_bare_hex_hash(&rule_id) {
                             return Err(format!(
-                                "{}: `keep` entry `{selector}` for `{path_key}` must provide a non-empty reason",
+                                "{}: bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`",
                                 cfg_path.display()
                             ));
                         }
-                        if let Some(ref fp) = fingerprint {
-                            validate_fingerprint_prefix(fp, cfg_path)?;
+                        let items: Vec<(KeepVerdict, Option<String>, Option<String>, String)> =
+                            match val {
+                                KeepMapValue::Reason(r) => {
+                                    vec![(KeepVerdict::Keep, None, None, r)]
+                                }
+                                KeepMapValue::Detailed(d) => {
+                                    vec![(d.verdict, d.fingerprint, d.contains, d.reason)]
+                                }
+                                KeepMapValue::Many(list) => {
+                                    if list.is_empty() {
+                                        return Err(format!(
+                                            "{}: `keep` entry `{selector}` for `{path_key}` must not be an empty list",
+                                            cfg_path.display()
+                                        ));
+                                    }
+                                    list.into_iter()
+                                        .map(|d| (d.verdict, d.fingerprint, d.contains, d.reason))
+                                        .collect()
+                                }
+                            };
+                        for (verdict, fingerprint, contains, reason) in items {
+                            if reason.trim().is_empty() {
+                                return Err(format!(
+                                    "{}: `keep` entry `{selector}` for `{path_key}` must provide a non-empty reason",
+                                    cfg_path.display()
+                                ));
+                            }
+                            if let Some(ref fp) = fingerprint {
+                                validate_fingerprint_prefix(fp, cfg_path)?;
+                            }
+                            keep_rules.push(ResolvedKeepRule {
+                                config_file: cfg_path.to_path_buf(),
+                                base_dir: base_dir.to_path_buf(),
+                                rel_path_pattern: path_key.replace('\\', "/"),
+                                rule_id: rule_id.clone(),
+                                scope_selector: scope_selector.clone(),
+                                contains,
+                                fingerprint,
+                                verdict,
+                                reason,
+                            });
                         }
-                        keep_rules.push(ResolvedKeepRule {
-                            config_file: cfg_path.to_path_buf(),
-                            base_dir: base_dir.to_path_buf(),
-                            rel_path_pattern: path_key.replace('\\', "/"),
-                            rule_id,
-                            scope_selector,
-                            contains,
-                            fingerprint,
-                            verdict,
-                            reason,
-                        });
                     }
                 }
             }
             KeepSection::TableList(entries) => {
                 for entry in entries {
-                    if entry.rule.trim().is_empty() {
+                    let rule_trimmed = entry.rule.trim();
+                    if rule_trimmed.is_empty() {
                         return Err(format!(
                             "{}: `[[keep]]` has empty `rule`",
+                            cfg_path.display()
+                        ));
+                    }
+                    if looks_like_bare_hex_hash(rule_trimmed) {
+                        return Err(format!(
+                            "{}: bare fingerprint hash `{rule_trimmed}` is not allowed as `rule` in `[[keep]]`",
+                            cfg_path.display()
+                        ));
+                    }
+                    if entry.path.trim().is_empty() {
+                        return Err(format!(
+                            "{}: `[[keep]]` for `{rule_trimmed}` must provide a non-empty `path`",
                             cfg_path.display()
                         ));
                     }
@@ -237,8 +329,11 @@ impl ConfigLayer {
                         config_file: cfg_path.to_path_buf(),
                         base_dir: base_dir.to_path_buf(),
                         rel_path_pattern: entry.path.replace('\\', "/"),
-                        rule_id: entry.rule.trim().to_string(),
-                        scope_selector: entry.scope.map(|s| s.trim().to_string()),
+                        rule_id: rule_trimmed.to_string(),
+                        scope_selector: entry
+                            .scope
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
                         contains: entry.contains,
                         fingerprint: entry.fingerprint,
                         verdict: entry.verdict,
@@ -269,6 +364,11 @@ impl ConfigLayer {
         let rel_unix = rel.to_string_lossy().replace('\\', "/");
         self.exclude_set.is_match(rel_unix.as_str())
     }
+}
+
+fn looks_like_bare_hex_hash(s: &str) -> bool {
+    let t = s.trim();
+    (8..=16).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn validate_fingerprint_prefix(fp: &str, cfg_path: &Path) -> Result<(), String> {

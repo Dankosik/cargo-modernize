@@ -180,6 +180,8 @@ pub struct FileContext {
     /// Active external dependencies declared for this target (crate ident with `_`), if known;
     /// `None` means dependency list was not supplied so `requires-dependency` is not filtered out.
     pub known_deps: Option<std::collections::BTreeSet<String>>,
+    /// Normalized Clippy lints (`"clippy::<snake_case>"`) allowed/expected via `[lints.clippy]` or crate-root `#![allow|expect]`.
+    pub crate_allowed_clippy_lints: std::collections::BTreeSet<String>,
 }
 
 impl FileContext {
@@ -198,6 +200,7 @@ impl FileContext {
             prefer_core_prefix: false,
             dep_renames: BTreeMap::new(),
             known_deps: None,
+            crate_allowed_clippy_lints: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -632,6 +635,70 @@ fn split_top_level_comma_once(s: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+/// Normalizes a Clippy lint identifier (`"manual-is-variant-and"` or `"clippy::manual_is_variant_and"`)
+/// into canonical `"clippy::<snake_case>"`.
+pub fn normalize_clippy_lint_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let bare = trimmed.strip_prefix("clippy::").unwrap_or(trimmed);
+    format!("clippy::{}", bare.replace('-', "_"))
+}
+
+/// Updates `allowed` according to an outer/inner Rust lint attribute (`#[allow(...)]`, `#![expect(...)]`,
+/// `#[warn(...)]`, `#[deny(...)]`, `#[forbid(...)]`), ignoring `reason = "..."` arguments.
+pub fn apply_lint_attr_to_allowed_clippy(
+    compact_attr: &str,
+    allowed: &mut std::collections::BTreeSet<String>,
+) {
+    let body = compact_attr
+        .strip_prefix("#![")
+        .or_else(|| compact_attr.strip_prefix("#["))
+        .and_then(|s| s.strip_suffix(']'));
+    let Some(body) = body else {
+        return;
+    };
+
+    let (is_allow, list_str) = if let Some(inner) = body
+        .strip_prefix("allow(")
+        .or_else(|| body.strip_prefix("expect("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        (true, inner)
+    } else if let Some(inner) = body
+        .strip_prefix("warn(")
+        .or_else(|| body.strip_prefix("deny("))
+        .or_else(|| body.strip_prefix("forbid("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        (false, inner)
+    } else {
+        return;
+    };
+
+    let mut rem = list_str.trim();
+    while !rem.is_empty() {
+        let (entry, next) = match split_top_level_comma_once(rem) {
+            Some((head, tail)) => (head, tail),
+            None => (rem, ""),
+        };
+        rem = next;
+        let item = entry.trim();
+        if item.is_empty() || item.contains('=') {
+            // Skip `reason = "..."` or malformed key=value args.
+            continue;
+        }
+        if let Some(lint_tail) = item.strip_prefix("clippy::")
+            && !lint_tail.is_empty()
+        {
+            let norm = normalize_clippy_lint_name(lint_tail);
+            if is_allow {
+                allowed.insert(norm);
+            } else {
+                allowed.remove(&norm);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

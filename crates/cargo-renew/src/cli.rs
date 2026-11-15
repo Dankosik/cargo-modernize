@@ -58,6 +58,14 @@ pub struct CliArgs {
     #[arg(long = "preview")]
     pub preview: bool,
 
+    /// Narrow the scan to lines changed relative to a Git/Jujutsu revision, range, or `-` (stdin).
+    #[arg(long = "diff", value_name = "REV", allow_hyphen_values = true)]
+    pub diff: Option<String>,
+
+    /// Path to `cargo clippy --message-format=json` output for Clippy deduplication.
+    #[arg(long = "clippy-messages", value_name = "PATH")]
+    pub clippy_messages: Option<PathBuf>,
+
     /// Cap the number of reported findings to `<N>`.
     #[arg(long = "limit", value_name = "N")]
     pub limit: Option<usize>,
@@ -94,10 +102,11 @@ impl CliArgs {
         Self::parse_from(args)
     }
 
-    /// Whether the user explicitly narrowed the report (`--rule`, `<paths>`, `-p`, or `--limit`),
+    /// Whether the user explicitly narrowed the report (`--diff`, `--rule`, `<paths>`, `-p`, or `--limit`),
     /// disabling the automatic `> 50` sites table collapse (`design.md §4.7`).
     pub fn is_narrowed(&self) -> bool {
-        !self.paths.is_empty()
+        self.diff.is_some()
+            || !self.paths.is_empty()
             || !self.packages.is_empty()
             || !self.rules_only.is_empty()
             || self.limit.is_some()

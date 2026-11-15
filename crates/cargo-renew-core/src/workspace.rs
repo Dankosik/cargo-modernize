@@ -419,6 +419,14 @@ fn find_clippy_msrv(
     None
 }
 
+/// Parses `msrv` (or `msrv = "1.75.0"`) from `clippy.toml` / `.clippy.toml` contents.
+pub fn parse_clippy_msrv_str(raw: &str) -> Option<RustMinorVersion> {
+    let bom = Utf8BomText::new(raw);
+    let doc = bom.body.parse::<DocumentMut>().ok()?;
+    let msrv_str = doc.get("msrv").and_then(Item::as_str)?;
+    RustMinorVersion::parse_relaxed(msrv_str)
+}
+
 fn read_clippy_msrv_in_dir(dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
     for fname in ["clippy.toml", ".clippy.toml"] {
         let p = dir.join(fname);
@@ -428,13 +436,7 @@ fn read_clippy_msrv_in_dir(dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
         let Ok(raw) = fs::read_to_string(&p) else {
             continue;
         };
-        let bom = Utf8BomText::new(&raw);
-        let Ok(doc) = bom.body.parse::<DocumentMut>() else {
-            continue;
-        };
-        if let Some(msrv_str) = doc.get("msrv").and_then(Item::as_str)
-            && let Some(ver) = RustMinorVersion::parse_relaxed(msrv_str)
-        {
+        if let Some(ver) = parse_clippy_msrv_str(&raw) {
             return Some((ver, p));
         }
     }
@@ -1716,9 +1718,10 @@ fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSet<String>) 
                         prefer_core = true;
                     }
                 }
-                Some("allow") => {
-                    allowed_clippy.insert(lint_name.replace('-', "_"));
-                    allowed_clippy.insert(format!("clippy::{}", lint_name.replace('-', "_")));
+                Some("allow" | "expect") => {
+                    let norm = lint_name.replace('-', "_");
+                    allowed_clippy.insert(norm.clone());
+                    allowed_clippy.insert(format!("clippy::{norm}"));
                 }
                 _ => {}
             }

@@ -6,10 +6,11 @@ mod report;
 use crate::cli::{CliArgs, OutputFormat};
 use crate::report::{ReportRenderOptions, render_json_report, render_text_report};
 use cargo_renew_core::{
-    CatalogBundle, DiscoveryOptions, EffectiveConfig, ScanScope, WorkspaceModel, scan_workspace,
+    CatalogBundle, ClippyMessagesIndex, DiffSpec, DiscoveryOptions, EffectiveConfig, ScanScope,
+    VcsOptions, WorkspaceModel, apply_post_scan_filters, resolve_diff, scan_workspace,
 };
 use std::collections::BTreeSet;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -79,24 +80,73 @@ fn run(args: CliArgs) -> Result<(), String> {
         args.preview,
     )?;
 
-    // 7. Execute `ScanScope` planner and AST / `Cargo.toml` / text passes.
-    let scope = ScanScope {
-        packages: args.packages.iter().cloned().collect::<BTreeSet<_>>(),
-        paths: resolved_paths,
+    // 7. Resolve optional `--clippy-messages` and `--diff` (`ScanScope` provider, `T05`), then run passes.
+    let clippy_index = match &args.clippy_messages {
+        Some(cp) => Some(ClippyMessagesIndex::from_path(
+            cp,
+            &ws.workspace_root,
+            &cwd,
+        )?),
+        None => None,
     };
-    let scan_report = scan_workspace(&ws, &catalog, &config, &scope)?;
 
-    // 8. Apply optional `--limit <N>`.
+    let pkg_set: BTreeSet<String> = args.packages.iter().cloned().collect();
+    let resolved_diff = match &args.diff {
+        Some(raw_rev) => {
+            let diff_spec = if raw_rev == "-" {
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| format!("failed to read unified diff from stdin: {e}"))?;
+                DiffSpec::Stdin(buf)
+            } else {
+                DiffSpec::Revision(raw_rev.clone())
+            };
+            Some(resolve_diff(
+                &ws,
+                &catalog,
+                &config,
+                &pkg_set,
+                &diff_spec,
+                &VcsOptions::default(),
+            )?)
+        }
+        None => None,
+    };
+
+    let scope = match &resolved_diff {
+        Some(diff) => diff.build_scan_scope(pkg_set, &resolved_paths),
+        None => ScanScope {
+            packages: pkg_set,
+            paths_are_exhaustive: !resolved_paths.is_empty(),
+            paths: resolved_paths,
+        },
+    };
+    let mut scan_report = scan_workspace(&ws, &catalog, &config, &scope)?;
+
+    // 8. Apply Clippy deduplication, `keep` suppressions (BEFORE `--diff` slice), `stale-fingerprint`,
+    //    unused-`keep` audit, and final `--diff` line filter (`T05`).
+    apply_post_scan_filters(
+        &mut scan_report,
+        &ws,
+        &catalog,
+        &config,
+        &scope,
+        clippy_index.as_ref(),
+        resolved_diff.as_ref(),
+    );
+
+    // 9. Apply optional `--limit <N>`.
     let displayed_slice = match args.limit {
         Some(limit) if limit < scan_report.findings.len() => &scan_report.findings[..limit],
         _ => &scan_report.findings[..],
     };
 
-    // 9. Format and write report (`text` or Cargo `compiler-message` `json`).
+    // 10. Format and write report (`text` or Cargo `compiler-message` `json`).
     let render_opts = ReportRenderOptions {
         summary_only: args.summary,
         is_narrowed: args.is_narrowed(),
-        clippy_messages_supplied: false,
+        clippy_messages_supplied: clippy_index.is_some(),
     };
     let rendered = match args.format {
         OutputFormat::Text => render_text_report(&scan_report, displayed_slice, render_opts),

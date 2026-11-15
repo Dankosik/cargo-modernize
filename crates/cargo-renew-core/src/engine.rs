@@ -4,7 +4,8 @@
 
 use crate::conflicts::resolve_file_conflicts;
 use crate::context::{
-    FileContext, NodeEffectiveContext, SemverPosition, TargetKind, check_in_const,
+    FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
+    apply_lint_attr_to_allowed_clippy, check_in_const, compact_attr_tokens,
     compute_node_effective_context, detect_crate_root_env_tier,
 };
 use crate::detectors::{detector_root_kind, run_detector};
@@ -113,6 +114,10 @@ pub struct Finding {
     pub scope_chain: String,
     /// $\alpha$-normalized structural sketch for `v1` 64-bit fingerprinting (`T03`).
     pub structural_sketch: String,
+    /// Normalized Clippy lints (`"clippy::<snake_case>"`) effectively allowed/expected at this node (`T05`).
+    pub allowed_clippy_lints: std::collections::BTreeSet<String>,
+    /// 1-based disk start lines of enclosing statement / `MACRO_CALL` / `ATTR` / signature item (`T05`).
+    pub enclosing_anchor_lines: Vec<usize>,
 }
 
 /// Observability counters emitted per scanned file (`T02`, `T03`, E3, `stress-ui`).
@@ -709,6 +714,101 @@ impl CoordMapper<'_> {
             Self::Fragment { .. } | Self::Doc { .. } => check_in_const(tail_node),
         }
     }
+
+    fn compute_allowed_clippy_lints(
+        &self,
+        node_in_tree: &SyntaxNode,
+        file_ctx: &FileContext,
+    ) -> std::collections::BTreeSet<String> {
+        let mut allowed = file_ctx.crate_allowed_clippy_lints.clone();
+        let main_ancs: Vec<SyntaxNode> = self.main_node_for(node_in_tree).ancestors().collect();
+        for anc in main_ancs.into_iter().rev() {
+            for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
+            }
+        }
+        if !matches!(self, Self::Main { .. }) {
+            let local_ancs: Vec<SyntaxNode> = node_in_tree.ancestors().collect();
+            for anc in local_ancs.into_iter().rev() {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
+                }
+            }
+        }
+        allowed
+    }
+
+    fn compute_enclosing_anchor_lines(
+        &self,
+        node_in_tree: &SyntaxNode,
+        start_line: usize,
+        line_index: &LineIndex,
+        raw_text: &str,
+    ) -> Vec<usize> {
+        let mut lines = std::collections::BTreeSet::new();
+        lines.insert(start_line);
+
+        for range in collect_local_anchor_ranges(node_in_tree) {
+            if let Some((disk_r, _)) = self.map_tree_range_to_disk(range, raw_text) {
+                lines.insert(line_index.line_col(raw_text, disk_r.start).line);
+            }
+        }
+
+        if let Self::Fragment {
+            bom,
+            host_main_node,
+            ..
+        } = self
+        {
+            for range in collect_local_anchor_ranges(host_main_node) {
+                let r = bom.to_disk_range(usize::from(range.start())..usize::from(range.end()));
+                if r.start <= raw_text.len() && raw_text.is_char_boundary(r.start) {
+                    lines.insert(line_index.line_col(raw_text, r.start).line);
+                }
+            }
+        }
+
+        lines.into_iter().collect()
+    }
+}
+
+fn collect_local_anchor_ranges(leaf: &SyntaxNode) -> Vec<TextRange> {
+    let mut out = Vec::new();
+    for anc in leaf.ancestors() {
+        match anc.kind() {
+            SyntaxKind::LET_STMT
+            | SyntaxKind::EXPR_STMT
+            | SyntaxKind::MACRO_CALL
+            | SyntaxKind::ATTR => {
+                out.push(anc.text_range());
+            }
+            SyntaxKind::BLOCK_EXPR | SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST => {
+                break;
+            }
+            SyntaxKind::FN
+            | SyntaxKind::STRUCT
+            | SyntaxKind::ENUM
+            | SyntaxKind::UNION
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::TRAIT
+            | SyntaxKind::IMPL
+            | SyntaxKind::MODULE
+            | SyntaxKind::USE
+            | SyntaxKind::EXTERN_CRATE => {
+                out.push(anc.text_range());
+                if matches!(
+                    anc.kind(),
+                    SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TRAIT | SyntaxKind::MODULE
+                ) {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 struct TreeScanEnv<'a> {
@@ -1146,6 +1246,15 @@ fn evaluate_raw_match(
         raw_match.via_return_pair,
         &scalar_lit_ranges,
     );
+    let allowed_clippy_lints = env
+        .coord
+        .compute_allowed_clippy_lints(&raw_match.tail_node, env.file_ctx);
+    let enclosing_anchor_lines = env.coord.compute_enclosing_anchor_lines(
+        &raw_match.tail_node,
+        start.line,
+        env.line_index,
+        env.raw_text,
+    );
 
     Some(Finding {
         rule_id: rule.id.clone(),
@@ -1187,6 +1296,8 @@ fn evaluate_raw_match(
         specificity,
         scope_chain,
         structural_sketch,
+        allowed_clippy_lints,
+        enclosing_anchor_lines,
     })
 }
 
