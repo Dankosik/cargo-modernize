@@ -9,6 +9,7 @@ pub mod context;
 pub mod detectors;
 pub mod docs;
 pub mod engine;
+pub mod explain;
 pub mod filters;
 pub mod fingerprint;
 pub mod fragments;
@@ -28,7 +29,7 @@ pub mod triage;
 pub mod vcs;
 pub mod workspace;
 
-pub use catalog::CatalogBundle;
+pub use catalog::{CatalogBundle, CatalogRuleRef, ResolvedCatalogRule};
 pub use config::{
     CONFIG_FILE_NAME, ConfigLayer, EffectiveConfig, KeepMapDetailed, KeepMapValue, KeepSection,
     KeepTableEntry, KeepVerdict, RawRenewConfig, ResolvedKeepRule,
@@ -40,6 +41,9 @@ pub use context::{
 pub use engine::{
     FileScanStats, Finding, FindingOrigin, ScanFileOutput, SelectedAfter, scan_file,
     scan_file_default,
+};
+pub use explain::{
+    WhyLocation, WhyOptions, explain_rule, explain_why_not_matched, parse_why_location,
 };
 pub use filters::{
     ClippyMessagesIndex, FileInlineKeeps, apply_post_scan_filters, extract_file_inline_keeps,

@@ -383,7 +383,7 @@ pub fn scan_file(
 
 /// Iteratively extracts fragments from `MACRO_CALL`s inside already-extracted fragments up to `MAX_FRAGMENT_DEPTH`
 /// (e.g. `assert_eq!(vec![Duration::from_secs(60)], ...)`), without double-counting outer `macro_arg_total_bytes`.
-fn extract_all_nested_fragments(
+pub(crate) fn extract_all_nested_fragments(
     root: &SyntaxNode,
     src: &str,
     base_offset: usize,
@@ -438,7 +438,7 @@ fn count_skipped_deep_subtrees(root: &SyntaxNode) -> usize {
     crate::syntax_adapter::walk_bounded_preorder(root, MAX_AST_DEPTH, |_, _| {})
 }
 
-fn collect_normalized_idents(root: &SyntaxNode) -> HashSet<String> {
+pub(crate) fn collect_normalized_idents(root: &SyntaxNode) -> HashSet<String> {
     let mut idents = HashSet::new();
     for el in root.descendants_with_tokens() {
         if let NodeOrToken::Token(tok) = el
@@ -1302,7 +1302,7 @@ fn evaluate_raw_match(
 }
 
 /// Checks `Pat` -> `Expr` safety and multiplicity changes (`1 -> 2+` or `2+ -> 1`) on `after`!
-fn check_after_hole_safety(
+pub(crate) fn check_after_hole_safety(
     ed_pat: Option<&EditionPattern>,
     before_counts: Option<&BTreeMap<String, usize>>,
     after: &CompiledAfter,

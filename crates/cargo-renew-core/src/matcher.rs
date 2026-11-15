@@ -1805,6 +1805,594 @@ fn match_stmt_item(
     match_node(p_stmt, c_stmt, binds, mctx, 1, false)
 }
 
+// ============================================================================
+// Diagnostic Structural Divergence Tracer for `cargo renew why` (`T06`)
+// ============================================================================
+
+/// Deepest structural divergence recorded when `ed_pat` fails to match `candidate` (`T06`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternMismatchTrace {
+    /// AST recursion depth reached before the pattern diverged from `candidate`.
+    pub matched_depth: usize,
+    /// Tie-breaker favoring specific token / hole-constraint reasons over generic count mismatches.
+    pub detail_rank: u8,
+    /// Human-readable explanation of the divergence.
+    pub reason: String,
+    /// Restored pattern snippet (`$hole` / `$$$seq`) at the diverging node/token.
+    pub pattern_fragment: String,
+    /// Candidate code snippet at the diverging node/token.
+    pub candidate_fragment: String,
+}
+
+impl PatternMismatchTrace {
+    fn score(&self) -> (usize, u8) {
+        (self.matched_depth, self.detail_rank)
+    }
+}
+
+struct TraceRecorder {
+    best: Option<PatternMismatchTrace>,
+}
+
+impl TraceRecorder {
+    fn new() -> Self {
+        Self { best: None }
+    }
+
+    fn record(&mut self, trace: PatternMismatchTrace) {
+        let replace = match &self.best {
+            None => true,
+            Some(prev) => trace.score() > prev.score(),
+        };
+        if replace {
+            self.best = Some(trace);
+        }
+    }
+}
+
+/// Traces why `ed_pat` did not structurally match `candidate` (used only by `cargo renew why`,
+/// keeping the fast `match_edition_pattern` scan path completely untouched).
+///
+/// Returns `None` if `ed_pat` *does* structurally match `candidate`.
+pub fn trace_edition_pattern_mismatch(
+    ed_pat: &EditionPattern,
+    pattern_kind: FragmentKind,
+    raw_pattern_src: &str,
+    edition: RustEdition,
+    hole_counts: &BTreeMap<String, usize>,
+    candidate: &SyntaxNode,
+) -> Option<PatternMismatchTrace> {
+    if !match_edition_pattern(
+        ed_pat,
+        pattern_kind,
+        raw_pattern_src,
+        edition,
+        hole_counts,
+        candidate,
+    )
+    .is_empty()
+    {
+        return None;
+    }
+
+    let mut rec = TraceRecorder::new();
+    match &ed_pat.shape {
+        CompiledShape::Node(shared_root) => {
+            let p_root = shared_root.to_node();
+            let can_try_direct = candidate.kind() == ed_pat.root_kind
+                || (ed_pat.root_kind == SyntaxKind::METHOD_CALL_EXPR
+                    && candidate.kind() == SyntaxKind::CALL_EXPR);
+            if can_try_direct {
+                let mut mctx = MatchCtx::new(edition, hole_counts, &ed_pat.hole_roles);
+                let mut binds = Vec::new();
+                let _ = trace_node(&p_root, candidate, &mut binds, &mut mctx, 0, true, &mut rec);
+            } else {
+                rec.record(PatternMismatchTrace {
+                    matched_depth: 0,
+                    detail_rank: 1,
+                    reason: format!(
+                        "expected AST node kind `{:?}`, found `{:?}`",
+                        ed_pat.root_kind,
+                        candidate.kind()
+                    ),
+                    pattern_fragment: compact_pattern_preview(&p_root.text().to_string()),
+                    candidate_fragment: compact_code_preview(&candidate.text().to_string()),
+                });
+            }
+        }
+        CompiledShape::Stmts(shared_stmts) => {
+            let p_stmts: Vec<SyntaxNode> = shared_stmts.iter().map(|s| s.to_node()).collect();
+            if candidate.kind() != SyntaxKind::STMT_LIST {
+                rec.record(PatternMismatchTrace {
+                    matched_depth: 0,
+                    detail_rank: 1,
+                    reason: format!(
+                        "statement-sequence pattern expects `STMT_LIST` block, found `{:?}`",
+                        candidate.kind()
+                    ),
+                    pattern_fragment: compact_pattern_preview(raw_pattern_src),
+                    candidate_fragment: compact_code_preview(&candidate.text().to_string()),
+                });
+            } else {
+                let c_stmts: Vec<SyntaxNode> = candidate
+                    .children()
+                    .filter(|c| c.kind() != SyntaxKind::ATTR)
+                    .collect();
+                if c_stmts.is_empty() {
+                    rec.record(PatternMismatchTrace {
+                        matched_depth: 1,
+                        detail_rank: 1,
+                        reason: format!(
+                            "block has 0 statements, expected {} statement(s)",
+                            p_stmts.len()
+                        ),
+                        pattern_fragment: compact_pattern_preview(raw_pattern_src),
+                        candidate_fragment: compact_code_preview(&candidate.text().to_string()),
+                    });
+                } else {
+                    for start_idx in 0..c_stmts.len() {
+                        let rem = &c_stmts[start_idx..];
+                        let mut mctx = MatchCtx::new(edition, hole_counts, &ed_pat.hole_roles);
+                        let mut binds = Vec::new();
+                        trace_stmt_slice(&p_stmts, rem, &mut binds, &mut mctx, &mut rec);
+                    }
+                }
+            }
+        }
+    }
+
+    rec.best
+}
+
+fn trace_stmt_slice(
+    p_stmts: &[SyntaxNode],
+    c_stmts: &[SyntaxNode],
+    binds: &mut Binds,
+    mctx: &mut MatchCtx<'_>,
+    rec: &mut TraceRecorder,
+) {
+    for (idx, p_stmt) in p_stmts.iter().enumerate() {
+        if seq_hole_name_node(p_stmt).is_some() {
+            // Sequence hole can consume 0..; trace remaining fixed statements if any.
+            if idx + 1 < p_stmts.len() && idx < c_stmts.len() {
+                let _ = trace_node(&p_stmts[idx + 1], &c_stmts[idx], binds, mctx, 1, false, rec);
+            }
+            return;
+        }
+        if idx >= c_stmts.len() {
+            rec.record(PatternMismatchTrace {
+                matched_depth: 1 + idx,
+                detail_rank: 1,
+                reason: format!(
+                    "expected at least {} statement(s), found {}",
+                    p_stmts.len(),
+                    c_stmts.len()
+                ),
+                pattern_fragment: compact_pattern_preview(&p_stmt.text().to_string()),
+                candidate_fragment: "<end of block>".to_string(),
+            });
+            return;
+        }
+        if !trace_node(p_stmt, &c_stmts[idx], binds, mctx, 1 + idx, false, rec) {
+            return;
+        }
+    }
+}
+
+fn trace_node(
+    p: &SyntaxNode,
+    c: &SyntaxNode,
+    binds: &mut Binds,
+    mctx: &mut MatchCtx<'_>,
+    depth: usize,
+    is_root: bool,
+    rec: &mut TraceRecorder,
+) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+
+    let p_unwrapped = unwrap_equiv_expr(p, true);
+    let c_unwrapped = if is_root {
+        c.clone()
+    } else {
+        unwrap_equiv_expr(c, false)
+    };
+    let p = &p_unwrapped;
+    let c = &c_unwrapped;
+
+    if let Some(hole_name) = single_hole_name(p) {
+        return trace_bind_single_hole(&hole_name, p, c, binds, mctx, depth, rec);
+    }
+
+    if p.kind() == SyntaxKind::PATH
+        && c.kind() == SyntaxKind::PATH
+        && let Some((hole_name, p_gen_args)) = extract_path_generic_head_hole(p)
+    {
+        if match_path_generic_head(&hole_name, &p_gen_args, c, binds, mctx, depth) {
+            return true;
+        }
+        rec.record(PatternMismatchTrace {
+            matched_depth: depth + 1,
+            detail_rank: 2,
+            reason: format!(
+                "qualified generic path `${hole_name}<...>` did not match `{}`",
+                compact_code_preview(&c.text().to_string())
+            ),
+            pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+            candidate_fragment: compact_code_preview(&c.text().to_string()),
+        });
+        return false;
+    }
+
+    if p.kind() == SyntaxKind::METHOD_CALL_EXPR && c.kind() == SyntaxKind::CALL_EXPR {
+        if try_match_ufcs(p, c, binds, mctx, depth) {
+            return true;
+        }
+        trace_ufcs_mismatch(p, c, depth, rec);
+        return false;
+    }
+
+    if p.kind() != c.kind() {
+        rec.record(PatternMismatchTrace {
+            matched_depth: depth,
+            detail_rank: 2,
+            reason: format!(
+                "expected AST node kind `{:?}`, found `{:?}`",
+                p.kind(),
+                c.kind()
+            ),
+            pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+            candidate_fragment: compact_code_preview(&c.text().to_string()),
+        });
+        return false;
+    }
+
+    if p.kind() == SyntaxKind::ARRAY_EXPR {
+        let p_semi = p
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::SEMICOLON);
+        let c_semi = c
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::SEMICOLON);
+        if p_semi != c_semi {
+            rec.record(PatternMismatchTrace {
+                matched_depth: depth + 1,
+                detail_rank: 3,
+                reason: if p_semi {
+                    "expected repeat array `[val; N]`, found element-list array `[...]`".to_string()
+                } else {
+                    "expected element-list array `[...]`, found repeat array `[val; N]`".to_string()
+                },
+                pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+                candidate_fragment: compact_code_preview(&c.text().to_string()),
+            });
+            return false;
+        }
+    }
+
+    if p.kind() == SyntaxKind::MATCH_ARM_LIST {
+        if match_arm_list(p, c, binds, mctx, depth) {
+            return true;
+        }
+        let p_arms: Vec<SyntaxNode> = p
+            .children()
+            .filter(|ch| ch.kind() == SyntaxKind::MATCH_ARM)
+            .collect();
+        let c_arms: Vec<SyntaxNode> = c
+            .children()
+            .filter(|ch| ch.kind() == SyntaxKind::MATCH_ARM)
+            .collect();
+        if p_arms.len() != c_arms.len() {
+            rec.record(PatternMismatchTrace {
+                matched_depth: depth + 1,
+                detail_rank: 2,
+                reason: format!(
+                    "expected {} match arm(s), found {}",
+                    p_arms.len(),
+                    c_arms.len()
+                ),
+                pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+                candidate_fragment: compact_code_preview(&c.text().to_string()),
+            });
+        } else {
+            for (pa, ca) in p_arms.iter().zip(c_arms.iter()) {
+                let mut tmp_binds = binds.clone();
+                if !trace_node(pa, ca, &mut tmp_binds, mctx, depth + 1, false, rec) {
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    if p.kind() == SyntaxKind::TOKEN_TREE {
+        if match_token_tree(p, c, binds, mctx, depth) {
+            return true;
+        }
+        let p_open = p.first_token().map(|t| t.text().to_string());
+        let c_open = c.first_token().map(|t| t.text().to_string());
+        let reason = if p_open != c_open {
+            format!(
+                "token-tree delimiter mismatch (expected `{}` vs found `{}`)",
+                p_open.unwrap_or_default(),
+                c_open.unwrap_or_default()
+            )
+        } else {
+            "macro/attribute token-tree arguments did not match pattern".to_string()
+        };
+        rec.record(PatternMismatchTrace {
+            matched_depth: depth + 1,
+            detail_rank: 2,
+            reason,
+            pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+            candidate_fragment: compact_code_preview(&c.text().to_string()),
+        });
+        return false;
+    }
+
+    if is_seq_capable_list_kind(p.kind())
+        && p.children().any(|ch| seq_hole_name_node(&ch).is_some())
+    {
+        if match_node_list_with_seq(p, c, binds, mctx, depth) {
+            return true;
+        }
+        rec.record(PatternMismatchTrace {
+            matched_depth: depth + 1,
+            detail_rank: 2,
+            reason: format!(
+                "elements inside `{:?}` did not match sequence pattern",
+                p.kind()
+            ),
+            pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+            candidate_fragment: compact_code_preview(&c.text().to_string()),
+        });
+        return false;
+    }
+
+    let p_has_attr = p.children().any(|ch| ch.kind() == SyntaxKind::ATTR);
+    let p_has_vis = p.children().any(|ch| ch.kind() == SyntaxKind::VISIBILITY);
+
+    let filter_el = |el: SyntaxElement| -> Option<SyntaxElement> {
+        if is_noise_kind(el.kind()) {
+            return None;
+        }
+        if let NodeOrToken::Node(ref n) = el {
+            if n.kind() == SyntaxKind::ATTR && !p_has_attr {
+                return None;
+            }
+            if n.kind() == SyntaxKind::VISIBILITY && !p_has_vis {
+                return None;
+            }
+        }
+        if let NodeOrToken::Token(ref t) = el
+            && t.kind() == SyntaxKind::COMMA
+            && matches!(
+                p.kind(),
+                SyntaxKind::MATCH_ARM
+                    | SyntaxKind::ARG_LIST
+                    | SyntaxKind::PARAM_LIST
+                    | SyntaxKind::RECORD_EXPR_FIELD_LIST
+                    | SyntaxKind::RECORD_PAT_FIELD_LIST
+                    | SyntaxKind::GENERIC_ARG_LIST
+            )
+        {
+            return None;
+        }
+        Some(el)
+    };
+
+    let ps: Vec<SyntaxElement> = p.children_with_tokens().filter_map(filter_el).collect();
+    let mut cs: Vec<SyntaxElement> = c.children_with_tokens().filter_map(filter_el).collect();
+
+    if matches!(p.kind(), SyntaxKind::TUPLE_EXPR | SyntaxKind::ARRAY_EXPR)
+        && ps.len() >= 4
+        && cs.len() == ps.len() + 1
+        && cs
+            .get(cs.len().saturating_sub(2))
+            .is_some_and(|e| e.kind() == SyntaxKind::COMMA)
+    {
+        cs.remove(cs.len() - 2);
+    }
+
+    // Walk matching prefix elements first so an earlier token/method mismatch (e.g. `.map_or` vs `.unwrap_or`)
+    // is recorded at a deeper/higher rank than a trailing child-count difference!
+    let mark = binds.len();
+    let common_len = ps.len().min(cs.len());
+    for i in 0..common_len {
+        match (&ps[i], &cs[i]) {
+            (NodeOrToken::Node(pn), NodeOrToken::Node(cn)) => {
+                if !trace_node(pn, cn, binds, mctx, depth + 1, false, rec) {
+                    binds.truncate(mark);
+                    return false;
+                }
+            }
+            (NodeOrToken::Token(pt), NodeOrToken::Token(ct)) => {
+                if !tokens_match(pt, ct) {
+                    let p_disp = restore_pattern_placeholders(pt.text());
+                    rec.record(PatternMismatchTrace {
+                        matched_depth: depth + 1,
+                        detail_rank: 4,
+                        reason: format!(
+                            "expected token `{p_disp}` (`{:?}`), found `{}` (`{:?}`)",
+                            pt.kind(),
+                            ct.text(),
+                            ct.kind()
+                        ),
+                        pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+                        candidate_fragment: compact_code_preview(&c.text().to_string()),
+                    });
+                    binds.truncate(mark);
+                    return false;
+                }
+            }
+            (pe, ce) => {
+                let p_disp = compact_pattern_preview(&pe.to_string());
+                let c_disp = compact_code_preview(&ce.to_string());
+                rec.record(PatternMismatchTrace {
+                    matched_depth: depth + 1,
+                    detail_rank: 3,
+                    reason: format!(
+                        "expected `{:?}` (`{p_disp}`), found `{:?}` (`{c_disp}`)",
+                        pe.kind(),
+                        ce.kind()
+                    ),
+                    pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+                    candidate_fragment: compact_code_preview(&c.text().to_string()),
+                });
+                binds.truncate(mark);
+                return false;
+            }
+        }
+    }
+
+    if ps.len() != cs.len() {
+        binds.truncate(mark);
+        let reason = if p.kind() == SyntaxKind::ARG_LIST {
+            let p_arg_cnt = p
+                .children()
+                .filter(|n| n.kind() != SyntaxKind::ATTR)
+                .count();
+            let c_arg_cnt = c
+                .children()
+                .filter(|n| n.kind() != SyntaxKind::ATTR)
+                .count();
+            format!("expected {p_arg_cnt} argument(s) in `ARG_LIST`, found {c_arg_cnt}")
+        } else {
+            format!(
+                "expected {} child element(s) in `{:?}`, found {}",
+                ps.len(),
+                p.kind(),
+                cs.len()
+            )
+        };
+        rec.record(PatternMismatchTrace {
+            matched_depth: depth + 1,
+            detail_rank: 2,
+            reason,
+            pattern_fragment: compact_pattern_preview(&p.text().to_string()),
+            candidate_fragment: compact_code_preview(&c.text().to_string()),
+        });
+        return false;
+    }
+
+    true
+}
+
+fn trace_bind_single_hole(
+    hole_name: &str,
+    p_hole_node: &SyntaxNode,
+    c: &SyntaxNode,
+    binds: &mut Binds,
+    mctx: &MatchCtx<'_>,
+    depth: usize,
+    rec: &mut TraceRecorder,
+) -> bool {
+    if bind_single_hole(hole_name, p_hole_node, c, None, binds, mctx) {
+        return true;
+    }
+
+    let p_is_pat = ast::Pat::can_cast(p_hole_node.kind());
+    let p_is_expr = ast::Expr::can_cast(p_hole_node.kind());
+    let p_is_type = ast::Type::can_cast(p_hole_node.kind());
+
+    let c_snip = compact_code_preview(&c.text().to_string());
+    let reason = if p_is_pat && !ast::Pat::can_cast(c.kind()) {
+        format!(
+            "placeholder `${hole_name}` expects a pattern (`Pat`), found `{:?}`",
+            c.kind()
+        )
+    } else if p_is_expr && !ast::Expr::can_cast(c.kind()) {
+        format!(
+            "placeholder `${hole_name}` expects an expression (`Expr`), found `{:?}`",
+            c.kind()
+        )
+    } else if p_is_type && !ast::Type::can_cast(c.kind()) {
+        format!(
+            "placeholder `${hole_name}` expects a type (`Type`), found `{:?}`",
+            c.kind()
+        )
+    } else if p_is_pat
+        && mctx.hole_bridges_pat_and_expr(hole_name)
+        && !is_syntactically_safe_pat_for_expr(c)
+    {
+        format!(
+            "placeholder `${hole_name}` bridges pattern and expression positions, so pattern must be a plain non-constant identifier binding (found `{c_snip}`)"
+        )
+    } else if p_is_expr
+        && mctx.hole_is_repeated_expr(hole_name)
+        && !(is_pure_value_expr(c) || is_place_expr(c))
+    {
+        format!(
+            "repeated placeholder `${hole_name}` requires a pure value or place expression without side effects (found `{c_snip}`)"
+        )
+    } else if let Some(existing) = lookup_bind(binds, hole_name) {
+        let cand_norm = canonical_bound_tokens(c, p_is_pat);
+        format!(
+            "repeated placeholder `${hole_name}` bound earlier to `{}` conflicted with `{cand_norm}`",
+            existing.norm_text()
+        )
+    } else {
+        format!("placeholder `${hole_name}` could not bind `{c_snip}`")
+    };
+
+    rec.record(PatternMismatchTrace {
+        matched_depth: depth + 1,
+        detail_rank: 4,
+        reason,
+        pattern_fragment: format!("${hole_name}"),
+        candidate_fragment: c_snip,
+    });
+    false
+}
+
+fn trace_ufcs_mismatch(
+    p_method_call: &SyntaxNode,
+    c_call: &SyntaxNode,
+    depth: usize,
+    rec: &mut TraceRecorder,
+) {
+    let p_method = p_method_call
+        .children()
+        .find(|ch| ch.kind() == SyntaxKind::NAME_REF)
+        .map(|nr| restore_pattern_placeholders(&nr.text().to_string()))
+        .unwrap_or_default();
+    let c_callee = c_call
+        .first_child()
+        .map(|n| compact_code_preview(&n.text().to_string()))
+        .unwrap_or_default();
+    rec.record(PatternMismatchTrace {
+        matched_depth: depth + 1,
+        detail_rank: 2,
+        reason: format!(
+            "method-call pattern `.{p_method}(...)` did not match call expression `{c_callee}(...)` (neither direct `METHOD_CALL_EXPR` nor matching `Type::{p_method}(recv, ...)` UFCS)"
+        ),
+        pattern_fragment: compact_pattern_preview(&p_method_call.text().to_string()),
+        candidate_fragment: compact_code_preview(&c_call.text().to_string()),
+    });
+}
+
+/// Restores internal `__renew_ph_foo` / `__renew_phs_bar` tokens back to `$foo` / `$$$bar` for diagnostics.
+pub fn restore_pattern_placeholders(s: &str) -> String {
+    let mut out = s.replace(crate::template::SEQ_HOLE_PREFIX, "$$$");
+    out = out.replace(crate::template::SINGLE_HOLE_PREFIX, "$");
+    out
+}
+
+fn compact_pattern_preview(s: &str) -> String {
+    compact_code_preview(&restore_pattern_placeholders(s))
+}
+
+fn compact_code_preview(s: &str) -> String {
+    let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= 80 {
+        collapsed
+    } else {
+        let prefix: String = collapsed.chars().take(77).collect();
+        format!("{prefix}...")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

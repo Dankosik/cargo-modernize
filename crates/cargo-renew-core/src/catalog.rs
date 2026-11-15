@@ -6,7 +6,7 @@ use crate::reexports::ReexportsTable;
 use crate::rule::{CompiledRule, InventoryIndex, validate_rule_set};
 use crate::text_rules::{CompiledTextRule, TextRulesFile};
 use crate::triage::TriageFile;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -15,7 +15,23 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded_catalog.rs"));
 }
 
-/// Complete compiled catalog bundle (`AST` + `Cargo.toml` + `text` + `triage` + `inventory`).
+/// Reference to a resolved rule across the three catalog tracks (`AST`, `Cargo.toml`, `text`).
+#[derive(Debug, Clone, Copy)]
+pub enum CatalogRuleRef<'a> {
+    Ast(&'a CompiledRule),
+    Manifest(&'a ManifestRuleSpec),
+    Text(&'a CompiledTextRule),
+}
+
+/// Result of resolving a rule ID or legacy alias in `CatalogBundle`.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedCatalogRule<'a> {
+    pub canonical_id: &'a str,
+    pub matched_via_alias: Option<&'a str>,
+    pub rule: CatalogRuleRef<'a>,
+}
+
+/// Complete compiled catalog bundle (`AST` + `Cargo.toml` + `text` + `triage` + `inventory` + `fixtures`).
 #[derive(Debug, Clone)]
 pub struct CatalogBundle {
     pub inventory: Arc<InventoryIndex>,
@@ -24,6 +40,8 @@ pub struct CatalogBundle {
     pub ast_rules: Vec<CompiledRule>,
     pub manifest_rules: Vec<ManifestRuleSpec>,
     pub text_rules: Vec<CompiledTextRule>,
+    /// Paired fixture contents keyed by relative `/` path under `fixtures/` (e.g. `"foo.rs"`, `"foo.fixed.rs"`).
+    pub fixtures: BTreeMap<String, String>,
 }
 
 static BUILTIN_INVENTORY: OnceLock<Result<Arc<InventoryIndex>, String>> = OnceLock::new();
@@ -86,6 +104,11 @@ impl CatalogBundle {
                 validate_rule_set(&ast_rules)?;
                 validate_cross_track_rule_ids(&ast_rules, &manifest_file.rules, &text_rules)?;
 
+                let mut fixtures = BTreeMap::new();
+                for &(rel, src) in embedded::EMBEDDED_FIXTURES {
+                    fixtures.insert(rel.to_string(), src.to_string());
+                }
+
                 Ok(Self {
                     inventory,
                     reexports,
@@ -93,9 +116,63 @@ impl CatalogBundle {
                     ast_rules,
                     manifest_rules: manifest_file.rules,
                     text_rules,
+                    fixtures,
                 })
             })
             .clone()
+    }
+
+    /// Resolves `query` by canonical rule ID or legacy alias across AST, `Cargo.toml`, and text rules (`T06`).
+    pub fn find_rule<'a>(&'a self, query: &str) -> Option<ResolvedCatalogRule<'a>> {
+        for r in &self.ast_rules {
+            if r.id == query {
+                return Some(ResolvedCatalogRule {
+                    canonical_id: &r.id,
+                    matched_via_alias: None,
+                    rule: CatalogRuleRef::Ast(r),
+                });
+            }
+            if let Some(alias) = r.aliases.iter().find(|a| a.as_str() == query) {
+                return Some(ResolvedCatalogRule {
+                    canonical_id: &r.id,
+                    matched_via_alias: Some(alias.as_str()),
+                    rule: CatalogRuleRef::Ast(r),
+                });
+            }
+        }
+        for m in &self.manifest_rules {
+            if m.id == query {
+                return Some(ResolvedCatalogRule {
+                    canonical_id: &m.id,
+                    matched_via_alias: None,
+                    rule: CatalogRuleRef::Manifest(m),
+                });
+            }
+            if let Some(alias) = m.aliases.iter().find(|a| a.as_str() == query) {
+                return Some(ResolvedCatalogRule {
+                    canonical_id: &m.id,
+                    matched_via_alias: Some(alias.as_str()),
+                    rule: CatalogRuleRef::Manifest(m),
+                });
+            }
+        }
+        for t in &self.text_rules {
+            if t.spec.id == query {
+                return Some(ResolvedCatalogRule {
+                    canonical_id: &t.spec.id,
+                    matched_via_alias: None,
+                    rule: CatalogRuleRef::Text(t),
+                });
+            }
+            if let Some(alias) = t.spec.aliases.iter().find(|a| a.as_str() == query) {
+                return Some(ResolvedCatalogRule {
+                    canonical_id: &t.spec.id,
+                    matched_via_alias: Some(alias.as_str()),
+                    rule: CatalogRuleRef::Text(t),
+                });
+            }
+        }
+        None
     }
 
     /// Loads an external rule directory via `--rules <dir>` (`design.md §4.7`, `T03`, `T07`),
@@ -171,6 +248,18 @@ impl CatalogBundle {
         validate_rule_set(&ast_rules)?;
         validate_cross_track_rule_ids(&ast_rules, &manifest_rules, &text_rules)?;
 
+        let mut fixtures = BTreeMap::new();
+        let fixture_dir_candidates: [Option<PathBuf>; 2] = [
+            Some(dir.join("fixtures")),
+            dir.parent().map(|parent| parent.join("fixtures")),
+        ];
+        for cand in fixture_dir_candidates.into_iter().flatten() {
+            if cand.is_dir() {
+                load_fixtures_dir(&cand, &cand, &mut fixtures);
+                break;
+            }
+        }
+
         Ok(Self {
             inventory,
             reexports,
@@ -178,7 +267,34 @@ impl CatalogBundle {
             ast_rules,
             manifest_rules,
             text_rules,
+            fixtures,
         })
+    }
+}
+
+fn load_fixtures_dir(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            load_fixtures_dir(base, &p, out);
+        } else if p.is_file() {
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+            if fname.starts_with('.') {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(&p) {
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, content);
+            }
+        }
     }
 }
 

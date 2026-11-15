@@ -3,11 +3,12 @@
 mod cli;
 mod report;
 
-use crate::cli::{CliArgs, OutputFormat};
+use crate::cli::{CliArgs, OutputFormat, RenewSubcommand};
 use crate::report::{ReportRenderOptions, render_json_report, render_text_report};
 use cargo_renew_core::{
     CatalogBundle, ClippyMessagesIndex, DiffSpec, DiscoveryOptions, EffectiveConfig, ScanScope,
-    VcsOptions, WorkspaceModel, apply_post_scan_filters, resolve_diff, scan_workspace,
+    VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters, explain_rule,
+    explain_why_not_matched, resolve_diff, scan_workspace,
 };
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -31,6 +32,36 @@ fn run(args: CliArgs) -> Result<(), String> {
         Some(dir) => CatalogBundle::from_rules_dir(dir)?,
         None => CatalogBundle::builtin()?,
     };
+
+    // 1b. Handle `explain <id>` and `why <id> <file:line[:col]>` subcommands (`T06`).
+    if let Some(ref subcmd) = args.command {
+        let output = match subcmd {
+            RenewSubcommand::Explain { id } => explain_rule(&catalog, id)?,
+            RenewSubcommand::Why { id, location } => {
+                let cwd = std::env::current_dir()
+                    .map_err(|e| format!("failed to determine current working directory: {e}"))?;
+                let why_opts = WhyOptions {
+                    manifest_path: args.manifest_path.clone(),
+                    cwd: Some(cwd),
+                    assume_rust_version: args.assume_rust_version,
+                    packages: args.packages.clone(),
+                    enable: args.enable.clone(),
+                    disable: args.disable.clone(),
+                    preview: args.preview,
+                    ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
+                };
+                explain_why_not_matched(&catalog, id, location, &why_opts)?
+            }
+        };
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(output.as_bytes())
+            .map_err(|e| format!("failed to write to stdout: {e}"))?;
+        stdout
+            .flush()
+            .map_err(|e| format!("failed to flush stdout: {e}"))?;
+        return Ok(());
+    }
 
     // 2. Validate `--rule <id>` filters against known rule IDs and aliases.
     if !args.rules_only.is_empty() {

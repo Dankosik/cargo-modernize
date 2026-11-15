@@ -456,6 +456,194 @@ pub fn scan_workspace(
     })
 }
 
+/// Target attachment classification for a single file inside a discovered `WorkspaceModel` (`T06` `why`).
+#[derive(Clone)]
+pub enum SingleFileAttachment {
+    RustModule {
+        package_name: String,
+        pkg_dir: PathBuf,
+        basis: VersionBasis,
+        target_name: String,
+        target_kind: TargetKind,
+        rel_path: String,
+        pkg_rel_path: String,
+        file_ctx: Box<FileContext>,
+        scope_cache: Arc<WorkspaceScopeCache>,
+    },
+    RustIncludedViaInclude {
+        package_name: Option<String>,
+        pkg_dir: Option<PathBuf>,
+        basis: Option<VersionBasis>,
+        edition: RustEdition,
+        rel_path: String,
+    },
+    RustOutsideModuleTree {
+        package_name: Option<String>,
+        pkg_dir: Option<PathBuf>,
+        basis: Option<VersionBasis>,
+        edition: RustEdition,
+        rel_path: String,
+    },
+    Manifest {
+        is_workspace_root: bool,
+        package_name: String,
+        effective_msrv: RustMinorVersion,
+        msrv_reliable: bool,
+        effective_edition: Option<RustEdition>,
+        rel_path: String,
+        unconditional_root_lints: Vec<String>,
+    },
+    Text {
+        package_name: String,
+        effective_msrv: RustMinorVersion,
+        msrv_reliable: bool,
+        effective_edition: Option<RustEdition>,
+        rel_path: String,
+    },
+}
+
+/// Attaches a single canonicalized file path to its Cargo package/target context inside `ws` (`T06` `why`).
+pub fn attach_single_file_in_workspace(
+    ws: &WorkspaceModel,
+    config: &EffectiveConfig,
+    packages_filter: &BTreeSet<String>,
+    canon_file: &Path,
+) -> SingleFileAttachment {
+    let rel_path = to_ws_rel_unix(&ws.workspace_root, canon_file);
+    let active_packages: Vec<&PackageModel> = ws
+        .packages
+        .iter()
+        .filter(|pkg| {
+            if !packages_filter.is_empty() && !packages_filter.contains(&pkg.name) {
+                return false;
+            }
+            canon_file.starts_with(&pkg.pkg_dir) || pkg.pkg_dir.starts_with(canon_file)
+        })
+        .collect();
+
+    let fname = canon_file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+
+    if fname == "Cargo.toml" {
+        let mf = make_manifest_task(ws, canon_file, &active_packages);
+        let mut root_lints = Vec::new();
+        if let Some(pkg) = ws.packages.iter().find(|p| p.manifest_path == canon_file) {
+            let mut dummy_cache = HashMap::new();
+            let mut dummy_stats = WorkspaceScanStats::default();
+            for t in &pkg.targets {
+                if matches!(
+                    t.kind,
+                    TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
+                ) && t.src_path.is_file()
+                    && let Some(disc) = get_or_parse_discovery_file(
+                        &t.src_path,
+                        t.edition,
+                        true,
+                        &mut dummy_cache,
+                        &mut dummy_stats,
+                    )
+                {
+                    root_lints.extend(disc.unconditional_root_lints.iter().cloned());
+                }
+            }
+        }
+        return SingleFileAttachment::Manifest {
+            is_workspace_root: mf.is_workspace_root,
+            package_name: mf.package_name,
+            effective_msrv: mf.effective_msrv,
+            msrv_reliable: mf.msrv_reliable,
+            effective_edition: mf.effective_edition,
+            rel_path: mf.rel_path,
+            unconditional_root_lints: root_lints,
+        };
+    }
+
+    if canon_file.extension().and_then(|s| s.to_str()) == Some("rs") {
+        let mut stats = WorkspaceScanStats::default();
+        // Bypass `.cargo-renew.toml` `exclude` when attaching for `why` so we can still explain excluded files!
+        let mut unexcluded = config.clone();
+        unexcluded.workspace_layer = None;
+        unexcluded.package_layers.clear();
+        let explicit = vec![canon_file.to_path_buf()];
+        let plan = plan_workspace_files(
+            ws,
+            &active_packages,
+            &unexcluded,
+            &explicit,
+            true,
+            &mut stats,
+        );
+
+        if let Some(rf) = plan
+            .rust_files
+            .into_iter()
+            .find(|r| r.disk_path == canon_file)
+        {
+            let basis = ws
+                .packages
+                .iter()
+                .find(|p| p.name == rf.package_name)
+                .map(|p| p.basis.clone())
+                .unwrap_or_else(|| VersionBasis {
+                    version: rf.file_ctx.msrv,
+                    reliable: rf.file_ctx.is_msrv_reliable,
+                    source_label: "workspace".to_string(),
+                });
+            let scope_cache = Arc::new(WorkspaceScopeCache::new(
+                plan.all_known_mod_files
+                    .iter()
+                    .map(|(disp, (path, ed))| (disp.clone(), path.clone(), *ed)),
+                plan.parent_attachments,
+            ));
+            return SingleFileAttachment::RustModule {
+                package_name: rf.package_name,
+                pkg_dir: rf.pkg_dir,
+                basis,
+                target_name: rf.primary_target_name,
+                target_kind: rf.primary_target_kind,
+                rel_path: rf.rel_path,
+                pkg_rel_path: rf.pkg_rel_path,
+                file_ctx: Box::new(rf.file_ctx),
+                scope_cache,
+            };
+        }
+
+        let owning = find_owning_any_package(&ws.packages, canon_file);
+        let fallback_ed = owning
+            .map(|p| p.edition)
+            .or_else(|| ws.packages.first().map(|p| p.edition))
+            .unwrap_or(RustEdition::Edition2021);
+        if stats.included_via_include_files > 0 {
+            return SingleFileAttachment::RustIncludedViaInclude {
+                package_name: owning.map(|p| p.name.clone()),
+                pkg_dir: owning.map(|p| p.pkg_dir.clone()),
+                basis: owning.map(|p| p.basis.clone()),
+                edition: fallback_ed,
+                rel_path,
+            };
+        }
+        return SingleFileAttachment::RustOutsideModuleTree {
+            package_name: owning.map(|p| p.name.clone()),
+            pkg_dir: owning.map(|p| p.pkg_dir.clone()),
+            basis: owning.map(|p| p.basis.clone()),
+            edition: fallback_ed,
+            rel_path,
+        };
+    }
+
+    let owning = find_owning_any_package(&ws.packages, canon_file);
+    let tf = make_text_task(ws, canon_file, owning);
+    SingleFileAttachment::Text {
+        package_name: tf.package_name,
+        effective_msrv: tf.effective_msrv,
+        msrv_reliable: tf.msrv_reliable,
+        effective_edition: tf.effective_edition,
+        rel_path: tf.rel_path,
+    }
+}
+
 fn build_basis_groups(
     active_packages: &[&PackageModel],
     ws: &WorkspaceModel,

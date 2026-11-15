@@ -553,6 +553,46 @@ impl WherePred {
     }
 }
 
+impl std::fmt::Display for WherePred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::IntLiteral => f.write_str("int_literal"),
+            Self::UintLiteral => f.write_str("uint_literal"),
+            Self::FloatLiteral => f.write_str("float_literal"),
+            Self::StringLiteral => f.write_str("string_literal"),
+            Self::ByteStringLiteral => f.write_str("byte_string_literal"),
+            Self::CStringLiteral => f.write_str("c_string_literal"),
+            Self::CharLiteral => f.write_str("char_literal"),
+            Self::Literal => f.write_str("literal"),
+            Self::Path => f.write_str("path"),
+            Self::PureValue => f.write_str("pure_value"),
+            Self::PlaceExpr => f.write_str("place_expr"),
+            Self::ConstExpr => f.write_str("const_expr"),
+            Self::LetCondition => f.write_str("let_condition"),
+            Self::ResolvesTo(targets) => write!(f, "resolves_to({})", targets.join(", ")),
+            Self::PlainIdentPat => f.write_str("plain_ident_pat"),
+            Self::BindingPat => f.write_str("binding_pat"),
+            Self::InConst => f.write_str("in_const"),
+            Self::InUnsafe => f.write_str("in_unsafe"),
+            Self::InTailExpr => f.write_str("in_tail_expr"),
+            Self::UnusedAfter(None) => f.write_str("unused_after"),
+            Self::UnusedAfter(Some(h)) => write!(f, "unused_after(${h})"),
+            Self::LocalType {
+                explicit_hole,
+                categories,
+            } => {
+                let cats: Vec<&str> = categories.iter().map(TypeCategory::display_name).collect();
+                if let Some(h) = explicit_hole {
+                    write!(f, "local_type(${h}, {})", cats.join(", "))
+                } else {
+                    write!(f, "local_type({})", cats.join(", "))
+                }
+            }
+            Self::Not(inner) => write!(f, "not({inner})"),
+        }
+    }
+}
+
 /// Evaluation context passed when checking `where` and `check` predicates on a candidate match.
 pub struct PredEvalContext<'a> {
     pub file_scope: &'a Arc<ModuleScopeSummary>,

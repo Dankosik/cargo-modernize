@@ -1,7 +1,7 @@
-//! Command-line argument parser for `cargo renew` / `cargo-renew` (`design.md §4.6`, `§4.7`, `T03`).
+//! Command-line argument parser for `cargo renew` / `cargo-renew` (`design.md §4.6`, `§4.7`, `T03`, `T06`).
 
 use cargo_renew_core::inventory::RustMinorVersion;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -13,6 +13,26 @@ pub enum OutputFormat {
     Json,
 }
 
+/// Optional subcommands (`explain` and `why`, `design.md §4.6`, `§4.7`, `T06`).
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RenewSubcommand {
+    /// Print rule description, minimum Rust/const versions, examples, behavior, SemVer, and API docs.
+    Explain {
+        /// Rule ID or legacy alias.
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Explain why a rule did not match (or how it matched) at `<file:line[:col]>`.
+    Why {
+        /// Rule ID or legacy alias.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Target location (`<file:line>` or `<file:line:col>`, 1-based).
+        #[arg(value_name = "FILE:LINE")]
+        location: String,
+    },
+}
+
 /// Rust workspace modernization scanner for std, language, Cargo, and edition changes.
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -22,16 +42,19 @@ pub enum OutputFormat {
     about = "Scan a Rust workspace for standard library, language, Cargo, and edition modernizations"
 )]
 pub struct CliArgs {
+    #[command(subcommand)]
+    pub command: Option<RenewSubcommand>,
+
     /// Narrow the scan to specific file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 
     /// Narrow the scan to specific workspace packages (`-p <pkg>`).
-    #[arg(short = 'p', long = "package", value_name = "SPEC")]
+    #[arg(short = 'p', long = "package", value_name = "SPEC", global = true)]
     pub packages: Vec<String>,
 
     /// Path to `Cargo.toml`.
-    #[arg(long = "manifest-path", value_name = "PATH")]
+    #[arg(long = "manifest-path", value_name = "PATH", global = true)]
     pub manifest_path: Option<PathBuf>,
 
     /// Output format: human-readable `text` (`format 1`) or Cargo `compiler-message` `json`.
@@ -47,15 +70,15 @@ pub struct CliArgs {
     pub rules_only: Vec<String>,
 
     /// Enable specific `default = "off"` or disabled rule IDs (repeatable).
-    #[arg(long = "enable", value_name = "ID")]
+    #[arg(long = "enable", value_name = "ID", global = true)]
     pub enable: Vec<String>,
 
     /// Disable specific rule IDs (repeatable).
-    #[arg(long = "disable", value_name = "ID")]
+    #[arg(long = "disable", value_name = "ID", global = true)]
     pub disable: Vec<String>,
 
     /// Include `status = "preview"` rules.
-    #[arg(long = "preview")]
+    #[arg(long = "preview", global = true)]
     pub preview: bool,
 
     /// Narrow the scan to lines changed relative to a Git/Jujutsu revision, range, or `-` (stdin).
@@ -71,15 +94,15 @@ pub struct CliArgs {
     pub limit: Option<usize>,
 
     /// Load rules from a directory on disk (`--rules <dir>`).
-    #[arg(long = "rules", value_name = "DIR")]
+    #[arg(long = "rules", value_name = "DIR", global = true)]
     pub rules_dir: Option<PathBuf>,
 
     /// Override the assumed Rust version (`1.NN`) for all packages (used in corpus & regression runs).
-    #[arg(long = "assume-rust-version", value_name = "1.NN", value_parser = parse_rust_minor)]
+    #[arg(long = "assume-rust-version", value_name = "1.NN", value_parser = parse_rust_minor, global = true)]
     pub assume_rust_version: Option<RustMinorVersion>,
 
     /// Ignore external `CLIPPY_CONF_DIR` environment variable when locating `clippy.toml`.
-    #[arg(long = "ignore-clippy-conf-dir", hide = true)]
+    #[arg(long = "ignore-clippy-conf-dir", hide = true, global = true)]
     pub ignore_clippy_conf_dir: bool,
 }
 
@@ -148,5 +171,43 @@ mod tests {
         assert_eq!(cli.format, OutputFormat::Json);
         assert_eq!(cli.paths, vec![PathBuf::from("src/lib.rs")]);
         assert!(cli.is_narrowed());
+    }
+
+    #[test]
+    fn parses_explain_and_why_subcommands_with_global_flags() {
+        let ex1 = CliArgs::parse_from_iter([
+            "cargo-renew",
+            "renew",
+            "explain",
+            "--rules",
+            "custom/rules",
+            "duration-from-mins",
+        ]);
+        assert_eq!(
+            ex1.command,
+            Some(RenewSubcommand::Explain {
+                id: "duration-from-mins".to_string()
+            })
+        );
+        assert_eq!(ex1.rules_dir, Some(PathBuf::from("custom/rules")));
+
+        let ex2 = CliArgs::parse_from_iter([
+            "cargo-renew",
+            "--rules",
+            "custom/rules",
+            "why",
+            "--assume-rust-version",
+            "1.75",
+            "my-rule",
+            "src/lib.rs:42:9",
+        ]);
+        assert_eq!(
+            ex2.command,
+            Some(RenewSubcommand::Why {
+                id: "my-rule".to_string(),
+                location: "src/lib.rs:42:9".to_string(),
+            })
+        );
+        assert_eq!(ex2.assume_rust_version, Some(RustMinorVersion::new(1, 75)));
     }
 }

@@ -118,6 +118,15 @@ impl CompiledTextRule {
         }
         self.include_globs.is_match(rel_path_unix) || self.include_globs.is_match(file_name)
     }
+
+    pub fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
+        let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
+        self.exclude_globs.is_match(rel_path_unix) || self.exclude_globs.is_match(file_name)
+    }
+
+    pub fn regex(&self) -> &Regex {
+        &self.regex
+    }
 }
 
 fn build_file_globset(patterns: &[String], rule_id: &str) -> Result<GlobSet, String> {
