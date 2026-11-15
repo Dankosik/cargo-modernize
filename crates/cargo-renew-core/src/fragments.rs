@@ -329,6 +329,8 @@ fn extract_from_macro_call(
                 | SyntaxKind::POUND
                 | SyntaxKind::AT
                 | SyntaxKind::DOLLAR
+                | SyntaxKind::QUESTION
+                | SyntaxKind::PERCENT
         ) {
             covered_tok[i] = true;
         }
@@ -543,12 +545,23 @@ fn extract_segment(ctx: &mut ExtractCtx<'_>, seg: Range<usize>, depth: usize) {
     if try_parse_lookahead(ctx, lo..hi) {
         return;
     }
+    // Support `tracing` / `slog` Debug/Display sigils (`?expr`, `%expr`) on macro arguments!
+    if !ctx.is_attr_mode
+        && lo + 1 < hi
+        && matches!(
+            ctx.lexed.kind(lo),
+            SyntaxKind::QUESTION | SyntaxKind::PERCENT
+        )
+        && try_parse_lookahead(ctx, (lo + 1)..hi)
+    {
+        return;
+    }
     if ctx.over_budget() {
         return;
     }
 
     // 3. Try splitting on top-level single `=` or single `:` (e.g. `key: expr`, `pat = expr` in `select!`,
-    // `static ref X: Type = init()` in `lazy_static!`).
+    // `timeout = ?expr` in `tracing::info!`, `static ref X: Type = init()` in `lazy_static!`).
     let kv_segs = split_top_level(
         ctx.lexed,
         ctx.matching_close,
@@ -565,6 +578,17 @@ fn extract_segment(ctx: &mut ExtractCtx<'_>, seg: Range<usize>, depth: usize) {
             };
             // After `:`, try both `Expr` and `Type`!
             if try_parse_lookahead(ctx, slo..shi) {
+                continue;
+            }
+            if !ctx.is_attr_mode
+                && idx > 0
+                && slo + 1 < shi
+                && matches!(
+                    ctx.lexed.kind(slo),
+                    SyntaxKind::QUESTION | SyntaxKind::PERCENT
+                )
+                && try_parse_lookahead(ctx, (slo + 1)..shi)
+            {
                 continue;
             }
             if idx > 0 && try_parse_and_record(ctx, slo..shi, FragmentEntryPoint::Type) {
@@ -932,5 +956,24 @@ fn demo() {
         // Verify none of the extracted fragments come from `macro_rules! ignored_def`.
         let def_end = code.find("#[cfg_attr").unwrap();
         assert!(frags.iter().all(|f| f.body_offset >= def_end));
+    }
+
+    #[test]
+    fn extracts_sigil_prefixed_structured_log_expressions() {
+        let code = r#"
+fn log_event() {
+    my_log::event!(delay = ?std::time::Duration::from_secs(120), %1_u32, "done");
+}
+"#;
+        let ed = RustEdition::Edition2024;
+        let parsed = parse_source_file(code, ed);
+        let mut seen = HashSet::new();
+        let mut stats = FragmentStats::default();
+        let frags = extract_fragments_from_tree(&parsed.root, code, 0, ed, &mut seen, &mut stats);
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text() == "std::time::Duration::from_secs(120)")
+        );
     }
 }

@@ -1010,16 +1010,32 @@ fn trace_text_rule_why(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    if canon_file.extension().and_then(|s| s.to_str()) == Some("rs") {
-        let _ = writeln!(
-            out,
-            "Result: rejected by track gate — non-Rust text rule `{}` never scans `.rs` files.",
-            rule.spec.id
-        );
-        return;
-    }
-
     let (rel_path, effective_msrv, effective_edition, msrv_reliable) = match attachment_opt {
+        Some(SingleFileAttachment::RustModule {
+            rel_path,
+            basis,
+            file_ctx,
+            ..
+        }) => (
+            rel_path.clone(),
+            basis.version,
+            Some(file_ctx.edition),
+            basis.reliable,
+        ),
+        Some(SingleFileAttachment::RustOutsideModuleTree { rel_path, .. }) => {
+            let _ = writeln!(
+                out,
+                "Result: rejected by module-tree gate — `{rel_path}` is a `.rs` file outside any Cargo target module tree.",
+            );
+            return;
+        }
+        Some(SingleFileAttachment::RustIncludedViaInclude { rel_path, .. }) => {
+            let _ = writeln!(
+                out,
+                "Result: rejected by `include!(...)` gate — `{rel_path}` is included via `include!` and excluded from standalone scans.",
+            );
+            return;
+        }
         Some(SingleFileAttachment::Text {
             rel_path,
             effective_msrv,
@@ -1773,6 +1789,7 @@ enum SiteCoord<'a> {
         bom: Utf8BomText<'a>,
         doc_block: &'a ExtractedDocBlock,
         extra_tree_offset: usize,
+        frag_host_in_doc: Option<SyntaxNode>,
     },
 }
 
@@ -1798,6 +1815,7 @@ impl SiteCoord<'_> {
                 bom,
                 doc_block,
                 extra_tree_offset,
+                ..
             } => {
                 let s =
                     u32::try_from(extra_tree_offset.checked_add(usize::from(tree_range.start()))?)
@@ -1827,10 +1845,13 @@ impl SiteCoord<'_> {
             Self::Doc {
                 doc_block,
                 extra_tree_offset,
+                frag_host_in_doc,
                 ..
             } => {
                 if *extra_tree_offset == 0 {
                     node_in_tree.clone()
+                } else if let Some(host) = frag_host_in_doc {
+                    host.clone()
                 } else {
                     doc_block.root.clone()
                 }
@@ -1969,6 +1990,7 @@ fn collect_candidate_sites_on_line<'a>(
                 bom,
                 doc_block,
                 extra_tree_offset: 0,
+                frag_host_in_doc: None,
             },
             raw_text,
             line_index,
@@ -1997,6 +2019,7 @@ fn collect_candidate_sites_on_line<'a>(
                     bom,
                     doc_block,
                     extra_tree_offset: off,
+                    frag_host_in_doc: Some(df.host_node.clone()),
                 },
                 raw_text,
                 line_index,
@@ -2251,7 +2274,12 @@ fn trace_post_structural_match(
         let outcome = eval_where_pred(pred, bound, &raw_match.binds, &pred_ctx, &mut dummy_notes);
         match outcome {
             Tri::Yes => {}
-            Tri::Unknown if matches!(pred, WherePred::ResolvesTo(_)) => {}
+            Tri::Unknown
+                if matches!(pred, WherePred::ResolvesTo(_))
+                    || matches!(
+                        pred,
+                        WherePred::Not(inner) if matches!(inner.as_ref(), WherePred::InConst)
+                    ) => {}
             Tri::No | Tri::Unknown => {
                 return Err(explain_where_pred_failure(
                     hole,

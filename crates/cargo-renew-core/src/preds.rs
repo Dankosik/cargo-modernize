@@ -769,7 +769,8 @@ pub fn eval_resolves_to_node(
 }
 
 /// Pure value expression: guaranteed side-effect-free, panic-free, and non-`Drop`-calling
-/// (literals, paths, references to pure values, tuples/arrays/struct literals of pure values).
+/// (literals, paths, references to pure values, tuples/arrays/struct literals of pure values,
+/// pure tuple-struct / enum-variant constructors, and zero-argument value `Type::new()` / `Type::default()`).
 pub fn is_pure_value_expr(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     match n.kind() {
@@ -805,8 +806,78 @@ pub fn is_pure_value_expr(node: &SyntaxNode) -> bool {
                             .all(|c| is_pure_value_expr(&c))
                     })
             }),
+        SyntaxKind::CALL_EXPR => is_pure_value_call_expr(&n),
         _ => false,
     }
+}
+
+fn is_impure_or_shared_identity_type(ty_name: &str) -> bool {
+    matches!(
+        ty_name,
+        "Box"
+            | "Rc"
+            | "Arc"
+            | "Weak"
+            | "Cell"
+            | "RefCell"
+            | "UnsafeCell"
+            | "OnceCell"
+            | "OnceLock"
+            | "LazyCell"
+            | "LazyLock"
+            | "Mutex"
+            | "RwLock"
+            | "Condvar"
+            | "Barrier"
+            | "Instant"
+            | "SystemTime"
+            | "Uuid"
+            | "ThreadRng"
+            | "RandomState"
+            | "DefaultHasher"
+    ) || ty_name.starts_with("Atomic")
+        || ty_name.ends_with("Mutex")
+        || ty_name.ends_with("RwLock")
+        || ty_name.ends_with("Cell")
+}
+
+fn is_pure_value_call_expr(call: &SyntaxNode) -> bool {
+    let Some(callee) = call.first_child() else {
+        return false;
+    };
+    let Some((_leading_cc, segs)) = extract_path_segments(&callee) else {
+        return false;
+    };
+    let Some(last) = segs.last().map(String::as_str) else {
+        return false;
+    };
+    let Some(arg_list) = call.children().find(|c| c.kind() == SyntaxKind::ARG_LIST) else {
+        return false;
+    };
+    let args: Vec<SyntaxNode> = arg_list
+        .children()
+        .filter(|c| ast::Expr::can_cast(c.kind()))
+        .collect();
+
+    // 1. Tuple-struct or tuple-enum-variant constructor (`Some(x)`, `Ok::<_, E>(x)`, `MyEnum::Variant(x)`).
+    if last.starts_with(|c: char| c.is_ascii_uppercase())
+        && !is_impure_or_shared_identity_type(last)
+    {
+        return args.iter().all(is_pure_value_expr);
+    }
+
+    // 2. Zero-argument empty value constructor (`Type::new()` / `Type::default()`), excluding
+    //    allocating smart pointers, interior-mutable cells, locks, clocks, and RNG/UUID generators.
+    if args.is_empty()
+        && segs.len() >= 2
+        && matches!(last, "new" | "default")
+        && let Some(ty_seg) = segs.get(segs.len() - 2).map(String::as_str)
+    {
+        return ty_seg.starts_with(|c: char| c.is_ascii_uppercase())
+            && !is_impure_or_shared_identity_type(ty_seg);
+    }
+
+    false
 }
 
 /// Pure memory place expression (`x`, `x.field`, `x.0`, `*x` where inner is place) safe for multiplicity changes (`2 -> 1` or `1 -> 2`).
@@ -941,12 +1012,26 @@ pub fn is_irrefutable_binding_pat(pat_node: &SyntaxNode, ctx: &PredEvalContext<'
     }
 }
 
-/// Extracts bare variable name from `IDENT_PAT` (`x` or `mut x` -> `Some("x")`), failing on `ref` or `@`.
+/// Extracts bare variable name from `IDENT_PAT` (`x` or `mut x` -> `Some("x")`) or single-segment
+/// variable `PATH_EXPR` / `PATH` (`x` -> `Some("x")`), failing on `ref`, `@`, `_`, or paths with `::`/generics.
 pub fn extract_binding_ident_str(node: &SyntaxNode) -> Option<String> {
+    let node = strip_plain_parens(node);
     if node.kind() == SyntaxKind::NAME || node.kind() == SyntaxKind::NAME_REF {
         let tok = node.first_token()?;
         let ident = strip_raw_ident(tok.text());
         return (ident != "_").then(|| ident.to_string());
+    }
+    if matches!(node.kind(), SyntaxKind::PATH_EXPR | SyntaxKind::PATH) {
+        let mut toks = non_noise_tokens(&node);
+        let first = toks.next()?;
+        if toks.next().is_some() || first.kind() != SyntaxKind::IDENT {
+            return None;
+        }
+        let ident = strip_raw_ident(first.text());
+        if ident == "_" || ident.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        return Some(ident.to_string());
     }
     if node.kind() != SyntaxKind::IDENT_PAT {
         return None;
@@ -994,16 +1079,20 @@ pub fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
     if block.kind() != SyntaxKind::BLOCK_EXPR {
         return false;
     }
-    // Labeled blocks (`'a: { break 'a x; }`), `const {}`, or `try {}` are not callable return boundaries,
-    // whereas `async {}` IS its own callable boundary.
+    // `const {}` and `try {}` are not callable return boundaries (`try {}` wraps its tail in `Ok`),
+    // whereas `async {}` IS its own callable boundary, and a plain or labeled `'a: {}` block is a
+    // callable tail iff the block expression itself sits in callable tail position.
+    if block
+        .children_with_tokens()
+        .any(|e| matches!(e.kind(), SyntaxKind::CONST_KW | SyntaxKind::TRY_KW))
+    {
+        return false;
+    }
     if block
         .children_with_tokens()
         .any(|e| e.kind() == SyntaxKind::ASYNC_KW)
     {
         return true;
-    }
-    if block.children().any(|c| c.kind() == SyntaxKind::LABEL) {
-        return false;
     }
     let Some(par) = block.parent() else {
         return false;
@@ -1771,5 +1860,57 @@ fn c() {
         // `c`: `v` shadowed by `let v = 42;` without reading old `v` -> true!
         let push_c = stmt_lists[2].children().nth(1).unwrap();
         assert!(is_unused_after_stmt_slice("v", &push_c));
+    }
+
+    #[test]
+    fn pure_value_constructors_tail_blocks_and_binding_ident_work() {
+        let parse_e =
+            |s: &str| parse_snippet(s, FragmentEntryPoint::Expr, RustEdition::Edition2024).unwrap();
+        assert!(is_pure_value_expr(&parse_e("Some(42)")));
+        assert!(is_pure_value_expr(&parse_e(
+            "Ok::<_, core::convert::Infallible>(String::new())"
+        )));
+        assert!(is_pure_value_expr(&parse_e("Vec::new()")));
+        assert!(!is_pure_value_expr(&parse_e("Mutex::new(0)")));
+        assert!(!is_pure_value_expr(&parse_e("RefCell::new(0)")));
+        assert!(!is_pure_value_expr(&parse_e("Arc::new(1)")));
+        assert!(!is_pure_value_expr(&parse_e("Instant::now()")));
+        assert!(!is_pure_value_expr(&parse_e("String::from(\"abc\")")));
+        assert!(!is_pure_value_expr(&parse_e("compute_next()")));
+
+        assert_eq!(
+            extract_binding_ident_str(&parse_e("value_id")),
+            Some("value_id".to_string())
+        );
+        assert_eq!(extract_binding_ident_str(&parse_e("None")), None);
+        assert_eq!(extract_binding_ident_str(&parse_e("pkg::item")), None);
+
+        let src = r#"
+fn tail_vs_local(flag: bool) -> Result<(), u8> {
+    let _local: Result<(), u8> = 'local: {
+        if flag { return Err(1); }
+        Ok(())
+    };
+    match flag {
+        true => 'arm_tail: {
+            if flag { return Err(2); }
+            Ok(())
+        }
+        false => Ok(()),
+    }
+}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let labeled_blocks: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| {
+                n.kind() == SyntaxKind::BLOCK_EXPR
+                    && n.children().any(|c| c.kind() == SyntaxKind::LABEL)
+            })
+            .collect();
+        assert_eq!(labeled_blocks.len(), 2);
+        assert!(!block_is_tail_of_callable(&labeled_blocks[0]));
+        assert!(block_is_tail_of_callable(&labeled_blocks[1]));
     }
 }

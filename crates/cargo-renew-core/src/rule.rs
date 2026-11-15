@@ -677,7 +677,7 @@ fn derive_metadata_from_requires(
             (true, Some(cs))
         }
         None => {
-            if has_lib_req && all_lib_reqs_const {
+            if all_lib_reqs_const {
                 let cs = max_const_since.map_or(since, |c| c.max(since));
                 (true, Some(cs))
             } else {

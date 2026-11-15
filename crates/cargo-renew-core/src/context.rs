@@ -548,6 +548,7 @@ pub fn check_in_const(node: &SyntaxNode) -> Option<bool> {
     for anc in node.ancestors() {
         let has_tok = |k: SyntaxKind| anc.children_with_tokens().any(|e| e.kind() == k);
         match anc.kind() {
+            SyntaxKind::ATTR => return Some(false),
             SyntaxKind::CONST
             | SyntaxKind::STATIC
             | SyntaxKind::CONST_ARG
@@ -782,5 +783,23 @@ fn with_std() {
             .collect();
         // `v` in `[v; 3 + 4]` is NOT in const!
         assert_eq!(check_in_const(&paths[0]), Some(false));
+    }
+
+    #[test]
+    fn outer_attribute_on_const_or_static_item_is_not_in_const() {
+        let src = "#[allow(dead_code)]\nstatic GLOBAL_FLAG: u8 = 1;\n";
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let meta = parsed
+            .root
+            .descendants()
+            .find(|n| ast::Meta::can_cast(n.kind()))
+            .unwrap();
+        assert_eq!(check_in_const(&meta), Some(false));
+        let lit = parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::LITERAL)
+            .unwrap();
+        assert_eq!(check_in_const(&lit), Some(true));
     }
 }

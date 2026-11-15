@@ -399,6 +399,19 @@ pub fn scan_workspace(
                     }
                     all_findings.push(wf);
                 }
+
+                // Also run `text-rules.toml` across attached module-tree `.rs` files (`design.md §4.10`, `§6`),
+                // while keeping orphan `.rs`, `include!`, `@generated`, `> 2 MiB`, and non-UTF-8 files excluded!
+                if !catalog.text_rules.is_empty() {
+                    run_text_rules_on_attached_rust_file(
+                        &done.planned,
+                        &catalog.text_rules,
+                        config,
+                        &mut stats,
+                        &mut scanned_file_rules,
+                        &mut all_findings,
+                    );
+                }
             }
         }
     }
@@ -2519,6 +2532,153 @@ fn run_text_file_scan(
             allowed_clippy_lints: BTreeSet::new(),
             enclosing_anchor_lines: vec![h.start.line],
             msrv_reliable: task.msrv_reliable,
+            ast_detail: None,
+        });
+    }
+}
+
+fn run_text_rules_on_attached_rust_file(
+    planned: &PlannedRustFile,
+    all_text_rules: &[CompiledTextRule],
+    config: &EffectiveConfig,
+    stats: &mut WorkspaceScanStats,
+    scanned_file_rules: &mut BTreeSet<(String, String)>,
+    out_findings: &mut Vec<WorkspaceFinding>,
+) {
+    let matching_path_rules: Vec<&CompiledTextRule> = all_text_rules
+        .iter()
+        .filter(|r| r.matches_rel_path(&planned.rel_path))
+        .collect();
+    if matching_path_rules.is_empty() {
+        return;
+    }
+
+    let Ok(bytes) = fs::read(&planned.disk_path) else {
+        return;
+    };
+    if bytes.len() > MAX_FILE_BYTES {
+        return;
+    }
+    let Ok(raw_text) = std::str::from_utf8(&bytes) else {
+        return;
+    };
+
+    let effective_msrv = planned.file_ctx.msrv;
+    let effective_edition = Some(planned.file_ctx.edition);
+    let msrv_reliable = planned.file_ctx.is_msrv_reliable;
+
+    let mut active = Vec::new();
+    let mut off_rules = Vec::new();
+    for r in matching_path_rules {
+        let (en, only_off) = config.is_rule_enabled(
+            &r.spec.id,
+            &r.spec.aliases,
+            r.spec.status,
+            r.spec.default,
+            Some(&planned.pkg_dir),
+        );
+        if en {
+            if effective_msrv >= r.spec.since
+                && r.spec
+                    .edition
+                    .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
+            {
+                scanned_file_rules.insert((planned.rel_path.clone(), r.spec.id.clone()));
+            }
+            active.push(r.clone());
+        } else if only_off {
+            off_rules.push(r.clone());
+        }
+    }
+
+    if !off_rules.is_empty() {
+        for f in scan_text_file(
+            raw_text,
+            &planned.rel_path,
+            effective_msrv,
+            effective_edition,
+            msrv_reliable,
+            &off_rules,
+        ) {
+            *stats
+                .off_by_default_rule_sites
+                .entry(f.rule_id)
+                .or_insert(0) += 1;
+        }
+    }
+    if active.is_empty() {
+        return;
+    }
+
+    let hits: Vec<TextFinding> = scan_text_file(
+        raw_text,
+        &planned.rel_path,
+        effective_msrv,
+        effective_edition,
+        msrv_reliable,
+        &active,
+    );
+    let pkg_rel_unix = normalize_pkg_rel_path_unix(&planned.pkg_rel_path);
+    let mut ordinals: HashMap<(String, String), u32> = HashMap::new();
+
+    for h in hits {
+        let ord_key = (h.rule_id.clone(), h.structural_sketch.clone());
+        let ord = *ordinals.entry(ord_key).and_modify(|c| *c += 1).or_insert(0);
+        let fp = FingerprintV1::compute(
+            &h.rule_id,
+            &planned.package_name,
+            &pkg_rel_unix,
+            "",
+            &h.structural_sketch,
+            ord,
+        );
+        let matched_text = raw_text
+            .get(h.byte_range.clone())
+            .unwrap_or_default()
+            .to_string();
+        let context_lines = extract_span_lines(raw_text, h.start.line, h.end.line);
+
+        out_findings.push(WorkspaceFinding {
+            track: RuleTrack::Text,
+            fingerprint: fp,
+            rule_id: h.rule_id,
+            rule_aliases: h.rule_aliases,
+            since: h.since,
+            confidence: h.confidence,
+            status: h.status,
+            default: h.default,
+            message: h.message,
+            keep_when: h.keep_when,
+            check_condition: h.check_condition,
+            verified_by: h.verified_by,
+            behavior: h.behavior,
+            semver: SemverImpact::None,
+            semver_position: SemverPosition::InternalItem,
+            cfg_guarded: false,
+            origin: FindingOrigin::Ast,
+            applicability: h.applicability,
+            suggested_replacement: h.suggested_replacement,
+            package_id: Some(planned.package_id.clone()),
+            package_name: planned.package_name.clone(),
+            manifest_path: planned.manifest_path.clone(),
+            target_name: Some(planned.primary_target_name.clone()),
+            target_kind: Some(planned.primary_target_kind),
+            target_src_path: Some(planned.primary_target_src_path.clone()),
+            target_edition: effective_edition,
+            disk_path: planned.disk_path.clone(),
+            rel_path: planned.rel_path.clone(),
+            pkg_rel_path: pkg_rel_unix.clone(),
+            byte_range: h.byte_range,
+            start: h.start,
+            end: h.end,
+            matched_text,
+            context_lines,
+            scope_chain: String::new(),
+            structural_sketch: h.structural_sketch,
+            clippy_lints: Vec::new(),
+            allowed_clippy_lints: BTreeSet::new(),
+            enclosing_anchor_lines: vec![h.start.line],
+            msrv_reliable,
             ast_detail: None,
         });
     }

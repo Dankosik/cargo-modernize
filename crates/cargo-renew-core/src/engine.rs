@@ -322,6 +322,7 @@ pub fn scan_file(
             bom,
             doc_block,
             extra_tree_offset: 0,
+            frag_host_in_doc: None,
         };
         let env = TreeScanEnv {
             raw_text,
@@ -354,6 +355,7 @@ pub fn scan_file(
                 bom,
                 doc_block,
                 extra_tree_offset: dfrag.body_offset,
+                frag_host_in_doc: Some(&dfrag.host_node),
             };
             let frag_env = TreeScanEnv {
                 raw_text,
@@ -581,6 +583,7 @@ enum CoordMapper<'a> {
         bom: Utf8BomText<'a>,
         doc_block: &'a ExtractedDocBlock,
         extra_tree_offset: usize,
+        frag_host_in_doc: Option<&'a SyntaxNode>,
     },
 }
 
@@ -609,6 +612,7 @@ impl CoordMapper<'_> {
                 bom,
                 doc_block,
                 extra_tree_offset,
+                ..
             } => {
                 let shifted_start =
                     u32::try_from(extra_tree_offset.checked_add(usize::from(tree_range.start()))?)
@@ -655,10 +659,13 @@ impl CoordMapper<'_> {
             Self::Doc {
                 doc_block,
                 extra_tree_offset,
+                frag_host_in_doc,
                 ..
             } => {
                 if *extra_tree_offset == 0 {
                     node_in_tree.clone()
+                } else if let Some(host) = frag_host_in_doc {
+                    (*host).clone()
                 } else {
                     doc_block.root.clone()
                 }
@@ -1034,7 +1041,12 @@ fn evaluate_raw_match(
             Tri::Yes => {}
             Tri::No => return None,
             Tri::Unknown => {
-                if matches!(pred, crate::preds::WherePred::ResolvesTo(_)) {
+                let is_not_in_const = matches!(
+                    pred,
+                    crate::preds::WherePred::Not(inner)
+                        if matches!(inner.as_ref(), crate::preds::WherePred::InConst)
+                );
+                if matches!(pred, crate::preds::WherePred::ResolvesTo(_)) || is_not_in_const {
                     downgraded_to_check = true;
                 } else {
                     return None;
@@ -1359,25 +1371,33 @@ pub(crate) fn check_after_hole_safety(
 ///    `yield`, `yeet`, `become`, `asm!`, or unallowlisted macro call) into a newly introduced closure or `async` block!
 fn detect_after_placeholder_hazards(after: &CompiledAfter, binds: &Binds) -> bool {
     let raw = &after.raw_src;
+    let introduces_closure_or_async =
+        raw.contains("||") || raw.contains('|') || raw.contains("async ");
     for (h_name, bound) in binds {
-        let Some(node) = bound.as_node() else {
-            continue;
-        };
-        let needle_dot = format!("${h_name}.");
-        if raw.contains(&needle_dot)
-            && let Some(int_lit) = parse_int_literal_node(node)
-            && int_lit.suffix.is_none()
-        {
-            // Unsuffixed integer literal receiver on an inherent primitive method (`E0689`)!
-            return true;
-        }
+        if let Some(node) = bound.as_node() {
+            let needle_dot = format!("${h_name}.");
+            if raw.contains(&needle_dot)
+                && let Some(int_lit) = parse_int_literal_node(node)
+                && int_lit.suffix.is_none()
+            {
+                // Unsuffixed integer literal receiver on an inherent primitive method (`E0689`)!
+                return true;
+            }
 
-        // Check if `after` introduces a closure (`||` or `|...|`) or `async` block wrapping `$h_name`.
-        let introduces_closure_or_async =
-            raw.contains("||") || raw.contains('|') || raw.contains("async ");
-        if introduces_closure_or_async
-            && raw.contains(&format!("${h_name}"))
-            && subtree_has_escaping_control_flow(node)
+            // Check if `after` introduces a closure (`||` or `|...|`) or `async` block wrapping `$h_name`.
+            if introduces_closure_or_async
+                && raw.contains(&format!("${h_name}"))
+                && subtree_has_escaping_control_flow(node)
+            {
+                return true;
+            }
+        } else if let crate::preds::BoundKind::Seq { ref elements, .. } = bound.kind
+            && introduces_closure_or_async
+            && raw.contains(&format!("$$${h_name}"))
+            && elements
+                .iter()
+                .filter_map(|el| el.as_node())
+                .any(subtree_has_escaping_control_flow)
         {
             return true;
         }
@@ -1711,5 +1731,55 @@ before.expr = "$s.windows(2)"
         // `array-win` overlaps `.windows(2)` in `slice-sorted`'s skeleton and MUST be suppressed!
         assert_eq!(out.findings.len(), 1);
         assert_eq!(out.findings[0].rule_id, "slice-sorted");
+    }
+
+    #[test]
+    fn doctest_macro_resolves_local_import_and_not_in_const_handles_macro_fragments() {
+        let inv = InventoryIndex::builtin();
+        let dur_rule = CompiledRule::from_toml_str(
+            r#"
+id = "dur-check"
+message = "Use from_mins."
+requires = ["duration_constructors_lite"]
+confidence = "exact"
+status = "stable"
+behavior = "none"
+
+[[form]]
+before.expr = "$d::from_secs($n)"
+where.d = "resolves_to(std::time::Duration)"
+where.n = ["int_literal", "not(in_const)"]
+
+[[form.after]]
+when = "$n == 60"
+expr = "$d::from_mins(1)"
+"#,
+            inv,
+        )
+        .unwrap();
+
+        let code = r#"
+use std::time::Duration;
+
+/// ```
+/// # use std::time::Duration;
+/// assert_eq!(Duration::from_secs(60).as_secs(), 60);
+/// ```
+fn demo() {
+    assert_eq!(const { Duration::from_secs(60) }.as_secs(), 60);
+    assert_eq!(Duration::from_secs(60).as_secs(), 60);
+}
+"#;
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 98), RustEdition::Edition2024);
+        let out = scan_file_default(code, &fctx, &[dur_rule]);
+        // Must match the doctest `assert_eq!` AND the non-const `assert_eq!` in `demo()`,
+        // while rejecting `const { Duration::from_secs(60) }`!
+        assert_eq!(out.findings.len(), 2);
+        assert!(matches!(
+            out.findings[0].origin,
+            FindingOrigin::DocExample { .. }
+        ));
+        assert_eq!(out.findings[1].confidence, Confidence::Check);
     }
 }

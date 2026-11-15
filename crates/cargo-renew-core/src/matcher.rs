@@ -239,7 +239,14 @@ fn compute_matched_node_range(
         }
     }
 
-    let end_offset = candidate.text_range().end();
+    let end_offset = if candidate.kind() == SyntaxKind::MACRO_CALL {
+        candidate
+            .children()
+            .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
+            .map_or_else(|| candidate.text_range().end(), |tt| tt.text_range().end())
+    } else {
+        candidate.text_range().end()
+    };
     let start = start_offset.min(end_offset);
     (TextRange::new(start, end_offset), preserved_vis)
 }
@@ -417,20 +424,25 @@ fn match_node(
                 return None;
             }
         }
-        // Ignore optional trailing commas inside lists/arms so `Some(x) => y` matches `Some(x) => y,`.
-        if let NodeOrToken::Token(ref t) = el
-            && t.kind() == SyntaxKind::COMMA
-            && matches!(
-                p.kind(),
-                SyntaxKind::MATCH_ARM
-                    | SyntaxKind::ARG_LIST
-                    | SyntaxKind::PARAM_LIST
-                    | SyntaxKind::RECORD_EXPR_FIELD_LIST
-                    | SyntaxKind::RECORD_PAT_FIELD_LIST
-                    | SyntaxKind::GENERIC_ARG_LIST
-            )
-        {
-            return None;
+        // Ignore optional trailing commas inside lists/arms so `Some(x) => y` matches `Some(x) => y,`,
+        // and ignore contextual trailing `;` on `MACRO_CALL` (`assert!(...);` vs `let _ = assert!(...)` / `mac! { ... }`).
+        if let NodeOrToken::Token(ref t) = el {
+            if t.kind() == SyntaxKind::SEMICOLON && p.kind() == SyntaxKind::MACRO_CALL {
+                return None;
+            }
+            if t.kind() == SyntaxKind::COMMA
+                && matches!(
+                    p.kind(),
+                    SyntaxKind::MATCH_ARM
+                        | SyntaxKind::ARG_LIST
+                        | SyntaxKind::PARAM_LIST
+                        | SyntaxKind::RECORD_EXPR_FIELD_LIST
+                        | SyntaxKind::RECORD_PAT_FIELD_LIST
+                        | SyntaxKind::GENERIC_ARG_LIST
+                )
+            {
+                return None;
+            }
         }
         Some(el)
     };
@@ -878,7 +890,22 @@ fn match_token_tree(
     let p_close = p.last_token().map(|t| t.kind());
     let c_open = c.first_token().map(|t| t.kind());
     let c_close = c.last_token().map(|t| t.kind());
-    if p_open != c_open || p_close != c_close {
+    let is_outer_macro_tt = p
+        .parent()
+        .is_some_and(|par| par.kind() == SyntaxKind::MACRO_CALL);
+    let is_delim_pair = |open: Option<SyntaxKind>, close: Option<SyntaxKind>| {
+        matches!(
+            (open, close),
+            (Some(SyntaxKind::L_PAREN), Some(SyntaxKind::R_PAREN))
+                | (Some(SyntaxKind::L_BRACK), Some(SyntaxKind::R_BRACK))
+                | (Some(SyntaxKind::L_CURLY), Some(SyntaxKind::R_CURLY))
+        )
+    };
+    if is_outer_macro_tt {
+        if !is_delim_pair(p_open, p_close) || !is_delim_pair(c_open, c_close) {
+            return false;
+        }
+    } else if p_open != c_open || p_close != c_close {
         return false;
     }
 
@@ -1424,18 +1451,28 @@ fn try_match_ufcs(
     // Check type qualifier before `::method`: `<T>::method` OR `Type::method` (primitive or PascalCase, NEVER `module::func`!).
     let qual_node: Option<SyntaxNode>;
     if let Some(q_path) = c_path.children().find(|ch| ch.kind() == SyntaxKind::PATH) {
-        let Some((_lc, q_segs)) = extract_path_segments(&q_path) else {
-            return false;
-        };
-        let Some(type_seg) = q_segs.last() else {
-            return false;
-        };
-        let is_type = PRIMITIVE_TYPE_NAMES.contains(&type_seg.as_str())
-            || type_seg.starts_with(|ch: char| ch.is_ascii_uppercase());
-        if !is_type {
-            return false;
+        if q_path
+            .first_token()
+            .is_some_and(|t| t.kind() == SyntaxKind::L_ANGLE)
+        {
+            // `<[u8]>::windows(bytes, 2)` or `<T as Trait>::method(recv, ...)` where `<...>` is a child `PATH`.
+            qual_node = q_path
+                .descendants()
+                .find(|ch| ast::Type::can_cast(ch.kind()));
+        } else {
+            let Some((_lc, q_segs)) = extract_path_segments(&q_path) else {
+                return false;
+            };
+            let Some(type_seg) = q_segs.last() else {
+                return false;
+            };
+            let is_type = PRIMITIVE_TYPE_NAMES.contains(&type_seg.as_str())
+                || type_seg.starts_with(|ch: char| ch.is_ascii_uppercase());
+            if !is_type {
+                return false;
+            }
+            qual_node = Some(q_path);
         }
-        qual_node = Some(q_path);
     } else if c_last_seg
         .children_with_tokens()
         .any(|e| e.kind() == SyntaxKind::L_ANGLE)
@@ -2555,5 +2592,31 @@ fn mid_block(c: bool) -> Result<(), u32> {
         assert_eq!(hits_ok.len(), 1);
         let mid = lookup_bind(&hits_ok[0].binds, "mid").unwrap();
         assert!(mid.norm_text().starts_with("x1 , x2"));
+    }
+
+    #[test]
+    fn macro_call_matches_any_outer_delimiter_and_preserves_trailing_semicolon() {
+        let code = r#"
+fn check_mac(xs: &[u8]) {
+    debug_assert![matches!(xs.first(), Some(_))];
+}
+"#;
+        let hits = run_pattern_on_src(FragmentKind::Macro, "debug_assert!(matches!($$$a))", code);
+        assert_eq!(hits.len(), 1);
+        let matched =
+            &code[usize::from(hits[0].tree_range.start())..usize::from(hits[0].tree_range.end())];
+        assert_eq!(matched, "debug_assert![matches!(xs.first(), Some(_))]");
+    }
+
+    #[test]
+    fn angle_bracket_type_ufcs_matches_method_pattern() {
+        let code = r#"
+fn check_ufcs(items: &[u32]) {
+    let _ = <[u32]>::chunks(items, 4);
+}
+"#;
+        let hits = run_pattern_on_src(FragmentKind::Expr, "$s.chunks($n)", code);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].via_ufcs);
     }
 }

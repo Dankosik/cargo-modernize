@@ -1086,3 +1086,81 @@ rust-version = "1.88"
     assert_eq!(summary_obj["reason"], "renew-summary");
     assert_eq!(summary_obj["basis"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn text_rules_scan_attached_rust_modules_while_excluding_orphan_rs_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rules_dir = tmp.path().join("rules_pack");
+    write_file_all(
+        &rules_dir.join("triage.toml"),
+        "covers = [\"1.56\", \"1.100\"]\n",
+    );
+    write_file_all(
+        &rules_dir.join("text-rules.toml"),
+        r#"[[rule]]
+id = "legacy-cli-flag"
+since = "1.88"
+confidence = "check"
+status = "stable"
+default = "on"
+behavior = "none"
+verified-by = "reading"
+summary = "Replace `--old-cli-flag` with `--new-cli-flag`."
+check-message = "invocation targets the modern test harness"
+files = ["*"]
+pattern = "--old-cli-flag"
+replacement = "--new-cli-flag"
+"#,
+    );
+
+    let ws_dir = tmp.path().join("ws");
+    write_file_all(
+        &ws_dir.join("Cargo.toml"),
+        r#"[package]
+name = "flag-check"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("src/lib.rs"),
+        r#"pub fn runner_args() -> &'static [&'static str] {
+    &["--old-cli-flag"]
+}
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("tests/ui/unattached_case.rs"),
+        "fn main() { let _ = \"--old-cli-flag\"; }\n",
+    );
+    write_file_all(
+        &ws_dir.join("scripts/run.sh"),
+        "#!/bin/sh\ncargo test -- --old-cli-flag\n",
+    );
+
+    let out = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .args(["--rules"])
+        .arg(&rules_dir)
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut hit_files = Vec::new();
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            hit_files.push(
+                v["message"]["spans"][0]["file_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+    }
+    hit_files.sort();
+    assert_eq!(hit_files, vec!["scripts/run.sh", "src/lib.rs"]);
+}

@@ -554,12 +554,22 @@ fn detect_result_map(n: &SyntaxNode) -> Option<RawMatch> {
         return None;
     };
 
+    let has_stmts_val = i128::from(!ok_arm.stmts.is_empty());
+    let stmts_bound = build_stmt_seq_bound(&ok_arm.stmt_container, &ok_arm.stmts);
     let binds: Binds = vec![
         ("scrut".to_string(), Bound::from_node(scrut, None, false)),
-        ("ok_pat".to_string(), Bound::from_node(ok_arm.0, None, true)),
+        (
+            "ok_pat".to_string(),
+            Bound::from_node(ok_arm.ok_pat, None, true),
+        ),
         (
             "ok_body".to_string(),
-            Bound::from_node(ok_arm.1, None, false),
+            Bound::from_node(ok_arm.ok_arg, None, false),
+        ),
+        ("ok_stmts".to_string(), stmts_bound),
+        (
+            "has_stmts".to_string(),
+            Bound::from_computed(has_stmts_val.to_string(), Some(has_stmts_val)),
         ),
         ("err_var".to_string(), Bound::from_node(err_arm, None, true)),
     ];
@@ -618,7 +628,38 @@ fn extract_identity_err_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<Syntax
     Some(err_pat)
 }
 
-fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<(SyntaxNode, SyntaxNode)> {
+struct ExtractedOkArm {
+    ok_pat: SyntaxNode,
+    stmt_container: Option<SyntaxNode>,
+    stmts: Vec<SyntaxNode>,
+    ok_arg: SyntaxNode,
+}
+
+fn build_stmt_seq_bound(container: &Option<SyntaxNode>, stmts: &[SyntaxNode]) -> Bound {
+    let (Some(c_node), Some(first), Some(last)) = (container.as_ref(), stmts.first(), stmts.last())
+    else {
+        return Bound::from_seq(Vec::new(), None, String::new(), String::new());
+    };
+    let start = first.text_range().start();
+    let end = last.text_range().end();
+    let combined = TextRange::new(start, end);
+    let c_start = c_node.text_range().start();
+    let c_str = c_node.text().to_string();
+    let raw = c_str
+        .get(usize::from(start - c_start)..usize::from(end - c_start))
+        .unwrap_or_default()
+        .to_string();
+    let norm: String = stmts
+        .iter()
+        .flat_map(non_noise_tokens)
+        .map(|t| strip_raw_ident(t.text()).to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let elements = stmts.iter().cloned().map(NodeOrToken::Node).collect();
+    Bound::from_seq(elements, Some(combined), raw, norm)
+}
+
+fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<ExtractedOkArm> {
     if pat.kind() != SyntaxKind::TUPLE_STRUCT_PAT {
         return None;
     }
@@ -626,6 +667,9 @@ fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<(SyntaxNode, Syn
     let ctor_str: String = non_noise_tokens(&ctor_path)
         .map(|t| strip_raw_ident(t.text()).to_string())
         .collect();
+    if ctor_str != "Err" && ctor_str != "Ok" {
+        return None;
+    }
     if ctor_str != "Ok" {
         return None;
     }
@@ -637,16 +681,49 @@ fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<(SyntaxNode, Syn
 
     let val_stripped = strip_plain_parens(val);
     if let Some(ok_arg) = extract_single_call_arg(&val_stripped, "Ok") {
-        return Some((ok_inner_pat, ok_arg));
+        return Some(ExtractedOkArm {
+            ok_pat: ok_inner_pat,
+            stmt_container: None,
+            stmts: Vec::new(),
+            ok_arg,
+        });
     }
-    if val_stripped.kind() == SyntaxKind::BLOCK_EXPR
-        && let Some(stmt_list) = val_stripped
+    if val_stripped.kind() == SyntaxKind::BLOCK_EXPR {
+        let has_block_modifier = val_stripped.children_with_tokens().any(|el| {
+            matches!(
+                el.kind(),
+                SyntaxKind::ASYNC_KW
+                    | SyntaxKind::UNSAFE_KW
+                    | SyntaxKind::CONST_KW
+                    | SyntaxKind::TRY_KW
+                    | SyntaxKind::GEN_KW
+                    | SyntaxKind::LABEL
+                    | SyntaxKind::ATTR
+            )
+        });
+        if has_block_modifier {
+            return None;
+        }
+        if let Some(stmt_list) = val_stripped
             .children()
             .find(|c| c.kind() == SyntaxKind::STMT_LIST)
-        && let Some(tail) = stmt_list.last_child()
-        && let Some(ok_arg) = extract_single_call_arg(&strip_plain_parens(&tail), "Ok")
-    {
-        return Some((ok_inner_pat, ok_arg));
+        {
+            let children: Vec<SyntaxNode> = stmt_list
+                .children()
+                .filter(|c| c.kind() != SyntaxKind::ATTR)
+                .collect();
+            if let Some((tail, prefix)) = children.split_last()
+                && ast::Expr::can_cast(tail.kind())
+                && let Some(ok_arg) = extract_single_call_arg(&strip_plain_parens(tail), "Ok")
+            {
+                return Some(ExtractedOkArm {
+                    ok_pat: ok_inner_pat,
+                    stmt_container: Some(stmt_list),
+                    stmts: prefix.to_vec(),
+                    ok_arg,
+                });
+            }
+        }
     }
     None
 }
