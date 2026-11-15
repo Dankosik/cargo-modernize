@@ -1,0 +1,4 @@
+# Non-Rust text modernization rules (`design.md §4.2`, `T03`, `T11`).
+# `Cargo.toml`, `.rs` files outside target module trees, and snapshot files
+# (`*.stderr`, `*.stdout`, `*.snap`, `*.snap.new`, `*.expect`) are strictly excluded.
+rule = []

@@ -1,3 +1,160 @@
-fn main() {
-    println!("cargo-renew {}", env!("CARGO_PKG_VERSION"));
+//! `cargo renew` / `cargo-renew` CLI entry point (`design.md §4.6`, `§4.7`, `T03`).
+
+mod cli;
+mod report;
+
+use crate::cli::{CliArgs, OutputFormat};
+use crate::report::{ReportRenderOptions, render_json_report, render_text_report};
+use cargo_renew_core::{
+    CatalogBundle, DiscoveryOptions, EffectiveConfig, ScanScope, WorkspaceModel, scan_workspace,
+};
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args = CliArgs::parse_from_env();
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = writeln!(io::stderr(), "error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(args: CliArgs) -> Result<(), String> {
+    // 1. Load built-in or `--rules <dir>` catalog bundle.
+    let catalog = match &args.rules_dir {
+        Some(dir) => CatalogBundle::from_rules_dir(dir)?,
+        None => CatalogBundle::builtin()?,
+    };
+
+    // 2. Validate `--rule <id>` filters against known rule IDs and aliases.
+    if !args.rules_only.is_empty() {
+        validate_known_rules(&args.rules_only, &catalog)?;
+    }
+
+    // 3. Discover workspace, packages, targets, MSRV, edition, and `[lints]` safely (`RUSTUP_AUTO_INSTALL=0`).
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("failed to determine current working directory: {e}"))?;
+    let disc_opts = DiscoveryOptions {
+        manifest_path: args.manifest_path.clone(),
+        cwd: Some(cwd.clone()),
+        assume_rust_version: args.assume_rust_version,
+        ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
+        cargo_bin: None,
+        rustc_bin: None,
+    };
+    let ws = WorkspaceModel::discover(&disc_opts)?;
+
+    // 4. Validate `-p <pkg>` filters against workspace member packages.
+    for pkg_name in &args.packages {
+        if !ws.packages.iter().any(|p| &p.name == pkg_name) {
+            let available: Vec<&str> = ws.packages.iter().map(|p| p.name.as_str()).collect();
+            return Err(format!(
+                "package `{pkg_name}` not found in workspace (available: {})",
+                available.join(", ")
+            ));
+        }
+    }
+
+    // 5. Resolve explicit positional `<paths>` relative to `cwd` (or `ws.workspace_root`).
+    let mut resolved_paths = Vec::with_capacity(args.paths.len());
+    for raw_p in &args.paths {
+        let resolved = resolve_cli_scope_path(raw_p, &cwd, &ws.workspace_root)?;
+        resolved_paths.push(resolved);
+    }
+
+    // 6. Load hierarchical `.cargo-renew.toml` (`workspace_root` + member `pkg_dir`s) merged with CLI flags.
+    let pkg_dirs: Vec<PathBuf> = ws.packages.iter().map(|p| p.pkg_dir.clone()).collect();
+    let config = EffectiveConfig::load(
+        &ws.workspace_root,
+        &pkg_dirs,
+        env!("CARGO_PKG_VERSION"),
+        args.enable.iter().cloned().collect(),
+        args.disable.iter().cloned().collect(),
+        args.rules_only.iter().cloned().collect(),
+        args.preview,
+    )?;
+
+    // 7. Execute `ScanScope` planner and AST / `Cargo.toml` / text passes.
+    let scope = ScanScope {
+        packages: args.packages.iter().cloned().collect::<BTreeSet<_>>(),
+        paths: resolved_paths,
+    };
+    let scan_report = scan_workspace(&ws, &catalog, &config, &scope)?;
+
+    // 8. Apply optional `--limit <N>`.
+    let displayed_slice = match args.limit {
+        Some(limit) if limit < scan_report.findings.len() => &scan_report.findings[..limit],
+        _ => &scan_report.findings[..],
+    };
+
+    // 9. Format and write report (`text` or Cargo `compiler-message` `json`).
+    let render_opts = ReportRenderOptions {
+        summary_only: args.summary,
+        is_narrowed: args.is_narrowed(),
+        clippy_messages_supplied: false,
+    };
+    let rendered = match args.format {
+        OutputFormat::Text => render_text_report(&scan_report, displayed_slice, render_opts),
+        OutputFormat::Json => {
+            render_json_report(&scan_report, displayed_slice, &catalog, render_opts)
+        }
+    };
+
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(rendered.as_bytes())
+        .map_err(|e| format!("failed to write report to stdout: {e}"))?;
+    stdout
+        .flush()
+        .map_err(|e| format!("failed to flush stdout: {e}"))?;
+
+    Ok(())
+}
+
+fn validate_known_rules(requested: &[String], catalog: &CatalogBundle) -> Result<(), String> {
+    for req in requested {
+        let found_ast = catalog
+            .ast_rules
+            .iter()
+            .any(|r| r.id == *req || r.aliases.iter().any(|a| a == req));
+        let found_mf = catalog
+            .manifest_rules
+            .iter()
+            .any(|r| r.id == *req || r.aliases.iter().any(|a| a == req));
+        let found_txt = catalog
+            .text_rules
+            .iter()
+            .any(|r| r.spec.id == *req || r.spec.aliases.iter().any(|a| a == req));
+        if !found_ast && !found_mf && !found_txt {
+            return Err(format!("unknown rule `{req}` in active catalog"));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_cli_scope_path(
+    raw: &Path,
+    cwd: &Path,
+    workspace_root: &Path,
+) -> Result<PathBuf, String> {
+    if raw.is_absolute() {
+        if raw.exists() {
+            return Ok(raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf()));
+        }
+        return Err(format!("path `{}` does not exist", raw.display()));
+    }
+    let from_cwd = cwd.join(raw);
+    if from_cwd.exists() {
+        return Ok(from_cwd.canonicalize().unwrap_or(from_cwd));
+    }
+    let from_ws = workspace_root.join(raw);
+    if from_ws.exists() {
+        return Ok(from_ws.canonicalize().unwrap_or(from_ws));
+    }
+    Err(format!("path `{}` does not exist", raw.display()))
 }

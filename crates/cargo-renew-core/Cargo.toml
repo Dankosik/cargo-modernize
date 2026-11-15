@@ -7,11 +7,18 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+cargo_metadata.workspace = true
+globset.workspace = true
+ignore.workspace = true
 ra_ap_parser.workspace = true
 ra_ap_syntax.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true

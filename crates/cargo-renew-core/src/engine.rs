@@ -9,6 +9,7 @@ use crate::context::{
 };
 use crate::detectors::{detector_root_kind, run_detector};
 use crate::docs::{DocScanStats, ExtractedDocBlock, extract_doc_blocks};
+use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
 use crate::fragments::{
     ExtractedFragment, FragmentSourceKind, FragmentStats, MAX_FRAGMENT_DEPTH,
     extract_fragments_from_tree, is_allowlisted_pure_macro,
@@ -108,9 +109,13 @@ pub struct Finding {
     /// Disk byte ranges of `$hole`s preserved in the replacement (or in `before` for diagnostic-only rules).
     pub preserved_hole_ranges: Vec<Range<usize>>,
     pub specificity: usize,
+    /// Enclosing named AST item chain (`mod:..::impl:..::fn:..`) for `v1` fingerprinting & `@scope` suppression (`T03`).
+    pub scope_chain: String,
+    /// $\alpha$-normalized structural sketch for `v1` 64-bit fingerprinting (`T03`).
+    pub structural_sketch: String,
 }
 
-/// Observability counters emitted per scanned file (`T02`, E3, `stress-ui`).
+/// Observability counters emitted per scanned file (`T02`, `T03`, E3, `stress-ui`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileScanStats {
     pub parse_errors: usize,
@@ -126,6 +131,7 @@ pub struct FileScanStats {
     pub doc_blocks_seen: usize,
     pub doc_blocks_parsed: usize,
     pub doc_blocks_skipped_compile_fail: usize,
+    pub hidden_by_env_tier: usize,
 }
 
 /// Complete output of `scan_file`.
@@ -227,6 +233,7 @@ pub fn scan_file(
         DispatchTable::build(&target_eligible_rules, file_ctx.edition, &file_idents);
 
     let mut raw_findings: Vec<Finding> = Vec::new();
+    let hidden_by_env_tier = std::cell::Cell::new(0usize);
 
     // ========================================================================
     // Pass 1: Main file AST
@@ -243,6 +250,7 @@ pub fn scan_file(
             type_oracle,
             dispatch: &main_dispatch,
             coord: &coord,
+            hidden_by_env_tier: &hidden_by_env_tier,
         };
         stats.skipped_deep_subtrees += scan_syntax_tree(&parsed.root, &env, &mut raw_findings);
     }
@@ -279,6 +287,7 @@ pub fn scan_file(
             type_oracle,
             dispatch: &main_dispatch,
             coord: &coord,
+            hidden_by_env_tier: &hidden_by_env_tier,
         };
         stats.skipped_deep_subtrees += scan_syntax_tree(&frag.root, &env, &mut raw_findings);
     }
@@ -319,6 +328,7 @@ pub fn scan_file(
             type_oracle,
             dispatch: &doc_dispatch,
             coord: &coord,
+            hidden_by_env_tier: &hidden_by_env_tier,
         };
         let _ = doc_env_tier; // Checked in `compute_effective_ctx_for_coord`.
         stats.skipped_deep_subtrees += scan_syntax_tree(&doc_block.root, &env, &mut raw_findings);
@@ -350,12 +360,14 @@ pub fn scan_file(
                 type_oracle,
                 dispatch: &doc_dispatch,
                 coord: &frag_coord,
+                hidden_by_env_tier: &hidden_by_env_tier,
             };
             stats.skipped_deep_subtrees +=
                 scan_syntax_tree(&dfrag.root, &frag_env, &mut raw_findings);
         }
     }
 
+    stats.hidden_by_env_tier = hidden_by_env_tier.get();
     let resolved = resolve_file_conflicts(raw_findings);
     ScanFileOutput {
         findings: resolved,
@@ -709,6 +721,7 @@ struct TreeScanEnv<'a> {
     type_oracle: &'a dyn TypeOracle,
     dispatch: &'a DispatchTable<'a>,
     coord: &'a CoordMapper<'a>,
+    hidden_by_env_tier: &'a std::cell::Cell<usize>,
 }
 
 fn scan_syntax_tree(
@@ -779,6 +792,7 @@ fn run_dispatch_entry(
             );
             for rm in raw_matches {
                 if let Some(finding) = evaluate_raw_match(
+                    candidate,
                     rule,
                     Some(form),
                     Some(ed_pat),
@@ -795,6 +809,7 @@ fn run_dispatch_entry(
         DispatchEntry::Detector { rule, det_name } => {
             if let Some(rm) = run_detector(det_name, candidate, env.file_ctx, env.edition)
                 && let Some(finding) = evaluate_raw_match(
+                    candidate,
                     rule,
                     None,
                     None,
@@ -813,6 +828,7 @@ fn run_dispatch_entry(
 
 #[allow(clippy::too_many_arguments)]
 fn evaluate_raw_match(
+    candidate: &SyntaxNode,
     rule: &CompiledRule,
     form: Option<&CompiledForm>,
     ed_pat: Option<&EditionPattern>,
@@ -972,6 +988,7 @@ fn evaluate_raw_match(
             .effective_env_tier
             .supports(rule.crate_tier, env.file_ctx.target_kind)
         {
+            env.hidden_by_env_tier.set(env.hidden_by_env_tier.get() + 1);
             return None;
         }
         if in_const == Some(true)
@@ -998,6 +1015,7 @@ fn evaluate_raw_match(
         )
     } else {
         let mut chosen: Option<(&CompiledAfter, Binds, bool)> = None;
+        let mut saw_env_tier_rejection = false;
         for cand_after in after_variants {
             if node_ctx.effective_msrv < cand_after.since {
                 continue;
@@ -1006,6 +1024,7 @@ fn evaluate_raw_match(
                 .effective_env_tier
                 .supports(cand_after.crate_tier, env.file_ctx.target_kind)
             {
+                saw_env_tier_rejection = true;
                 continue;
             }
             if in_const == Some(true)
@@ -1036,7 +1055,12 @@ fn evaluate_raw_match(
             break;
         }
 
-        let (winner, v_binds, hazard) = chosen?;
+        let Some((winner, v_binds, hazard)) = chosen else {
+            if saw_env_tier_rejection {
+                env.hidden_by_env_tier.set(env.hidden_by_env_tier.get() + 1);
+            }
+            return None;
+        };
         let pres = collect_preserved_hole_ranges(winner, &v_binds);
         (
             winner.since,
@@ -1101,6 +1125,28 @@ fn evaluate_raw_match(
     let start = env.line_index.line_col(env.raw_text, disk_range.start);
     let end = env.line_index.line_col(env.raw_text, disk_range.end);
 
+    let main_host = env.coord.main_node_for(&raw_match.tail_node);
+    let in_doc_example = matches!(origin, FindingOrigin::DocExample { .. });
+    let scope_chain = compute_scope_chain(main_host, in_doc_example);
+
+    let scalar_lit_ranges: Vec<TextRange> = final_binds
+        .iter()
+        .filter_map(|(_k, b)| {
+            let n = b.as_node()?;
+            if n.kind() == SyntaxKind::LITERAL {
+                b.tree_range
+            } else {
+                None
+            }
+        })
+        .collect();
+    let structural_sketch = compute_structural_sketch(
+        candidate,
+        raw_match.tree_range,
+        raw_match.via_return_pair,
+        &scalar_lit_ranges,
+    );
+
     Some(Finding {
         rule_id: rule.id.clone(),
         rule_aliases: rule.aliases.clone(),
@@ -1139,6 +1185,8 @@ fn evaluate_raw_match(
             .collect(),
         preserved_hole_ranges,
         specificity,
+        scope_chain,
+        structural_sketch,
     })
 }
 

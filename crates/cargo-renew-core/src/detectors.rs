@@ -23,8 +23,11 @@ pub const BUILTIN_DETECTORS: &[&str] = &[
     "cargo_directives",
 ];
 
+/// Internal test-only detector name used by `T03` integration tests to verify `catch_unwind` isolation.
+pub const TEST_PANIC_DETECTOR: &str = "__test_panic_detector";
+
 pub fn is_known_detector(name: &str) -> bool {
-    BUILTIN_DETECTORS.contains(&name)
+    BUILTIN_DETECTORS.contains(&name) || name == TEST_PANIC_DETECTOR
 }
 
 /// Dispatch `SyntaxKind` for a built-in detector (`O(1)` dispatch in `engine.rs`).
@@ -36,6 +39,7 @@ pub fn detector_root_kind(name: &str) -> Option<SyntaxKind> {
         "if_let_guard" => Some(SyntaxKind::MATCH_ARM),
         "result_map" => Some(SyntaxKind::MATCH_EXPR),
         "cargo_directives" => Some(SyntaxKind::MACRO_CALL),
+        TEST_PANIC_DETECTOR => Some(SyntaxKind::FN),
         _ => None,
     }
 }
@@ -54,6 +58,17 @@ pub fn run_detector(
         "if_let_guard" => detect_if_let_guard(candidate),
         "result_map" => detect_result_map(candidate),
         "cargo_directives" => detect_cargo_directives(candidate, file_ctx, edition),
+        TEST_PANIC_DETECTOR => {
+            if candidate
+                .children()
+                .find(|c| c.kind() == SyntaxKind::NAME)
+                .and_then(|n| n.first_token())
+                .is_some_and(|t| t.text() == "trigger_renew_test_panic")
+            {
+                panic!("intentional test detector panic on trigger_renew_test_panic");
+            }
+            None
+        }
         _ => None,
     }
 }

@@ -1,0 +1,3 @@
+# Structural Cargo.toml modernization rules evaluated via `toml_edit::DocumentMut` + `WorkspaceModel`
+# (`design.md §4.2`, `§4.6`, `T03`, `T11`).
+rule = []

@@ -1,0 +1,143 @@
+//! Command-line argument parser for `cargo renew` / `cargo-renew` (`design.md §4.6`, `§4.7`, `T03`).
+
+use cargo_renew_core::inventory::RustMinorVersion;
+use clap::{Parser, ValueEnum};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Output format for `cargo renew` (`design.md §4.7`, `§9`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+/// Rust workspace modernization scanner for std, language, Cargo, and edition changes.
+#[derive(Debug, Clone, Parser)]
+#[command(
+    name = "cargo-renew",
+    bin_name = "cargo renew",
+    version,
+    about = "Scan a Rust workspace for standard library, language, Cargo, and edition modernizations"
+)]
+pub struct CliArgs {
+    /// Narrow the scan to specific file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+
+    /// Narrow the scan to specific workspace packages (`-p <pkg>`).
+    #[arg(short = 'p', long = "package", value_name = "SPEC")]
+    pub packages: Vec<String>,
+
+    /// Path to `Cargo.toml`.
+    #[arg(long = "manifest-path", value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
+
+    /// Output format: human-readable `text` (`format 1`) or Cargo `compiler-message` `json`.
+    #[arg(long = "format", value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+
+    /// Print only the header, per-rule counts table, and summary footer.
+    #[arg(long = "summary")]
+    pub summary: bool,
+
+    /// Run and report only specific rule IDs or aliases (repeatable).
+    #[arg(long = "rule", value_name = "ID")]
+    pub rules_only: Vec<String>,
+
+    /// Enable specific `default = "off"` or disabled rule IDs (repeatable).
+    #[arg(long = "enable", value_name = "ID")]
+    pub enable: Vec<String>,
+
+    /// Disable specific rule IDs (repeatable).
+    #[arg(long = "disable", value_name = "ID")]
+    pub disable: Vec<String>,
+
+    /// Include `status = "preview"` rules.
+    #[arg(long = "preview")]
+    pub preview: bool,
+
+    /// Cap the number of reported findings to `<N>`.
+    #[arg(long = "limit", value_name = "N")]
+    pub limit: Option<usize>,
+
+    /// Load rules from a directory on disk (`--rules <dir>`).
+    #[arg(long = "rules", value_name = "DIR")]
+    pub rules_dir: Option<PathBuf>,
+
+    /// Override the assumed Rust version (`1.NN`) for all packages (used in corpus & regression runs).
+    #[arg(long = "assume-rust-version", value_name = "1.NN", value_parser = parse_rust_minor)]
+    pub assume_rust_version: Option<RustMinorVersion>,
+
+    /// Ignore external `CLIPPY_CONF_DIR` environment variable when locating `clippy.toml`.
+    #[arg(long = "ignore-clippy-conf-dir", hide = true)]
+    pub ignore_clippy_conf_dir: bool,
+}
+
+impl CliArgs {
+    /// Parses CLI arguments, transparently stripping Cargo's leading `"renew"` subcommand token
+    /// when invoked as `cargo renew ...`.
+    pub fn parse_from_env() -> Self {
+        Self::parse_from_iter(std::env::args_os())
+    }
+
+    pub fn parse_from_iter<I, T>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let mut args: Vec<OsString> = iter.into_iter().map(Into::into).collect();
+        if args.get(1).and_then(|s| s.to_str()) == Some("renew") {
+            args.remove(1);
+        }
+        Self::parse_from(args)
+    }
+
+    /// Whether the user explicitly narrowed the report (`--rule`, `<paths>`, `-p`, or `--limit`),
+    /// disabling the automatic `> 50` sites table collapse (`design.md §4.7`).
+    pub fn is_narrowed(&self) -> bool {
+        !self.paths.is_empty()
+            || !self.packages.is_empty()
+            || !self.rules_only.is_empty()
+            || self.limit.is_some()
+    }
+}
+
+fn parse_rust_minor(raw: &str) -> Result<RustMinorVersion, String> {
+    let trimmed = raw.trim();
+    // Accept both `1.NN` and `1.NN.P` (normalizing patch away to minor `1.NN`).
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() == 3 {
+        let _patch: u32 = parts[2]
+            .parse()
+            .map_err(|_| format!("invalid Rust version `{raw}`"))?;
+        return format!("{}.{}", parts[0], parts[1]).parse();
+    }
+    trimmed.parse()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_cargo_subcommand_token_and_parses_flags() {
+        let cli = CliArgs::parse_from_iter([
+            "cargo-renew",
+            "renew",
+            "-p",
+            "core-pkg",
+            "--assume-rust-version",
+            "1.88.0",
+            "--format",
+            "json",
+            "src/lib.rs",
+        ]);
+        assert_eq!(cli.packages, vec!["core-pkg"]);
+        assert_eq!(cli.assume_rust_version, Some(RustMinorVersion::new(1, 88)));
+        assert_eq!(cli.format, OutputFormat::Json);
+        assert_eq!(cli.paths, vec![PathBuf::from("src/lib.rs")]);
+        assert!(cli.is_narrowed());
+    }
+}

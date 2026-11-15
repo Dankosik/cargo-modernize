@@ -105,6 +105,40 @@ impl EnvTier {
     pub const fn has_std_prelude(&self) -> bool {
         matches!(self, Self::Std)
     }
+
+    /// Intersects two `EnvTier` constraints into the strictest common availability (`design.md §4.6`, `T03`):
+    /// used when a single source file is shared by multiple Cargo targets (`lib` + `bin`, `lib` + `test`).
+    pub fn intersect(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Std, Self::Std) => Self::Std,
+            (Self::NoStd { alloc: a }, Self::NoStd { alloc: b }) => Self::NoStd { alloc: *a && *b },
+            (Self::NoStd { alloc: a }, Self::Std) | (Self::Std, Self::NoStd { alloc: a }) => {
+                Self::NoStd { alloc: *a }
+            }
+            (Self::NoStd { alloc: a }, Self::ConditionalNoStd { alloc: b, .. })
+            | (Self::ConditionalNoStd { alloc: b, .. }, Self::NoStd { alloc: a }) => {
+                Self::NoStd { alloc: *a && *b }
+            }
+            (Self::ConditionalNoStd { std_cfg, alloc }, Self::Std)
+            | (Self::Std, Self::ConditionalNoStd { std_cfg, alloc }) => Self::ConditionalNoStd {
+                std_cfg: std_cfg.clone(),
+                alloc: *alloc,
+            },
+            (
+                Self::ConditionalNoStd {
+                    std_cfg: c1,
+                    alloc: a1,
+                },
+                Self::ConditionalNoStd {
+                    std_cfg: c2,
+                    alloc: a2,
+                },
+            ) => Self::ConditionalNoStd {
+                std_cfg: if c1 == c2 { c1.clone() } else { None },
+                alloc: *a1 && *a2,
+            },
+        }
+    }
 }
 
 /// Position of a matched AST node relative to the crate's public SemVer contract (`design.md §4.6`, `Р2-4`).
@@ -138,6 +172,8 @@ pub struct FileContext {
     pub is_published_api_target: bool,
     /// True when `[package].links` is set in `Cargo.toml` (enables `cargo::metadata=K=V` in `build.rs`).
     pub has_links: bool,
+    /// True when `clippy::std_instead_of_core` or `clippy::alloc_instead_of_core` is enabled (`[lints]` or crate root).
+    pub prefer_core_prefix: bool,
     /// Visible Cargo dependency renames for this target: `local_crate_ident -> package_name`
     /// (with `-` normalized to `_`).
     pub dep_renames: BTreeMap<String, String>,
@@ -159,6 +195,7 @@ impl FileContext {
             target_kind: TargetKind::Lib,
             is_published_api_target: false,
             has_links: false,
+            prefer_core_prefix: false,
             dep_renames: BTreeMap::new(),
             known_deps: None,
         }

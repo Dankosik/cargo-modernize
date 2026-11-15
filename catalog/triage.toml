@@ -1,0 +1,4 @@
+# Catalog triage ledger (`design.md §4.2`, `T03`, `T09`, `T11`).
+# Every inventory entry within `covers` receives an explicit disposition in `T11`.
+covers = ["1.64", "1.100"]
+entry = []

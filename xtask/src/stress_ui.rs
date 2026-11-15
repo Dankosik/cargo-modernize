@@ -301,6 +301,7 @@ fn run_one_buffer(
         target_kind,
         is_published_api_target: true,
         has_links: target_kind == TargetKind::CustomBuild,
+        prefer_core_prefix: false,
         dep_renames: BTreeMap::new(),
         known_deps: None,
     };
