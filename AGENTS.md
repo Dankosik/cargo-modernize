@@ -33,3 +33,19 @@ cargo xtask --help
 - Derive rules strictly from primary upstream sources (`catalog/inventory/*.toml`, `rust-lang/rust` `library/` bodies and dogfooding diffs, `RELEASES.md`, and the Rust Edition Guide) and open-source corpus evidence.
 - Every rule must carry explicit `requires`, `confidence`, `status`, `default`, `behavior`, and `semver` metadata, plus compilable `<id>.rs` and `<id>.fixed.rs` fixtures with both positive (`//~ <id>`) and negative twin cases.
 - Do not commit untracked local scratch directories or ignored paths.
+
+## Agent Skills
+
+Engineering skills live in `.agents/skills/` (`.claude/skills` is a symlink to it). They are adapted from [`Dankosik/rust-service-template-rest`](https://github.com/Dankosik/rust-service-template-rest/tree/main/.agents/skills) under the MIT license kept in each skill directory. Load the matching skill before the work it covers:
+
+- `rust-coder` — writing or changing Rust code.
+- `rust-idiomatic` — types, signatures, trait impls, conversions, ownership.
+- `rust-structural-quality` — adding modules, traits, helpers, or deciding placement.
+- `rust-errors` — error types, failure mapping, exit codes, panic isolation.
+- `rust-testing` — writing or reviewing tests and rule fixtures.
+- `rust-debugging` — failing tests, wrong or missing findings, nondeterminism.
+- `rust-performance` — scan time, memory, and allocation claims.
+- `rust-dependencies` — adding or upgrading crates, features, toolchain, or edition.
+- `rust-security` — untrusted workspace input, file writes, subprocesses, resource bounds.
+- `rust-verification` — deciding what executed checks actually prove.
+- `thermo-nuclear-code-quality-review` — user-invoked read-only simplification audit of a diff, crate, or directory.
