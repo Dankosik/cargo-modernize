@@ -1,5 +1,5 @@
-# Non-Rust text modernization rules (CI workflows, scripts, Makefiles, Justfiles, docs).
-# Hard-excludes `Cargo.toml`, `.rs`, snapshots, lockfiles, and vendor directories.
+# Text modernization rules (CI workflows, scripts, Makefiles, Justfiles, docs, and string literals in attached `.rs` files).
+# Hard-excludes `Cargo.toml`, `Cargo.lock`, orphan `.rs` outside module trees, snapshots (`*.snap`, `*.stderr`), and vendor directories.
 
 [[rule]]
 id = "libtest-no-capture"
@@ -10,19 +10,23 @@ default = "on"
 behavior = "none"
 summary = "Use `--no-capture` instead of deprecated `--nocapture` for `cargo test` / libtest"
 explanation = "Rust 1.88 stabilized `--no-capture` as the consistent kebab-case flag replacing `--nocapture` in libtest."
-keep-when = "CI scripts must run on Rust toolchains older than 1.88"
+keep-when = "CI scripts or test runners must support Rust toolchains older than 1.88"
 verified-by = "reading"
 files = [
     ".github/workflows/*.yml",
     ".github/workflows/*.yaml",
     "Makefile",
     "GNUmakefile",
+    "*.mk",
     "justfile",
     "Justfile",
+    ".justfile",
+    "*.just",
     "*.sh",
     "*.bash",
     "*.zsh",
     "*.md",
+    "*.rs",
 ]
 pattern = "--nocapture\\b"
 replacement = "--no-capture"

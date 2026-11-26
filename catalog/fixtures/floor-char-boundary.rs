@@ -1,8 +1,14 @@
-pub fn positive(s: &str, mut i: usize) -> usize {
+pub fn positive(s: &str, mut i: usize, mut j: usize, mut k: usize) -> (usize, usize, usize) {
     while i > 0 && !s.is_char_boundary(i) { //~ floor-char-boundary
         i -= 1;
     }
-    i
+    while j > 0 && !s.is_char_boundary(j) { //~ floor-char-boundary
+        j = j - 1;
+    }
+    while !s.is_char_boundary(k) { //~ floor-char-boundary
+        k = k.saturating_sub(1);
+    }
+    (i, j, k)
 }
 
 pub fn negative(s: &str, mut i: usize, min_bound: usize) -> usize {

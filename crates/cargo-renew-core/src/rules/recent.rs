@@ -301,47 +301,13 @@ fn extract_err_arg(expr: &SyntaxNode) -> Option<SyntaxNode> {
         .or_else(|| ast_utils::extract_call_1(&e, &["std", "result", "Result", "Err"]))
 }
 
-/// Returns `true` when negating `cond` via `sugg::negate_recv` would emit an unreadable
-/// `(!(...))` wrapper (compound `&&`/`||`, ordering comparisons `<`/`<=`/`>`/`>=` that cannot be
-/// flipped safely due to `NaN`, or other non-atomic expressions).
-fn negation_requires_compound_wrap(cond: &SyntaxNode) -> bool {
-    let stripped = ast_utils::peel_parens(cond);
-    if stripped.kind() == SyntaxKind::LITERAL {
-        return false;
-    }
-    if stripped.kind() == SyntaxKind::PREFIX_EXPR
-        && stripped
-            .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::BANG)
-    {
-        return false;
-    }
-    if stripped.kind() == SyntaxKind::BIN_EXPR {
-        let is_eq_or_neq = stripped
-            .children_with_tokens()
-            .filter_map(|e| e.into_token())
-            .find(|t| !crate::syntax_adapter::is_noise_kind(t.kind()))
-            .is_some_and(|op| matches!(op.kind(), SyntaxKind::EQ2 | SyntaxKind::NEQ));
-        return !is_eq_or_neq;
-    }
-    !matches!(
-        stripped.kind(),
-        SyntaxKind::PATH_EXPR
-            | SyntaxKind::CALL_EXPR
-            | SyntaxKind::METHOD_CALL_EXPR
-            | SyntaxKind::FIELD_EXPR
-            | SyntaxKind::INDEX_EXPR
-            | SyntaxKind::MACRO_EXPR
-    )
-}
-
-/// For early-return guard clauses (`if cond { return Err(e); } Ok(())`), only suggest rewriting
-/// when the condition is single-line and negating it stays clean and concise:
+/// Returns `true` when inverting `cond` (for reversed `if cond { Err(e) } else { Ok(()) }` or
+/// early-return `if cond { return Err(e); } Ok(())`) stays concise and readable:
 /// - `!inner` (removes negation),
 /// - `a == b` / `a != b` (flips equality without introducing `!`),
 /// - a simple boolean flag/field (`flag`, `self.expired`), never calls/method chains (`!x.is_none()`,
-///   `!s.trim().is_empty()`) or compound/ordering expressions (`!(a && !b)`, `!(x > max)`).
-fn guard_cond_negates_cleanly(cond: &SyntaxNode) -> bool {
+///   `!s.trim().is_empty()`, `!matches!(...)`) or compound/ordering expressions (`!(a && !b)`, `!(x > max)`).
+fn cond_negates_cleanly(cond: &SyntaxNode) -> bool {
     if cond.text().to_string().contains('\n') {
         return false;
     }
@@ -485,10 +451,10 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             return;
         };
-        if negate && negation_requires_compound_wrap(cond.syntax()) {
+        if negate && !cond_negates_cleanly(cond.syntax()) {
             ctx.reject(
                 n,
-                "negating a compound or ordering condition for `bool::ok_or` produces unreadable `(!(...))`",
+                "negating condition for `bool::ok_or` produces less readable `(!(...))`",
             );
             return;
         }
@@ -524,7 +490,7 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && is_ok_unit(&tail_val)
         && let Some(err_expr) = extract_err_arg(&ret_val)
     {
-        if !guard_cond_negates_cleanly(&cond) {
+        if !cond_negates_cleanly(&cond) {
             ctx.reject(
                 n,
                 "early-return guard condition does not simplify cleanly under negation (keep `if ... { return Err(...); }` for readability)",
@@ -711,13 +677,96 @@ fn check_array_windows(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
 pub(crate) const RESULT_FLATTEN: RuleSpec = RuleSpec {
     id: "result-flatten",
-    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["and_then"]),
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::MATCH_EXPR],
+    filter: DetectorFilter::any_ident(&["and_then", "Err"]),
     scans_macro_defs: false,
     check: check_result_flatten,
 };
 
+fn is_result_variant_path(path: &SyntaxNode, variant: &str, ctx: &RuleCtx<'_>) -> bool {
+    if ast_utils::path_eq_segments(path, &[variant]) {
+        return ctx.is_unshadowed_prelude(variant, path) != Tri::No;
+    }
+    if ast_utils::path_eq_segments(path, &["Result", variant]) {
+        return ctx.is_unshadowed_prelude("Result", path) != Tri::No;
+    }
+    ast_utils::path_eq_segments(path, &["core", "result", "Result", variant])
+        || ast_utils::path_eq_segments(path, &["std", "result", "Result", variant])
+}
+
+fn extract_result_tuple_pat_ident(
+    pat: &SyntaxNode,
+    variant: &str,
+    ctx: &RuleCtx<'_>,
+) -> Option<String> {
+    let stripped = ast_utils::peel_parens(pat);
+    let tp = ast::TupleStructPat::cast(stripped)?;
+    let path = tp.path()?;
+    if !is_result_variant_path(path.syntax(), variant, ctx) {
+        return None;
+    }
+    let mut fields = tp.fields();
+    let only = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let ast::Pat::IdentPat(ip) = only else {
+        return None;
+    };
+    if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
+        return None;
+    }
+    let name = ip.name()?.ident_token()?;
+    let ident = strip_raw_ident(name.text());
+    if ident == "_" {
+        return None;
+    }
+    Some(ident.to_string())
+}
+
 fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if n.kind() == SyntaxKind::MATCH_EXPR {
+        let Some(me) = ast::MatchExpr::cast(n.clone()) else {
+            return;
+        };
+        let Some(scrutinee) = me.expr() else {
+            return;
+        };
+        let Some(arms) = ast_utils::unguarded_match_arms(n) else {
+            return;
+        };
+        if arms.len() != 2 {
+            return;
+        }
+        let mut saw_ok = false;
+        let mut saw_err = false;
+        for (pat, body) in &arms {
+            let body_inner = ast_utils::peel_blocks_and_parens(body);
+            if let Some(ok_var) = extract_result_tuple_pat_ident(pat, "Ok", ctx)
+                && ast_utils::path_eq_segments(&body_inner, &[&ok_var])
+            {
+                saw_ok = true;
+            } else if let Some(err_var) = extract_result_tuple_pat_ident(pat, "Err", ctx)
+                && let Some((callee, c_args)) = ast_utils::match_call(&body_inner)
+                && c_args.len() == 1
+                && is_result_variant_path(&callee, "Err", ctx)
+                && ast_utils::path_eq_segments(&ast_utils::peel_parens(&c_args[0]), &[&err_var])
+            {
+                saw_err = true;
+            } else {
+                return;
+            }
+        }
+        if !saw_ok || !saw_err {
+            return;
+        }
+        let repl = format!("{}.flatten()", sugg::recv(scrutinee.syntax()));
+        ctx.emit(n.text_range(), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![scrutinee.syntax().text_range()]);
+        return;
+    }
+
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
@@ -926,17 +975,151 @@ fn check_if_let_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
 pub(crate) const TRIM_AFFIX: RuleSpec = RuleSpec {
     id: "trim-affix",
-    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix"]),
     scans_macro_defs: false,
     check: check_trim_affix,
 };
 
+fn trim_affix_matches_receiver(s: &SyntaxNode, fallback: &SyntaxNode, is_prefix: bool) -> bool {
+    let fb = ast_utils::peel_blocks_and_parens(fallback);
+    if same_pure_expr(s, &fb) {
+        return true;
+    }
+    if fb.kind() == SyntaxKind::REF_EXPR
+        && !fb
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::MUT_KW)
+        && fb
+            .last_child()
+            .is_some_and(|inner| same_pure_expr(s, &inner))
+    {
+        return true;
+    }
+    if let Some((fb_recv, fb_m, fb_args)) = ast_utils::match_method_call(&fb)
+        && fb_args.is_empty()
+        && same_pure_expr(s, &fb_recv)
+    {
+        let m_name = strip_raw_ident(fb_m.text());
+        if m_name == "as_str" || m_name == "as_slice" || (is_prefix && m_name == "as_path") {
+            return true;
+        }
+    }
+    false
+}
+
+fn match_zero_arg_closure(expr: &SyntaxNode) -> Option<SyntaxNode> {
+    let stripped = ast_utils::peel_parens(expr);
+    let closure = ast::ClosureExpr::cast(stripped)?;
+    if closure.async_token().is_some() || closure.const_token().is_some() {
+        return None;
+    }
+    if closure.param_list()?.params().next().is_some() {
+        return None;
+    }
+    Some(closure.body()?.syntax().clone())
+}
+
 fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if n.kind() == SyntaxKind::IF_EXPR {
+        if super::is_else_if_branch(n) {
+            return;
+        }
+        let Some(ie) = ast::IfExpr::cast(n.clone()) else {
+            return;
+        };
+        let (Some(cond), Some(then_br), Some(ast::ElseBranch::Block(else_br))) =
+            (ie.condition(), ie.then_branch(), ie.else_branch())
+        else {
+            return;
+        };
+        let cond_node = ast_utils::peel_parens(cond.syntax());
+        let Some(le) = ast::LetExpr::cast(cond_node) else {
+            return;
+        };
+        let (Some(pat), Some(scrutinee)) = (le.pat(), le.expr()) else {
+            return;
+        };
+        let Some((s, m1, a1)) = ast_utils::match_method_call(scrutinee.syntax()) else {
+            return;
+        };
+        if a1.len() != 1 {
+            return;
+        }
+        let (replacement_method, is_prefix) = match strip_raw_ident(m1.text()) {
+            "strip_prefix" => ("trim_prefix", true),
+            "strip_suffix" => ("trim_suffix", false),
+            _ => return,
+        };
+        // Accept `if let Some(r) = s.strip_prefix(p)` (and `if let Ok(r) = p.strip_prefix(base)` for `Path`).
+        let bound = {
+            let stripped_pat = ast_utils::peel_parens(pat.syntax());
+            let Some(tp) = ast::TupleStructPat::cast(stripped_pat) else {
+                return;
+            };
+            let Some(path) = tp.path() else {
+                return;
+            };
+            let is_some = (ast_utils::path_eq_segments(path.syntax(), &["Some"])
+                && ctx.is_unshadowed_prelude("Some", path.syntax()) != Tri::No)
+                || (ast_utils::path_eq_segments(path.syntax(), &["Option", "Some"])
+                    && ctx.is_unshadowed_prelude("Option", path.syntax()) != Tri::No)
+                || ast_utils::path_eq_segments(
+                    path.syntax(),
+                    &["core", "option", "Option", "Some"],
+                )
+                || ast_utils::path_eq_segments(path.syntax(), &["std", "option", "Option", "Some"]);
+            let is_ok = is_prefix && is_result_variant_path(path.syntax(), "Ok", ctx);
+            if !is_some && !is_ok {
+                return;
+            }
+            let mut fields = tp.fields();
+            let Some(only) = fields.next() else {
+                return;
+            };
+            if fields.next().is_some() {
+                return;
+            }
+            let ast::Pat::IdentPat(ip) = only else {
+                return;
+            };
+            if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
+                return;
+            }
+            let Some(tok) = ip.name().and_then(|nm| nm.ident_token()) else {
+                return;
+            };
+            let ident = strip_raw_ident(tok.text());
+            if ident == "_" {
+                return;
+            }
+            ident.to_string()
+        };
+        let then_inner = ast_utils::peel_blocks_and_parens(then_br.syntax());
+        if !ast_utils::path_eq_segments(&then_inner, &[&bound]) {
+            return;
+        }
+        // Reject blocks with statements/attributes (`peel_blocks_and_parens` leaves multi-stmt blocks unpeeled).
+        let else_inner = ast_utils::peel_blocks_and_parens(else_br.syntax());
+        if else_inner.kind() == SyntaxKind::BLOCK_EXPR {
+            return;
+        }
+        if !trim_affix_matches_receiver(&s, &else_inner, is_prefix) {
+            ctx.reject(n, "`else` branch does not match stripped receiver");
+            return;
+        }
+        let repl = format!("{}.{replacement_method}({})", sugg::recv(&s), a1[0].text());
+        ctx.emit(n.text_range(), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![s.text_range(), a1[0].text_range()]);
+        return;
+    }
+
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if strip_raw_ident(m.text()) != "unwrap_or" || args.len() != 1 {
+    let m_name = strip_raw_ident(m.text());
+    if (m_name != "unwrap_or" && m_name != "unwrap_or_else") || args.len() != 1 {
         return;
     }
     let Some((s, m1, a1)) = ast_utils::match_method_call(&recv) else {
@@ -945,19 +1128,20 @@ fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if a1.len() != 1 {
         return;
     }
-    let replacement_method = match strip_raw_ident(m1.text()) {
-        "strip_prefix" => "trim_prefix",
-        "strip_suffix" => "trim_suffix",
+    let (replacement_method, is_prefix) = match strip_raw_ident(m1.text()) {
+        "strip_prefix" => ("trim_prefix", true),
+        "strip_suffix" => ("trim_suffix", false),
         _ => return,
     };
-    // Accept `s.strip_prefix(p).unwrap_or(s)` or `s.strip_prefix(p).unwrap_or(&s)` / `.as_str()`
-    let fallback = ast_utils::peel_parens(&args[0]);
-    let matches_same = same_pure_expr(&s, &fallback)
-        || (fallback.kind() == SyntaxKind::REF_EXPR
-            && fallback
-                .last_child()
-                .is_some_and(|inner| same_pure_expr(&s, &inner)));
-    if !matches_same {
+    let fallback = if m_name == "unwrap_or_else" {
+        let Some(body) = match_zero_arg_closure(&args[0]) else {
+            return;
+        };
+        body
+    } else {
+        args[0].clone()
+    };
+    if !trim_affix_matches_receiver(&s, &fallback, is_prefix) {
         ctx.reject(n, "`unwrap_or` fallback does not match stripped receiver");
         return;
     }
@@ -1680,11 +1864,39 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         body_stmts[0].clone()
     };
-    let Some((idx_lhs, step_rhs)) = ast_utils::match_bin_op(&stmt_inner, SyntaxKind::MINUSEQ)
-    else {
+    // Accept `i -= 1`, `i = i - 1`, or `i = i.saturating_sub(1)`.
+    let is_one = |e: &SyntaxNode| {
+        parse_int_literal_node(&ast_utils::peel_parens(e)).and_then(|i| i.signed) == Some(1)
+    };
+    let idx_lhs = if let Some((lhs, step_rhs)) =
+        ast_utils::match_bin_op(&stmt_inner, SyntaxKind::MINUSEQ)
+    {
+        if !is_one(&step_rhs) {
+            return;
+        }
+        lhs
+    } else if let Some((lhs, rhs)) = ast_utils::match_bin_op(&stmt_inner, SyntaxKind::EQ) {
+        let rhs_inner = ast_utils::peel_parens(&rhs);
+        let is_dec = if let Some((sub_l, sub_r)) =
+            ast_utils::match_bin_op(&rhs_inner, SyntaxKind::MINUS)
+        {
+            same_pure_expr(&lhs, &sub_l) && is_one(&sub_r)
+        } else if let Some((sub_recv, sub_m, sub_args)) = ast_utils::match_method_call(&rhs_inner) {
+            strip_raw_ident(sub_m.text()) == "saturating_sub"
+                && sub_args.len() == 1
+                && same_pure_expr(&lhs, &sub_recv)
+                && is_one(&sub_args[0])
+        } else {
+            false
+        };
+        if !is_dec {
+            return;
+        }
+        lhs
+    } else {
         return;
     };
-    if parse_int_literal_node(&step_rhs).and_then(|i| i.signed) != Some(1) {
+    if !is_place_expr(&idx_lhs) {
         return;
     }
     // Condition MUST be strictly `!s.is_char_boundary(i)` OR `i > 0 && !s.is_char_boundary(i)`

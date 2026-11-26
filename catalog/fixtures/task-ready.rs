@@ -8,11 +8,27 @@ pub fn positive(p: Poll<i32>) -> Poll<i32> {
     Poll::Ready(v + 1)
 }
 
+pub fn positive_multi_arm(p: Poll<Option<i32>>) -> Poll<i32> {
+    match p { //~ task-ready
+        Poll::Ready(Some(v)) => Poll::Ready(v),
+        Poll::Ready(None) => Poll::Ready(0),
+        Poll::Pending => return Poll::Pending,
+    }
+}
+
 pub fn negative(p: Poll<i32>) -> i32 {
     match p {
         Poll::Ready(t) => t,
         Poll::Pending => 0,
     }
+}
+
+pub fn negative_ref(p: &Poll<i32>) -> Poll<i32> {
+    let v = match &*p {
+        Poll::Ready(t) => *t,
+        Poll::Pending => return Poll::Pending,
+    };
+    Poll::Ready(v)
 }
 
 pub mod custom_poll {

@@ -1,6 +1,8 @@
-pub fn positive(s: &str, mut i: usize) -> usize {
+pub fn positive(s: &str, mut i: usize, mut j: usize, mut k: usize) -> (usize, usize, usize) {
     i = s.floor_char_boundary(i);
-    i
+    j = s.floor_char_boundary(j);
+    k = s.floor_char_boundary(k);
+    (i, j, k)
 }
 
 pub fn negative(s: &str, mut i: usize, min_bound: usize) -> usize {

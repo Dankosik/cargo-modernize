@@ -1,6 +1,7 @@
 //! Executable Rust CST rules for releases `1.64..=1.87` and Edition 2024 (`C1` and safe `C3`).
 
 use crate::context::TargetKind;
+use crate::engine::subtree_has_escaping_control_flow;
 use crate::inventory::RustMinorVersion;
 use crate::preds::{
     Tri, eval_const_int_ast, extract_binding_ident_str, is_mutated_after_stmt_slice,
@@ -10,12 +11,15 @@ use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
+use crate::syntax_adapter::ast::{
+    HasGenericArgs, HasGenericParams, HasLoopBody, HasName, HasVisibility, RangeItem,
+};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast,
-    ast_utils, is_noise_kind, non_noise_tokens, parse_snippet, parse_string_literal_value,
-    parse_string_token_value, strip_raw_ident,
+    ast_utils, is_noise_kind, non_noise_tokens, parse_int_literal_node, parse_snippet,
+    parse_string_literal_value, parse_string_token_value, strip_raw_ident,
 };
+use rustc_hash::FxHashSet;
 
 pub(crate) const RULES: &[RuleSpec] = &[
     LET_ELSE,
@@ -706,7 +710,7 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const STD_LAZY_LOCK: RuleSpec = RuleSpec {
     id: "std-lazy-lock",
     root_kinds: &[SyntaxKind::STATIC],
-    filter: DetectorFilter::all_idents(&["Lazy"]),
+    filter: DetectorFilter::any_ident(&["Lazy", "OnceLock"]),
     scans_macro_defs: false,
     check: check_std_lazy_lock,
 };
@@ -723,11 +727,342 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let Some(path) = path_ty.path() else { return };
 
-    // `static X: once_cell::sync::Lazy<T> = Lazy::new(|| ...);` -> `std::sync::LazyLock<T>`
+    // Form 1: `static X: once_cell::sync::Lazy<T> = Lazy::new(|| ...);` -> `std::sync::LazyLock<T>`
     if ctx.resolves_to(path.syntax(), &["once_cell::sync::Lazy"]) == Tri::Yes {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Build);
+        return;
     }
+
+    // Form 2: Private `static X: std::sync::OnceLock<T> = OnceLock::new();` with a single
+    // non-capturing `X.get_or_init(|| ...)` / `X.get_or_init(init_fn)` in its lexical owner scope.
+    if st.visibility().is_some() || st.mut_token().is_some() {
+        return;
+    }
+    if ctx.resolves_to(path.syntax(), &["std::sync::OnceLock"]) != Tri::Yes {
+        return;
+    }
+    let Some(init) = st.body() else { return };
+    let Some((init_callee, init_args)) = ast_utils::match_call(init.syntax()) else {
+        return;
+    };
+    if !init_args.is_empty() {
+        return;
+    }
+    let init_is_oncelock_new = ast::PathExpr::cast(ast_utils::peel_parens(&init_callee))
+        .and_then(|pe| pe.path())
+        .is_some_and(|p| {
+            p.segment()
+                .and_then(|s| s.name_ref())
+                .and_then(|nr| nr.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+                && p.qualifier().is_some_and(|q| {
+                    ctx.resolves_to(q.syntax(), &["std::sync::OnceLock"]) == Tri::Yes
+                })
+        });
+    if !init_is_oncelock_new {
+        return;
+    }
+    let Some(static_name) = st
+        .name()
+        .and_then(|nm| nm.ident_token())
+        .map(|t| strip_raw_ident(t.text()).to_string())
+    else {
+        return;
+    };
+    let Some(owner_scope) = n.ancestors().skip(1).find(|a| {
+        matches!(
+            a.kind(),
+            SyntaxKind::BLOCK_EXPR | SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE
+        )
+    }) else {
+        return;
+    };
+
+    let static_range = n.text_range();
+    let mut ref_nodes = Vec::new();
+    for desc in owner_scope.descendants() {
+        let r = desc.text_range();
+        if r.start() >= static_range.start() && r.end() <= static_range.end() {
+            continue;
+        }
+        // Conservatively bail if any macro call in the owner scope mentions the static's identifier.
+        if desc.kind() == SyntaxKind::MACRO_CALL && ast_utils::mentions_ident(&desc, &static_name) {
+            ctx.reject(
+                n,
+                format!("`{static_name}` is referenced inside a macro call; cannot prove single `get_or_init` usage"),
+            );
+            return;
+        }
+        if desc.kind() == SyntaxKind::PATH_EXPR
+            && ast_utils::path_eq_segments(&desc, &[&static_name])
+        {
+            ref_nodes.push(desc);
+        }
+    }
+    if ref_nodes.len() != 1 {
+        ctx.reject(
+            n,
+            format!(
+                "`OnceLock` static `{static_name}` has {} reference(s) in scope (requires single `get_or_init` site)",
+                ref_nodes.len()
+            ),
+        );
+        return;
+    }
+    let single_ref = &ref_nodes[0];
+    // Climb plain parens to find direct `STATIC.get_or_init(arg)` receiver position.
+    let mut cur = single_ref.clone();
+    while let Some(p) = cur.parent() {
+        if p.kind() == SyntaxKind::PAREN_EXPR {
+            cur = p;
+        } else {
+            break;
+        }
+    }
+    let Some(parent_call) = cur.parent() else {
+        return;
+    };
+    let Some((recv, method_tok, call_args)) = ast_utils::match_method_call(&parent_call) else {
+        ctx.reject(
+            n,
+            format!("`{static_name}` is not called directly with `.get_or_init(...)`"),
+        );
+        return;
+    };
+    if recv != cur || strip_raw_ident(method_tok.text()) != "get_or_init" || call_args.len() != 1 {
+        ctx.reject(
+            n,
+            format!("`{static_name}` uses a method other than `.get_or_init(...)`"),
+        );
+        return;
+    }
+
+    let outer_locals = collect_enclosing_local_bindings(&parent_call);
+    let init_fn = ast_utils::peel_parens(&call_args[0]);
+    let can_lift_to_static = if init_fn.kind() == SyntaxKind::PATH_EXPR {
+        if let Some((_lc, segs)) = extract_path_segments(&init_fn) {
+            segs.len() > 1 || !outer_locals.contains(segs[0].as_str())
+        } else {
+            false
+        }
+    } else if let Some(cl) = ast::ClosureExpr::cast(init_fn) {
+        let zero_params = cl
+            .param_list()
+            .is_some_and(|pl| pl.params().next().is_none());
+        let not_async = !cl
+            .syntax()
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::ASYNC_KW);
+        if zero_params
+            && not_async
+            && let Some(body) = cl.body()
+        {
+            !closure_body_captures_outer(body.syntax(), &outer_locals)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if !can_lift_to_static {
+        ctx.reject(
+            n,
+            "`get_or_init` initializer captures local variables, parameters, or `self` and cannot become `static LazyLock::new`",
+        );
+        return;
+    }
+    ctx.emit(ast_utils::non_attr_range(n), None)
+        .message("replace single-initializer `static OnceLock` with `std::sync::LazyLock` (stabilized in Rust 1.80)")
+        .verified_by(VerifiedBy::Build);
+}
+
+fn collect_pat_bindings(pat: &SyntaxNode, out: &mut FxHashSet<String>) {
+    for ip in pat.descendants().filter_map(ast::IdentPat::cast) {
+        if let Some(tok) = ip.name().and_then(|nm| nm.ident_token()) {
+            let s = strip_raw_ident(tok.text());
+            if s != "_" {
+                out.insert(s.to_string());
+            }
+        }
+    }
+}
+
+fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
+    let at_start = at.text_range().start();
+    for anc in at.ancestors() {
+        match anc.kind() {
+            SyntaxKind::BLOCK_EXPR => {
+                if let Some(blk) = ast::BlockExpr::cast(anc)
+                    && let Some(sl) = blk.stmt_list()
+                {
+                    for stmt in sl.syntax().children() {
+                        if stmt.text_range().end() <= at_start
+                            && let Some(ls) = ast::LetStmt::cast(stmt)
+                            && let Some(pat) = ls.pat()
+                        {
+                            collect_pat_bindings(pat.syntax(), &mut out);
+                        }
+                    }
+                }
+            }
+            SyntaxKind::IF_EXPR => {
+                if let Some(ie) = ast::IfExpr::cast(anc)
+                    && let Some(cond) = ie.condition()
+                {
+                    for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
+                        if let Some(pat) = le.pat() {
+                            collect_pat_bindings(pat.syntax(), &mut out);
+                        }
+                    }
+                }
+            }
+            SyntaxKind::WHILE_EXPR => {
+                if let Some(we) = ast::WhileExpr::cast(anc)
+                    && let Some(cond) = we.condition()
+                {
+                    for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
+                        if let Some(pat) = le.pat() {
+                            collect_pat_bindings(pat.syntax(), &mut out);
+                        }
+                    }
+                }
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(fe) = ast::ForExpr::cast(anc)
+                    && let Some(pat) = fe.pat()
+                {
+                    collect_pat_bindings(pat.syntax(), &mut out);
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                if let Some(ma) = ast::MatchArm::cast(anc)
+                    && let Some(pat) = ma.pat()
+                {
+                    collect_pat_bindings(pat.syntax(), &mut out);
+                }
+            }
+            SyntaxKind::CLOSURE_EXPR => {
+                if let Some(cl) = ast::ClosureExpr::cast(anc)
+                    && let Some(pl) = cl.param_list()
+                {
+                    for p in pl.params() {
+                        if let Some(pat) = p.pat() {
+                            collect_pat_bindings(pat.syntax(), &mut out);
+                        }
+                    }
+                }
+            }
+            SyntaxKind::FN => {
+                if let Some(f) = ast::Fn::cast(anc) {
+                    if let Some(pl) = f.param_list() {
+                        for p in pl.params() {
+                            if let Some(pat) = p.pat() {
+                                collect_pat_bindings(pat.syntax(), &mut out);
+                            }
+                        }
+                    }
+                    if let Some(gpl) = f.generic_param_list() {
+                        for gp in gpl.generic_params() {
+                            if let Some(tok) = gp
+                                .syntax()
+                                .children()
+                                .find(|c| c.kind() == SyntaxKind::NAME)
+                                .and_then(|nm| nm.first_token())
+                            {
+                                out.insert(strip_raw_ident(tok.text()).to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            SyntaxKind::IMPL => {
+                if let Some(im) = ast::Impl::cast(anc)
+                    && let Some(gpl) = im.generic_param_list()
+                {
+                    for gp in gpl.generic_params() {
+                        if let Some(tok) = gp
+                            .syntax()
+                            .children()
+                            .find(|c| c.kind() == SyntaxKind::NAME)
+                            .and_then(|nm| nm.first_token())
+                        {
+                            out.insert(strip_raw_ident(tok.text()).to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn closure_body_captures_outer(body: &SyntaxNode, outer_locals: &FxHashSet<String>) -> bool {
+    // Reject any `self` value reference (`self.foo()`, `self`), while allowing module paths `self::...`.
+    for tok in non_noise_tokens(body) {
+        if tok.kind() == SyntaxKind::SELF_KW {
+            let is_mod_path = tok
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .is_some_and(|p| {
+                    p.kind() == SyntaxKind::PATH
+                        && p.parent().is_some_and(|pp| pp.kind() == SyntaxKind::PATH)
+                });
+            if !is_mod_path {
+                return true;
+            }
+        }
+    }
+    if outer_locals.is_empty() {
+        return false;
+    }
+    // Check single-segment path expressions and macro token trees against `outer_locals`,
+    // respecting inner bindings introduced earlier inside the closure body.
+    let mut inner_shadowed: FxHashSet<String> = FxHashSet::default();
+    for desc in body.descendants() {
+        if let Some(ip) = ast::IdentPat::cast(desc.clone())
+            && let Some(tok) = ip.name().and_then(|nm| nm.ident_token())
+        {
+            inner_shadowed.insert(strip_raw_ident(tok.text()).to_string());
+            continue;
+        }
+        if desc.kind() == SyntaxKind::PATH_EXPR
+            && let Some((leading_cc, segs)) = extract_path_segments(&desc)
+            && !leading_cc
+            && segs.len() == 1
+        {
+            let name = segs[0].as_str();
+            if outer_locals.contains(name) && !inner_shadowed.contains(name) {
+                return true;
+            }
+        }
+        if desc.kind() == SyntaxKind::MACRO_CALL
+            && let Some(tt) = desc.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
+        {
+            for tok in non_noise_tokens(&tt) {
+                if tok.kind() == SyntaxKind::IDENT {
+                    let name = strip_raw_ident(tok.text());
+                    if outer_locals.contains(name) && !inner_shadowed.contains(name) {
+                        return true;
+                    }
+                } else if tok.kind() == SyntaxKind::STRING
+                    && let Some(s) = parse_string_token_value(&tok)
+                    && outer_locals.iter().any(|loc| {
+                        !inner_shadowed.contains(loc)
+                            && (s.contains(&format!("{{{loc}}}"))
+                                || s.contains(&format!("{{{loc}:")))
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 // ============================================================================
@@ -1279,7 +1614,20 @@ fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const NONZERO_CONST_MIN: RuleSpec = RuleSpec {
     id: "nonzero-const-min",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["new", "unwrap"]),
+    filter: DetectorFilter::any_ident(&[
+        "NonZeroU8",
+        "NonZeroU16",
+        "NonZeroU32",
+        "NonZeroU64",
+        "NonZeroU128",
+        "NonZeroUsize",
+        "NonZeroI8",
+        "NonZeroI16",
+        "NonZeroI32",
+        "NonZeroI64",
+        "NonZeroI128",
+        "NonZeroIsize",
+    ]),
     scans_macro_defs: false,
     check: check_nonzero_const_min,
 };
@@ -1297,7 +1645,16 @@ fn check_nonzero_const_min(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if strip_raw_ident(m.text()) != "unwrap" || !args.is_empty() {
+    let m_name = strip_raw_ident(m.text());
+    let valid_unwrap_or_expect = match m_name {
+        "unwrap" => args.is_empty(),
+        "expect" => {
+            args.len() == 1
+                && parse_string_literal_value(&ast_utils::peel_parens(&args[0])).is_some()
+        }
+        _ => false,
+    };
+    if !valid_unwrap_or_expect {
         return;
     }
     let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
@@ -1367,7 +1724,7 @@ fn check_nonzero_const_min(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             let mut eb = ctx
                 .emit(n.text_range(), Some(repl))
                 .message(
-                    "wrap constant `NonZero*::new(...).unwrap()` in `const { ... }` to verify non-zero at compile time",
+                    "wrap constant `NonZero*::new(...).unwrap()` / `.expect(...)` in `const { ... }` to verify non-zero at compile time",
                 )
                 .verified_by(VerifiedBy::Build);
             if res != Tri::Yes {
@@ -1390,58 +1747,130 @@ pub(crate) const TASK_READY: RuleSpec = RuleSpec {
     check: check_task_ready,
 };
 
+fn is_pending_return_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
+    let pat_ok = ast_utils::path_eq_segments(pat, &["Poll", "Pending"])
+        || ast_utils::path_eq_segments(pat, &["Pending"])
+        || ast_utils::path_eq_segments(pat, &["core", "task", "Poll", "Pending"])
+        || ast_utils::path_eq_segments(pat, &["std", "task", "Poll", "Pending"]);
+    if !pat_ok {
+        return false;
+    }
+    let v = ast_utils::peel_blocks_and_parens(val);
+    let Some(ret) = ast::ReturnExpr::cast(v) else {
+        return false;
+    };
+    let Some(re) = ret.expr() else { return false };
+    let rs = re.syntax();
+    ast_utils::path_eq_segments(rs, &["Poll", "Pending"])
+        || ast_utils::path_eq_segments(rs, &["Pending"])
+        || ast_utils::path_eq_segments(rs, &["core", "task", "Poll", "Pending"])
+        || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
+}
+
 fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(me) = ast::MatchExpr::cast(n.clone()) else {
         return;
     };
     let Some(scrut) = me.expr() else { return };
-    let Some(arms) = ast_utils::unguarded_match_arms(n) else {
-        return;
-    };
-    if arms.len() != 2 {
+    if ast::RefExpr::cast(ast_utils::peel_parens(scrut.syntax())).is_some() {
+        ctx.reject(n, "`ready!` requires owned `Poll<T>`, not `&Poll<T>`");
         return;
     }
-    let is_ready_id = |(pat, val): &(SyntaxNode, SyntaxNode)| -> bool {
-        let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat, "Ready") else {
-            return false;
-        };
-        let Some(p_id) = extract_binding_ident_str(&inner_p) else {
-            return false;
-        };
-        ast_utils::path_eq_segments(&ast_utils::peel_blocks_and_parens(val), &[&p_id])
-    };
-    let is_pending_return = |(pat, val): &(SyntaxNode, SyntaxNode)| -> bool {
-        let pat_ok = ast_utils::path_eq_segments(pat, &["Poll", "Pending"])
-            || ast_utils::path_eq_segments(pat, &["Pending"])
-            || ast_utils::path_eq_segments(pat, &["core", "task", "Poll", "Pending"])
-            || ast_utils::path_eq_segments(pat, &["std", "task", "Poll", "Pending"]);
-        if !pat_ok {
-            return false;
-        }
-        let v = ast_utils::peel_blocks_and_parens(val);
-        let Some(ret) = ast::ReturnExpr::cast(v) else {
-            return false;
-        };
-        let Some(re) = ret.expr() else { return false };
-        let rs = re.syntax();
-        ast_utils::path_eq_segments(rs, &["Poll", "Pending"])
-            || ast_utils::path_eq_segments(rs, &["Pending"])
-            || ast_utils::path_eq_segments(rs, &["core", "task", "Poll", "Pending"])
-            || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
-    };
 
-    let pending_arm = if is_ready_id(&arms[0]) && is_pending_return(&arms[1]) {
-        Some(&arms[1].0)
-    } else if is_ready_id(&arms[1]) && is_pending_return(&arms[0]) {
-        Some(&arms[0].0)
-    } else {
-        None
-    };
-    let Some(pending_pat) = pending_arm else {
+    // Form 1: 2-arm unwrap `match expr { Poll::Ready(t) => t, Poll::Pending => return Poll::Pending }`
+    if let Some(arms) = ast_utils::unguarded_match_arms(n)
+        && arms.len() == 2
+    {
+        let is_ready_id = |(pat, val): &(SyntaxNode, SyntaxNode)| -> bool {
+            let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat, "Ready") else {
+                return false;
+            };
+            let Some(p_id) = extract_binding_ident_str(&inner_p) else {
+                return false;
+            };
+            ast_utils::path_eq_segments(&ast_utils::peel_blocks_and_parens(val), &[&p_id])
+        };
+        let pending_arm = if is_ready_id(&arms[0]) && is_pending_return_arm(&arms[1].0, &arms[1].1)
+        {
+            Some(&arms[1].0)
+        } else if is_ready_id(&arms[1]) && is_pending_return_arm(&arms[0].0, &arms[0].1) {
+            Some(&arms[0].0)
+        } else {
+            None
+        };
+        if let Some(pending_pat) = pending_arm {
+            let res = ctx.resolves_to(
+                pending_pat,
+                &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+            );
+            if res == Tri::No {
+                ctx.reject(
+                    n,
+                    "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+                );
+                return;
+            }
+            let Some(qual) =
+                sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")
+            else {
+                return;
+            };
+            let repl = format!("{qual}!({})", scrut.syntax().text());
+            let mut eb = ctx
+                .emit(n.text_range(), Some(repl))
+                .preserved_holes(vec![scrut.syntax().text_range()]);
+            if res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
+            return;
+        }
+    }
+
+    // Form 2: Multi-arm `match expr { Poll::Ready(p1) => e1, ..., Poll::Pending => return Poll::Pending }`
+    // -> `match core::task::ready!(expr) { p1 => e1, ... }`
+    let Some(arm_list) = me.match_arm_list() else {
         return;
     };
+    let raw_arms: Vec<ast::MatchArm> = arm_list.arms().collect();
+    if raw_arms.len() < 3 {
+        return;
+    }
+    let mut pending_pat: Option<SyntaxNode> = None;
+    let mut ready_arms: Vec<(SyntaxNode, Option<String>, SyntaxNode)> = Vec::new();
+    for arm in &raw_arms {
+        if arm
+            .syntax()
+            .children()
+            .any(|c| c.kind() == SyntaxKind::ATTR)
+        {
+            return;
+        }
+        let (Some(pat), Some(expr)) = (arm.pat(), arm.expr()) else {
+            return;
+        };
+        if arm.guard().is_none() && is_pending_return_arm(pat.syntax(), expr.syntax()) {
+            if pending_pat.is_some() {
+                return;
+            }
+            pending_pat = Some(pat.syntax().clone());
+        } else if let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat.syntax(), "Ready") {
+            let guard = arm.guard().map(|g| g.syntax().text().to_string());
+            ready_arms.push((inner_p, guard, expr.syntax().clone()));
+        } else {
+            return;
+        }
+    }
+    let Some(pending_pat) = pending_pat else {
+        return;
+    };
+    if ready_arms.len() < 2 {
+        return;
+    }
     let res = ctx.resolves_to(
-        pending_pat,
+        &pending_pat,
         &["core::task::Poll::Pending", "std::task::Poll::Pending"],
     );
     if res == Tri::No {
@@ -1454,14 +1883,33 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready") else {
         return;
     };
-    let repl = format!("{qual}!({})", scrut.syntax().text());
+    let indent = ctx.line_indent(n);
+    let mut repl = format!("match {qual}!({}) {{\n", scrut.syntax().text());
+    let mut holes = vec![scrut.syntax().text_range()];
+    for (inner_p, guard, body) in &ready_arms {
+        holes.push(inner_p.text_range());
+        holes.push(body.text_range());
+        let g = guard
+            .as_deref()
+            .map_or_else(String::new, |gs| format!(" {gs}"));
+        let body_txt = body.text().to_string();
+        let comma = if body.kind() == SyntaxKind::BLOCK_EXPR {
+            ""
+        } else {
+            ","
+        };
+        repl.push_str(&format!(
+            "{indent}    {}{g} => {body_txt}{comma}\n",
+            inner_p.text()
+        ));
+    }
+    repl.push_str(&format!("{indent}}}"));
     let mut eb = ctx
-        .emit(n.text_range(), Some(repl))
-        .preserved_holes(vec![scrut.syntax().text_range()]);
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(holes);
     if res != Tri::Yes {
-        eb = eb
-            .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
-            .verified_by(VerifiedBy::Build);
+        eb = eb.downgrade_to_check("verify `Poll` resolves to `core::task::Poll`");
     }
     let _ = eb;
 }
@@ -1473,54 +1921,209 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const ITER_REPEAT_N: RuleSpec = RuleSpec {
     id: "iter-repeat-n",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["repeat", "take"]),
+    filter: DetectorFilter::any_ident(&["take", "map"]),
     scans_macro_defs: false,
     check: check_iter_repeat_n,
 };
+
+const KNOWN_PURE_EMPTY_CTOR_TYPES: &[&str] = &[
+    "String", "Vec", "Bytes", "BytesMut", "BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque",
+];
+
+const KNOWN_PURE_WRAPPER_CTORS: &[&str] = &["Some", "Ok", "Err", "Borrowed"];
+
+/// Strict purity check for `(0..n).map(|_| expr)` -> `iter::repeat_n(expr, n)`:
+/// guarantees `expr` has zero side effects and does NOT construct distinct shared-identity objects
+/// (like `CancellationToken::new()`, `Mutex::new()`, `TempDir::new()`, `span()`, `rng.gen()`).
+fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
+    let n = ast_utils::peel_blocks_and_parens(node);
+    match n.kind() {
+        SyntaxKind::LITERAL | SyntaxKind::PATH_EXPR | SyntaxKind::PATH => true,
+        SyntaxKind::REF_EXPR => {
+            !n.children_with_tokens()
+                .any(|e| matches!(e.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW))
+                && n.children()
+                    .filter(|c| ast::Expr::can_cast(c.kind()))
+                    .all(|c| is_strictly_repeatable_pure_expr(&c))
+        }
+        SyntaxKind::TUPLE_EXPR | SyntaxKind::ARRAY_EXPR => n
+            .children()
+            .filter(|c| ast::Expr::can_cast(c.kind()))
+            .all(|c| is_strictly_repeatable_pure_expr(&c)),
+        SyntaxKind::PREFIX_EXPR => {
+            parse_int_literal_node(&n).is_some()
+                || (n
+                    .children_with_tokens()
+                    .any(|e| matches!(e.kind(), SyntaxKind::BANG | SyntaxKind::MINUS))
+                    && n.children()
+                        .filter(|c| ast::Expr::can_cast(c.kind()))
+                        .all(|c| is_strictly_repeatable_pure_expr(&c)))
+        }
+        SyntaxKind::CALL_EXPR => {
+            let Some((callee, args)) = ast_utils::match_call(&n) else {
+                return false;
+            };
+            let Some((_lc, segs)) = extract_path_segments(&callee) else {
+                return false;
+            };
+            let Some(last) = segs.last().map(String::as_str) else {
+                return false;
+            };
+            if KNOWN_PURE_WRAPPER_CTORS.contains(&last) {
+                return args.iter().all(is_strictly_repeatable_pure_expr);
+            }
+            if args.is_empty()
+                && matches!(last, "new" | "default")
+                && segs.len() >= 2
+                && let Some(ty_seg) = segs.get(segs.len() - 2).map(String::as_str)
+            {
+                return KNOWN_PURE_EMPTY_CTOR_TYPES.contains(&ty_seg);
+            }
+            false
+        }
+        _ => false,
+    }
+}
 
 fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if strip_raw_ident(m.text()) != "take" || args.len() != 1 {
+    let m_name = strip_raw_ident(m.text());
+    if args.len() != 1 {
         return;
     }
-    let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
-        return;
-    };
-    if c_args.len() != 1 {
+
+    // Form 1: `iter::repeat(v).take(n)` -> `iter::repeat_n(v, n)`
+    if m_name == "take" {
+        let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
+            return;
+        };
+        if c_args.len() != 1 {
+            return;
+        }
+        if let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+            && pe
+                .path()
+                .and_then(|p| p.segment())
+                .and_then(|s| s.generic_arg_list())
+                .is_some()
+        {
+            ctx.reject(
+                n,
+                "`iter::repeat::<T>` carries explicit turbofish generic arguments",
+            );
+            return;
+        }
+        let res = ctx.resolves_to(&callee, &["core::iter::repeat", "std::iter::repeat"]);
+        if res == Tri::No {
+            return;
+        }
+        let Some(qual) =
+            sugg::qualify_root_mod(ctx, n, "core::iter::repeat_n", "std::iter::repeat_n")
+        else {
+            return;
+        };
+        let repl = format!("{qual}({}, {})", c_args[0].text(), args[0].text());
+        let mut eb = ctx
+            .emit(n.text_range(), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![c_args[0].text_range(), args[0].text_range()]);
+        if res != Tri::Yes {
+            eb = eb.downgrade_to_check("verify `repeat` resolves to `core::iter::repeat`");
+        }
+        let _ = eb;
         return;
     }
-    if let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
-        && pe
-            .path()
-            .and_then(|p| p.segment())
-            .and_then(|s| s.generic_arg_list())
-            .is_some()
-    {
-        ctx.reject(
-            n,
-            "`iter::repeat::<T>` carries explicit turbofish generic arguments",
-        );
-        return;
+
+    // Form 2: `(0..n).map(|_| pure_expr)` -> `iter::repeat_n(pure_expr, n)`
+    if m_name == "map" {
+        let Some(range) = ast::RangeExpr::cast(ast_utils::peel_parens(&recv)) else {
+            return;
+        };
+        if range.op_kind() != Some(ast::RangeOp::Exclusive) {
+            return;
+        }
+        let (Some(start), Some(end)) = (range.start(), range.end()) else {
+            return;
+        };
+        let Some(start_lit) = parse_int_literal_node(start.syntax()) else {
+            return;
+        };
+        if start_lit.signed != Some(0)
+            || !matches!(start_lit.suffix.as_deref(), None | Some("usize"))
+        {
+            ctx.reject(
+                n,
+                "range start must be `0` or `0usize` for `iter::repeat_n`",
+            );
+            return;
+        }
+        if let Some(end_lit) = parse_int_literal_node(end.syntax())
+            && !matches!(end_lit.suffix.as_deref(), None | Some("usize"))
+        {
+            ctx.reject(
+                n,
+                "range upper bound has non-`usize` integer suffix for `iter::repeat_n`",
+            );
+            return;
+        }
+        let Some(cl) = ast::ClosureExpr::cast(ast_utils::peel_parens(&args[0])) else {
+            return;
+        };
+        if cl
+            .syntax()
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::ASYNC_KW)
+        {
+            return;
+        }
+        let Some(pl) = cl.param_list() else { return };
+        let mut params = pl.params();
+        let Some(only_param) = params.next() else {
+            return;
+        };
+        if params.next().is_some() {
+            return;
+        }
+        let Some(pat) = only_param.pat() else { return };
+        let Some(body) = cl.body() else { return };
+        let param_unused = match pat {
+            ast::Pat::WildcardPat(_) => true,
+            ast::Pat::IdentPat(ref ip) => {
+                ip.name().and_then(|nm| nm.ident_token()).is_some_and(|t| {
+                    let name = strip_raw_ident(t.text());
+                    name.starts_with('_') && !ast_utils::mentions_ident(body.syntax(), name)
+                })
+            }
+            _ => false,
+        };
+        if !param_unused {
+            return;
+        }
+        let peeled_body = ast_utils::peel_blocks_and_parens(body.syntax());
+        if subtree_has_escaping_control_flow(&peeled_body)
+            || !is_strictly_repeatable_pure_expr(&peeled_body)
+        {
+            ctx.reject(
+                n,
+                "closure body in `(0..n).map(|_| ...)` is not strictly repeatable-pure (may have side effects or construct distinct objects)",
+            );
+            return;
+        }
+        let Some(qual) =
+            sugg::qualify_root_mod(ctx, n, "core::iter::repeat_n", "std::iter::repeat_n")
+        else {
+            return;
+        };
+        let repl = format!("{qual}({}, {})", peeled_body.text(), end.syntax().text());
+        ctx.emit(n.text_range(), Some(repl))
+            .downgrade_to_check(
+                "verify upper bound is `usize` and repeated value implements `Clone`",
+            )
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![peeled_body.text_range(), end.syntax().text_range()]);
     }
-    let res = ctx.resolves_to(&callee, &["core::iter::repeat", "std::iter::repeat"]);
-    if res == Tri::No {
-        return;
-    }
-    let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::iter::repeat_n", "std::iter::repeat_n")
-    else {
-        return;
-    };
-    let repl = format!("{qual}({}, {})", c_args[0].text(), args[0].text());
-    let mut eb = ctx
-        .emit(n.text_range(), Some(repl))
-        .verified_by(VerifiedBy::Build)
-        .preserved_holes(vec![c_args[0].text_range(), args[0].text_range()]);
-    if res != Tri::Yes {
-        eb = eb.downgrade_to_check("verify `repeat` resolves to `core::iter::repeat`");
-    }
-    let _ = eb;
 }
 
 // ============================================================================

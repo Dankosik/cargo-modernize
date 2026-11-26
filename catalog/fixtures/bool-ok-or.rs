@@ -86,3 +86,11 @@ pub fn negative_reversed_compound_if_else(a: bool, b: bool) -> Result<(), &'stat
         Ok(())
     }
 }
+
+pub fn negative_reversed_method_if_else(s: &str) -> Result<(), &'static str> {
+    if s.contains('\n') {
+        Err("newline")
+    } else {
+        Ok(())
+    }
+}

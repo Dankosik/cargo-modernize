@@ -590,4 +590,69 @@ pub fn f() -> &'static CStr {
             "async guidelines must be excluded for edition 2015"
         );
     }
+
+    #[test]
+    fn std_lazy_lock_oncelock_positive_and_negative_edge_cases() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "std-lazy-lock")
+            .expect("std-lazy-lock rule exists");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 88), RustEdition::Edition2024);
+
+        let src = r#"
+use std::sync::OnceLock;
+
+static GOOD_MOD: OnceLock<String> = OnceLock::new();
+pub fn read_good() -> &'static str {
+    GOOD_MOD.get_or_init(|| String::from("ok")).as_str()
+}
+
+pub fn read_good_local() -> &'static str {
+    static GOOD_LOCAL: OnceLock<String> = OnceLock::new();
+    GOOD_LOCAL.get_or_init(String::new).as_str()
+}
+
+pub struct S {
+    tag: &'static str,
+}
+impl S {
+    pub fn bad_self(&self) -> &'static str {
+        static BAD_SELF: OnceLock<String> = OnceLock::new();
+        BAD_SELF.get_or_init(|| self.tag.to_string()).as_str()
+    }
+}
+
+pub fn bad_fmt_capture(label: &str) -> &'static str {
+    static BAD_FMT: OnceLock<String> = OnceLock::new();
+    BAD_FMT.get_or_init(|| format!("prefix-{label}")).as_str()
+}
+
+pub fn bad_macro_capture(x: usize) -> &'static str {
+    static BAD_MACRO: OnceLock<String> = OnceLock::new();
+    BAD_MACRO.get_or_init(|| vec![x].len().to_string()).as_str()
+}
+
+static BAD_FALLIBLE: OnceLock<String> = OnceLock::new();
+pub fn read_fallible() -> Result<&'static String, ()> {
+    BAD_FALLIBLE.get_or_try_init(|| Ok(String::new()))
+}
+"#;
+        let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
+        let lines: Vec<usize> = out.findings.iter().map(|f| f.start.line).collect();
+        assert_eq!(
+            lines,
+            vec![4, 10],
+            "expected hits only on GOOD_MOD (line 4) and GOOD_LOCAL (line 10), got: {:?}",
+            out.findings
+        );
+        assert!(
+            out.findings
+                .iter()
+                .all(|f| f.suggested_replacement.is_none()),
+            "OnceLock -> LazyLock must remain diagnostic-only"
+        );
+    }
 }

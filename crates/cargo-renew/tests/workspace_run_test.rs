@@ -1379,3 +1379,84 @@ rust-version = "1.85"
         "explicit `cargo renew fuzz` must scan excluded subcrate:\n{fuzz_txt}"
     );
 }
+
+#[test]
+fn libtest_no_capture_scans_mk_justfile_and_attached_rs_literals_only() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "nocap-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+"#,
+    );
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"// Comment mentioning --nocapture must be ignored.
+pub const FLAG: &str = "--nocapture";
+"#,
+    );
+    write_file_all(
+        &ws.join("mk/test.mk"),
+        "test:\n\tcargo test -- --nocapture\n",
+    );
+    write_file_all(
+        &ws.join("justfile"),
+        "test:\n    cargo test -- --nocapture\n",
+    );
+    write_file_all(
+        &ws.join("fixtures/orphan_fixture.rs"),
+        "pub const ORPHAN: &str = \"--nocapture\";\n",
+    );
+    write_file_all(
+        &ws.join("tests/snapshots/out.snap"),
+        "cargo test -- --nocapture\n",
+    );
+    write_file_all(
+        &ws.join("tests/ui/err.stderr"),
+        "cargo test -- --nocapture\n",
+    );
+
+    let out = Command::new(cargo_renew_bin())
+        .current_dir(ws)
+        .args([
+            "--rule",
+            "libtest-no-capture",
+            "--format",
+            "json",
+            "--ignore-clippy-conf-dir",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut hits: Vec<(String, u64)> = Vec::new();
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            let span = &v["message"]["spans"][0];
+            hits.push((
+                span["file_name"].as_str().unwrap().to_string(),
+                span["line_start"].as_u64().unwrap(),
+            ));
+        }
+    }
+    hits.sort();
+    assert_eq!(
+        hits,
+        vec![
+            ("justfile".to_string(), 2),
+            ("mk/test.mk".to_string(), 2),
+            ("src/lib.rs".to_string(), 2),
+        ],
+        "expected hits on justfile, mk/test.mk, and attached src/lib.rs literal (line 2), ignoring comment, orphan .rs, .snap, and .stderr"
+    );
+}

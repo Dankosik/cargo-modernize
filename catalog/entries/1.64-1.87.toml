@@ -197,27 +197,28 @@ id = "std-lazy-lock"
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Replace `once_cell::sync::Lazy<T>` statics with standard `std::sync::LazyLock<T>`"
-message = "replace `once_cell::sync::Lazy` with `std::sync::LazyLock` (stabilized in Rust 1.80)"
+summary = "Replace `once_cell::sync::Lazy<T>` or single-initializer `static OnceLock<T>` with `std::sync::LazyLock<T>`"
+message = "replace `once_cell::sync::Lazy` or single-initializer `static OnceLock` with `std::sync::LazyLock` (stabilized in Rust 1.80)"
 requires = ["1.80::lib::lazy_cell"]
-requires-dependency = "once_cell"
 crate-tier = "std"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "replace `once_cell::sync::Lazy` imports and static types with `std::sync::LazyLock`"
+check = "replace `once_cell::sync::Lazy` or `OnceLock::new()` + `get_or_init(|| ...)` with `std::sync::LazyLock::new(|| ...)` (replace `Self` with the concrete type if moved into a `static`)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "the crate needs `no_std` support (`once_cell::race`) or MSRV < 1.80"
+keep-when = "the `OnceLock` is initialized dynamically via `.set()` / `.get_or_try_init()` / local captures, needs `no_std` (`once_cell::race`), or MSRV < 1.80"
 clippy-lint = { name = "clippy::non_std_lazy_statics", relation = "same-fix" }
 before-example = """
-use once_cell::sync::Lazy;
-static RE: Lazy<String> = Lazy::new(|| String::from("ok"));
+use std::sync::OnceLock;
+static RE: OnceLock<String> = OnceLock::new();
+fn value() -> &'static str { RE.get_or_init(|| String::from("ok")) }
 """
 after-example = """
 use std::sync::LazyLock;
 static RE: LazyLock<String> = LazyLock::new(|| String::from("ok"));
+fn value() -> &'static str { &RE }
 """
 
 [[entry]]
@@ -349,10 +350,10 @@ let top = stack.pop_if(|v| *v > 0);
 [[entry]]
 id = "nonzero-const-min"
 class = "c1"
-impact = "low"
+impact = "medium"
 track = "rust-ast"
-summary = "Use `NonZero*::MIN` instead of `NonZero*::new(1).unwrap()`"
-message = "use `NonZero*::MIN` instead of `NonZero*::new(1).unwrap()`"
+summary = "Use `NonZero*::MIN` (1.70) or `const { NonZero*::new(N).unwrap() / .expect(...) }` (1.83) for constant non-zero integers"
+message = "use `NonZero*::MIN` or `const { NonZero*::new(N).unwrap() }` for compile-time non-zero integers"
 requires = ["1.70::lib::nonzero_min_max"]
 confidence = "exact"
 status = "stable"
@@ -360,12 +361,14 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.70"
+keep-when = "supporting MSRV < 1.70 (or < 1.83 for inline `const { ... }` blocks) or constructing from a runtime value"
 before-example = """
 let one = core::num::NonZeroUsize::new(1).unwrap();
+let limit = core::num::NonZeroU32::new(16).expect("non-zero");
 """
 after-example = """
 let one = core::num::NonZeroUsize::MIN;
+let limit = const { core::num::NonZeroU32::new(16).expect("non-zero") };
 """
 
 [[entry]]

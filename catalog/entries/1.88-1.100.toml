@@ -243,11 +243,11 @@ requires = ["1.100::lib::trim_prefix_suffix"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `&str` or `&[T]` (not `Path`, whose `strip_prefix` returns `Result` and has no `trim_prefix`)"
+check = "verify receiver is `&str` or `&[T]` (or `Path` for `trim_prefix` only — `Path` has no `trim_suffix`)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "receiver is `Path`/`PathBuf` (no `trim_prefix`), repeated stripping (`trim_start_matches`) is intended, or receiver is a custom type"
+keep-when = "repeated stripping (`trim_start_matches`) is intended, `strip_suffix` is called on a `Path`, or receiver is a custom type"
 before-example = """
 let clean = s.strip_prefix("0x").unwrap_or(s);
 """
