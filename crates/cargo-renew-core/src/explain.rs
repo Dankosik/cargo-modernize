@@ -347,16 +347,14 @@ fn render_examples_section(
                     "  After:  (removed; Resolver v2 is the default in Edition 2021)"
                 );
             }
-            ManifestDetector::RedundantEditionDefaultResolver { edition, resolver } => {
+            ManifestDetector::RedundantResolverV3 => {
                 let _ = writeln!(
                     out,
-                    "  Before: `resolver = \"{resolver}\"` (in Edition {} `[package]`)",
-                    edition.as_str()
+                    "  Before: `resolver = \"3\"` (in Edition 2024 `[package]`)"
                 );
                 let _ = writeln!(
                     out,
-                    "  After:  (removed; Resolver v{resolver} is the default in Edition {})",
-                    edition.as_str()
+                    "  After:  (removed; Resolver v3 is the default in Edition 2024)"
                 );
             }
             ManifestDetector::WorkspaceDependencyInheritance => {
@@ -389,17 +387,6 @@ fn render_examples_section(
                     out,
                     "  After:  `[package]`, `dev-dependencies`, `default-features`, `crate-type`, `proc-macro`"
                 );
-            }
-            ManifestDetector::RenamedManifestKey {
-                legacy_key,
-                modern_key,
-            } => {
-                let _ = writeln!(out, "  Before: `{legacy_key}`");
-                let _ = writeln!(out, "  After:  `{modern_key}`");
-            }
-            ManifestDetector::RedundantCargoFeature { feature } => {
-                let _ = writeln!(out, "  Before: `cargo-features = [\"{feature}\"]`");
-                let _ = writeln!(out, "  After:  (removed; stabilized at target MSRV)");
             }
         }
     } else if let Some(trule) = text_rule {
@@ -965,11 +952,13 @@ fn trace_manifest_rule_why(
                 "line does not declare `resolver = \"2\"` under `[package]` or `[workspace]`"
             }
         }
-        ManifestDetector::RedundantEditionDefaultResolver { .. } => {
+        ManifestDetector::RedundantResolverV3 => {
             if effective_edition.is_none() {
-                "virtual workspace has no `[package]` table (removing `resolver` would silently downgrade Cargo to Resolver v1)"
+                "virtual workspace has no `[package]` table (removing `resolver = \"3\"` would silently downgrade Cargo to Resolver v1)"
+            } else if *effective_edition != Some(RustEdition::Edition2024) {
+                "package edition is not `2024`"
             } else {
-                "package edition does not match this resolver's default edition or line does not declare that `resolver`"
+                "line does not declare `resolver = \"3\"` under `[package]` or `[workspace]`"
             }
         }
         ManifestDetector::WorkspaceDependencyInheritance => {
@@ -993,12 +982,8 @@ fn trace_manifest_rule_why(
                 "`Cargo.toml` already defines `[lints]` or line is not `[package].name`"
             }
         }
-        ManifestDetector::DeprecatedUnderscoreKeys
-        | ManifestDetector::RenamedManifestKey { .. } => {
+        ManifestDetector::DeprecatedUnderscoreKeys => {
             "line does not use a deprecated Cargo table/key spelling (or modern spelling already exists in the same table)"
-        }
-        ManifestDetector::RedundantCargoFeature { .. } => {
-            "line does not declare the targeted `cargo-features` entry"
         }
     };
     let _ = writeln!(

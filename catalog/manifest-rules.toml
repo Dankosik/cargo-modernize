@@ -76,7 +76,7 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-detector = { kind = "redundant_edition_default_resolver", edition = "2024", resolver = "3" }
+detector = "redundant_resolver_v3"
 summary = "Remove redundant `resolver = \"3\"` on Edition 2024 `[package]` manifests"
 explanation = "Edition 2024 packages default to Cargo MSRV-aware feature resolver v3 automatically (never removed on virtual workspaces without `[package]`)."
 keep-when = "the manifest is a virtual workspace without `[package]`"

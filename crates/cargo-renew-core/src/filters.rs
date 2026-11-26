@@ -1,14 +1,14 @@
 //! Post-scan finding filters: `--clippy-messages` deduplication, suppressed `same-fix`
-//! Clippy lints, conflict-free `[keep."<path>"]` / `[[keep]]` / inline `// cargo-renew: keep`
+//! Clippy lints, `[keep."<path>"]` / `[[keep-entry]]` / inline `// cargo-renew: keep`
 //! suppressions, `stale-fingerprint` diagnostics, unused-`keep` audit, and final `--diff`
-//! line slicing (`design.md §4.6`, `T05`, `Р2-6`).
+//! line slicing.
 
 use crate::catalog::CatalogBundle;
 use crate::config::{EffectiveConfig, ResolvedKeepRule};
 use crate::context::normalize_clippy_lint_name;
 use crate::fingerprint::{normalize_pkg_rel_path_unix, scope_chain_matches_selector};
-use crate::inventory::{InventoryEntry, RustMinorVersion};
-use crate::rule::{Applicability, ClippyRelation, InventoryIndex};
+use crate::inventory::RustMinorVersion;
+use crate::rule::{Applicability, ClippyRelation};
 use crate::scan_scope::{
     RuleTrack, ScanScope, StaleFingerprintNotice, WorkspaceFinding, WorkspaceScanReport,
 };
@@ -279,14 +279,12 @@ struct ClippySpanEntry {
 
 #[derive(Debug, Clone)]
 struct ParsedClippyDiag {
-    /// Canonical `"clippy::<snake_case>"` if this diagnostic is a Clippy lint.
-    lint_code: Option<String>,
+    /// Canonical `"clippy::<snake_case>"` lint code.
+    lint_code: String,
     spans_by_rel_path: BTreeMap<String, Vec<ClippySpanEntry>>,
-    /// Replacement snippets and help messages emitted by Clippy on this diagnostic.
-    suggestion_texts: Vec<String>,
 }
 
-/// Indexed `cargo clippy --message-format=json` stream for $O(\text{overlaps})$ deduplication (`T05`).
+/// Indexed `cargo clippy --message-format=json` stream for deterministic `same-fix` deduplication.
 #[derive(Debug, Clone, Default)]
 pub struct ClippyMessagesIndex {
     diags_by_rel_path: BTreeMap<String, Vec<usize>>,
@@ -371,52 +369,30 @@ impl ClippyMessagesIndex {
     }
 
     fn ingest_diagnostic(&mut self, diag: &Diagnostic, ws_canon: &Path, cwd: &Path) {
-        let lint_code = diag.code.as_ref().and_then(|c| {
-            let raw = c.code.trim();
-            if raw.starts_with("clippy::") {
-                Some(normalize_clippy_lint_name(raw))
-            } else {
-                None
-            }
-        });
-
-        // Drop compiler ICEs, failure notes, and non-Clippy `rustc` errors (`E0xxx`, syntax errors),
+        // Drop compiler ICEs, failure notes, and non-Clippy diagnostics (`E0xxx`, syntax errors),
         // while keeping `DiagnosticLevel::Error` with `clippy::*` codes so `-D warnings` and
-        // `[lints.clippy] ... = "deny"` still deduplicate Clippy findings (`Р3-6`).
+        // `[lints.clippy] ... = "deny"` still deduplicate Clippy findings.
         if matches!(
             diag.level,
             DiagnosticLevel::Ice | DiagnosticLevel::FailureNote
         ) {
             return;
         }
-        if diag.level == DiagnosticLevel::Error && lint_code.is_none() {
+        let Some(lint_code) = diag.code.as_ref().and_then(|c| {
+            let raw = c.code.trim();
+            raw.starts_with("clippy::")
+                .then(|| normalize_clippy_lint_name(raw))
+        }) else {
             return;
-        }
+        };
 
         let mut spans_by_rel_path: BTreeMap<String, Vec<ClippySpanEntry>> = BTreeMap::new();
-        let mut suggestion_texts: Vec<String> = Vec::new();
-
         for sp in &diag.spans {
-            collect_diag_span(
-                sp,
-                ws_canon,
-                cwd,
-                &mut spans_by_rel_path,
-                &mut suggestion_texts,
-            );
+            collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
         }
         for child in &diag.children {
-            if child.level == DiagnosticLevel::Help && !child.message.trim().is_empty() {
-                suggestion_texts.push(child.message.clone());
-            }
             for sp in &child.spans {
-                collect_diag_span(
-                    sp,
-                    ws_canon,
-                    cwd,
-                    &mut spans_by_rel_path,
-                    &mut suggestion_texts,
-                );
+                collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
             }
         }
 
@@ -434,15 +410,10 @@ impl ClippyMessagesIndex {
         self.diags.push(ParsedClippyDiag {
             lint_code,
             spans_by_rel_path,
-            suggestion_texts,
         });
     }
 
-    fn overlaps_with_same_fix(
-        &self,
-        finding: &WorkspaceFinding,
-        required_api_tokens: &BTreeSet<String>,
-    ) -> bool {
+    fn overlaps_with_same_fix(&self, finding: &WorkspaceFinding) -> bool {
         let Some(diag_indices) = self.diags_by_rel_path.get(&finding.rel_path) else {
             return false;
         };
@@ -453,9 +424,15 @@ impl ClippyMessagesIndex {
             .filter(|cl| cl.relation == ClippyRelation::SameFix)
             .map(|cl| normalize_clippy_lint_name(&cl.name))
             .collect();
+        if same_fix_lints.is_empty() {
+            return false;
+        }
 
         for &d_idx in diag_indices {
             let diag = &self.diags[d_idx];
+            if !same_fix_lints.contains(&diag.lint_code) {
+                continue;
+            }
             let Some(spans) = diag.spans_by_rel_path.get(&finding.rel_path) else {
                 continue;
             };
@@ -467,25 +444,7 @@ impl ClippyMessagesIndex {
                     sp.line_start <= finding.end.line && finding.start.line <= sp.line_end
                 }
             });
-            if !span_overlaps {
-                continue;
-            }
-
-            // Condition 1: Clippy diagnostic's lint code is declared as `same-fix` on the rule.
-            if let Some(ref code) = diag.lint_code
-                && same_fix_lints.contains(code)
-            {
-                return true;
-            }
-
-            // Condition 2: Clippy's suggestion/help names an API item from the rule's `requires` entries.
-            if !required_api_tokens.is_empty()
-                && diag.suggestion_texts.iter().any(|txt| {
-                    required_api_tokens
-                        .iter()
-                        .any(|api_tok| contains_token_at_ident_boundary(txt, api_tok))
-                })
-            {
+            if span_overlaps {
                 return true;
             }
         }
@@ -499,7 +458,6 @@ fn collect_diag_span(
     ws_canon: &Path,
     cwd: &Path,
     spans_by_rel_path: &mut BTreeMap<String, Vec<ClippySpanEntry>>,
-    suggestion_texts: &mut Vec<String>,
 ) {
     let rel = normalize_clippy_span_file_name(&sp.file_name, ws_canon, cwd);
     spans_by_rel_path
@@ -510,11 +468,6 @@ fn collect_diag_span(
             line_start: sp.line_start,
             line_end: sp.line_end,
         });
-    if let Some(ref repl) = sp.suggested_replacement
-        && !repl.trim().is_empty()
-    {
-        suggestion_texts.push(repl.clone());
-    }
 }
 
 fn normalize_clippy_span_file_name(raw_file: &str, ws_canon: &Path, cwd: &Path) -> String {
@@ -543,137 +496,22 @@ fn normalize_clippy_span_file_name(raw_file: &str, ws_canon: &Path, cwd: &Path) 
     normalize_pkg_rel_path_unix(raw_file)
 }
 
-fn contains_token_at_ident_boundary(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let h_bytes = haystack.as_bytes();
-    let n_bytes = needle.as_bytes();
-    let mut start = 0usize;
-    while let Some(rel_idx) = haystack[start..].find(needle) {
-        let idx = start + rel_idx;
-        let end = idx + n_bytes.len();
-        let prev_ok = idx == 0 || !is_ident(h_bytes[idx - 1]);
-        let next_ok = end == h_bytes.len() || !is_ident(h_bytes[end]);
-        if prev_ok && next_ok {
-            return true;
-        }
-        start = idx + 1;
-    }
-    false
-}
-
-/// Builds a map `rule_id -> BTreeSet<api_item_token>` from `catalog` rules and `catalog.inventory`.
-fn build_rule_api_tokens_map(catalog: &CatalogBundle) -> BTreeMap<String, BTreeSet<String>> {
-    let inv = catalog.inventory.as_ref();
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-
-    for r in &catalog.ast_rules {
-        let mut toks = BTreeSet::new();
-        for req in &r.meta.requires {
-            collect_req_tokens(inv, req, &mut toks);
-        }
-        out.insert(r.meta.id.clone(), toks);
-    }
-
-    for mr in &catalog.manifest_rules {
-        let mut toks = BTreeSet::new();
-        for req in &mr.requires {
-            collect_req_tokens(inv, req, &mut toks);
-        }
-        out.insert(mr.id.clone(), toks);
-    }
-
-    out
-}
-
-fn collect_req_tokens(inv: &InventoryIndex, req: &str, toks: &mut BTreeSet<String>) {
-    if let Some(entry) = inv.by_id.get(req) {
-        collect_entry_tokens(entry, toks);
-    } else if let Some(entries) = inv.by_feature.get(req) {
-        for entry in entries {
-            collect_entry_tokens(entry, toks);
-        }
-    }
-}
-
-fn collect_entry_tokens(entry: &InventoryEntry, toks: &mut BTreeSet<String>) {
-    for item in &entry.items {
-        for m in &item.methods {
-            let clean = m.trim();
-            if clean.len() >= 3 && !is_overly_generic_api_leaf(clean) {
-                toks.insert(clean.to_string());
-            }
-        }
-        for p in &item.paths {
-            let segs: Vec<&str> = p.split("::").filter(|s| !s.is_empty()).collect();
-            let Some(&leaf) = segs.last() else {
-                continue;
-            };
-            if is_overly_generic_api_leaf(leaf) {
-                if segs.len() >= 2 {
-                    let parent = segs[segs.len() - 2];
-                    toks.insert(format!("{parent}::{leaf}"));
-                }
-            } else if leaf.len() >= 3 {
-                toks.insert(leaf.to_string());
-            }
-        }
-    }
-}
-
-fn is_overly_generic_api_leaf(leaf: &str) -> bool {
-    matches!(
-        leaf,
-        "from"
-            | "try_from"
-            | "into"
-            | "try_into"
-            | "new"
-            | "default"
-            | "fmt"
-            | "clone"
-            | "deref"
-            | "deref_mut"
-            | "as_ref"
-            | "as_mut"
-            | "index"
-            | "index_mut"
-            | "add"
-            | "sub"
-            | "mul"
-            | "div"
-            | "rem"
-            | "eq"
-            | "cmp"
-            | "partial_cmp"
-            | "hash"
-            | "drop"
-            | "next"
-            | "len"
-            | "is_empty"
-            | "get"
-            | "set"
-    )
-}
-
 // ============================================================================
 // Master Post-Scan Filter Pipeline (`apply_post_scan_filters`)
 // ============================================================================
 
-/// Options controlling optional post-scan deduplication and slicing (`T05`, `Р3-6`).
+/// Options controlling optional post-scan deduplication and slicing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PostScanFilterOptions<'a> {
     pub clippy_index: Option<&'a ClippyMessagesIndex>,
     pub resolved_diff: Option<&'a ResolvedDiff>,
-    /// Inclusive lower bound (`--since <1.NN>`) applied strictly after intra-file conflict resolution (`Р3-6`).
+    /// Inclusive lower bound (`--since <1.NN>`) applied strictly after intra-file conflict resolution.
     pub since_filter: Option<RustMinorVersion>,
 }
 
-/// Applies all `T05`/`Р3-6` stages in the mandated architectural order (`design.md §4.6`, `Р2-6`, `Р3-6`):
-/// 1. Clippy deduplication (`--clippy-messages` overlap + `same-fix` `allow`/`expect` in code/manifest),
-/// 2. Owner `keep` suppressions (`[keep."<path>"]`, `[[keep]]`, and inline `// cargo-renew: keep`) on ALL
+/// Applies post-scan filtering stages in strict order:
+/// 1. Clippy deduplication (`--clippy-messages` `same-fix` lint + span overlap, plus suppressed `same-fix` lints),
+/// 2. Owner `keep` suppressions (`[keep."<path>"]`, `[[keep-entry]]`, and inline `// cargo-renew: keep`) on all
 ///    scanned-file findings **before** `--since` and `--diff` slicing,
 /// 3. `stale-fingerprint` detection & unused-`keep` audit scoped strictly to scanned `(file, rule)` pairs
 ///    (excluding rules filtered out by `--since`),
@@ -716,17 +554,10 @@ pub fn apply_post_scan_filters(
     // ------------------------------------------------------------------------
     // Stage 1: Clippy deduplication (`--clippy-messages` + `same-fix` `allow`/`expect`)
     // ------------------------------------------------------------------------
-    let api_tokens_map = if clippy_index.is_some() {
-        build_rule_api_tokens_map(catalog)
-    } else {
-        BTreeMap::new()
-    };
-    let empty_set = BTreeSet::new();
-
     let mut after_clippy: Vec<WorkspaceFinding> = Vec::with_capacity(report.findings.len());
     for f in report.findings.drain(..) {
         // 1a. Suppressed `same-fix` Clippy lint (`#[allow]`, `#[expect]`, `#![allow]`, `#![expect]`, `[lints.clippy]`).
-        // Note: `ClippyRelation::Risk` is intentionally NOT hidden (`design.md §4.6` line 804)!
+        // `ClippyRelation::Risk` is intentionally not hidden.
         let hidden_by_allow = f.clippy_lints.iter().any(|cl| {
             cl.relation == ClippyRelation::SameFix
                 && f.allowed_clippy_lints
@@ -741,15 +572,14 @@ pub fn apply_post_scan_filters(
         }
 
         // 1b. Active Clippy diagnostic overlap in `--clippy-messages`.
-        if let Some(cidx) = clippy_index {
-            let req_toks = api_tokens_map.get(&f.rule_id).unwrap_or(&empty_set);
-            if cidx.overlaps_with_same_fix(&f, req_toks) {
-                if in_slice_or_full(&f) {
-                    report.stats.suppressed_by_clippy_messages += 1;
-                    report.stats.suppressed_by_clippy += 1;
-                }
-                continue;
+        if let Some(cidx) = clippy_index
+            && cidx.overlaps_with_same_fix(&f)
+        {
+            if in_slice_or_full(&f) {
+                report.stats.suppressed_by_clippy_messages += 1;
+                report.stats.suppressed_by_clippy += 1;
             }
+            continue;
         }
 
         after_clippy.push(f);
@@ -1149,9 +979,6 @@ let bad = 1; // cargo-renew: keep missing-reason-rule
             1,
             "`level: error` with `clippy::*` must be retained while `E0308` error is dropped"
         );
-        assert_eq!(
-            idx.diags[0].lint_code.as_deref(),
-            Some("clippy::manual_is_variant_and")
-        );
+        assert_eq!(idx.diags[0].lint_code, "clippy::manual_is_variant_and");
     }
 }

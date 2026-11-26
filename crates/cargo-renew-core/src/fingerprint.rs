@@ -8,7 +8,7 @@
 
 use crate::syntax_adapter::plain_single_tail_expr;
 use crate::syntax_adapter::{
-    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, is_noise_kind,
+    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast, is_noise_kind,
     strip_plain_parens, strip_raw_ident,
 };
 use serde::{Deserialize, Serialize};
@@ -218,41 +218,17 @@ fn extract_type_head_name(ty_node: &SyntaxNode) -> String {
     }
 }
 
-/// Builds the $\alpha$-normalized structural sketch of a matched AST node (`design.md §4.6`).
+/// Builds the $\alpha$-normalized structural sketch of a matched AST node.
 ///
 /// - Unwraps outer and inner plain `(expr)` and `{ expr }` wrappers.
-/// - Canonicalizes `via_return_pair` (`if c { return X; } Y` in `tree_range`) into `if c { X } else { Y }`.
-/// - Inside compound `BLOCK_EXPR` branches, keeps ONLY the terminal/exiting expression, ignoring logs and debug `let`s.
+/// - Inside compound `BLOCK_EXPR` branches, keeps only the terminal/exiting expression, ignoring logs and debug `let`s.
 /// - Replaces local variables with De Bruijn indices (`v0`, `v1`, ...) while preserving numbers, keywords,
-///   types/variants, method/function names, and scalar pattern-bound string literals (`scalar_lit_ranges`).
-pub fn compute_structural_sketch(
-    cand_node: &SyntaxNode,
-    tree_range: TextRange,
-    via_return_pair: bool,
-    scalar_lit_ranges: &[TextRange],
-) -> String {
+///   types/variants, and method/function names.
+pub fn compute_structural_sketch(cand_node: &SyntaxNode) -> String {
     let mut state = SketchState {
         alpha: BTreeMap::new(),
-        scalar_lit_ranges,
         out: Vec::new(),
     };
-
-    if via_return_pair
-        && cand_node.kind() == SyntaxKind::STMT_LIST
-        && let Some((cond, ret_val, tail_expr)) = extract_return_pair_parts(cand_node, tree_range)
-    {
-        state.out.push("if".to_string());
-        state.emit_node(&unwrap_equiv_expr(&cond), false);
-        state.out.push("{".to_string());
-        state.emit_node(&unwrap_equiv_expr(&ret_val), false);
-        state.out.push("}".to_string());
-        state.out.push("else".to_string());
-        state.out.push("{".to_string());
-        state.emit_node(&unwrap_equiv_expr(&tail_expr), false);
-        state.out.push("}".to_string());
-        return state.out.join(" ");
-    }
-
     let root = unwrap_equiv_expr(cand_node);
     state.emit_node(&root, true);
     state.out.join(" ")
@@ -268,42 +244,6 @@ fn unwrap_equiv_expr(node: &SyntaxNode) -> SyntaxNode {
         }
         return next;
     }
-}
-
-fn extract_return_pair_parts(
-    stmt_list: &SyntaxNode,
-    tree_range: TextRange,
-) -> Option<(SyntaxNode, SyntaxNode, SyntaxNode)> {
-    let children_in_range: Vec<SyntaxNode> = stmt_list
-        .children()
-        .filter(|c| {
-            c.text_range().start() >= tree_range.start() && c.text_range().end() <= tree_range.end()
-        })
-        .collect();
-    if children_in_range.len() != 2 {
-        return None;
-    }
-    let first = &children_in_range[0];
-    let tail = children_in_range[1].clone();
-    let if_node = if first.kind() == SyntaxKind::IF_EXPR {
-        first.clone()
-    } else if first.kind() == SyntaxKind::EXPR_STMT {
-        first.children().find(|c| c.kind() == SyntaxKind::IF_EXPR)?
-    } else {
-        return None;
-    };
-    let if_ast = ast::IfExpr::cast(if_node)?;
-    let cond = if_ast.condition()?.syntax().clone();
-    let then_branch = if_ast.then_branch()?;
-    let ret_expr = extract_terminal_of_block(then_branch.syntax())?;
-    let ret_val = if ret_expr.kind() == SyntaxKind::RETURN_EXPR {
-        ret_expr
-            .children()
-            .find(|c| ast::Expr::can_cast(c.kind()))?
-    } else {
-        ret_expr
-    };
-    Some((cond, ret_val, tail))
 }
 
 fn extract_terminal_of_block(block_expr: &SyntaxNode) -> Option<SyntaxNode> {
@@ -337,13 +277,12 @@ fn extract_terminal_of_block(block_expr: &SyntaxNode) -> Option<SyntaxNode> {
     None
 }
 
-struct SketchState<'a> {
+struct SketchState {
     alpha: BTreeMap<String, usize>,
-    scalar_lit_ranges: &'a [TextRange],
     out: Vec<String>,
 }
 
-impl SketchState<'_> {
+impl SketchState {
     fn emit_node(&mut self, node: &SyntaxNode, is_root: bool) {
         if node.kind() == SyntaxKind::ATTR {
             return;
@@ -354,7 +293,7 @@ impl SketchState<'_> {
             node.clone()
         };
 
-        // For compound `BLOCK_EXPR` inside branches/closures (or even root block), emit ONLY the terminal expression!
+        // For compound `BLOCK_EXPR` inside branches/closures, emit only the terminal expression.
         if target.kind() == SyntaxKind::BLOCK_EXPR && !is_root {
             let has_special_modifier = target.children_with_tokens().any(|e| {
                 matches!(
@@ -403,16 +342,7 @@ impl SketchState<'_> {
             | SyntaxKind::C_STRING
             | SyntaxKind::CHAR
             | SyntaxKind::BYTE => {
-                let r = tok.text_range();
-                let is_bound_scalar = self
-                    .scalar_lit_ranges
-                    .iter()
-                    .any(|sr| sr.start() <= r.start() && r.end() <= sr.end());
-                if is_bound_scalar {
-                    self.out.push(tok.text().to_string());
-                } else {
-                    self.out.push("STR".to_string());
-                }
+                self.out.push("STR".to_string());
             }
             SyntaxKind::IDENT => {
                 let ident = strip_raw_ident(tok.text());
@@ -596,8 +526,8 @@ mod delivery {
         assert!(scope_chain_matches_selector(&sc1, "complete"));
         assert!(!scope_chain_matches_selector(&sc1, "other_complete"));
 
-        let sk1 = compute_structural_sketch(&if1, if1.text_range(), false, &[]);
-        let sk2 = compute_structural_sketch(if2, if2.text_range(), false, &[]);
+        let sk1 = compute_structural_sketch(&if1);
+        let sk2 = compute_structural_sketch(if2);
         assert_eq!(sk1, sk2);
 
         let fp1 = FingerprintV1::compute("bool-ok-or", "infra-jobs", "src/kind.rs", &sc1, &sk1, 0);

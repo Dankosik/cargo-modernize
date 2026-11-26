@@ -165,11 +165,11 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
     let off_line8 = src.find("usize::from(r1)").unwrap();
 
     // Build `clippy.jsonl`:
-    // 1. Overlaps `r1` (line 3) with declared `same-fix` lint `clippy::unnecessary_map_or` -> HIDES `r1`!
-    // 2. Overlaps `r2` (line 4) with a DIFFERENT lint `clippy::manual_is_some_and`, whose help suggests `b.is_some_and(...)` (from `requires`) -> HIDES `r2`!
-    // 3. Overlaps `r3` (line 5) with UNRELATED lint `clippy::needless_borrow` and unrelated suggestion -> KEEPS `r3`!
-    // 4. `same-fix` lint `clippy::unnecessary_map_or` on line 8 (NON-OVERLAPPING with `r4` on line 6!) -> KEEPS `r4`!
-    // 5. Overlaps `r5` (line 7) with `clippy::manual_unwrap_or` (`relation = "risk"` on `arc-unwrap-or-clone`) and no `requires` token -> KEEPS `r5`!
+    // 1. Overlaps `r1` (line 3) with declared `same-fix` lint `clippy::unnecessary_map_or` (warning) -> HIDES `r1`.
+    // 2. Overlaps `r2` (line 4) with declared `same-fix` lint `clippy::unnecessary_map_or` at `level: "error"` (`-D warnings` / `deny`) -> HIDES `r2`.
+    // 3. Overlaps `r3` (line 5) with UNRELATED lint `clippy::needless_borrow` (even with `is_some_and` in suggestion text) -> KEEPS `r3`.
+    // 4. `same-fix` lint `clippy::unnecessary_map_or` on line 8 (NON-OVERLAPPING with `r4` on line 6) -> KEEPS `r4`.
+    // 5. Overlaps `r5` (line 7) with `clippy::manual_unwrap_or` (`relation = "risk"` on `arc-unwrap-or-clone`) -> KEEPS `r5`.
     let clippy_jsonl = [
         make_clippy_json_line(
             "src/lib.rs",
@@ -186,9 +186,10 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
             4,
             off_r2,
             off_r2 + 26,
-            "clippy::manual_is_some_and",
+            "clippy::unnecessary_map_or",
             Some("b.is_some_and(|x| x > 2)"),
-        ),
+        )
+        .replace(r#""level":"warning""#, r#""level":"error""#),
         make_clippy_json_line(
             "src/lib.rs",
             5,
@@ -196,7 +197,7 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
             off_r3,
             off_r3 + 26,
             "clippy::needless_borrow",
-            Some("c"),
+            Some("c.is_some_and(|x| x > 3)"),
         ),
         make_clippy_json_line(
             "src/lib.rs",
@@ -416,11 +417,11 @@ rust-version = "1.91"
         "expected bare-hash error message, got: {bad_err}"
     );
 
-    // 2. Valid `[[keep]]` with `contains` on `Makefile` (`libtest-no-capture`, 1.88+) AND
-    //    `[keep."src/lib.rs"]` with `rule@scope` + inline keep using canonical ID and legacy alias `duration-coarser-unit`!
+    // 2. Valid `[[keep-entry]]` with `contains` on `Makefile` (`libtest-no-capture`, 1.88+) AND
+    //    `[keep."src/lib.rs"]` with `rule@scope` + inline keep using canonical ID and legacy alias `duration-coarser-unit`.
     write_file_all(
         &ws_dir.join(".cargo-renew.toml"),
-        r#"[[keep]]
+        r#"[[keep-entry]]
 rule = "libtest-no-capture"
 path = "Makefile"
 contains = "KEEP_THIS_TARGET"

@@ -34,7 +34,7 @@ pub mod workspace;
 pub use catalog::{CatalogBundle, CatalogRuleRef, ResolvedCatalogRule};
 pub use config::{
     BaselineKeepEntry, CONFIG_FILE_NAME, ConfigLayer, EffectiveConfig, KeepMapDetailed,
-    KeepMapValue, KeepSection, KeepTableEntry, KeepVerdict, RawRenewConfig, ResolvedKeepRule,
+    KeepMapValue, KeepTableEntry, KeepVerdict, RawRenewConfig, ResolvedKeepRule,
     write_keep_entries_to_config,
 };
 pub use context::{

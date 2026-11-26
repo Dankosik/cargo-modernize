@@ -1400,7 +1400,7 @@ fn evaluate_emission(
         env.coord.main_node_for(node),
         matches!(origin, FindingOrigin::DocExample { .. }),
     );
-    let structural_sketch = compute_structural_sketch(node, em.tree_range, false, &[]);
+    let structural_sketch = compute_structural_sketch(node);
     let allowed_clippy_lints = env.coord.compute_allowed_clippy_lints(node, env.file_ctx);
     let enclosing_anchor_lines =
         env.coord
