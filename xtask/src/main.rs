@@ -7,7 +7,6 @@ mod lib_scan;
 mod msrvs;
 mod normalize;
 mod releases_md;
-mod std_returns;
 mod stress_ui;
 
 use cargo_renew_core::inventory::{
@@ -81,14 +80,13 @@ SUBCOMMANDS:
 INVENTORY TARGETS:
     1.NN            Generate catalog/inventory/1.NN.toml (with 1.(NN-1).0 -> 1.NN.0 AST diff)
     1.56..=1.100    Generate all release inventories in the inclusive range
-    --all           Alias for 1.56..=1.100 --editions --std-returns
+    --all           Alias for 1.56..=1.100 --editions
     beta            Generate inventory for the current origin/beta branch
 
 INVENTORY OPTIONS:
     --rust-repo <PATH>      Path to a rust-lang/rust git repository (default: target/rust-inventory-repo)
     --out-dir <PATH>        Output directory (default: catalog/inventory)
     --editions              Also generate edition-2021.toml and edition-2024.toml
-    --std-returns           Also generate and verify std-return-types.toml
 
 STRESS-UI OPTIONS:
     --rust-repo <PATH>      Path to cached rust-lang/rust repo (default: target/rust-inventory-repo)
@@ -115,7 +113,6 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
     let mut rust_repo: Option<PathBuf> = None;
     let mut out_dir = workspace_root.join("catalog/inventory");
     let mut gen_editions = false;
-    let mut gen_std_returns = false;
 
     let mut i = 0;
     while i < raw_args.len() {
@@ -126,13 +123,9 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
                     RustMinorVersion::new(1, 100),
                 ));
                 gen_editions = true;
-                gen_std_returns = true;
             }
             "--editions" => {
                 gen_editions = true;
-            }
-            "--std-returns" => {
-                gen_std_returns = true;
             }
             "--rust-repo" => {
                 i += 1;
@@ -181,24 +174,12 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
 
     match target {
         InventoryTarget::Beta => run_beta_inventory(&repo_dir, &out_dir),
-        InventoryTarget::Single(ver) => run_tag_range_inventory(
-            &workspace_root,
-            &repo_dir,
-            &out_dir,
-            ver,
-            ver,
-            gen_editions,
-            gen_std_returns,
-        ),
-        InventoryTarget::Range(lo, hi) => run_tag_range_inventory(
-            &workspace_root,
-            &repo_dir,
-            &out_dir,
-            lo,
-            hi,
-            gen_editions,
-            gen_std_returns,
-        ),
+        InventoryTarget::Single(ver) => {
+            run_tag_range_inventory(&workspace_root, &repo_dir, &out_dir, ver, ver, gen_editions)
+        }
+        InventoryTarget::Range(lo, hi) => {
+            run_tag_range_inventory(&workspace_root, &repo_dir, &out_dir, lo, hi, gen_editions)
+        }
     }
 }
 
@@ -209,7 +190,6 @@ fn run_tag_range_inventory(
     lo: RustMinorVersion,
     hi: RustMinorVersion,
     gen_editions: bool,
-    gen_std_returns: bool,
 ) -> Result<(), String> {
     let prev_start = lo
         .prev_minor()
@@ -263,7 +243,6 @@ fn run_tag_range_inventory(
     eprintln!("Scanning baseline library/ at {prev_tag} ...");
     git_repo::checkout_ref(repo_dir, &prev_tag)?;
     let mut prev_snapshot = scan_library_tree(&repo_dir.join("library"), prev_start);
-    let mut last_snapshot_ver = prev_start;
 
     for minor in lo.minor..=hi.minor {
         let ver = RustMinorVersion::new(1, minor);
@@ -292,23 +271,6 @@ fn run_tag_range_inventory(
         );
 
         prev_snapshot = curr_snapshot;
-        last_snapshot_ver = ver;
-    }
-
-    if gen_std_returns {
-        let std_snap = if last_snapshot_ver == top_meta_ver {
-            prev_snapshot
-        } else {
-            git_repo::checkout_ref(repo_dir, &top_tag)?;
-            scan_library_tree(&repo_dir.join("library"), top_meta_ver)
-        };
-        let table = std_returns::build_verified_std_return_types(&std_snap, &top_tag)?;
-        let out_path = out_dir.join("std-return-types.toml");
-        write_toml_deterministic(&out_path, &table)?;
-        eprintln!(
-            "Wrote std-return-types.toml ({} verified methods)",
-            table.methods.len()
-        );
     }
 
     Ok(())

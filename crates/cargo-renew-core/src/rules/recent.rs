@@ -1654,6 +1654,3 @@ fn check_local_key_cell_update(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .preserved_holes(vec![recv.text_range(), callee.text_range()]);
     }
 }
-
-#[allow(dead_code)]
-fn _keep_text_range_import(_: TextRange) {}

@@ -114,9 +114,6 @@ pub struct FileScanStats {
     pub macro_calls_seen: usize,
     pub macro_fragments_parsed: usize,
     pub macros_with_unparsed_tokens: usize,
-    pub macro_arg_total_bytes: usize,
-    pub macro_arg_parsed_bytes: usize,
-    pub macro_arg_explained_bytes: usize,
     pub attr_fragments_parsed: usize,
     pub doc_blocks_seen: usize,
     pub doc_blocks_parsed: usize,
@@ -316,9 +313,6 @@ pub fn scan_file_dual(
         stats.macro_calls_seen = frag_stats.macro_calls_seen;
         stats.macro_fragments_parsed = frag_stats.macro_fragments_parsed;
         stats.macros_with_unparsed_tokens = frag_stats.macros_with_unparsed_tokens;
-        stats.macro_arg_total_bytes = frag_stats.macro_arg_total_bytes;
-        stats.macro_arg_parsed_bytes = frag_stats.macro_arg_parsed_bytes;
-        stats.macro_arg_explained_bytes = frag_stats.macro_arg_explained_bytes;
         stats.attr_fragments_parsed = frag_stats.attr_fragments_parsed;
         frags
     } else {

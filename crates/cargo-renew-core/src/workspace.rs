@@ -13,7 +13,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 /// Options controlling workspace discovery and version resolution.
 #[derive(Debug, Clone, Default)]
@@ -2216,9 +2216,6 @@ fn collect_nested_manifests_walk(
 
     out.extend(found_set);
 }
-
-#[allow(dead_code)]
-fn _keep_table_import(_: &Table) {}
 
 #[cfg(test)]
 mod tests {

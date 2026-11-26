@@ -230,9 +230,6 @@ pub struct WorkspaceScanStats {
     pub unparsed_macro_fragments: usize,
     pub macro_calls_seen: usize,
     pub macro_fragments_parsed: usize,
-    pub macro_arg_total_bytes: usize,
-    pub macro_arg_parsed_bytes: usize,
-    pub macro_arg_explained_bytes: usize,
     pub hidden_by_env_tier: usize,
     pub has_placeholders_count: usize,
     pub panicked_locations: Vec<String>,
@@ -415,9 +412,6 @@ pub fn scan_workspace(
                 stats.macro_calls_seen += done.file_stats.macro_calls_seen;
                 stats.macro_fragments_parsed += done.file_stats.macro_fragments_parsed;
                 stats.unparsed_macro_fragments += done.file_stats.macros_with_unparsed_tokens;
-                stats.macro_arg_total_bytes += done.file_stats.macro_arg_total_bytes;
-                stats.macro_arg_parsed_bytes += done.file_stats.macro_arg_parsed_bytes;
-                stats.macro_arg_explained_bytes += done.file_stats.macro_arg_explained_bytes;
                 stats.hidden_by_env_tier += done.file_stats.hidden_by_env_tier;
 
                 for (off_id, cnt) in done.off_by_default_counts {

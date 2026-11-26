@@ -95,14 +95,8 @@ pub struct FragmentStats {
     pub macro_calls_seen: usize,
     pub macro_fragments_parsed: usize,
     pub attr_fragments_parsed: usize,
-    /// Exact count of `MACRO_CALL` invocations whose `TOKEN_TREE` interior had at least one unexplained token (`Р3-5`).
+    /// Count of `MACRO_CALL` invocations whose `TOKEN_TREE` interior had at least one unexplained token.
     pub macros_with_unparsed_tokens: usize,
-    /// Total non-noise bytes inside outermost `MACRO_CALL` `TOKEN_TREE` interiors.
-    pub macro_arg_total_bytes: usize,
-    /// Non-noise bytes covered by parsed `SyntaxNode` fragments.
-    pub macro_arg_parsed_bytes: usize,
-    /// Non-noise bytes either parsed into AST fragments OR explained as macro separators / format literals / DSL punctuation.
-    pub macro_arg_explained_bytes: usize,
 }
 
 /// Extracts AST fragments from all `MACRO_CALL` and `ATTR` nodes in `tree_root` (`body` is the
@@ -229,28 +223,8 @@ fn extract_from_macro_call(
         })
         .unwrap_or_default();
 
-    // Skip `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!`, `concat!`, `stringify!`, `asm!`, `global_asm!`
-    // where arguments are paths/strings/opaque tokens rather than Rust expressions (except accounting them as explained!).
+    // Skip macros whose arguments are paths, opaque strings, or inline assembly rather than Rust expressions.
     let leaf = macro_name.rsplit("::").next().unwrap_or(&macro_name);
-    let lexed = LexedBuffer::new(inner_src, edition);
-    if lexed.is_empty() {
-        return;
-    }
-
-    // Track per-token non-noise byte coverage for E3 observability.
-    let mut non_noise_tok_bytes = vec![0usize; lexed.len()];
-    let mut covered_tok = vec![false; lexed.len()];
-    let mut total_non_noise = 0usize;
-    for (i, slot) in non_noise_tok_bytes.iter_mut().enumerate() {
-        let k = lexed.kind(i);
-        if !k.is_trivia() {
-            let b = lexed.text_range(i).len();
-            *slot = b;
-            total_non_noise += b;
-        }
-    }
-    stats.macro_arg_total_bytes += total_non_noise;
-
     if matches!(
         leaf,
         "stringify"
@@ -263,10 +237,15 @@ fn extract_from_macro_call(
             | "option_env"
             | "llvm_asm"
     ) {
-        // Explicitly non-Rust / assembly / literal-only macros: 100% explained, 0 AST fragments.
-        stats.macro_arg_explained_bytes += total_non_noise;
         return;
     }
+
+    let lexed = LexedBuffer::new(inner_src, edition);
+    if lexed.is_empty() {
+        return;
+    }
+
+    let mut covered_tok = vec![false; lexed.len()];
 
     let allowlisted = is_allowlisted_pure_macro(&macro_name);
     let source_kind = FragmentSourceKind::MacroArg {
@@ -307,50 +286,35 @@ fn extract_from_macro_call(
         stats.budget_skipped_macros += 1;
     }
 
-    // Mark macro punctuation/delimiters (`,`, `;`, `=>`, `:`, `=`, `(`, `)`, `[`, `]`, `{`, `}`, `@`, `#`)
-    // as explained structural tokens for byte-coverage accounting.
-    for i in 0..lexed.len() {
-        if parsed_tok[i] {
-            covered_tok[i] = true;
-            continue;
+    let has_unexplained_token = (0..lexed.len()).any(|i| {
+        if parsed_tok[i] || covered_tok[i] {
+            return false;
         }
-        if matches!(
-            lexed.kind(i),
-            SyntaxKind::COMMA
-                | SyntaxKind::SEMICOLON
-                | SyntaxKind::FAT_ARROW
-                | SyntaxKind::COLON
-                | SyntaxKind::EQ
-                | SyntaxKind::L_PAREN
-                | SyntaxKind::R_PAREN
-                | SyntaxKind::L_BRACK
-                | SyntaxKind::R_BRACK
-                | SyntaxKind::L_CURLY
-                | SyntaxKind::R_CURLY
-                | SyntaxKind::POUND
-                | SyntaxKind::AT
-                | SyntaxKind::DOLLAR
-                | SyntaxKind::QUESTION
-                | SyntaxKind::PERCENT
-        ) {
-            covered_tok[i] = true;
-        }
-    }
-
-    let parsed_bytes: usize = (0..lexed.len())
-        .filter(|&i| parsed_tok[i])
-        .map(|i| non_noise_tok_bytes[i])
-        .sum();
-    let explained_bytes: usize = (0..lexed.len())
-        .filter(|&i| covered_tok[i])
-        .map(|i| non_noise_tok_bytes[i])
-        .sum();
-
-    if explained_bytes < total_non_noise {
+        let kind = lexed.kind(i);
+        !kind.is_trivia()
+            && !matches!(
+                kind,
+                SyntaxKind::COMMA
+                    | SyntaxKind::SEMICOLON
+                    | SyntaxKind::FAT_ARROW
+                    | SyntaxKind::COLON
+                    | SyntaxKind::EQ
+                    | SyntaxKind::L_PAREN
+                    | SyntaxKind::R_PAREN
+                    | SyntaxKind::L_BRACK
+                    | SyntaxKind::R_BRACK
+                    | SyntaxKind::L_CURLY
+                    | SyntaxKind::R_CURLY
+                    | SyntaxKind::POUND
+                    | SyntaxKind::AT
+                    | SyntaxKind::DOLLAR
+                    | SyntaxKind::QUESTION
+                    | SyntaxKind::PERCENT
+            )
+    });
+    if has_unexplained_token {
         stats.macros_with_unparsed_tokens += 1;
     }
-    stats.macro_arg_parsed_bytes += parsed_bytes;
-    stats.macro_arg_explained_bytes += explained_bytes;
 }
 
 fn extract_from_attr(

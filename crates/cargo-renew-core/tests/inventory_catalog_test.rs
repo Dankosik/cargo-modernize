@@ -1,6 +1,6 @@
 use cargo_renew_core::inventory::{
     CrateTier, EditionInventoryFile, EntryKind, InventoryFile, ItemKind, ReleasesMdStatus,
-    RustMinorVersion, StdReturnTypesFile, TriageHint,
+    RustMinorVersion, TriageHint,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -201,7 +201,7 @@ fn representative_entries_match_primary_sources() {
 }
 
 #[test]
-fn edition_and_std_return_files_deserialize() {
+fn edition_inventory_files_deserialize() {
     let dir = inventory_dir();
     let ed21: EditionInventoryFile =
         toml::from_str(&fs::read_to_string(dir.join("edition-2021.toml")).unwrap()).unwrap();
@@ -211,13 +211,4 @@ fn edition_and_std_return_files_deserialize() {
     assert!(!ed21.entries.is_empty());
     assert_eq!(ed24.edition, "2024");
     assert!(!ed24.entries.is_empty());
-
-    let std_ret: StdReturnTypesFile =
-        toml::from_str(&fs::read_to_string(dir.join("std-return-types.toml")).unwrap()).unwrap();
-    assert!(
-        std_ret.methods.len() >= 30,
-        "expected >= 30 curated std methods"
-    );
-    assert!(std_ret.methods.iter().any(|m| m.name == "len"));
-    assert!(std_ret.methods.iter().any(|m| m.name == "as_secs"));
 }

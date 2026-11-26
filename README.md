@@ -58,7 +58,7 @@ cargo xtask export-clippy-candidates
 Regenerate release inventories from upstream `rust-lang/rust`:
 
 ```sh
-cargo xtask inventory 1.56..=1.100 --editions --std-returns
+cargo xtask inventory 1.56..=1.100 --editions
 ```
 
 ## License

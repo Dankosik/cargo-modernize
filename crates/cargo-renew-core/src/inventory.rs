@@ -245,53 +245,6 @@ pub struct EditionChangeEntry {
     pub triage_hint: Option<TriageHint>,
 }
 
-/// Type family returned by an unambiguous `std`/`core` method for lightweight intra-function type resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReturnTypeFamily {
-    Bool,
-    Usize,
-    U32,
-    U64,
-    U128,
-    Isize,
-    Char,
-    StrRef,
-    ByteSliceRef,
-    StringOwned,
-    PathRef,
-    PathBufOwned,
-    OsStrRef,
-    Duration,
-    SameIntAsReceiver,
-    UnsignedCounterpart,
-    SignedCounterpart,
-    SameFloatAsReceiver,
-    RawConstPtr,
-    RawMutPtr,
-}
-
-/// Top-level `catalog/inventory/std-return-types.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StdReturnTypesFile {
-    pub schema_version: u32,
-    pub source_ref: String,
-    #[serde(rename = "method", default)]
-    pub methods: Vec<StdMethodReturnEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StdMethodReturnEntry {
-    pub name: String,
-    pub arity: usize,
-    pub return_family: ReturnTypeFamily,
-    pub canonical_return_type: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub receiver_families: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub verified_paths: Vec<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
