@@ -7,7 +7,7 @@ use crate::catalog::CatalogBundle;
 use crate::config::{EffectiveConfig, ResolvedKeepRule};
 use crate::context::normalize_clippy_lint_name;
 use crate::fingerprint::{normalize_pkg_rel_path_unix, scope_chain_matches_selector};
-use crate::inventory::InventoryEntry;
+use crate::inventory::{InventoryEntry, RustMinorVersion};
 use crate::rule::{Applicability, ClippyRelation, InventoryIndex};
 use crate::scan_scope::{
     RuleTrack, ScanScope, StaleFingerprintNotice, WorkspaceFinding, WorkspaceScanReport,
@@ -242,11 +242,18 @@ pub struct ClippyMessagesIndex {
 }
 
 impl ClippyMessagesIndex {
-    pub fn from_path(path: &Path, ws_root: &Path, cwd: &Path) -> Result<Self, String> {
+    pub fn from_path(
+        path: &Path,
+        ws_root: &Path,
+        cwd: &Path,
+    ) -> Result<Self, crate::error::RenewError> {
         let file = File::open(path).map_err(|e| {
-            format!(
-                "failed to open `--clippy-messages` file `{}`: {e}",
-                path.display()
+            crate::error::RenewError::io(
+                format!(
+                    "failed to open `--clippy-messages` file `{}`",
+                    path.display()
+                ),
+                e,
             )
         })?;
         Self::from_reader(
@@ -257,7 +264,11 @@ impl ClippyMessagesIndex {
         )
     }
 
-    pub fn from_json_str(raw: &str, ws_root: &Path, cwd: &Path) -> Result<Self, String> {
+    pub fn from_json_str(
+        raw: &str,
+        ws_root: &Path,
+        cwd: &Path,
+    ) -> Result<Self, crate::error::RenewError> {
         Self::from_reader(BufReader::new(raw.as_bytes()), ws_root, cwd, "<memory>")
     }
 
@@ -266,15 +277,19 @@ impl ClippyMessagesIndex {
         ws_root: &Path,
         cwd: &Path,
         source_name: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::error::RenewError> {
         let ws_canon = ws_root
             .canonicalize()
             .unwrap_or_else(|_| ws_root.to_path_buf());
         let mut index = Self::default();
 
         for (line_idx, line_res) in reader.lines().enumerate() {
-            let line = line_res
-                .map_err(|e| format!("failed reading Clippy JSON from {source_name}: {e}"))?;
+            let line = line_res.map_err(|e| {
+                crate::error::RenewError::io(
+                    format!("failed reading Clippy JSON from {source_name}"),
+                    e,
+                )
+            })?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -286,10 +301,10 @@ impl ClippyMessagesIndex {
                 Err(_) => match serde_json::from_str::<Diagnostic>(trimmed) {
                     Ok(d) => Some(d),
                     Err(e) => {
-                        return Err(format!(
+                        return Err(crate::error::RenewError::Usage(format!(
                             "invalid JSON in `--clippy-messages` ({source_name} line {}): {e}",
                             line_idx + 1
-                        ));
+                        )));
                     }
                 },
             };
@@ -304,13 +319,6 @@ impl ClippyMessagesIndex {
     }
 
     fn ingest_diagnostic(&mut self, diag: &Diagnostic, ws_canon: &Path, cwd: &Path) {
-        if matches!(
-            diag.level,
-            DiagnosticLevel::Error | DiagnosticLevel::Ice | DiagnosticLevel::FailureNote
-        ) {
-            return;
-        }
-
         let lint_code = diag.code.as_ref().and_then(|c| {
             let raw = c.code.trim();
             if raw.starts_with("clippy::") {
@@ -319,6 +327,19 @@ impl ClippyMessagesIndex {
                 None
             }
         });
+
+        // Drop compiler ICEs, failure notes, and non-Clippy `rustc` errors (`E0xxx`, syntax errors),
+        // while keeping `DiagnosticLevel::Error` with `clippy::*` codes so `-D warnings` and
+        // `[lints.clippy] ... = "deny"` still deduplicate Clippy findings (`Р3-6`).
+        if matches!(
+            diag.level,
+            DiagnosticLevel::Ice | DiagnosticLevel::FailureNote
+        ) {
+            return;
+        }
+        if diag.level == DiagnosticLevel::Error && lint_code.is_none() {
+            return;
+        }
 
         let mut spans_by_rel_path: BTreeMap<String, Vec<ClippySpanEntry>> = BTreeMap::new();
         let mut suggestion_texts: Vec<String> = Vec::new();
@@ -601,21 +622,34 @@ fn is_overly_generic_api_leaf(leaf: &str) -> bool {
 // Master Post-Scan Filter Pipeline (`apply_post_scan_filters`)
 // ============================================================================
 
-/// Applies all `T05` stages in the mandated architectural order (`design.md §4.6`, `Р2-6`):
+/// Options controlling optional post-scan deduplication and slicing (`T05`, `Р3-6`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PostScanFilterOptions<'a> {
+    pub clippy_index: Option<&'a ClippyMessagesIndex>,
+    pub resolved_diff: Option<&'a ResolvedDiff>,
+    /// Inclusive lower bound (`--since <1.NN>`) applied strictly after intra-file conflict resolution (`Р3-6`).
+    pub since_filter: Option<RustMinorVersion>,
+}
+
+/// Applies all `T05`/`Р3-6` stages in the mandated architectural order (`design.md §4.6`, `Р2-6`, `Р3-6`):
 /// 1. Clippy deduplication (`--clippy-messages` overlap + `same-fix` `allow`/`expect` in code/manifest),
 /// 2. Owner `keep` suppressions (`[keep."<path>"]`, `[[keep]]`, and inline `// cargo-renew: keep`) on ALL
-///    scanned-file findings **before** `--diff` line slicing,
-/// 3. `stale-fingerprint` detection & unused-`keep` audit scoped strictly to scanned `(file, rule)` pairs,
-/// 4. Final `--diff` line-range filter.
+///    scanned-file findings **before** `--since` and `--diff` slicing,
+/// 3. `stale-fingerprint` detection & unused-`keep` audit scoped strictly to scanned `(file, rule)` pairs
+///    (excluding rules filtered out by `--since`),
+/// 4. Final `--since` (`f.since >= min_since`) and `--diff` line-range filters.
 pub fn apply_post_scan_filters(
     report: &mut WorkspaceScanReport,
     ws: &WorkspaceModel,
     catalog: &CatalogBundle,
     config: &EffectiveConfig,
     scope: &ScanScope,
-    clippy_index: Option<&ClippyMessagesIndex>,
-    resolved_diff: Option<&ResolvedDiff>,
+    opts: PostScanFilterOptions<'_>,
 ) {
+    let clippy_index = opts.clippy_index;
+    let resolved_diff = opts.resolved_diff;
+    let since_filter = opts.since_filter;
+
     // Merge MSRV delta notices & warnings from `--diff` if present.
     if let Some(diff) = resolved_diff {
         for w in &diff.warnings {
@@ -633,8 +667,10 @@ pub fn apply_post_scan_filters(
         }
     }
 
-    let in_diff_or_full = |f: &WorkspaceFinding| -> bool {
-        resolved_diff.is_none_or(|d| d.matches_finding(&f.rel_path, f.start.line, f.end.line))
+    let in_slice_or_full = |f: &WorkspaceFinding| -> bool {
+        since_filter.is_none_or(|min_s| f.since >= min_s)
+            && resolved_diff
+                .is_none_or(|d| d.matches_finding(&f.rel_path, f.start.line, f.end.line))
     };
 
     // ------------------------------------------------------------------------
@@ -657,7 +693,7 @@ pub fn apply_post_scan_filters(
                     .contains(&normalize_clippy_lint_name(&cl.name))
         });
         if hidden_by_allow {
-            if in_diff_or_full(&f) {
+            if in_slice_or_full(&f) {
                 report.stats.suppressed_by_clippy_allow += 1;
                 report.stats.suppressed_by_clippy += 1;
             }
@@ -668,7 +704,7 @@ pub fn apply_post_scan_filters(
         if let Some(cidx) = clippy_index {
             let req_toks = api_tokens_map.get(&f.rule_id).unwrap_or(&empty_set);
             if cidx.overlaps_with_same_fix(&f, req_toks) {
-                if in_diff_or_full(&f) {
+                if in_slice_or_full(&f) {
                     report.stats.suppressed_by_clippy_messages += 1;
                     report.stats.suppressed_by_clippy += 1;
                 }
@@ -680,7 +716,7 @@ pub fn apply_post_scan_filters(
     }
 
     // ------------------------------------------------------------------------
-    // Stage 2: Owner `keep` suppressions across ALL scanned-file findings (BEFORE `--diff` slice!)
+    // Stage 2: Owner `keep` suppressions across ALL scanned-file findings (BEFORE `--since`/`--diff` slice!)
     // ------------------------------------------------------------------------
     let all_keep_rules: Vec<&ResolvedKeepRule> = config.all_keep_rules();
     let mut config_keep_hit_counts: Vec<usize> = vec![0; all_keep_rules.len()];
@@ -715,7 +751,7 @@ pub fn apply_post_scan_filters(
         }
 
         if suppressed {
-            if in_diff_or_full(&f) {
+            if in_slice_or_full(&f) {
                 report.stats.suppressed_by_keep += 1;
             }
         } else {
@@ -727,10 +763,20 @@ pub fn apply_post_scan_filters(
     // Stage 3: `stale-fingerprint` detection & Unused `keep` audit (scoped to scanned `(file, rule)`!)
     // ------------------------------------------------------------------------
     let canonical_rule_map = build_canonical_rule_lookup(catalog);
+    let rule_since_bounds = build_rule_since_bounds_lookup(catalog);
     let ws_canon = ws
         .workspace_root
         .canonicalize()
         .unwrap_or_else(|_| ws.workspace_root.clone());
+
+    let rule_included_in_since_audit = |canonical_id: &str| -> bool {
+        let Some(min_s) = since_filter else {
+            return true;
+        };
+        rule_since_bounds
+            .get(canonical_id)
+            .is_some_and(|&(base_s, _)| base_s >= min_s)
+    };
 
     for (k_idx, k) in all_keep_rules.iter().enumerate() {
         if config_keep_hit_counts[k_idx] > 0 {
@@ -741,7 +787,14 @@ pub fn apply_post_scan_filters(
             continue;
         };
 
-        if !was_keep_target_scanned(k, canonical_rule_id, &ws_canon, scope, report) {
+        if !was_keep_target_scanned(
+            k,
+            canonical_rule_id,
+            &ws_canon,
+            scope,
+            since_filter.is_some(),
+            report,
+        ) {
             continue;
         }
 
@@ -752,7 +805,10 @@ pub fn apply_post_scan_filters(
         if let Some(ref old_fp) = k.fingerprint {
             let candidates: Vec<&WorkspaceFinding> = after_keep
                 .iter()
-                .filter(|f| config_keep_matches_finding(k, f, false))
+                .filter(|f| {
+                    since_filter.is_none_or(|min_s| f.since >= min_s)
+                        && config_keep_matches_finding(k, f, false)
+                })
                 .collect();
             if candidates.len() == 1 {
                 let target = candidates[0];
@@ -785,6 +841,10 @@ pub fn apply_post_scan_filters(
             }
         }
 
+        if !rule_included_in_since_audit(canonical_rule_id) {
+            continue;
+        }
+
         let scope_suffix = k
             .scope_selector
             .as_deref()
@@ -815,12 +875,14 @@ pub fn apply_post_scan_filters(
             if !line_relevant {
                 continue;
             }
-            // Only flag if at least one selector in the comment corresponds to a `(rel_path, rule)` pair scanned in this run.
+            // Only flag if at least one selector in the comment corresponds to a `(rel_path, rule)` pair
+            // scanned in this run and not excluded by `--since`.
             let any_scanned = entry.rule_selectors.iter().any(|sel| {
                 canonical_rule_map.get(sel.as_str()).is_some_and(|cid| {
-                    report
-                        .scanned_file_rules
-                        .contains(&(rel_path.clone(), cid.clone()))
+                    rule_included_in_since_audit(cid)
+                        && report
+                            .scanned_file_rules
+                            .contains(&(rel_path.clone(), cid.clone()))
                 })
             });
             if any_scanned {
@@ -836,8 +898,16 @@ pub fn apply_post_scan_filters(
     }
 
     // ------------------------------------------------------------------------
-    // Stage 4: Final `--diff` line-range slice (`T05` invariant: strictly AFTER `keep`!)
+    // Stage 4: Final `--since` and `--diff` slices (`T05`/`Р3-6`: strictly AFTER conflict resolution & `keep`!)
     // ------------------------------------------------------------------------
+    if let Some(min_since) = since_filter {
+        after_keep.retain(|f| f.since >= min_since);
+        report.stats.off_by_default_rule_sites.retain(|rule_id, _| {
+            rule_since_bounds
+                .get(rule_id.as_str())
+                .is_none_or(|&(_, max_s)| max_s >= min_since)
+        });
+    }
     if let Some(diff) = resolved_diff {
         after_keep.retain(|f| diff.matches_finding(&f.rel_path, f.start.line, f.end.line));
     }
@@ -940,11 +1010,46 @@ fn build_canonical_rule_lookup(catalog: &CatalogBundle) -> BTreeMap<String, Stri
     map
 }
 
+fn build_rule_since_bounds_lookup(
+    catalog: &CatalogBundle,
+) -> BTreeMap<String, (RustMinorVersion, RustMinorVersion)> {
+    let mut map = BTreeMap::new();
+    for r in &catalog.ast_rules {
+        let mut max_s = r.since;
+        if let Some(cs) = r.const_since {
+            max_s = max_s.max(cs);
+        }
+        for form in &r.forms {
+            for after in &form.after {
+                max_s = max_s.max(after.since);
+                if let Some(cs) = after.const_since {
+                    max_s = max_s.max(cs);
+                }
+            }
+        }
+        for after in &r.detector_after {
+            max_s = max_s.max(after.since);
+            if let Some(cs) = after.const_since {
+                max_s = max_s.max(cs);
+            }
+        }
+        map.insert(r.id.clone(), (r.since, max_s));
+    }
+    for mr in &catalog.manifest_rules {
+        map.insert(mr.id.clone(), (mr.since, mr.since));
+    }
+    for tr in &catalog.text_rules {
+        map.insert(tr.spec.id.clone(), (tr.spec.since, tr.spec.since));
+    }
+    map
+}
+
 fn was_keep_target_scanned(
     k: &ResolvedKeepRule,
     canonical_rule_id: &str,
     ws_canon: &Path,
     scope: &ScanScope,
+    has_since_filter: bool,
     report: &WorkspaceScanReport,
 ) -> bool {
     if !k.is_glob() {
@@ -956,8 +1061,8 @@ fn was_keep_target_scanned(
             .contains(&(exact_ws_rel, canonical_rule_id.to_string()));
     }
 
-    // Glob `keep` entries can only be declared completely unused when the workspace was NOT narrowed by `--diff`/`-p`/`<paths>`.
-    if scope.is_narrowed() {
+    // Glob `keep` entries can only be declared completely unused when the workspace was NOT narrowed by `--diff`/`-p`/`<paths>`/`--since`.
+    if scope.is_narrowed() || has_since_filter {
         return false;
     }
     report
@@ -999,5 +1104,28 @@ let bad = 1; // cargo-renew: keep missing-reason-rule
         assert!(fk.has_only_comments_or_attrs_between(1, 3));
         // Missing reason produces a clear warning and does NOT add a blind suppression!
         assert_eq!(fk.warnings.len(), 1);
+    }
+
+    #[test]
+    fn clippy_messages_ingests_error_level_clippy_lints_under_deny_warnings_while_dropping_rustc_errors()
+     {
+        let raw_json = concat!(
+            r#"{"message":"use of is_some_and","code":{"code":"clippy::manual_is_variant_and","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":10,"byte_end":30,"line_start":2,"line_end":2,"column_start":5,"column_end":25,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#,
+            "\n",
+            r#"{"message":"mismatched types","code":{"code":"E0308","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":40,"byte_end":50,"line_start":4,"line_end":4,"column_start":5,"column_end":15,"is_primary":true,"text":[],"label":null,"suggested_replacement":"is_some_and","suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#,
+            "\n"
+        );
+        let ws_root = Path::new("/tmp/ws");
+        let idx = ClippyMessagesIndex::from_json_str(raw_json, ws_root, ws_root)
+            .expect("valid diagnostic lines");
+        assert_eq!(
+            idx.diags.len(),
+            1,
+            "`level: error` with `clippy::*` must be retained while `E0308` error is dropped"
+        );
+        assert_eq!(
+            idx.diags[0].lint_code.as_deref(),
+            Some("clippy::manual_is_variant_and")
+        );
     }
 }

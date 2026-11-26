@@ -13,7 +13,7 @@ use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, MAX_AST_DEPTH, RustEdition, SyntaxKind, SyntaxNode,
     WalkEvent, ast, strip_raw_ident,
 };
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 use std::ops::Range;
 
 /// Maximum bracket nesting depth explored inside macro/attribute `TOKEN_TREE`s (`design.md §4.6`).
@@ -57,7 +57,6 @@ pub fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
             | "todo"
             | "unimplemented"
             | "vec"
-            | "dbg"
             | "matches"
             | "trace"
             | "debug"
@@ -96,6 +95,8 @@ pub struct FragmentStats {
     pub macro_calls_seen: usize,
     pub macro_fragments_parsed: usize,
     pub attr_fragments_parsed: usize,
+    /// Exact count of `MACRO_CALL` invocations whose `TOKEN_TREE` interior had at least one unexplained token (`Р3-5`).
+    pub macros_with_unparsed_tokens: usize,
     /// Total non-noise bytes inside outermost `MACRO_CALL` `TOKEN_TREE` interiors.
     pub macro_arg_total_bytes: usize,
     /// Non-noise bytes covered by parsed `SyntaxNode` fragments.
@@ -111,7 +112,7 @@ pub fn extract_fragments_from_tree(
     tree_src: &str,
     tree_body_base: usize,
     edition: RustEdition,
-    seen_spans: &mut HashSet<(usize, usize)>,
+    seen_spans: &mut FxHashSet<(usize, usize)>,
     stats: &mut FragmentStats,
 ) -> Vec<ExtractedFragment> {
     let mut out = Vec::new();
@@ -196,7 +197,7 @@ fn extract_from_macro_call(
     tree_src: &str,
     tree_body_base: usize,
     edition: RustEdition,
-    seen_spans: &mut HashSet<(usize, usize)>,
+    seen_spans: &mut FxHashSet<(usize, usize)>,
     stats: &mut FragmentStats,
     out: &mut Vec<ExtractedFragment>,
 ) {
@@ -345,6 +346,9 @@ fn extract_from_macro_call(
         .map(|i| non_noise_tok_bytes[i])
         .sum();
 
+    if explained_bytes < total_non_noise {
+        stats.macros_with_unparsed_tokens += 1;
+    }
     stats.macro_arg_parsed_bytes += parsed_bytes;
     stats.macro_arg_explained_bytes += explained_bytes;
 }
@@ -354,7 +358,7 @@ fn extract_from_attr(
     tree_src: &str,
     tree_body_base: usize,
     edition: RustEdition,
-    seen_spans: &mut HashSet<(usize, usize)>,
+    seen_spans: &mut FxHashSet<(usize, usize)>,
     stats: &mut FragmentStats,
     out: &mut Vec<ExtractedFragment>,
 ) {
@@ -382,7 +386,7 @@ fn extract_from_meta_node(
     tree_src: &str,
     tree_body_base: usize,
     edition: RustEdition,
-    seen_spans: &mut HashSet<(usize, usize)>,
+    seen_spans: &mut FxHashSet<(usize, usize)>,
     stats: &mut FragmentStats,
     out: &mut Vec<ExtractedFragment>,
 ) {
@@ -480,7 +484,7 @@ struct ExtractCtx<'a> {
     max_budget: usize,
     budget_used: &'a mut usize,
     budget_exceeded: &'a mut bool,
-    seen_spans: &'a mut HashSet<(usize, usize)>,
+    seen_spans: &'a mut FxHashSet<(usize, usize)>,
     parsed_tok: &'a mut [bool],
     covered_tok: &'a mut [bool],
     is_attr_mode: bool,
@@ -944,7 +948,7 @@ fn demo() {
 "#;
         let ed = RustEdition::Edition2021;
         let parsed = parse_source_file(code, ed);
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let mut stats = FragmentStats::default();
         let frags = extract_fragments_from_tree(&parsed.root, code, 0, ed, &mut seen, &mut stats);
 
@@ -967,7 +971,7 @@ fn log_event() {
 "#;
         let ed = RustEdition::Edition2024;
         let parsed = parse_source_file(code, ed);
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let mut stats = FragmentStats::default();
         let frags = extract_fragments_from_tree(&parsed.root, code, 0, ed, &mut seen, &mut stats);
         assert!(

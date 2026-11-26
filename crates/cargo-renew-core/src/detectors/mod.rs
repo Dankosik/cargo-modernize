@@ -1,18 +1,219 @@
-//! Built-in AST detectors for idioms beyond single-template forms (`design.md §4.3`, `T02`):
-//! `cast_sign`, `let_else`, `impl_trait_capture`, `if_let_guard`, `result_map`, and
-//! `cargo_directives` (`build.rs` `cargo::` syntax, Rust 1.77+).
+//! Structural AST detectors for idioms beyond finite-template forms (`design.md §4.3`, `T02`, `Р3-5`):
+//! `ENGINE_DETECTORS` (`cast_sign`, `let_else`, `impl_trait_capture`, `if_let_guard`, `result_map`,
+//! `cargo_directives`) and `catalog::CATALOG_DETECTORS`.
 
-use crate::context::{FileContext, TargetKind, compact_attr_tokens};
-use crate::matcher::{
-    RawMatch, SkeletonFlags, is_syntactically_safe_pat_for_expr, scan_skeleton_flags,
+pub mod catalog;
+pub use catalog::CATALOG_DETECTORS;
+
+use crate::context::{
+    FileContext, InheritedModContext, NodeEffectiveContext, TargetKind,
+    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, check_in_const,
+    compact_attr_tokens, compute_node_effective_context, normalize_clippy_lint_name,
 };
-use crate::preds::{Binds, Bound};
+use crate::matcher::{MatchBuilder, RawMatch, is_syntactically_safe_pat_for_expr};
+use crate::preds::{Bound, PredEvalContext, Tri, TypeCategory, TypeOracle, eval_resolves_to_node};
+use crate::reexports::ReexportsTable;
+use crate::scope::{
+    ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
+};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, SyntaxToken,
-    TextRange, ast, is_noise_kind, parse_int_literal_node, parse_snippet, parse_string_token_value,
-    strip_plain_parens, strip_raw_ident,
+    TextRange, ast, ast_utils, is_noise_kind, parse_int_literal_node, parse_snippet,
+    parse_string_token_value, strip_plain_parens, strip_raw_ident,
 };
 use crate::template::non_noise_tokens;
+use std::sync::Arc;
+
+/// Read-only semantic & structural context passed to every `DetectorSpec::run` (`Р3-5`, `Р5 §2.1`).
+pub struct DetectorCtx<'a> {
+    pub file_ctx: &'a FileContext,
+    pub file_scope: &'a Arc<ModuleScopeSummary>,
+    pub parent_loader: &'a dyn ParentScopeLoader,
+    pub type_oracle: &'a dyn TypeOracle,
+    pub edition: RustEdition,
+    /// Enclosing host AST node in the main syntax tree when scanning a macro/attribute/doc fragment.
+    pub host_main_node: Option<&'a SyntaxNode>,
+    /// Optional override node in `file_scope`'s tree for lexical scope queries (e.g. doctests).
+    pub scope_anchor_override: Option<&'a SyntaxNode>,
+}
+
+impl<'a> DetectorCtx<'a> {
+    /// Starts building a `RawMatch` anchored at `candidate` (`Р5 §2.3`).
+    #[inline]
+    pub fn match_node<'b>(&self, candidate: &'b SyntaxNode) -> MatchBuilder<'b> {
+        MatchBuilder::new(candidate)
+    }
+
+    #[inline]
+    pub fn main_node_for<'b>(&'b self, node: &'b SyntaxNode) -> &'b SyntaxNode {
+        self.host_main_node.unwrap_or(node)
+    }
+
+    #[inline]
+    pub fn scope_anchor_for<'b>(&'b self, node: &'b SyntaxNode) -> &'b SyntaxNode {
+        self.scope_anchor_override
+            .or(self.host_main_node)
+            .unwrap_or(node)
+    }
+
+    /// Computes effective MSRV, environment tier, `#[cfg]`, and lint expectation context at `node`.
+    pub fn node_ctx(&self, node: &SyntaxNode) -> NodeEffectiveContext {
+        let mut nctx = compute_node_effective_context(self.main_node_for(node), self.file_ctx);
+        if self.host_main_node.is_some() {
+            let mut local_mod_ctx = InheritedModContext::default();
+            let local_ancs: Vec<SyntaxNode> = node.ancestors().collect();
+            for anc in local_ancs.into_iter().rev() {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    apply_compact_attr_to_mod_ctx(
+                        &compact_attr_tokens(&attr),
+                        None,
+                        &mut local_mod_ctx,
+                    );
+                }
+            }
+            nctx.enclosing_clippy_expect |= local_mod_ctx.enclosing_clippy_expect;
+            nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
+        }
+        nctx
+    }
+
+    /// Returns `true` when `lint_name` (`"clippy::cast_sign_loss"` or `"cast_sign_loss"`) is
+    /// effectively allowed/expected at `node` via `[lints.clippy]`, `#![allow]`, `#[allow]`,
+    /// `#[expect]`, or `#[cfg_attr(..., allow(...))]` (`Р5 §2.1`).
+    pub fn is_lint_allowed(&self, node: &SyntaxNode, lint_name: &str) -> bool {
+        let norm = normalize_clippy_lint_name(lint_name);
+        let mut allowed = self.file_ctx.crate_allowed_clippy_lints.clone();
+        let main_ancs: Vec<SyntaxNode> = self.main_node_for(node).ancestors().collect();
+        for anc in main_ancs.into_iter().rev() {
+            for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
+            }
+        }
+        if self.host_main_node.is_some() {
+            let local_ancs: Vec<SyntaxNode> = node.ancestors().collect();
+            for anc in local_ancs.into_iter().rev() {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
+                }
+            }
+        }
+        allowed.contains(&norm)
+    }
+
+    /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
+    pub fn resolves_to(&self, path_or_expr: &SyntaxNode, targets: &[&str]) -> Tri {
+        let nctx = self.node_ctx(path_or_expr);
+        let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
+        let pred_ctx = PredEvalContext {
+            file_scope: self.file_scope,
+            effective_env_tier: &nctx.effective_env_tier,
+            effective_msrv: nctx.effective_msrv,
+            file_ctx: self.file_ctx,
+            parent_loader: self.parent_loader,
+            type_oracle: self.type_oracle,
+            to_main_node: &to_main,
+            matched_tail_node: path_or_expr,
+            in_const_state: check_in_const(self.main_node_for(path_or_expr)),
+        };
+        let target_vec: Vec<String> = targets.iter().map(|s| (*s).to_string()).collect();
+        let mut notes = Vec::new();
+        eval_resolves_to_node(path_or_expr, &target_vec, &pred_ctx, &mut notes)
+    }
+
+    /// Checks whether bare prelude identifier `ident` (`"Ok"`, `"Err"`, `"Some"`, `"None"`, `"Default"`, etc.)
+    /// resolves to its unshadowed Rust prelude item at `at_node` (`Р5 §2.1`).
+    pub fn is_unshadowed_prelude(&self, ident: &str, at_node: &SyntaxNode) -> Tri {
+        let nctx = self.node_ctx(at_node);
+        let Some(expected_prelude) = lookup_prelude_item(
+            ident,
+            self.edition,
+            &nctx.effective_env_tier,
+            nctx.effective_msrv,
+        ) else {
+            return Tri::No;
+        };
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at(
+            false,
+            &[ident.to_string()],
+            anchor,
+            self.file_scope,
+            &nctx.effective_env_tier,
+            nctx.effective_msrv,
+            self.file_ctx,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let reexports = ReexportsTable::builtin();
+                if reexports.canonicalize_path(&actual)
+                    == reexports.canonicalize_path(expected_prelude)
+                {
+                    Tri::Yes
+                } else {
+                    Tri::No
+                }
+            }
+            Res::Local => Tri::No,
+            Res::Unknown => Tri::Unknown,
+        }
+    }
+
+    /// Queries `TypeOracle` for `expr`'s static type category (`Р5 §2.1`).
+    pub fn type_of(&self, expr: &SyntaxNode, categories: &[TypeCategory]) -> Tri {
+        let nctx = self.node_ctx(expr);
+        let anchor = self.scope_anchor_for(expr).clone();
+        let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
+        let pred_ctx = PredEvalContext {
+            file_scope: self.file_scope,
+            effective_env_tier: &nctx.effective_env_tier,
+            effective_msrv: nctx.effective_msrv,
+            file_ctx: self.file_ctx,
+            parent_loader: self.parent_loader,
+            type_oracle: self.type_oracle,
+            to_main_node: &to_main,
+            matched_tail_node: expr,
+            in_const_state: check_in_const(self.main_node_for(expr)),
+        };
+        self.type_oracle
+            .eval_type_of(expr, &anchor, categories, &pred_ctx)
+    }
+}
+
+/// Declarative prefilter metadata so inactive detectors cost zero AST node callbacks (`Р3-5`).
+#[derive(Debug, Clone, Copy)]
+pub struct DetectorFilter {
+    /// File must contain ALL of these token `SyntaxKind`s (`FileTokenSummary` bitset).
+    pub required_tokens: &'static [SyntaxKind],
+    /// File must contain ALL of these identifiers.
+    pub required_all_idents: &'static [&'static str],
+    /// If non-empty, file must contain AT LEAST ONE of these identifiers.
+    pub required_any_ident: &'static [&'static str],
+    /// Optional Stage-3 anchor identifiers on `CALL_EXPR` / `METHOD_CALL_EXPR` / `MACRO_CALL`.
+    pub anchor_idents: Option<&'static [&'static str]>,
+    /// Optional Cargo target kind restriction (e.g. `Some(TargetKind::CustomBuild)`).
+    pub required_target_kind: Option<TargetKind>,
+}
+
+impl DetectorFilter {
+    pub const UNFILTERED: Self = Self {
+        required_tokens: &[],
+        required_all_idents: &[],
+        required_any_ident: &[],
+        anchor_idents: None,
+        required_target_kind: None,
+    };
+}
+
+/// Static specification of a structural AST detector (`ENGINE_DETECTORS` or `CATALOG_DETECTORS`).
+pub struct DetectorSpec {
+    pub name: &'static str,
+    pub root_kinds: &'static [SyntaxKind],
+    pub filter: DetectorFilter,
+    /// When `true`, `engine.rs` invokes this detector on `MACRO_RULES` / `MACRO_DEF` nodes
+    /// before skipping macro-definition subtrees (`Р3-5`).
+    pub scans_macro_defs: bool,
+    pub run: fn(&SyntaxNode, &DetectorCtx<'_>) -> Option<RawMatch>,
+}
 
 pub const BUILTIN_DETECTORS: &[&str] = &[
     "cast_sign",
@@ -26,79 +227,198 @@ pub const BUILTIN_DETECTORS: &[&str] = &[
 /// Internal test-only detector name used by `T03` integration tests to verify `catch_unwind` isolation.
 pub const TEST_PANIC_DETECTOR: &str = "__test_panic_detector";
 
-pub fn is_known_detector(name: &str) -> bool {
-    BUILTIN_DETECTORS.contains(&name) || name == TEST_PANIC_DETECTOR
-}
+const INT_TYPES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
 
-/// Dispatch `SyntaxKind` for a built-in detector (`O(1)` dispatch in `engine.rs`).
-pub fn detector_root_kind(name: &str) -> Option<SyntaxKind> {
-    match name {
-        "cast_sign" => Some(SyntaxKind::CAST_EXPR),
-        "let_else" => Some(SyntaxKind::LET_STMT),
-        "impl_trait_capture" => Some(SyntaxKind::FN),
-        "if_let_guard" => Some(SyntaxKind::MATCH_ARM),
-        "result_map" => Some(SyntaxKind::MATCH_EXPR),
-        "cargo_directives" => Some(SyntaxKind::MACRO_CALL),
-        TEST_PANIC_DETECTOR => Some(SyntaxKind::FN),
-        _ => None,
+pub const ENGINE_DETECTORS: &[DetectorSpec] = &[
+    DetectorSpec {
+        name: "cast_sign",
+        root_kinds: &[SyntaxKind::CAST_EXPR],
+        filter: DetectorFilter {
+            required_tokens: &[SyntaxKind::AS_KW],
+            required_all_idents: &[],
+            required_any_ident: INT_TYPES,
+            anchor_idents: None,
+            required_target_kind: None,
+        },
+        scans_macro_defs: false,
+        run: detect_cast_sign,
+    },
+    DetectorSpec {
+        name: "let_else",
+        root_kinds: &[SyntaxKind::LET_STMT],
+        filter: DetectorFilter {
+            required_tokens: &[SyntaxKind::LET_KW, SyntaxKind::MATCH_KW],
+            required_all_idents: &[],
+            required_any_ident: &[],
+            anchor_idents: None,
+            required_target_kind: None,
+        },
+        scans_macro_defs: false,
+        run: detect_let_else,
+    },
+    DetectorSpec {
+        name: "impl_trait_capture",
+        root_kinds: &[SyntaxKind::FN],
+        filter: DetectorFilter {
+            required_tokens: &[
+                SyntaxKind::FN_KW,
+                SyntaxKind::IMPL_KW,
+                SyntaxKind::LIFETIME_IDENT,
+            ],
+            required_all_idents: &[],
+            required_any_ident: &[],
+            anchor_idents: None,
+            required_target_kind: None,
+        },
+        scans_macro_defs: false,
+        run: detect_impl_trait_capture,
+    },
+    DetectorSpec {
+        name: "if_let_guard",
+        root_kinds: &[SyntaxKind::MATCH_ARM],
+        filter: DetectorFilter {
+            required_tokens: &[SyntaxKind::MATCH_KW, SyntaxKind::IF_KW],
+            required_all_idents: &[],
+            required_any_ident: &[],
+            anchor_idents: None,
+            required_target_kind: None,
+        },
+        scans_macro_defs: false,
+        run: detect_if_let_guard,
+    },
+    DetectorSpec {
+        name: "result_map",
+        root_kinds: &[SyntaxKind::MATCH_EXPR],
+        filter: DetectorFilter {
+            required_tokens: &[SyntaxKind::MATCH_KW],
+            required_all_idents: &["Ok", "Err"],
+            required_any_ident: &[],
+            anchor_idents: None,
+            required_target_kind: None,
+        },
+        scans_macro_defs: false,
+        run: detect_result_map,
+    },
+    DetectorSpec {
+        name: "cargo_directives",
+        root_kinds: &[SyntaxKind::MACRO_CALL],
+        filter: DetectorFilter {
+            required_tokens: &[SyntaxKind::BANG, SyntaxKind::STRING],
+            required_all_idents: &[],
+            required_any_ident: &["println", "writeln"],
+            anchor_idents: Some(&["println", "writeln"]),
+            required_target_kind: Some(TargetKind::CustomBuild),
+        },
+        scans_macro_defs: false,
+        run: detect_cargo_directives,
+    },
+];
+
+static TEST_PANIC_SPEC: DetectorSpec = DetectorSpec {
+    name: TEST_PANIC_DETECTOR,
+    root_kinds: &[SyntaxKind::FN],
+    filter: DetectorFilter {
+        required_tokens: &[SyntaxKind::FN_KW],
+        required_all_idents: &["trigger_renew_test_panic"],
+        required_any_ident: &[],
+        anchor_idents: None,
+        required_target_kind: None,
+    },
+    scans_macro_defs: false,
+    run: |candidate, _ctx| {
+        if candidate
+            .children()
+            .find(|c| c.kind() == SyntaxKind::NAME)
+            .and_then(|n| n.first_token())
+            .is_some_and(|t| t.text() == "trigger_renew_test_panic")
+        {
+            panic!("intentional test detector panic on trigger_renew_test_panic");
+        }
+        None
+    },
+};
+
+pub fn find_detector(name: &str) -> Option<&'static DetectorSpec> {
+    if let Some(spec) = ENGINE_DETECTORS.iter().find(|d| d.name == name) {
+        return Some(spec);
     }
+    if let Some(spec) = CATALOG_DETECTORS.iter().find(|d| d.name == name) {
+        return Some(spec);
+    }
+    if name == TEST_PANIC_DETECTOR {
+        return Some(&TEST_PANIC_SPEC);
+    }
+    None
 }
 
-/// Runs built-in detector `name` on `candidate`, returning `Some(RawMatch)` with full `Binds` when matched.
+pub fn is_catalog_detector(name: &str) -> bool {
+    CATALOG_DETECTORS.iter().any(|d| d.name == name)
+}
+
+pub fn is_known_detector(name: &str) -> bool {
+    find_detector(name).is_some()
+}
+
+pub fn detector_root_kinds(name: &str) -> &'static [SyntaxKind] {
+    find_detector(name).map_or(&[], |d| d.root_kinds)
+}
+
+#[cfg(test)]
+fn empty_scope_summary() -> &'static Arc<ModuleScopeSummary> {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::OnceLock;
+    static EMPTY: OnceLock<Arc<ModuleScopeSummary>> = OnceLock::new();
+    EMPTY.get_or_init(|| {
+        Arc::new(ModuleScopeSummary {
+            scope_key: String::new(),
+            bindings: BTreeMap::new(),
+            underscore_imports: BTreeSet::new(),
+            local_globs: Vec::new(),
+            has_glob_super: false,
+            has_glob_other: false,
+            inline_parent: None,
+            external_parent_key: None,
+            inline_children: BTreeMap::new(),
+            out_of_line_mods: Vec::new(),
+        })
+    })
+}
+
+/// Runs detector `name` with an explicit `DetectorCtx`.
+pub fn run_detector_with_ctx(
+    name: &str,
+    candidate: &SyntaxNode,
+    ctx: &DetectorCtx<'_>,
+) -> Option<RawMatch> {
+    let spec = find_detector(name)?;
+    (spec.run)(candidate, ctx)
+}
+
+/// Test convenience wrapper for running a detector with an empty scope summary.
+#[cfg(test)]
 pub fn run_detector(
     name: &str,
     candidate: &SyntaxNode,
     file_ctx: &FileContext,
     edition: RustEdition,
 ) -> Option<RawMatch> {
-    match name {
-        "cast_sign" => detect_cast_sign(candidate),
-        "let_else" => detect_let_else(candidate),
-        "impl_trait_capture" => detect_impl_trait_capture(candidate),
-        "if_let_guard" => detect_if_let_guard(candidate),
-        "result_map" => detect_result_map(candidate),
-        "cargo_directives" => detect_cargo_directives(candidate, file_ctx, edition),
-        TEST_PANIC_DETECTOR => {
-            if candidate
-                .children()
-                .find(|c| c.kind() == SyntaxKind::NAME)
-                .and_then(|n| n.first_token())
-                .is_some_and(|t| t.text() == "trigger_renew_test_panic")
-            {
-                panic!("intentional test detector panic on trigger_renew_test_panic");
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-fn non_attr_range(node: &SyntaxNode) -> TextRange {
-    let mut start = node.text_range().start();
-    for el in node.children_with_tokens() {
-        match el {
-            NodeOrToken::Node(ref n)
-                if matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT) =>
-            {
-                continue;
-            }
-            NodeOrToken::Token(ref t) if is_noise_kind(t.kind()) => continue,
-            other => {
-                start = other.text_range().start();
-                break;
-            }
-        }
-    }
-    TextRange::new(start.min(node.text_range().end()), node.text_range().end())
+    let ctx = DetectorCtx {
+        file_ctx,
+        file_scope: empty_scope_summary(),
+        parent_loader: &(),
+        type_oracle: &crate::preds::UnknownTypeOracle,
+        edition,
+        host_main_node: None,
+        scope_anchor_override: None,
+    };
+    run_detector_with_ctx(name, candidate, &ctx)
 }
 
 // ============================================================================
 // 1. `cast_sign` (`as iN` / `as uN` -> `.cast_signed()` / `.cast_unsigned()`)
 // ============================================================================
-
-const INT_TYPES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-];
 
 fn opposite_sign_int_type(ty: &str) -> Option<&'static str> {
     match ty {
@@ -118,7 +438,7 @@ fn opposite_sign_int_type(ty: &str) -> Option<&'static str> {
     }
 }
 
-fn detect_cast_sign(n: &SyntaxNode) -> Option<RawMatch> {
+fn detect_cast_sign(n: &SyntaxNode, ctx: &DetectorCtx<'_>) -> Option<RawMatch> {
     if n.kind() != SyntaxKind::CAST_EXPR {
         return None;
     }
@@ -145,35 +465,31 @@ fn detect_cast_sign(n: &SyntaxNode) -> Option<RawMatch> {
         return None;
     }
 
-    // Walk up to the innermost `FN` / `CONST` / `STATIC` item looking for `cast_possible_wrap` or `cast_sign_loss`.
-    let mut permitted = false;
+    let permitted = ctx.is_lint_allowed(n, "clippy::cast_possible_wrap")
+        || ctx.is_lint_allowed(n, "clippy::cast_sign_loss");
+
     let mut has_expect_risk_lint = false;
-    for anc in n.ancestors() {
-        let relevant = matches!(
-            anc.kind(),
-            SyntaxKind::LET_STMT
-                | SyntaxKind::CONST
-                | SyntaxKind::STATIC
-                | SyntaxKind::FN
-                | SyntaxKind::EXPR_STMT
-        ) || ast::Expr::can_cast(anc.kind());
-        if relevant {
+    let check_expect_chain = |start: &SyntaxNode, out_expect: &mut bool| {
+        for anc in start.ancestors() {
             for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
                 let compact = compact_attr_tokens(&attr);
-                if compact.contains("cast_possible_wrap") || compact.contains("cast_sign_loss") {
-                    permitted = true;
-                    if compact.starts_with("#[expect(") || compact.starts_with("#![expect(") {
-                        has_expect_risk_lint = true;
-                    }
+                if (compact.contains("cast_possible_wrap") || compact.contains("cast_sign_loss"))
+                    && (compact.contains("expect("))
+                {
+                    *out_expect = true;
                 }
             }
+            if matches!(
+                anc.kind(),
+                SyntaxKind::FN | SyntaxKind::CONST | SyntaxKind::STATIC
+            ) {
+                break;
+            }
         }
-        if matches!(
-            anc.kind(),
-            SyntaxKind::FN | SyntaxKind::CONST | SyntaxKind::STATIC
-        ) {
-            break;
-        }
+    };
+    check_expect_chain(n, &mut has_expect_risk_lint);
+    if ctx.host_main_node.is_some() {
+        check_expect_chain(ctx.main_node_for(n), &mut has_expect_risk_lint);
     }
 
     // Check `<counterpart_ty>::MIN` or `<counterpart_ty>::MAX` twin cast.
@@ -200,41 +516,22 @@ fn detect_cast_sign(n: &SyntaxNode) -> Option<RawMatch> {
         "cast_unsigned"
     };
 
-    let binds: Binds = vec![
-        ("expr".to_string(), Bound::from_node(expr_node, None, false)),
-        ("to_ty".to_string(), Bound::from_node(ty_node, None, false)),
-        (
-            "from_ty".to_string(),
-            Bound::from_computed(counterpart_ty.to_string(), None),
-        ),
-        (
-            "method".to_string(),
-            Bound::from_computed(method_name.to_string(), None),
-        ),
-    ];
-
-    let tree_range = non_attr_range(n);
-    let mut flags = scan_skeleton_flags(n, tree_range, &binds);
-    flags.has_expect_risk_lint = has_expect_risk_lint;
-    flags.under_ref_expr = n.parent().is_some_and(|p| p.kind() == SyntaxKind::REF_EXPR);
-
-    Some(RawMatch {
-        tree_range,
-        tail_node: n.clone(),
-        binds,
-        via_ufcs: false,
-        ufcs_qualifier: None,
-        ufcs_receiver_hole: None,
-        via_return_pair: false,
-        skeleton_flags: flags,
-    })
+    Some(
+        ctx.match_node(n)
+            .bind("expr", expr_node)
+            .bind("to_ty", ty_node)
+            .bind_computed("from_ty", counterpart_ty, None)
+            .bind_computed("method", method_name, None)
+            .expect_risk_lint(has_expect_risk_lint)
+            .finish(),
+    )
 }
 
 // ============================================================================
 // 2. `let_else` (`let x = match e { Some(x) => x, None => return };`)
 // ============================================================================
 
-fn detect_let_else(n: &SyntaxNode) -> Option<RawMatch> {
+fn detect_let_else(n: &SyntaxNode, ctx: &DetectorCtx<'_>) -> Option<RawMatch> {
     if n.kind() != SyntaxKind::LET_STMT {
         return None;
     }
@@ -247,7 +544,7 @@ fn detect_let_else(n: &SyntaxNode) -> Option<RawMatch> {
     let scrut = match_expr
         .children()
         .find(|c| ast::Expr::can_cast(c.kind()))?;
-    let arms = unguarded_arms(&match_expr)?;
+    let arms = ast_utils::unguarded_match_arms(&match_expr)?;
     if arms.len() != 2 {
         return None;
     }
@@ -267,12 +564,12 @@ fn detect_let_else(n: &SyntaxNode) -> Option<RawMatch> {
     };
 
     let (ok_idx, else_idx) = if empty_or_discard_pat(&arms[1].0)
-        && expr_diverges(&arms[1].1)
+        && ast_utils::expr_diverges(&arms[1].1)
         && is_bare_var_expr(&arms[0].1)
     {
         (0, 1)
     } else if empty_or_discard_pat(&arms[0].0)
-        && expr_diverges(&arms[0].1)
+        && ast_utils::expr_diverges(&arms[0].1)
         && is_bare_var_expr(&arms[1].1)
     {
         (1, 0)
@@ -283,58 +580,15 @@ fn detect_let_else(n: &SyntaxNode) -> Option<RawMatch> {
     let (ok_pat, ok_val) = &arms[ok_idx];
     let (_else_pat, diverge_expr) = &arms[else_idx];
 
-    let binds: Binds = vec![
-        ("lhs".to_string(), Bound::from_node(lhs_pat, None, true)),
-        ("scrut".to_string(), Bound::from_node(scrut, None, false)),
-        (
-            "ok_pat".to_string(),
-            Bound::from_node(ok_pat.clone(), None, true),
-        ),
-        (
-            "ok_val".to_string(),
-            Bound::from_node(ok_val.clone(), None, false),
-        ),
-        (
-            "diverge".to_string(),
-            Bound::from_node(diverge_expr.clone(), None, false),
-        ),
-    ];
-
-    let tree_range = non_attr_range(n);
-    let flags = scan_skeleton_flags(n, tree_range, &binds);
-    Some(RawMatch {
-        tree_range,
-        tail_node: n.clone(),
-        binds,
-        via_ufcs: false,
-        ufcs_qualifier: None,
-        ufcs_receiver_hole: None,
-        via_return_pair: false,
-        skeleton_flags: flags,
-    })
-}
-
-fn unguarded_arms(match_expr: &SyntaxNode) -> Option<Vec<(SyntaxNode, SyntaxNode)>> {
-    let arm_list = match_expr
-        .children()
-        .find(|c| c.kind() == SyntaxKind::MATCH_ARM_LIST)?;
-    let mut out = Vec::new();
-    for arm in arm_list
-        .children()
-        .filter(|c| c.kind() == SyntaxKind::MATCH_ARM)
-    {
-        // Reject arms with `#[cfg]` or `MATCH_GUARD`.
-        if arm
-            .children()
-            .any(|c| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::MATCH_GUARD))
-        {
-            return None;
-        }
-        let pat = arm.children().find(|c| ast::Pat::can_cast(c.kind()))?;
-        let val = arm.children().find(|c| ast::Expr::can_cast(c.kind()))?;
-        out.push((pat, val));
-    }
-    Some(out)
+    Some(
+        ctx.match_node(n)
+            .bind_pat("lhs", lhs_pat)
+            .bind("scrut", scrut)
+            .bind_pat("ok_pat", ok_pat.clone())
+            .bind("ok_val", ok_val.clone())
+            .bind("diverge", diverge_expr.clone())
+            .finish(),
+    )
 }
 
 fn empty_or_discard_pat(pat: &SyntaxNode) -> bool {
@@ -359,49 +613,11 @@ fn empty_or_discard_pat(pat: &SyntaxNode) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
 }
 
-fn expr_diverges(expr: &SyntaxNode) -> bool {
-    let jump = |k: SyntaxKind| {
-        matches!(
-            k,
-            SyntaxKind::RETURN_EXPR | SyntaxKind::CONTINUE_EXPR | SyntaxKind::BREAK_EXPR
-        )
-    };
-    if jump(expr.kind()) {
-        return true;
-    }
-    if expr.kind() == SyntaxKind::BLOCK_EXPR {
-        // Walk descendants WITHOUT crossing into nested `CLOSURE_EXPR`, `FN`, or loops!
-        return block_contains_unscoped_jump(expr);
-    }
-    false
-}
-
-fn block_contains_unscoped_jump(node: &SyntaxNode) -> bool {
-    for child in node.children() {
-        match child.kind() {
-            SyntaxKind::RETURN_EXPR | SyntaxKind::CONTINUE_EXPR | SyntaxKind::BREAK_EXPR => {
-                return true;
-            }
-            SyntaxKind::CLOSURE_EXPR
-            | SyntaxKind::FN
-            | SyntaxKind::LOOP_EXPR
-            | SyntaxKind::WHILE_EXPR
-            | SyntaxKind::FOR_EXPR => continue,
-            _ => {
-                if block_contains_unscoped_jump(&child) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 // ============================================================================
 // 3. `impl_trait_capture` (`fn f<'a>(...) -> impl Trait` without `+ use<...>`)
 // ============================================================================
 
-fn detect_impl_trait_capture(n: &SyntaxNode) -> Option<RawMatch> {
+fn detect_impl_trait_capture(n: &SyntaxNode, ctx: &DetectorCtx<'_>) -> Option<RawMatch> {
     if n.kind() != SyntaxKind::FN {
         return None;
     }
@@ -442,7 +658,7 @@ fn detect_impl_trait_capture(n: &SyntaxNode) -> Option<RawMatch> {
     let fn_name_node = n.children().find(|c| c.kind() == SyntaxKind::NAME)?;
 
     // Highlight the function signature ONLY (ending right before `BLOCK_EXPR`, never absorbing the function body!).
-    let sig_start = non_attr_range(n).start();
+    let sig_start = ast_utils::non_attr_range(n).start();
     let sig_end = n
         .children()
         .find(|c| c.kind() == SyntaxKind::WHERE_CLAUSE)
@@ -450,38 +666,22 @@ fn detect_impl_trait_capture(n: &SyntaxNode) -> Option<RawMatch> {
         .unwrap_or_else(|| ret_type.text_range().end());
     let tree_range = TextRange::new(sig_start.min(sig_end), sig_end);
 
-    let binds: Binds = vec![
-        (
-            "fn_name".to_string(),
-            Bound::from_node(fn_name_node, None, false),
-        ),
-        (
-            "ret_ty".to_string(),
-            Bound::from_node(ret_ty_inner, None, false),
-        ),
-        (
-            "impl_trait".to_string(),
-            Bound::from_node(impl_traits[0].clone(), None, false),
-        ),
-    ];
-
-    Some(RawMatch {
-        tree_range,
-        tail_node: ret_type,
-        binds,
-        via_ufcs: false,
-        ufcs_qualifier: None,
-        ufcs_receiver_hole: None,
-        via_return_pair: false,
-        skeleton_flags: SkeletonFlags::default(),
-    })
+    Some(
+        ctx.match_node(n)
+            .with_range(tree_range)
+            .with_tail_node(ret_type)
+            .bind("fn_name", fn_name_node)
+            .bind("ret_ty", ret_ty_inner)
+            .bind("impl_trait", impl_traits[0].clone())
+            .finish(),
+    )
 }
 
 // ============================================================================
 // 4. `if_let_guard` (`Pat if cond => if let ...` / `Pat if cond => match ...`)
 // ============================================================================
 
-fn detect_if_let_guard(n: &SyntaxNode) -> Option<RawMatch> {
+fn detect_if_let_guard(n: &SyntaxNode, ctx: &DetectorCtx<'_>) -> Option<RawMatch> {
     if n.kind() != SyntaxKind::MATCH_ARM {
         return None;
     }
@@ -505,39 +705,31 @@ fn detect_if_let_guard(n: &SyntaxNode) -> Option<RawMatch> {
         return None;
     }
 
-    let binds: Binds = vec![
-        ("arm_pat".to_string(), Bound::from_node(arm_pat, None, true)),
-        (
-            "guard".to_string(),
-            Bound::from_node(guard_cond, None, false),
-        ),
-        ("body".to_string(), Bound::from_node(body, None, false)),
-    ];
-
-    let tree_range = non_attr_range(n);
-    let flags = scan_skeleton_flags(n, tree_range, &binds);
-    Some(RawMatch {
-        tree_range,
-        tail_node: n.clone(),
-        binds,
-        via_ufcs: false,
-        ufcs_qualifier: None,
-        ufcs_receiver_hole: None,
-        via_return_pair: false,
-        skeleton_flags: flags,
-    })
+    Some(
+        ctx.match_node(n)
+            .bind_pat("arm_pat", arm_pat)
+            .bind("guard", guard_cond)
+            .bind("body", body)
+            .finish(),
+    )
 }
 
 // ============================================================================
 // 5. `result_map` (`match r { Ok(x) => Ok(body), Err(e) => Err(e) }`)
 // ============================================================================
 
-fn detect_result_map(n: &SyntaxNode) -> Option<RawMatch> {
+fn detect_result_map(n: &SyntaxNode, ctx: &DetectorCtx<'_>) -> Option<RawMatch> {
     if n.kind() != SyntaxKind::MATCH_EXPR {
         return None;
     }
+    let ok_res = ctx.is_unshadowed_prelude("Ok", n);
+    let err_res = ctx.is_unshadowed_prelude("Err", n);
+    if ok_res == Tri::No || err_res == Tri::No {
+        return None;
+    }
+
     let scrut = n.children().find(|c| ast::Expr::can_cast(c.kind()))?;
-    let arms = unguarded_arms(n)?;
+    let arms = ast_utils::unguarded_match_arms(n)?;
     if arms.len() != 2 {
         return None;
     }
@@ -556,36 +748,22 @@ fn detect_result_map(n: &SyntaxNode) -> Option<RawMatch> {
 
     let has_stmts_val = i128::from(!ok_arm.stmts.is_empty());
     let stmts_bound = build_stmt_seq_bound(&ok_arm.stmt_container, &ok_arm.stmts);
-    let binds: Binds = vec![
-        ("scrut".to_string(), Bound::from_node(scrut, None, false)),
-        (
-            "ok_pat".to_string(),
-            Bound::from_node(ok_arm.ok_pat, None, true),
-        ),
-        (
-            "ok_body".to_string(),
-            Bound::from_node(ok_arm.ok_arg, None, false),
-        ),
-        ("ok_stmts".to_string(), stmts_bound),
-        (
-            "has_stmts".to_string(),
-            Bound::from_computed(has_stmts_val.to_string(), Some(has_stmts_val)),
-        ),
-        ("err_var".to_string(), Bound::from_node(err_arm, None, true)),
-    ];
+    let mut mb = ctx
+        .match_node(n)
+        .bind("scrut", scrut)
+        .bind_pat("ok_pat", ok_arm.ok_pat)
+        .bind("ok_body", ok_arm.ok_arg)
+        .bind_raw("ok_stmts", stmts_bound)
+        .bind_computed("has_stmts", has_stmts_val.to_string(), Some(has_stmts_val))
+        .bind_pat("err_var", err_arm);
 
-    let tree_range = non_attr_range(n);
-    let flags = scan_skeleton_flags(n, tree_range, &binds);
-    Some(RawMatch {
-        tree_range,
-        tail_node: n.clone(),
-        binds,
-        via_ufcs: false,
-        ufcs_qualifier: None,
-        ufcs_receiver_hole: None,
-        via_return_pair: false,
-        skeleton_flags: flags,
-    })
+    if ok_res == Tri::Unknown || err_res == Tri::Unknown {
+        mb = mb.downgrade_to_check(
+            "confirm `Ok` and `Err` resolve to `core::result::Result` under glob import",
+        );
+    }
+
+    Some(mb.finish())
 }
 
 fn extract_identity_err_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<SyntaxNode> {
@@ -593,10 +771,7 @@ fn extract_identity_err_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<Syntax
         return None;
     }
     let ctor_path = pat.children().find(|c| c.kind() == SyntaxKind::PATH)?;
-    let ctor_str: String = non_noise_tokens(&ctor_path)
-        .map(|t| strip_raw_ident(t.text()).to_string())
-        .collect();
-    if ctor_str != "Err" {
+    if !ast_utils::path_eq_segments(&ctor_path, &["Err"]) {
         return None;
     }
     let mut subpats = pat.children().filter(|c| ast::Pat::can_cast(c.kind()));
@@ -613,15 +788,11 @@ fn extract_identity_err_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<Syntax
     )
     .to_string();
 
-    let val_stripped = strip_plain_parens(val);
-    let arg_node = extract_single_call_arg(&val_stripped, "Err")?;
+    let arg_node = extract_single_call_arg(val, "Err")?;
     let arg_stripped = strip_plain_parens(&arg_node);
-    if arg_stripped.kind() != SyntaxKind::PATH_EXPR {
-        return None;
-    }
-    let mut arg_toks = non_noise_tokens(&arg_stripped);
-    let arg_tok = arg_toks.next()?;
-    if arg_toks.next().is_some() || strip_raw_ident(arg_tok.text()) != err_pat_ident {
+    if arg_stripped.kind() != SyntaxKind::PATH_EXPR
+        || !ast_utils::path_eq_segments(&arg_stripped, &[err_pat_ident.as_str()])
+    {
         return None;
     }
 
@@ -664,13 +835,7 @@ fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<ExtractedOkArm> 
         return None;
     }
     let ctor_path = pat.children().find(|c| c.kind() == SyntaxKind::PATH)?;
-    let ctor_str: String = non_noise_tokens(&ctor_path)
-        .map(|t| strip_raw_ident(t.text()).to_string())
-        .collect();
-    if ctor_str != "Err" && ctor_str != "Ok" {
-        return None;
-    }
-    if ctor_str != "Ok" {
+    if !ast_utils::path_eq_segments(&ctor_path, &["Ok"]) {
         return None;
     }
     let mut subpats = pat.children().filter(|c| ast::Pat::can_cast(c.kind()));
@@ -714,7 +879,7 @@ fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<ExtractedOkArm> 
                 .collect();
             if let Some((tail, prefix)) = children.split_last()
                 && ast::Expr::can_cast(tail.kind())
-                && let Some(ok_arg) = extract_single_call_arg(&strip_plain_parens(tail), "Ok")
+                && let Some(ok_arg) = extract_single_call_arg(tail, "Ok")
             {
                 return Some(ExtractedOkArm {
                     ok_pat: ok_inner_pat,
@@ -729,25 +894,11 @@ fn extract_ok_arm(pat: &SyntaxNode, val: &SyntaxNode) -> Option<ExtractedOkArm> 
 }
 
 fn extract_single_call_arg(node: &SyntaxNode, expected_callee: &str) -> Option<SyntaxNode> {
-    if node.kind() != SyntaxKind::CALL_EXPR {
+    let (callee, mut args) = ast_utils::match_call(node)?;
+    if !ast_utils::path_eq_segments(&callee, &[expected_callee]) || args.len() != 1 {
         return None;
     }
-    let callee = node.first_child()?;
-    let callee_str: String = non_noise_tokens(&callee)
-        .map(|t| strip_raw_ident(t.text()).to_string())
-        .collect();
-    if callee_str != expected_callee {
-        return None;
-    }
-    let arg_list = node.children().find(|c| c.kind() == SyntaxKind::ARG_LIST)?;
-    let mut args = arg_list
-        .children()
-        .filter(|c| ast::Expr::can_cast(c.kind()));
-    let only = args.next()?;
-    if args.next().is_some() {
-        return None;
-    }
-    Some(only)
+    args.pop()
 }
 
 // ============================================================================
@@ -774,21 +925,15 @@ pub const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "warning",
 ];
 
-fn detect_cargo_directives(
-    n: &SyntaxNode,
-    file_ctx: &FileContext,
-    edition: RustEdition,
-) -> Option<RawMatch> {
-    if file_ctx.target_kind != TargetKind::CustomBuild || n.kind() != SyntaxKind::MACRO_CALL {
+fn detect_cargo_directives(n: &SyntaxNode, ctx: &DetectorCtx<'_>) -> Option<RawMatch> {
+    if ctx.file_ctx.target_kind != TargetKind::CustomBuild || n.kind() != SyntaxKind::MACRO_CALL {
         return None;
     }
     let path = n.children().find(|c| c.kind() == SyntaxKind::PATH)?;
-    let macro_path: String = non_noise_tokens(&path)
-        .map(|t| strip_raw_ident(t.text()).to_string())
-        .collect();
-
-    let is_println = matches!(macro_path.as_str(), "println" | "std::println");
-    let is_writeln = matches!(macro_path.as_str(), "writeln" | "std::writeln");
+    let is_println = ast_utils::path_eq_segments(&path, &["println"])
+        || ast_utils::path_eq_segments(&path, &["std", "println"]);
+    let is_writeln = ast_utils::path_eq_segments(&path, &["writeln"])
+        || ast_utils::path_eq_segments(&path, &["std", "writeln"]);
     if !is_println && !is_writeln {
         return None;
     }
@@ -806,7 +951,7 @@ fn detect_cargo_directives(
 
     let is_standard_instruction = CARGO_177_BUILD_INSTRUCTIONS.contains(&key);
     let is_links_metadata = !is_standard_instruction
-        && file_ctx.has_links
+        && ctx.file_ctx.has_links
         && !key.is_empty()
         && !key.contains(':')
         && key
@@ -819,30 +964,19 @@ fn detect_cargo_directives(
 
     let raw_lit_src = fmt_tok.text();
     let rewritten_lit_src = rewrite_cargo_literal_token_text(raw_lit_src, is_links_metadata)?;
-    let parsed_lit_node = parse_snippet(raw_lit_src, FragmentEntryPoint::Expr, edition).ok()?;
+    let parsed_lit_node = parse_snippet(raw_lit_src, FragmentEntryPoint::Expr, ctx.edition).ok()?;
     let lit_range = fmt_tok.text_range();
 
-    let binds: Binds = vec![
-        (
-            "lit".to_string(),
-            Bound::from_node_with_tree_range(parsed_lit_node, lit_range, false),
-        ),
-        (
-            "rewritten_lit".to_string(),
-            Bound::from_computed(rewritten_lit_src, None),
-        ),
-    ];
-
-    Some(RawMatch {
-        tree_range: lit_range,
-        tail_node: n.clone(),
-        binds,
-        via_ufcs: false,
-        ufcs_qualifier: None,
-        ufcs_receiver_hole: None,
-        via_return_pair: false,
-        skeleton_flags: SkeletonFlags::default(),
-    })
+    Some(
+        ctx.match_node(n)
+            .with_range(lit_range)
+            .bind_raw(
+                "lit",
+                Bound::from_node_with_tree_range(parsed_lit_node, lit_range, false),
+            )
+            .bind_computed("rewritten_lit", rewritten_lit_src, None)
+            .finish(),
+    )
 }
 
 fn find_format_string_token_in_tt(tt: &SyntaxNode, is_writeln: bool) -> Option<SyntaxToken> {

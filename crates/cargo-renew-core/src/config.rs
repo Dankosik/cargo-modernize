@@ -143,6 +143,9 @@ pub struct RawRenewConfig {
     pub exclude: Vec<String>,
     #[serde(default)]
     pub keep: KeepSection,
+    /// Array-of-tables `[[keep-entry]]` entries that coexist cleanly alongside `[keep."<path>"]` (`Р5 §1.4.1`).
+    #[serde(default, rename = "keep-entry")]
+    pub keep_entries: Vec<KeepTableEntry>,
 }
 
 /// Loaded and validated config layer for a single directory (`workspace_root` or `pkg_dir`).
@@ -296,51 +299,12 @@ impl ConfigLayer {
             }
             KeepSection::TableList(entries) => {
                 for entry in entries {
-                    let rule_trimmed = entry.rule.trim();
-                    if rule_trimmed.is_empty() {
-                        return Err(format!(
-                            "{}: `[[keep]]` has empty `rule`",
-                            cfg_path.display()
-                        ));
-                    }
-                    if looks_like_bare_hex_hash(rule_trimmed) {
-                        return Err(format!(
-                            "{}: bare fingerprint hash `{rule_trimmed}` is not allowed as `rule` in `[[keep]]`",
-                            cfg_path.display()
-                        ));
-                    }
-                    if entry.path.trim().is_empty() {
-                        return Err(format!(
-                            "{}: `[[keep]]` for `{rule_trimmed}` must provide a non-empty `path`",
-                            cfg_path.display()
-                        ));
-                    }
-                    if entry.reason.trim().is_empty() {
-                        return Err(format!(
-                            "{}: `[[keep]]` for `{}` must have a non-empty `reason`",
-                            cfg_path.display(),
-                            entry.rule
-                        ));
-                    }
-                    if let Some(ref fp) = entry.fingerprint {
-                        validate_fingerprint_prefix(fp, cfg_path)?;
-                    }
-                    keep_rules.push(ResolvedKeepRule {
-                        config_file: cfg_path.to_path_buf(),
-                        base_dir: base_dir.to_path_buf(),
-                        rel_path_pattern: entry.path.replace('\\', "/"),
-                        rule_id: rule_trimmed.to_string(),
-                        scope_selector: entry
-                            .scope
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty()),
-                        contains: entry.contains,
-                        fingerprint: entry.fingerprint,
-                        verdict: entry.verdict,
-                        reason: entry.reason,
-                    });
+                    push_keep_table_entry(entry, "[[keep]]", cfg_path, base_dir, &mut keep_rules)?;
                 }
             }
+        }
+        for entry in raw.keep_entries {
+            push_keep_table_entry(entry, "[[keep-entry]]", cfg_path, base_dir, &mut keep_rules)?;
         }
 
         Ok(Self {
@@ -364,6 +328,59 @@ impl ConfigLayer {
         let rel_unix = rel.to_string_lossy().replace('\\', "/");
         self.exclude_set.is_match(rel_unix.as_str())
     }
+}
+
+fn push_keep_table_entry(
+    entry: KeepTableEntry,
+    label: &str,
+    cfg_path: &Path,
+    base_dir: &Path,
+    keep_rules: &mut Vec<ResolvedKeepRule>,
+) -> Result<(), String> {
+    let rule_trimmed = entry.rule.trim();
+    if rule_trimmed.is_empty() {
+        return Err(format!(
+            "{}: `{label}` has empty `rule`",
+            cfg_path.display()
+        ));
+    }
+    if looks_like_bare_hex_hash(rule_trimmed) {
+        return Err(format!(
+            "{}: bare fingerprint hash `{rule_trimmed}` is not allowed as `rule` in `{label}`",
+            cfg_path.display()
+        ));
+    }
+    if entry.path.trim().is_empty() {
+        return Err(format!(
+            "{}: `{label}` for `{rule_trimmed}` must provide a non-empty `path`",
+            cfg_path.display()
+        ));
+    }
+    if entry.reason.trim().is_empty() {
+        return Err(format!(
+            "{}: `{label}` for `{}` must have a non-empty `reason`",
+            cfg_path.display(),
+            entry.rule
+        ));
+    }
+    if let Some(ref fp) = entry.fingerprint {
+        validate_fingerprint_prefix(fp, cfg_path)?;
+    }
+    keep_rules.push(ResolvedKeepRule {
+        config_file: cfg_path.to_path_buf(),
+        base_dir: base_dir.to_path_buf(),
+        rel_path_pattern: entry.path.replace('\\', "/"),
+        rule_id: rule_trimmed.to_string(),
+        scope_selector: entry
+            .scope
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        contains: entry.contains,
+        fingerprint: entry.fingerprint,
+        verdict: entry.verdict,
+        reason: entry.reason,
+    });
+    Ok(())
 }
 
 fn looks_like_bare_hex_hash(s: &str) -> bool {
@@ -413,14 +430,17 @@ impl EffectiveConfig {
         cli_disable: BTreeSet<String>,
         cli_only_rules: BTreeSet<String>,
         cli_preview: bool,
-    ) -> Result<Self, String> {
-        let workspace_layer = ConfigLayer::load_if_exists(workspace_root, current_tool_version)?;
+    ) -> Result<Self, crate::error::RenewError> {
+        let workspace_layer = ConfigLayer::load_if_exists(workspace_root, current_tool_version)
+            .map_err(crate::error::RenewError::Config)?;
         let mut package_layers = BTreeMap::new();
         for pkg_dir in package_dirs {
             if pkg_dir == workspace_root {
                 continue;
             }
-            if let Some(layer) = ConfigLayer::load_if_exists(pkg_dir, current_tool_version)? {
+            if let Some(layer) = ConfigLayer::load_if_exists(pkg_dir, current_tool_version)
+                .map_err(crate::error::RenewError::Config)?
+            {
                 package_layers.insert(pkg_dir.clone(), layer);
             }
         }
@@ -524,4 +544,116 @@ impl EffectiveConfig {
         }
         out
     }
+}
+
+/// Finding record to persist via `cargo renew --write-keep --reason <TEXT>` (`Р5 §5.4`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BaselineKeepEntry {
+    pub path: String,
+    pub rule_id: String,
+    pub fingerprint: String,
+}
+
+/// Idempotently appends `[[keep-entry]]` baseline suppressions to `.cargo-renew.toml` while
+/// preserving existing comments, `[keep."..."]` tables, and prior entries (`Р5 §5.4`).
+/// Returns the count of newly inserted entries.
+pub fn write_keep_entries_to_config(
+    config_path: &Path,
+    entries: &[BaselineKeepEntry],
+    reason: &str,
+) -> Result<usize, crate::error::RenewError> {
+    let clean_reason = reason.trim();
+    if clean_reason.is_empty() {
+        return Err(crate::error::RenewError::Config(
+            "`--write-keep` requires a non-empty `--reason <TEXT>`".to_string(),
+        ));
+    }
+
+    let existing_raw = if config_path.is_file() {
+        fs::read_to_string(config_path).map_err(|e| {
+            crate::error::RenewError::Config(format!(
+                "failed to read {}: {e}",
+                config_path.display()
+            ))
+        })?
+    } else {
+        String::new()
+    };
+
+    let mut doc: toml_edit::DocumentMut = existing_raw.parse().map_err(|e| {
+        crate::error::RenewError::Config(format!("invalid {}: {e}", config_path.display()))
+    })?;
+
+    // Collect already-present `(path, rule_id, fingerprint)` triples across `[[keep-entry]]` and `[[keep]]`
+    // so repeated `--write-keep` invocations remain strictly idempotent!
+    let mut existing_triples: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for arr_key in ["keep-entry", "keep"] {
+        if let Some(aot) = doc
+            .get(arr_key)
+            .and_then(toml_edit::Item::as_array_of_tables)
+        {
+            for tbl in aot.iter() {
+                if let (Some(p), Some(r), Some(fp)) = (
+                    tbl.get("path").and_then(toml_edit::Item::as_str),
+                    tbl.get("rule").and_then(toml_edit::Item::as_str),
+                    tbl.get("fingerprint").and_then(toml_edit::Item::as_str),
+                ) {
+                    existing_triples.insert((
+                        p.replace('\\', "/"),
+                        r.trim().to_string(),
+                        fp.trim().to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut sorted_unique: BTreeSet<BaselineKeepEntry> = BTreeSet::new();
+    for e in entries {
+        let norm_path = e.path.replace('\\', "/");
+        if !existing_triples.contains(&(
+            norm_path.clone(),
+            e.rule_id.clone(),
+            e.fingerprint.clone(),
+        )) {
+            sorted_unique.insert(BaselineKeepEntry {
+                path: norm_path,
+                rule_id: e.rule_id.clone(),
+                fingerprint: e.fingerprint.clone(),
+            });
+        }
+    }
+
+    if sorted_unique.is_empty() {
+        return Ok(0);
+    }
+
+    if !doc.contains_key("keep-entry") {
+        doc.insert(
+            "keep-entry",
+            toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()),
+        );
+    }
+    let aot = doc["keep-entry"].as_array_of_tables_mut().ok_or_else(|| {
+        crate::error::RenewError::Config(format!(
+            "{}: `keep-entry` exists as a non-array-of-tables key",
+            config_path.display()
+        ))
+    })?;
+
+    let added = sorted_unique.len();
+    for item in sorted_unique {
+        let mut tbl = toml_edit::Table::new();
+        tbl.insert("rule", toml_edit::value(item.rule_id));
+        tbl.insert("path", toml_edit::value(item.path));
+        tbl.insert("fingerprint", toml_edit::value(item.fingerprint));
+        tbl.insert("reason", toml_edit::value(clean_reason));
+        aot.push(tbl);
+    }
+
+    let rendered = doc.to_string();
+    fs::write(config_path, rendered).map_err(|e| {
+        crate::error::RenewError::Config(format!("failed to write {}: {e}", config_path.display()))
+    })?;
+    Ok(added)
 }

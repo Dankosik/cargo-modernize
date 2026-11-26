@@ -4,11 +4,11 @@
 
 use crate::conflicts::resolve_file_conflicts;
 use crate::context::{
-    FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
-    apply_lint_attr_to_allowed_clippy, check_in_const, compact_attr_tokens,
-    compute_node_effective_context, detect_crate_root_env_tier,
+    FileContext, InheritedModContext, NodeEffectiveContext, SemverPosition, TargetKind,
+    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, check_in_const,
+    compact_attr_tokens, compute_node_effective_context, detect_crate_root_env_tier,
 };
-use crate::detectors::{detector_root_kind, run_detector};
+use crate::detectors::{DetectorCtx, find_detector, run_detector_with_ctx};
 use crate::docs::{DocScanStats, ExtractedDocBlock, extract_doc_blocks};
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
 use crate::fragments::{
@@ -31,14 +31,16 @@ use crate::scope::{
     summarize_source_file_scopes,
 };
 use crate::syntax_adapter::{
-    LineCol, LineIndex, MAX_AST_DEPTH, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, TextRange,
-    Utf8BomText, WalkEvent, parse_int_literal_node, parse_source_file, strip_raw_ident,
+    AstNode, LineCol, LineIndex, MAX_AST_DEPTH, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode,
+    TextRange, Utf8BomText, WalkEvent, ast, parse_int_literal_node, parse_source_file,
+    strip_raw_ident,
 };
 use crate::template::{
     EditionPattern, FragmentKind, HoleRole, extract_dispatch_anchor, non_noise_tokens,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -118,6 +120,10 @@ pub struct Finding {
     pub allowed_clippy_lints: std::collections::BTreeSet<String>,
     /// 1-based disk start lines of enclosing statement / `MACRO_CALL` / `ATTR` / signature item (`T05`).
     pub enclosing_anchor_lines: Vec<usize>,
+    /// True when the selected `.method(...)` call has an unproven receiver with a younger std namesake (`Р3-2`).
+    pub msrv_ambiguous: bool,
+    /// True when the finding sits under `#[expect(clippy::...)]`, requiring `cargo clippy` verification (`Р3-2`).
+    pub needs_clippy: bool,
 }
 
 /// Observability counters emitted per scanned file (`T02`, `T03`, E3, `stress-ui`).
@@ -129,6 +135,7 @@ pub struct FileScanStats {
     pub budget_skipped_macros: usize,
     pub macro_calls_seen: usize,
     pub macro_fragments_parsed: usize,
+    pub macros_with_unparsed_tokens: usize,
     pub macro_arg_total_bytes: usize,
     pub macro_arg_parsed_bytes: usize,
     pub macro_arg_explained_bytes: usize,
@@ -139,12 +146,40 @@ pub struct FileScanStats {
     pub hidden_by_env_tier: usize,
 }
 
+/// Execution options for `scan_file_with_options` / `scan_file_dual` (`Р3-5`).
+#[derive(Debug, Clone, Copy)]
+pub struct ScanFileOptions {
+    /// When `true` (default in `scan_file`, E3, `stress-ui`), always runs fragment & doc
+    /// extraction to populate full `FileScanStats` even when no rules match the file's tokens.
+    /// When `false` (`scan_scope.rs` workspace scans), extracts fragments/doctests lazily.
+    pub eager_stats: bool,
+}
+
+impl Default for ScanFileOptions {
+    fn default() -> Self {
+        Self { eager_stats: true }
+    }
+}
+
 /// Complete output of `scan_file`.
 #[derive(Debug, Clone)]
 pub struct ScanFileOutput {
     pub findings: Vec<Finding>,
     pub stats: FileScanStats,
     pub line_index: LineIndex,
+}
+
+/// Single-pass output when evaluating both active rules and `default = "off"` probe rules (`Р3-5`, `Р5`).
+#[derive(Debug, Clone)]
+pub struct DualScanFileOutput {
+    pub active_findings: Vec<Finding>,
+    pub off_by_default_hits: FxHashMap<String, usize>,
+    pub stats: FileScanStats,
+    pub line_index: LineIndex,
+    /// Built root `ModuleScopeSummary` when AST scanning ran (used to seed `WorkspaceScopeCache`, `Р5 §3.2`).
+    pub file_scope: Option<Arc<ModuleScopeSummary>>,
+    /// Disk byte ranges of string literal tokens (`STRING`, `BYTE_STRING`, `C_STRING`) in the main AST (`Р5 §1.4.2`).
+    pub string_literal_disk_ranges: Vec<Range<usize>>,
 }
 
 /// Convenience entry point using `()` (`ParentScopeLoader`) and `UnknownTypeOracle`.
@@ -164,6 +199,53 @@ pub fn scan_file(
     parent_loader: &dyn ParentScopeLoader,
     type_oracle: &dyn TypeOracle,
 ) -> ScanFileOutput {
+    scan_file_with_options(
+        raw_text,
+        file_ctx,
+        rules,
+        parent_loader,
+        type_oracle,
+        ScanFileOptions::default(),
+    )
+}
+
+/// Single-file scanning entry point with explicit `ScanFileOptions`.
+pub fn scan_file_with_options(
+    raw_text: &str,
+    file_ctx: &FileContext,
+    rules: &[CompiledRule],
+    parent_loader: &dyn ParentScopeLoader,
+    type_oracle: &dyn TypeOracle,
+    opts: ScanFileOptions,
+) -> ScanFileOutput {
+    let refs: Vec<&CompiledRule> = rules.iter().collect();
+    let dual = scan_file_dual(
+        raw_text,
+        file_ctx,
+        &refs,
+        &[],
+        parent_loader,
+        type_oracle,
+        opts,
+    );
+    ScanFileOutput {
+        findings: dual.active_findings,
+        stats: dual.stats,
+        line_index: dual.line_index,
+    }
+}
+
+/// Single-pass dual-slice entry point evaluating `active_rules` and `off_by_default_rules`
+/// over one AST parse, one `FileTokenSummary`, and one AST/fragment/doctest traversal (`Р3-5`).
+pub fn scan_file_dual(
+    raw_text: &str,
+    file_ctx: &FileContext,
+    active_rules: &[&CompiledRule],
+    off_by_default_rules: &[&CompiledRule],
+    parent_loader: &dyn ParentScopeLoader,
+    type_oracle: &dyn TypeOracle,
+    opts: ScanFileOptions,
+) -> DualScanFileOutput {
     let bom = Utf8BomText::new(raw_text);
     let line_index = LineIndex::new(raw_text);
     let parsed = parse_source_file(bom.body, file_ctx.edition);
@@ -173,139 +255,230 @@ pub fn scan_file(
         ..FileScanStats::default()
     };
 
-    // Pre-filter rules by package MSRV, Cargo target kind, and known dependencies (`design.md §4.6`).
-    let target_eligible_rules: Vec<&CompiledRule> = rules
-        .iter()
-        .filter(|r| {
-            file_ctx.msrv >= r.since
-                && (r.targets.is_empty() || r.targets.contains(&file_ctx.target_kind))
-                && match (&r.requires_dependency, &file_ctx.known_deps) {
-                    (Some(dep), Some(deps)) => {
-                        let norm = dep.replace('-', "_");
-                        deps.contains(&norm) || deps.contains(dep)
-                    }
-                    _ => true,
+    let main_token_summary = FileTokenSummary::from_root(&parsed.root);
+    let max_tree_msrv = if main_token_summary.has_token_kind(SyntaxKind::POUND) {
+        file_ctx.max_possible_msrv_in_tree(&parsed.root)
+    } else {
+        file_ctx
+            .msrv
+            .max(
+                file_ctx
+                    .inherited
+                    .rustversion_floor
+                    .unwrap_or(file_ctx.msrv),
+            )
+            .max(file_ctx.inherited.clippy_msrv.unwrap_or(file_ctx.msrv))
+    };
+
+    let is_rule_target_eligible = |r: &CompiledRule| -> bool {
+        max_tree_msrv >= r.since
+            && (r.targets.is_empty() || r.targets.contains(&file_ctx.target_kind))
+            && match (&r.requires_dependency, &file_ctx.known_deps) {
+                (Some(dep), Some(deps)) => {
+                    let norm = dep.replace('-', "_");
+                    deps.contains(&norm) || deps.contains(dep)
                 }
-        })
+                _ => true,
+            }
+    };
+
+    let eligible_active: Vec<&CompiledRule> = active_rules
+        .iter()
+        .copied()
+        .filter(|r| is_rule_target_eligible(r))
+        .collect();
+    let eligible_off: Vec<&CompiledRule> = off_by_default_rules
+        .iter()
+        .copied()
+        .filter(|r| is_rule_target_eligible(r))
         .collect();
 
-    // Always extract macro/attr fragment stats and doc block stats so E3 / `stress-ui` counters
-    // remain accurate even when `rules` is empty or filtered!
-    let mut seen_frag_spans: HashSet<(usize, usize)> = HashSet::new();
-    let mut frag_stats = FragmentStats::default();
-    let top_fragments = extract_all_nested_fragments(
-        &parsed.root,
-        bom.body,
-        0,
-        file_ctx.edition,
-        &mut seen_frag_spans,
-        &mut frag_stats,
-    );
+    let string_literal_disk_ranges: Vec<Range<usize>> = main_token_summary
+        .string_token_ranges
+        .iter()
+        .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
+        .collect();
 
-    let mut doc_stats = DocScanStats::default();
-    let doc_blocks = extract_doc_blocks(&parsed.root, bom.body, file_ctx.edition, &mut doc_stats);
-
-    stats.skipped_macro_defs = frag_stats.skipped_macro_defs;
-    stats.budget_skipped_macros = frag_stats.budget_skipped_macros;
-    stats.macro_calls_seen = frag_stats.macro_calls_seen;
-    stats.macro_fragments_parsed = frag_stats.macro_fragments_parsed;
-    stats.macro_arg_total_bytes = frag_stats.macro_arg_total_bytes;
-    stats.macro_arg_parsed_bytes = frag_stats.macro_arg_parsed_bytes;
-    stats.macro_arg_explained_bytes = frag_stats.macro_arg_explained_bytes;
-    stats.attr_fragments_parsed = frag_stats.attr_fragments_parsed;
-    stats.doc_blocks_seen = doc_stats.doc_blocks_seen;
-    stats.doc_blocks_parsed = doc_stats.doc_blocks_parsed;
-    stats.doc_blocks_skipped_compile_fail = doc_stats.doc_blocks_skipped_compile_fail;
-
-    if target_eligible_rules.is_empty() {
-        // Still walk main AST to record `skipped_deep_subtrees` for `stress-ui`.
-        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
-        return ScanFileOutput {
-            findings: Vec::new(),
+    if eligible_active.is_empty() && eligible_off.is_empty() && !opts.eager_stats {
+        return DualScanFileOutput {
+            active_findings: Vec::new(),
+            off_by_default_hits: FxHashMap::default(),
             stats,
             line_index,
+            file_scope: None,
+            string_literal_disk_ranges,
         };
     }
 
-    let file_scope = summarize_source_file_scopes(
-        &parsed.root,
-        &file_ctx.display_path,
-        Some(file_ctx.display_path.clone()),
+    let main_dispatch = DispatchTable::build_dual(
+        &eligible_active,
+        &eligible_off,
+        file_ctx.edition,
+        file_ctx.target_kind,
+        &main_token_summary,
     );
 
-    let file_idents = collect_normalized_idents(&parsed.root);
-    let main_dispatch =
-        DispatchTable::build(&target_eligible_rules, file_ctx.edition, &file_idents);
+    let should_extract_docs = opts.eager_stats
+        || (main_token_summary.has_fenced_doc_comment
+            && (!eligible_active.is_empty() || !eligible_off.is_empty()));
+    let doc_blocks = if should_extract_docs {
+        let mut doc_stats = DocScanStats::default();
+        let blocks = extract_doc_blocks(&parsed.root, bom.body, file_ctx.edition, &mut doc_stats);
+        stats.doc_blocks_seen = doc_stats.doc_blocks_seen;
+        stats.doc_blocks_parsed = doc_stats.doc_blocks_parsed;
+        stats.doc_blocks_skipped_compile_fail = doc_stats.doc_blocks_skipped_compile_fail;
+        blocks
+    } else {
+        Vec::new()
+    };
 
-    let mut raw_findings: Vec<Finding> = Vec::new();
-    let hidden_by_env_tier = std::cell::Cell::new(0usize);
+    // Defer macro/attribute `TOKEN_TREE` fragment extraction until AFTER `main_dispatch.is_empty()`
+    // unless `opts.eager_stats` is requested (`Р5 §3.2.1`)!
+    let should_extract_frags =
+        opts.eager_stats || (!main_dispatch.is_empty() && main_token_summary.has_macro_or_attr_tt);
+    let top_fragments = if should_extract_frags {
+        let mut seen_frag_spans: FxHashSet<(usize, usize)> = FxHashSet::default();
+        let mut frag_stats = FragmentStats::default();
+        let frags = extract_all_nested_fragments(
+            &parsed.root,
+            bom.body,
+            0,
+            file_ctx.edition,
+            &mut seen_frag_spans,
+            &mut frag_stats,
+        );
+        stats.skipped_macro_defs = frag_stats.skipped_macro_defs;
+        stats.budget_skipped_macros = frag_stats.budget_skipped_macros;
+        stats.macro_calls_seen = frag_stats.macro_calls_seen;
+        stats.macro_fragments_parsed = frag_stats.macro_fragments_parsed;
+        stats.macros_with_unparsed_tokens = frag_stats.macros_with_unparsed_tokens;
+        stats.macro_arg_total_bytes = frag_stats.macro_arg_total_bytes;
+        stats.macro_arg_parsed_bytes = frag_stats.macro_arg_parsed_bytes;
+        stats.macro_arg_explained_bytes = frag_stats.macro_arg_explained_bytes;
+        stats.attr_fragments_parsed = frag_stats.attr_fragments_parsed;
+        frags
+    } else {
+        Vec::new()
+    };
 
-    // ========================================================================
-    // Pass 1: Main file AST
-    // ========================================================================
-    {
-        let coord = CoordMapper::Main { bom };
-        let env = TreeScanEnv {
-            raw_text,
-            line_index: &line_index,
-            file_ctx,
-            edition: file_ctx.edition,
-            file_scope: &file_scope,
-            parent_loader,
-            type_oracle,
-            dispatch: &main_dispatch,
-            coord: &coord,
-            hidden_by_env_tier: &hidden_by_env_tier,
+    if eligible_active.is_empty() && eligible_off.is_empty() {
+        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
+        return DualScanFileOutput {
+            active_findings: Vec::new(),
+            off_by_default_hits: FxHashMap::default(),
+            stats,
+            line_index,
+            file_scope: None,
+            string_literal_disk_ranges,
         };
-        stats.skipped_deep_subtrees += scan_syntax_tree(&parsed.root, &env, &mut raw_findings);
     }
 
-    // ========================================================================
-    // Pass 2: Macro & attribute `TOKEN_TREE` fragments
-    // ========================================================================
-    for frag in &top_fragments {
-        let origin = match &frag.source_kind {
-            FragmentSourceKind::MacroArg {
-                macro_name,
-                allowlisted_pure_macro,
-            } => FindingOrigin::MacroArg {
-                macro_name: macro_name.clone(),
-                allowlisted_pure_macro: *allowlisted_pure_macro,
-            },
-            FragmentSourceKind::AttrArg { attr_name } => FindingOrigin::AttrArg {
-                attr_name: attr_name.clone(),
-            },
+    if main_dispatch.is_empty() && doc_blocks.is_empty() {
+        if opts.eager_stats {
+            stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
+        }
+        return DualScanFileOutput {
+            active_findings: Vec::new(),
+            off_by_default_hits: FxHashMap::default(),
+            stats,
+            line_index,
+            file_scope: None,
+            string_literal_disk_ranges,
         };
-        let coord = CoordMapper::Fragment {
-            bom,
-            body_offset: frag.body_offset,
-            host_main_node: &frag.host_node,
-            origin,
-        };
-        let env = TreeScanEnv {
-            raw_text,
-            line_index: &line_index,
-            file_ctx,
-            edition: file_ctx.edition,
-            file_scope: &file_scope,
-            parent_loader,
-            type_oracle,
-            dispatch: &main_dispatch,
-            coord: &coord,
-            hidden_by_env_tier: &hidden_by_env_tier,
-        };
-        stats.skipped_deep_subtrees += scan_syntax_tree(&frag.root, &env, &mut raw_findings);
+    }
+
+    let ext_parent_key = parent_loader
+        .has_external_parent(&file_ctx.display_path)
+        .then(|| file_ctx.display_path.clone());
+    let file_scope =
+        summarize_source_file_scopes(&parsed.root, &file_ctx.display_path, ext_parent_key);
+
+    let mut raw_active_findings: Vec<Finding> = Vec::new();
+    let mut raw_off_findings: Vec<Finding> = Vec::new();
+    let hidden_by_env_tier = std::cell::Cell::new(0usize);
+
+    if !main_dispatch.is_empty() {
+        // ====================================================================
+        // Pass 1: Main file AST
+        // ====================================================================
+        {
+            let coord = CoordMapper::Main { bom };
+            let env = TreeScanEnv {
+                raw_text,
+                line_index: &line_index,
+                file_ctx,
+                edition: file_ctx.edition,
+                file_scope: &file_scope,
+                parent_loader,
+                type_oracle,
+                dispatch: &main_dispatch,
+                coord: &coord,
+                hidden_by_env_tier: &hidden_by_env_tier,
+            };
+            stats.skipped_deep_subtrees += scan_syntax_tree(
+                &parsed.root,
+                &env,
+                &mut raw_active_findings,
+                &mut raw_off_findings,
+            );
+        }
+
+        // ====================================================================
+        // Pass 2: Macro & attribute `TOKEN_TREE` fragments
+        // ====================================================================
+        for frag in &top_fragments {
+            let origin = match &frag.source_kind {
+                FragmentSourceKind::MacroArg {
+                    macro_name,
+                    allowlisted_pure_macro,
+                } => FindingOrigin::MacroArg {
+                    macro_name: macro_name.clone(),
+                    allowlisted_pure_macro: *allowlisted_pure_macro,
+                },
+                FragmentSourceKind::AttrArg { attr_name } => FindingOrigin::AttrArg {
+                    attr_name: attr_name.clone(),
+                },
+            };
+            let coord = CoordMapper::Fragment {
+                bom,
+                body_offset: frag.body_offset,
+                host_main_node: frag.host_node.clone(),
+                origin,
+            };
+            let env = TreeScanEnv {
+                raw_text,
+                line_index: &line_index,
+                file_ctx,
+                edition: file_ctx.edition,
+                file_scope: &file_scope,
+                parent_loader,
+                type_oracle,
+                dispatch: &main_dispatch,
+                coord: &coord,
+                hidden_by_env_tier: &hidden_by_env_tier,
+            };
+            stats.skipped_deep_subtrees += scan_syntax_tree(
+                &frag.root,
+                &env,
+                &mut raw_active_findings,
+                &mut raw_off_findings,
+            );
+        }
+    } else if opts.eager_stats {
+        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
     }
 
     // ========================================================================
     // Pass 3: Fenced Rust doc-example blocks (including macros inside doctests!)
     // ========================================================================
     for doc_block in &doc_blocks {
-        let doc_idents = collect_normalized_idents(&doc_block.root);
-        let doc_dispatch = DispatchTable::build(
-            &target_eligible_rules,
+        let doc_summary = FileTokenSummary::from_root(&doc_block.root);
+        let doc_dispatch = DispatchTable::build_dual(
+            &eligible_active,
+            &eligible_off,
             doc_block.effective_edition,
-            &doc_idents,
+            TargetKind::Test,
+            &doc_summary,
         );
         if doc_dispatch.is_empty() {
             continue;
@@ -315,7 +488,6 @@ pub fn scan_file(
             &format!("{}#doctest", file_ctx.display_path),
             None,
         );
-        let (doc_env_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Test);
 
         // 3a. Scan doctest AST directly.
         let coord = CoordMapper::Doc {
@@ -336,50 +508,70 @@ pub fn scan_file(
             coord: &coord,
             hidden_by_env_tier: &hidden_by_env_tier,
         };
-        let _ = doc_env_tier; // Checked in `compute_effective_ctx_for_coord`.
-        stats.skipped_deep_subtrees += scan_syntax_tree(&doc_block.root, &env, &mut raw_findings);
+        stats.skipped_deep_subtrees += scan_syntax_tree(
+            &doc_block.root,
+            &env,
+            &mut raw_active_findings,
+            &mut raw_off_findings,
+        );
 
         // 3b. Extract & scan macro fragments inside the doctest (e.g. `assert_eq!(Duration::from_secs(3600), ...)`).
-        let mut doc_seen_spans = HashSet::new();
-        let mut dummy_frag_stats = FragmentStats::default();
-        let doc_frags = extract_all_nested_fragments(
-            &doc_block.root,
-            &doc_block.parse_src,
-            0,
-            doc_block.effective_edition,
-            &mut doc_seen_spans,
-            &mut dummy_frag_stats,
-        );
-        for dfrag in &doc_frags {
-            let frag_coord = CoordMapper::Doc {
-                bom,
-                doc_block,
-                extra_tree_offset: dfrag.body_offset,
-                frag_host_in_doc: Some(&dfrag.host_node),
-            };
-            let frag_env = TreeScanEnv {
-                raw_text,
-                line_index: &line_index,
-                file_ctx,
-                edition: doc_block.effective_edition,
-                file_scope: &doc_scope,
-                parent_loader,
-                type_oracle,
-                dispatch: &doc_dispatch,
-                coord: &frag_coord,
-                hidden_by_env_tier: &hidden_by_env_tier,
-            };
-            stats.skipped_deep_subtrees +=
-                scan_syntax_tree(&dfrag.root, &frag_env, &mut raw_findings);
+        if doc_summary.has_macro_or_attr_tt {
+            let mut doc_seen_spans = FxHashSet::default();
+            let mut dummy_frag_stats = FragmentStats::default();
+            let doc_frags = extract_all_nested_fragments(
+                &doc_block.root,
+                &doc_block.parse_src,
+                0,
+                doc_block.effective_edition,
+                &mut doc_seen_spans,
+                &mut dummy_frag_stats,
+            );
+            for dfrag in &doc_frags {
+                let frag_coord = CoordMapper::Doc {
+                    bom,
+                    doc_block,
+                    extra_tree_offset: dfrag.body_offset,
+                    frag_host_in_doc: Some(dfrag.host_node.clone()),
+                };
+                let frag_env = TreeScanEnv {
+                    raw_text,
+                    line_index: &line_index,
+                    file_ctx,
+                    edition: doc_block.effective_edition,
+                    file_scope: &doc_scope,
+                    parent_loader,
+                    type_oracle,
+                    dispatch: &doc_dispatch,
+                    coord: &frag_coord,
+                    hidden_by_env_tier: &hidden_by_env_tier,
+                };
+                stats.skipped_deep_subtrees += scan_syntax_tree(
+                    &dfrag.root,
+                    &frag_env,
+                    &mut raw_active_findings,
+                    &mut raw_off_findings,
+                );
+            }
         }
     }
 
     stats.hidden_by_env_tier = hidden_by_env_tier.get();
-    let resolved = resolve_file_conflicts(raw_findings);
-    ScanFileOutput {
-        findings: resolved,
+    let active_findings = resolve_file_conflicts(raw_active_findings);
+    let mut off_by_default_hits: FxHashMap<String, usize> = FxHashMap::default();
+    if !raw_off_findings.is_empty() {
+        for f in resolve_file_conflicts(raw_off_findings) {
+            *off_by_default_hits.entry(f.rule_id).or_insert(0) += 1;
+        }
+    }
+
+    DualScanFileOutput {
+        active_findings,
+        off_by_default_hits,
         stats,
         line_index,
+        file_scope: Some(file_scope),
+        string_literal_disk_ranges,
     }
 }
 
@@ -390,7 +582,7 @@ pub(crate) fn extract_all_nested_fragments(
     src: &str,
     base_offset: usize,
     edition: RustEdition,
-    seen_spans: &mut HashSet<(usize, usize)>,
+    seen_spans: &mut FxHashSet<(usize, usize)>,
     stats: &mut FragmentStats,
 ) -> Vec<ExtractedFragment> {
     let mut all = extract_fragments_from_tree(root, src, base_offset, edition, seen_spans, stats);
@@ -427,6 +619,7 @@ pub(crate) fn extract_all_nested_fragments(
         stats.skipped_macro_defs += nested_stats.skipped_macro_defs;
         stats.budget_skipped_macros += nested_stats.budget_skipped_macros;
         stats.macro_fragments_parsed += nested_stats.macro_fragments_parsed;
+        stats.macros_with_unparsed_tokens += nested_stats.macros_with_unparsed_tokens;
         stats.attr_fragments_parsed += nested_stats.attr_fragments_parsed;
         wave_start = wave_end;
         all.extend(next_wave);
@@ -440,24 +633,102 @@ fn count_skipped_deep_subtrees(root: &SyntaxNode) -> usize {
     crate::syntax_adapter::walk_bounded_preorder(root, MAX_AST_DEPTH, |_, _| {})
 }
 
-pub(crate) fn collect_normalized_idents(root: &SyntaxNode) -> HashSet<String> {
-    let mut idents = HashSet::new();
+pub(crate) fn collect_normalized_idents(root: &SyntaxNode) -> FxHashSet<String> {
+    let mut idents = FxHashSet::default();
     for el in root.descendants_with_tokens() {
         if let NodeOrToken::Token(tok) = el
             && tok.kind() == SyntaxKind::IDENT
         {
-            idents.insert(strip_raw_ident(tok.text()).to_string());
+            let norm = strip_raw_ident(tok.text());
+            if !idents.contains(norm) {
+                idents.insert(norm.to_string());
+            }
         }
     }
     idents
 }
 
+/// Single-pass file token summary (`IDENT` set without duplicate `String` allocations,
+/// `[u64; 8]` `SyntaxKind` bitset, string literal token ranges, and macro/fenced-doctest presence flags) (`Р3-5`, `Р4`, `Р5`).
+pub(crate) struct FileTokenSummary {
+    pub(crate) idents: FxHashSet<String>,
+    token_kinds: [u64; 8],
+    pub(crate) has_macro_or_attr_tt: bool,
+    pub(crate) has_fenced_doc_comment: bool,
+    pub(crate) string_token_ranges: Vec<TextRange>,
+}
+
+impl FileTokenSummary {
+    pub(crate) fn from_root(root: &SyntaxNode) -> Self {
+        let mut idents = FxHashSet::default();
+        let mut token_kinds = [0u64; 8];
+        let mut has_macro_or_attr_tt = false;
+        let mut has_fenced_doc_comment = false;
+        let mut string_token_ranges = Vec::new();
+
+        for el in root.descendants_with_tokens() {
+            match el {
+                NodeOrToken::Node(n) => {
+                    if n.kind() == SyntaxKind::TOKEN_TREE
+                        && n.parent().is_some_and(|p| {
+                            p.kind() == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(p.kind())
+                        })
+                    {
+                        has_macro_or_attr_tt = true;
+                    }
+                }
+                NodeOrToken::Token(tok) => {
+                    let kind = tok.kind();
+                    let k_idx = kind as usize;
+                    if k_idx < 512 {
+                        token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
+                    }
+                    match kind {
+                        SyntaxKind::IDENT => {
+                            let norm = strip_raw_ident(tok.text());
+                            if !idents.contains(norm) {
+                                idents.insert(norm.to_string());
+                            }
+                        }
+                        SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING => {
+                            string_token_ranges.push(tok.text_range());
+                        }
+                        SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT
+                            if !has_fenced_doc_comment =>
+                        {
+                            let t = tok.text();
+                            if t.contains("```") || t.contains("~~~") {
+                                has_fenced_doc_comment = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        Self {
+            idents,
+            token_kinds,
+            has_macro_or_attr_tt,
+            has_fenced_doc_comment,
+            string_token_ranges,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_token_kind(&self, kind: SyntaxKind) -> bool {
+        let k_idx = kind as usize;
+        k_idx >= 512 || (self.token_kinds[k_idx / 64] & (1u64 << (k_idx % 64))) != 0
+    }
+}
+
 // ============================================================================
-// 3-Stage Dispatch Table (`required_idents` -> `SyntaxKind` -> `anchor`)
+// 3-Stage Dispatch Table (`FileTokenSummary` -> `SyntaxKind` -> `anchor`)
 // ============================================================================
 
 #[derive(Clone, Copy)]
-enum DispatchEntry<'a> {
+enum DispatchKind<'a> {
     Form {
         rule: &'a CompiledRule,
         form: &'a CompiledForm,
@@ -469,99 +740,186 @@ enum DispatchEntry<'a> {
     },
 }
 
+#[derive(Clone, Copy)]
+struct DispatchEntry<'a> {
+    kind: DispatchKind<'a>,
+    is_off_probe: bool,
+}
+
 #[derive(Default)]
 struct KindBucket<'a> {
-    by_anchor: HashMap<String, Vec<DispatchEntry<'a>>>,
+    by_anchor: FxHashMap<&'a str, Vec<DispatchEntry<'a>>>,
     unanchored: Vec<DispatchEntry<'a>>,
 }
 
 struct DispatchTable<'a> {
-    buckets: HashMap<SyntaxKind, KindBucket<'a>>,
+    buckets: FxHashMap<SyntaxKind, KindBucket<'a>>,
+    macro_def_entries: Vec<DispatchEntry<'a>>,
 }
 
 impl<'a> DispatchTable<'a> {
-    fn build(
-        rules: &[&'a CompiledRule],
+    fn build_dual(
+        active_rules: &[&'a CompiledRule],
+        off_rules: &[&'a CompiledRule],
         edition: RustEdition,
-        present_idents: &HashSet<String>,
+        target_kind: TargetKind,
+        summary: &FileTokenSummary,
     ) -> Self {
-        let mut buckets: HashMap<SyntaxKind, KindBucket<'a>> = HashMap::new();
+        let mut buckets: FxHashMap<SyntaxKind, KindBucket<'a>> = FxHashMap::default();
+        let mut macro_def_entries: Vec<DispatchEntry<'a>> = Vec::new();
 
-        for &rule in rules {
-            if let Some(min_ed) = rule.edition
-                && edition < min_ed
-            {
-                continue;
-            }
-
-            if let Some(ref det_name) = rule.detector
-                && let Some(rk) = detector_root_kind(det_name)
-            {
-                buckets
-                    .entry(rk)
-                    .or_default()
-                    .unanchored
-                    .push(DispatchEntry::Detector { rule, det_name });
-                continue;
-            }
-
-            for form in &rule.forms {
-                let Some(ed_pat) = form.pattern.for_edition(edition) else {
-                    continue;
-                };
-                // Stage 1: File-level mandatory normalized identifier check!
-                if !ed_pat
-                    .required_idents
-                    .iter()
-                    .all(|req| present_idents.contains(req))
-                {
-                    continue;
-                }
-
-                let entry = DispatchEntry::Form { rule, form, ed_pat };
-
-                // Stage 2 & 3: Bucket by `root_kind` and `anchor`.
-                let bucket = buckets.entry(ed_pat.root_kind).or_default();
-                if let Some(ref anchor) = ed_pat.anchor {
-                    bucket
-                        .by_anchor
-                        .entry(anchor.clone())
-                        .or_default()
-                        .push(entry);
-                } else {
-                    bucket.unanchored.push(entry);
-                }
-
-                // Register UFCS dispatch on `CALL_EXPR` for `METHOD_CALL_EXPR` patterns!
-                if ed_pat.root_kind == SyntaxKind::METHOD_CALL_EXPR {
-                    let call_bucket = buckets.entry(SyntaxKind::CALL_EXPR).or_default();
-                    if let Some(ref anchor) = ed_pat.anchor {
-                        call_bucket
-                            .by_anchor
-                            .entry(anchor.clone())
-                            .or_default()
-                            .push(entry);
-                    } else {
-                        call_bucket.unanchored.push(entry);
-                    }
-                }
-
-                // Register tail `return_pair` dispatch on `STMT_LIST` when `before.expr` is `if C { X } else { Y }`!
-                if ed_pat.return_pair.is_some() && ed_pat.root_kind != SyntaxKind::STMT_LIST {
-                    buckets
-                        .entry(SyntaxKind::STMT_LIST)
-                        .or_default()
-                        .unanchored
-                        .push(entry);
-                }
+        for (is_off_probe, slice) in [(false, active_rules), (true, off_rules)] {
+            for &rule in slice {
+                Self::register_rule(
+                    rule,
+                    is_off_probe,
+                    edition,
+                    target_kind,
+                    summary,
+                    &mut buckets,
+                    &mut macro_def_entries,
+                );
             }
         }
 
-        Self { buckets }
+        Self {
+            buckets,
+            macro_def_entries,
+        }
+    }
+
+    fn register_rule(
+        rule: &'a CompiledRule,
+        is_off_probe: bool,
+        edition: RustEdition,
+        target_kind: TargetKind,
+        summary: &FileTokenSummary,
+        buckets: &mut FxHashMap<SyntaxKind, KindBucket<'a>>,
+        macro_def_entries: &mut Vec<DispatchEntry<'a>>,
+    ) {
+        if let Some(min_ed) = rule.edition
+            && edition < min_ed
+        {
+            return;
+        }
+
+        if let Some(ref det_name) = rule.detector {
+            let Some(spec) = find_detector(det_name) else {
+                return;
+            };
+            if let Some(req_tk) = spec.filter.required_target_kind
+                && req_tk != target_kind
+            {
+                return;
+            }
+            if !spec
+                .filter
+                .required_tokens
+                .iter()
+                .all(|&tk| summary.has_token_kind(tk))
+            {
+                return;
+            }
+            if !spec
+                .filter
+                .required_all_idents
+                .iter()
+                .all(|&id| summary.idents.contains(id))
+            {
+                return;
+            }
+            if !spec.filter.required_any_ident.is_empty()
+                && !spec
+                    .filter
+                    .required_any_ident
+                    .iter()
+                    .any(|&id| summary.idents.contains(id))
+            {
+                return;
+            }
+
+            let entry = DispatchEntry {
+                kind: DispatchKind::Detector { rule, det_name },
+                is_off_probe,
+            };
+            if spec.scans_macro_defs {
+                macro_def_entries.push(entry);
+            }
+            for &rk in spec.root_kinds {
+                if spec.scans_macro_defs
+                    && matches!(rk, SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF)
+                {
+                    continue;
+                }
+                let bucket = buckets.entry(rk).or_default();
+                if let Some(anchors) = spec.filter.anchor_idents {
+                    for &anc in anchors {
+                        bucket.by_anchor.entry(anc).or_default().push(entry);
+                    }
+                } else {
+                    bucket.unanchored.push(entry);
+                }
+            }
+            return;
+        }
+
+        for form in &rule.forms {
+            let Some(ed_pat) = form.pattern.for_edition(edition) else {
+                continue;
+            };
+            // Stage 1: File-level mandatory normalized identifier check!
+            if !ed_pat
+                .required_idents
+                .iter()
+                .all(|req| summary.idents.contains(req))
+            {
+                continue;
+            }
+
+            let entry = DispatchEntry {
+                kind: DispatchKind::Form { rule, form, ed_pat },
+                is_off_probe,
+            };
+
+            // Stage 2 & 3: Bucket by `root_kind` and `anchor`.
+            let bucket = buckets.entry(ed_pat.root_kind).or_default();
+            if let Some(ref anchor) = ed_pat.anchor {
+                bucket
+                    .by_anchor
+                    .entry(anchor.as_str())
+                    .or_default()
+                    .push(entry);
+            } else {
+                bucket.unanchored.push(entry);
+            }
+
+            // Register UFCS dispatch on `CALL_EXPR` for `METHOD_CALL_EXPR` patterns!
+            if ed_pat.root_kind == SyntaxKind::METHOD_CALL_EXPR {
+                let call_bucket = buckets.entry(SyntaxKind::CALL_EXPR).or_default();
+                if let Some(ref anchor) = ed_pat.anchor {
+                    call_bucket
+                        .by_anchor
+                        .entry(anchor.as_str())
+                        .or_default()
+                        .push(entry);
+                } else {
+                    call_bucket.unanchored.push(entry);
+                }
+            }
+
+            // Register tail `return_pair` dispatch on `STMT_LIST` when `before.expr` is `if C { X } else { Y }`!
+            if ed_pat.return_pair.is_some() && ed_pat.root_kind != SyntaxKind::STMT_LIST {
+                buckets
+                    .entry(SyntaxKind::STMT_LIST)
+                    .or_default()
+                    .unanchored
+                    .push(entry);
+            }
+        }
     }
 
     fn is_empty(&self) -> bool {
-        self.buckets.is_empty()
+        self.buckets.is_empty() && self.macro_def_entries.is_empty()
     }
 }
 
@@ -569,26 +927,26 @@ impl<'a> DispatchTable<'a> {
 // Coordinate & Origin Mapping (`Main`, `Fragment`, `Doc`)
 // ============================================================================
 
-enum CoordMapper<'a> {
+pub(crate) enum CoordMapper<'a> {
     Main {
         bom: Utf8BomText<'a>,
     },
     Fragment {
         bom: Utf8BomText<'a>,
         body_offset: usize,
-        host_main_node: &'a SyntaxNode,
+        host_main_node: SyntaxNode,
         origin: FindingOrigin,
     },
     Doc {
         bom: Utf8BomText<'a>,
         doc_block: &'a ExtractedDocBlock,
         extra_tree_offset: usize,
-        frag_host_in_doc: Option<&'a SyntaxNode>,
+        frag_host_in_doc: Option<SyntaxNode>,
     },
 }
 
 impl CoordMapper<'_> {
-    fn map_tree_range_to_disk(
+    pub(crate) fn map_tree_range_to_disk(
         &self,
         tree_range: TextRange,
         raw_text: &str,
@@ -642,7 +1000,7 @@ impl CoordMapper<'_> {
         Some((disk_range, origin))
     }
 
-    fn main_node_for<'b>(&'b self, node_in_tree: &'b SyntaxNode) -> &'b SyntaxNode {
+    pub(crate) fn main_node_for<'b>(&'b self, node_in_tree: &'b SyntaxNode) -> &'b SyntaxNode {
         match self {
             Self::Main { .. } => node_in_tree,
             Self::Fragment { host_main_node, .. } => host_main_node,
@@ -650,12 +1008,41 @@ impl CoordMapper<'_> {
         }
     }
 
-    fn scope_anchor_node<'b>(&'b self, node_in_tree: &'b SyntaxNode) -> SyntaxNode {
+    pub(crate) fn host_main_node_opt(&self) -> Option<&SyntaxNode> {
+        match self {
+            Self::Main { .. } => None,
+            Self::Fragment { host_main_node, .. } => Some(host_main_node),
+            Self::Doc { doc_block, .. } => Some(&doc_block.host_node),
+        }
+    }
+
+    pub(crate) fn scope_anchor_override_for<'b>(
+        &'b self,
+        node_in_tree: &'b SyntaxNode,
+    ) -> Option<&'b SyntaxNode> {
+        match self {
+            Self::Main { .. } | Self::Fragment { .. } => None,
+            Self::Doc {
+                doc_block,
+                extra_tree_offset,
+                frag_host_in_doc,
+                ..
+            } => {
+                if *extra_tree_offset == 0 {
+                    Some(node_in_tree)
+                } else if let Some(host) = frag_host_in_doc {
+                    Some(host)
+                } else {
+                    Some(&doc_block.root)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn scope_anchor_node(&self, node_in_tree: &SyntaxNode) -> SyntaxNode {
         match self {
             Self::Main { .. } => node_in_tree.clone(),
-            Self::Fragment { host_main_node, .. } => (*host_main_node).clone(),
-            // Inside a doctest, `file_scope` IS `doc_scope` (built from `doc_block.root`), so if
-            // `extra_tree_offset == 0` `node_in_tree` is in `doc_block.root`, else use `doc_block.root`.
+            Self::Fragment { host_main_node, .. } => host_main_node.clone(),
             Self::Doc {
                 doc_block,
                 extra_tree_offset,
@@ -665,7 +1052,7 @@ impl CoordMapper<'_> {
                 if *extra_tree_offset == 0 {
                     node_in_tree.clone()
                 } else if let Some(host) = frag_host_in_doc {
-                    (*host).clone()
+                    host.clone()
                 } else {
                     doc_block.root.clone()
                 }
@@ -673,12 +1060,47 @@ impl CoordMapper<'_> {
         }
     }
 
-    fn compute_effective_context(
+    pub(crate) fn make_detector_ctx<'b>(
+        &'b self,
+        file_ctx: &'b FileContext,
+        file_scope: &'b Arc<ModuleScopeSummary>,
+        parent_loader: &'b dyn ParentScopeLoader,
+        type_oracle: &'b dyn TypeOracle,
+        edition: RustEdition,
+        candidate: &'b SyntaxNode,
+    ) -> DetectorCtx<'b> {
+        DetectorCtx {
+            file_ctx,
+            file_scope,
+            parent_loader,
+            type_oracle,
+            edition,
+            host_main_node: self.host_main_node_opt(),
+            scope_anchor_override: self.scope_anchor_override_for(candidate),
+        }
+    }
+
+    pub(crate) fn compute_effective_context(
         &self,
         node_in_tree: &SyntaxNode,
         file_ctx: &FileContext,
     ) -> NodeEffectiveContext {
         let mut nctx = compute_node_effective_context(self.main_node_for(node_in_tree), file_ctx);
+        if !matches!(self, Self::Main { .. }) {
+            let mut local_mod_ctx = InheritedModContext::default();
+            let local_ancs: Vec<SyntaxNode> = node_in_tree.ancestors().collect();
+            for anc in local_ancs.into_iter().rev() {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    apply_compact_attr_to_mod_ctx(
+                        &compact_attr_tokens(&attr),
+                        None,
+                        &mut local_mod_ctx,
+                    );
+                }
+            }
+            nctx.enclosing_clippy_expect |= local_mod_ctx.enclosing_clippy_expect;
+            nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
+        }
         if let Self::Doc { doc_block, .. } = self {
             // Doctests link `std` unless `#![no_std]` is declared inside the doctest itself, and
             // updating a doc comment never breaks downstream SemVer contracts.
@@ -834,7 +1256,8 @@ struct TreeScanEnv<'a> {
 fn scan_syntax_tree(
     root: &SyntaxNode,
     env: &TreeScanEnv<'_>,
-    out_findings: &mut Vec<Finding>,
+    out_active: &mut Vec<Finding>,
+    out_off: &mut Vec<Finding>,
 ) -> usize {
     let mut preorder = root.preorder();
     let mut depth = 0usize;
@@ -848,8 +1271,12 @@ fn scan_syntax_tree(
                     preorder.skip_subtree();
                     continue;
                 }
-                // Never match inside `macro_rules!` or `macro` item definitions (`design.md §4.4`).
+                // Never match normal templates inside `macro_rules!` or `macro` item definitions (`design.md §4.4`),
+                // except dedicated macro-definition detectors with `scans_macro_defs == true` (`Р3-5`).
                 if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                    for entry in &env.dispatch.macro_def_entries {
+                        run_dispatch_entry(*entry, &node, env, out_active, out_off);
+                    }
                     preorder.skip_subtree();
                     continue;
                 }
@@ -857,14 +1284,14 @@ fn scan_syntax_tree(
                 if let Some(bucket) = env.dispatch.buckets.get(&node.kind()) {
                     if !bucket.by_anchor.is_empty()
                         && let Some(anchor) = extract_dispatch_anchor(&node)
-                        && let Some(anchored_entries) = bucket.by_anchor.get(&anchor)
+                        && let Some(anchored_entries) = bucket.by_anchor.get(anchor.as_str())
                     {
                         for entry in anchored_entries {
-                            run_dispatch_entry(*entry, &node, env, out_findings);
+                            run_dispatch_entry(*entry, &node, env, out_active, out_off);
                         }
                     }
                     for entry in &bucket.unanchored {
-                        run_dispatch_entry(*entry, &node, env, out_findings);
+                        run_dispatch_entry(*entry, &node, env, out_active, out_off);
                     }
                 }
 
@@ -883,10 +1310,16 @@ fn run_dispatch_entry(
     entry: DispatchEntry<'_>,
     candidate: &SyntaxNode,
     env: &TreeScanEnv<'_>,
-    out_findings: &mut Vec<Finding>,
+    out_active: &mut Vec<Finding>,
+    out_off: &mut Vec<Finding>,
 ) {
-    match entry {
-        DispatchEntry::Form { rule, form, ed_pat } => {
+    let target_vec = if entry.is_off_probe {
+        out_off
+    } else {
+        out_active
+    };
+    match entry.kind {
+        DispatchKind::Form { rule, form, ed_pat } => {
             // Note: if `candidate` is `STMT_LIST` and `ed_pat` was registered ONLY for `return_pair`
             // while `ed_pat.root_kind != STMT_LIST`, `match_edition_pattern` runs `try_match_return_pair` cleanly.
             let raw_matches = match_edition_pattern(
@@ -909,12 +1342,20 @@ fn run_dispatch_entry(
                     rm,
                     env,
                 ) {
-                    out_findings.push(finding);
+                    target_vec.push(finding);
                 }
             }
         }
-        DispatchEntry::Detector { rule, det_name } => {
-            if let Some(rm) = run_detector(det_name, candidate, env.file_ctx, env.edition)
+        DispatchKind::Detector { rule, det_name } => {
+            let det_ctx = env.coord.make_detector_ctx(
+                env.file_ctx,
+                env.file_scope,
+                env.parent_loader,
+                env.type_oracle,
+                env.edition,
+                candidate,
+            );
+            if let Some(rm) = run_detector_with_ctx(det_name, candidate, &det_ctx)
                 && let Some(finding) = evaluate_raw_match(
                     candidate,
                     rule,
@@ -927,10 +1368,88 @@ fn run_dispatch_entry(
                     env,
                 )
             {
-                out_findings.push(finding);
+                target_vec.push(finding);
             }
         }
     }
+}
+
+/// Zero-cost trace sink shared by `scan_file` (`()`) and `cargo renew why` (`Vec<String>`) (`Р5 §1.1`).
+pub(crate) trait EvalTraceSink {
+    const ACTIVE: bool;
+    #[inline(always)]
+    fn reject(&mut self, _reason: impl FnOnce() -> String) {}
+}
+
+impl EvalTraceSink for () {
+    const ACTIVE: bool = false;
+}
+
+impl EvalTraceSink for Vec<String> {
+    const ACTIVE: bool = true;
+    fn reject(&mut self, reason: impl FnOnce() -> String) {
+        self.push(reason());
+    }
+}
+
+/// Evaluates a structural `RawMatch` for `cargo renew why`, returning `Ok(Finding)` or the exact
+/// human-readable rejection reason produced by the unified `engine.rs` pipeline (`Р5 §1.1`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_raw_match_for_why(
+    candidate: &SyntaxNode,
+    rule: &CompiledRule,
+    form: Option<&CompiledForm>,
+    ed_pat: Option<&EditionPattern>,
+    where_preds: &[(String, crate::preds::WherePred)],
+    after_variants: &[CompiledAfter],
+    specificity: usize,
+    raw_match: RawMatch,
+    raw_text: &str,
+    line_index: &LineIndex,
+    file_ctx: &FileContext,
+    edition: RustEdition,
+    file_scope: &Arc<ModuleScopeSummary>,
+    parent_loader: &dyn ParentScopeLoader,
+    type_oracle: &dyn TypeOracle,
+    coord: &CoordMapper<'_>,
+) -> Result<Finding, String> {
+    let empty_dispatch = DispatchTable {
+        buckets: FxHashMap::default(),
+        macro_def_entries: Vec::new(),
+    };
+    let hidden_by_env_tier = std::cell::Cell::new(0usize);
+    let env = TreeScanEnv {
+        raw_text,
+        line_index,
+        file_ctx,
+        edition,
+        file_scope,
+        parent_loader,
+        type_oracle,
+        dispatch: &empty_dispatch,
+        coord,
+        hidden_by_env_tier: &hidden_by_env_tier,
+    };
+    let mut reasons: Vec<String> = Vec::new();
+    evaluate_raw_match_traced(
+        candidate,
+        rule,
+        form,
+        ed_pat,
+        where_preds,
+        after_variants,
+        specificity,
+        raw_match,
+        &env,
+        &mut reasons,
+    )
+    .ok_or_else(|| {
+        if reasons.is_empty() {
+            "rejected during post-match evaluation".to_string()
+        } else {
+            reasons.join("; ")
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -942,12 +1461,43 @@ fn evaluate_raw_match(
     where_preds: &[(String, crate::preds::WherePred)],
     after_variants: &[CompiledAfter],
     specificity: usize,
-    mut raw_match: RawMatch,
+    raw_match: RawMatch,
     env: &TreeScanEnv<'_>,
 ) -> Option<Finding> {
-    let (disk_range, origin) = env
+    evaluate_raw_match_traced(
+        candidate,
+        rule,
+        form,
+        ed_pat,
+        where_preds,
+        after_variants,
+        specificity,
+        raw_match,
+        env,
+        &mut (),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_raw_match_traced<S: EvalTraceSink>(
+    candidate: &SyntaxNode,
+    rule: &CompiledRule,
+    form: Option<&CompiledForm>,
+    ed_pat: Option<&EditionPattern>,
+    where_preds: &[(String, crate::preds::WherePred)],
+    after_variants: &[CompiledAfter],
+    specificity: usize,
+    mut raw_match: RawMatch,
+    env: &TreeScanEnv<'_>,
+    sink: &mut S,
+) -> Option<Finding> {
+    let Some((disk_range, origin)) = env
         .coord
-        .map_tree_range_to_disk(raw_match.tree_range, env.raw_text)?;
+        .map_tree_range_to_disk(raw_match.tree_range, env.raw_text)
+    else {
+        sink.reject(|| "matched range could not be mapped cleanly to disk bytes".to_string());
+        return None;
+    };
 
     // Populate `disk_range` on every bound hole/sequence (`None` if empty sequence).
     for (_name, bound) in &mut raw_match.binds {
@@ -964,6 +1514,12 @@ fn evaluate_raw_match(
         .coord
         .compute_effective_context(&raw_match.tail_node, env.file_ctx);
     if node_ctx.effective_msrv < rule.since {
+        sink.reject(|| {
+            format!(
+                "enclosing `#[rustversion]` lowers effective MSRV to Rust {} (< required {})",
+                node_ctx.effective_msrv, rule.since
+            )
+        });
         return None;
     }
 
@@ -982,22 +1538,44 @@ fn evaluate_raw_match(
         in_const_state: in_const,
     };
 
-    let mut check_notes: Vec<String> = Vec::new();
-    let mut downgraded_to_check = false;
+    let mut check_notes: Vec<String> = std::mem::take(&mut raw_match.check_notes);
+    let mut downgraded_to_check = raw_match.downgraded_to_check;
 
-    // 1. Scope-aware `Pat` ↔ `Expr` constant check (`T02` invariant #6):
-    // Reject scope-imported constants when a `Pat`-bound hole bridges into `Expr`!
+    // 1. Scope-aware `Pat` ↔ `Expr` constant check (`T02` invariant #6, `Р5 §1.3`):
+    // Reject scope-imported or local constants when a hole bridges `Pat` and `Expr` in EITHER order!
     if let Some(ep) = ed_pat {
         for (h_name, bound) in &raw_match.binds {
-            if bound.from_pat {
-                let used_in_expr_in_before = ep
-                    .hole_roles
-                    .get(h_name)
-                    .is_some_and(|r| r.contains(&HoleRole::Expr));
-                if used_in_expr_in_before
-                    && let Some(pnode) = bound.as_node()
-                    && !is_valid_binding_ident_pat(pnode, true, &pred_ctx)
-                {
+            let bridges_pat_and_expr = ep
+                .hole_roles
+                .get(h_name)
+                .is_some_and(|r| r.contains(&HoleRole::Pat) && r.contains(&HoleRole::Expr));
+            if bridges_pat_and_expr && let Some(pnode) = bound.as_node() {
+                let valid = if bound.from_pat {
+                    is_valid_binding_ident_pat(pnode, true, &pred_ctx)
+                } else {
+                    // Bound first at `Expr` and matched second at `Pat`: `matcher.rs` already checked
+                    // syntactic `IDENT_PAT` shape; verify identifier is not a local/imported constant!
+                    let ident = bound.norm_text();
+                    !ident.is_empty()
+                        && ident != "_"
+                        && !ident.starts_with(|c: char| c.is_ascii_uppercase())
+                        && !crate::scope::resolves_to_pat_const_or_variant(
+                            ident,
+                            &to_main_fn(pnode),
+                            env.file_scope,
+                            &node_ctx.effective_env_tier,
+                            node_ctx.effective_msrv,
+                            env.file_ctx,
+                            env.parent_loader,
+                        )
+                };
+                if !valid {
+                    sink.reject(|| {
+                        format!(
+                            "pattern placeholder `${h_name}` (`{}`) resolves to an imported or local constant rather than a fresh variable binding",
+                            compact_snippet_one_line(&pnode.text().to_string())
+                        )
+                    });
                     return None;
                 }
             }
@@ -1013,6 +1591,13 @@ fn evaluate_raw_match(
             && let Some(targets) = f.resolves_to_by_hole.get(recv_hole)
             && eval_resolves_to_node(qual_node, targets, &pred_ctx, &mut check_notes) == Tri::No
         {
+            sink.reject(|| {
+                format!(
+                    "UFCS qualifier `{}` does not resolve to [{}]",
+                    compact_snippet_one_line(&qual_node.text().to_string()),
+                    targets.join(", ")
+                )
+            });
             return None;
         }
         // Reject `LocalType::method(...)` when the rule expects a standard library / non-local type!
@@ -1030,16 +1615,31 @@ fn evaluate_raw_match(
                 env.parent_loader,
             ) == Res::Local
         {
+            sink.reject(|| {
+                format!(
+                    "UFCS qualifier `{}` resolves to a local type shadowing the standard library type",
+                    compact_snippet_one_line(&qual_node.text().to_string())
+                )
+            });
             return None;
         }
     }
 
     // 3. Evaluate `where` predicates!
     for (hole, pred) in where_preds {
-        let bound = lookup_bind(&raw_match.binds, hole)?;
-        match eval_where_pred(pred, bound, &raw_match.binds, &pred_ctx, &mut check_notes) {
+        let Some(bound) = lookup_bind(&raw_match.binds, hole) else {
+            sink.reject(|| format!("missing binding for `${hole}`"));
+            return None;
+        };
+        let outcome = eval_where_pred(pred, bound, &raw_match.binds, &pred_ctx, &mut check_notes);
+        match outcome {
             Tri::Yes => {}
-            Tri::No => return None,
+            Tri::No => {
+                sink.reject(|| {
+                    format_where_pred_rejection(hole, pred, bound, outcome, &pred_ctx, &to_main_fn)
+                });
+                return None;
+            }
             Tri::Unknown => {
                 let is_not_in_const = matches!(
                     pred,
@@ -1049,6 +1649,16 @@ fn evaluate_raw_match(
                 if matches!(pred, crate::preds::WherePred::ResolvesTo(_)) || is_not_in_const {
                     downgraded_to_check = true;
                 } else {
+                    sink.reject(|| {
+                        format_where_pred_rejection(
+                            hole,
+                            pred,
+                            bound,
+                            outcome,
+                            &pred_ctx,
+                            &to_main_fn,
+                        )
+                    });
                     return None;
                 }
             }
@@ -1059,7 +1669,15 @@ fn evaluate_raw_match(
     let mut upgraded_check_to_exact = false;
     if let Some(ref cp) = rule.check_pred {
         match cp.eval(&raw_match.binds, &pred_ctx) {
-            Tri::No => return None,
+            Tri::No => {
+                sink.reject(|| {
+                    format!(
+                        "`check` condition proved false ({})",
+                        cp.human_description()
+                    )
+                });
+                return None;
+            }
             Tri::Yes => upgraded_check_to_exact = true,
             Tri::Unknown => {}
         }
@@ -1074,11 +1692,21 @@ fn evaluate_raw_match(
     {
         let main_expr = to_main_fn(expr_n);
         match env.type_oracle.eval_type_of(
+            expr_n,
             &main_expr,
             &[TypeCategory::parse(from_ty_b.norm_text())],
             &pred_ctx,
         ) {
-            Tri::No => return None,
+            Tri::No => {
+                sink.reject(|| {
+                    format!(
+                        "expression `{}` is not of integer type `{}`",
+                        expr_b.norm_text(),
+                        from_ty_b.norm_text()
+                    )
+                });
+                return None;
+            }
             Tri::Yes if rule.check_pred.is_none() => upgraded_check_to_exact = true,
             _ => {}
         }
@@ -1092,6 +1720,8 @@ fn evaluate_raw_match(
         effective_tier,
         selected_after,
         variant_verified_by,
+        variant_namesake_receivers,
+        variant_introduces_new_syntax,
         final_binds,
         preserved_hole_ranges,
         force_placeholder_from_after,
@@ -1101,6 +1731,12 @@ fn evaluate_raw_match(
             .supports(rule.crate_tier, env.file_ctx.target_kind)
         {
             env.hidden_by_env_tier.set(env.hidden_by_env_tier.get() + 1);
+            sink.reject(|| {
+                format!(
+                    "requires `{}` crate tier, unavailable in `{:?}`",
+                    rule.crate_tier, node_ctx.effective_env_tier
+                )
+            });
             return None;
         }
         if in_const == Some(true)
@@ -1109,18 +1745,26 @@ fn evaluate_raw_match(
                     .const_since
                     .is_none_or(|cs| node_ctx.effective_msrv < cs))
         {
+            sink.reject(|| "not allowed in `const` context at this MSRV".to_string());
             return None;
         }
+        let eff_since = if in_const == Some(true) {
+            rule.const_since.map_or(rule.since, |cs| cs.max(rule.since))
+        } else {
+            rule.since
+        };
         let pres: Vec<Range<usize>> = raw_match
             .binds
             .iter()
             .filter_map(|(_, b)| b.disk_range.clone())
             .collect();
         (
-            rule.since,
+            eff_since,
             rule.crate_tier,
             None,
             rule.verified_by,
+            &[][..],
+            rule.introduces_new_syntax,
             raw_match.binds,
             pres,
             false,
@@ -1128,8 +1772,30 @@ fn evaluate_raw_match(
     } else {
         let mut chosen: Option<(&CompiledAfter, Binds, bool)> = None;
         let mut saw_env_tier_rejection = false;
-        for cand_after in after_variants {
+        let mut variant_trace_notes: Vec<String> = Vec::new();
+        for (v_idx, cand_after) in after_variants.iter().enumerate() {
             if node_ctx.effective_msrv < cand_after.since {
+                if S::ACTIVE {
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): requires Rust >= {} (effective MSRV is {})",
+                        compact_snippet_one_line(&cand_after.raw_src),
+                        cand_after.since,
+                        node_ctx.effective_msrv
+                    ));
+                }
+                continue;
+            }
+            if let Some(min_ed) = cand_after.min_edition
+                && env.edition < min_ed
+            {
+                if S::ACTIVE {
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): requires edition >= {} (site uses edition {})",
+                        compact_snippet_one_line(&cand_after.raw_src),
+                        min_ed.as_str(),
+                        env.edition.as_str()
+                    ));
+                }
                 continue;
             }
             if !node_ctx
@@ -1137,6 +1803,14 @@ fn evaluate_raw_match(
                 .supports(cand_after.crate_tier, env.file_ctx.target_kind)
             {
                 saw_env_tier_rejection = true;
+                if S::ACTIVE {
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): requires `{}` crate tier, unavailable in `{:?}`",
+                        compact_snippet_one_line(&cand_after.raw_src),
+                        cand_after.crate_tier,
+                        node_ctx.effective_env_tier
+                    ));
+                }
                 continue;
             }
             if in_const == Some(true)
@@ -1145,6 +1819,16 @@ fn evaluate_raw_match(
                         .const_since
                         .is_none_or(|cs| node_ctx.effective_msrv < cs))
             {
+                if S::ACTIVE {
+                    let cs_note = cand_after.const_since.map_or_else(
+                        || "never const-stable".to_string(),
+                        |cs| format!("const since Rust {cs}"),
+                    );
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): rejected in `const` context ({cs_note})",
+                        compact_snippet_one_line(&cand_after.raw_src)
+                    ));
+                }
                 continue;
             }
 
@@ -1152,17 +1836,56 @@ fn evaluate_raw_match(
             if let Some(ref w) = cand_after.when
                 && !w.holds(&v_binds)
             {
+                if S::ACTIVE {
+                    let eval_str = match w.eval(&v_binds) {
+                        Some(crate::preds::EvalVal::Bool(b)) => format!("`{b}`"),
+                        Some(crate::preds::EvalVal::Int { value, .. }) => format!("`{value}`"),
+                        Some(crate::preds::EvalVal::Text(t)) => format!("`{t:?}`"),
+                        None => "non-constant / unevaluable".to_string(),
+                    };
+                    let binds_str: Vec<String> = v_binds
+                        .iter()
+                        .map(|(k, b)| {
+                            format!("${k} = `{}`", compact_snippet_one_line(b.norm_text()))
+                        })
+                        .collect();
+                    let binds_suffix = if binds_str.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (bindings: {})", binds_str.join(", "))
+                    };
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): `when` predicate `{}` evaluated to {eval_str}{binds_suffix}",
+                        compact_snippet_one_line(&cand_after.raw_src),
+                        w.raw_src
+                    ));
+                }
                 continue;
             }
             if !eval_compute_map(&cand_after.compute, &mut v_binds) {
+                if S::ACTIVE {
+                    let keys: Vec<&str> = cand_after.compute.keys().map(String::as_str).collect();
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): `compute` expression [{}] could not be evaluated (or overflowed)",
+                        compact_snippet_one_line(&cand_after.raw_src),
+                        keys.join(", ")
+                    ));
+                }
                 continue;
             }
 
             if !check_after_hole_safety(ed_pat, before_counts, cand_after, &v_binds, &pred_ctx) {
+                if S::ACTIVE {
+                    variant_trace_notes.push(format!(
+                        "after #{v_idx} (`{}`): replacement duplicates an impure expression or uses an unsafe pattern binding in expression position",
+                        compact_snippet_one_line(&cand_after.raw_src)
+                    ));
+                }
                 continue;
             }
 
-            let has_placeholder_hazard = detect_after_placeholder_hazards(cand_after, &v_binds);
+            let has_placeholder_hazard =
+                detect_after_placeholder_hazards(ed_pat, cand_after, &v_binds);
             chosen = Some((cand_after, v_binds, has_placeholder_hazard));
             break;
         }
@@ -1171,27 +1894,48 @@ fn evaluate_raw_match(
             if saw_env_tier_rejection {
                 env.hidden_by_env_tier.set(env.hidden_by_env_tier.get() + 1);
             }
+            sink.reject(|| variant_trace_notes.join("; "));
             return None;
+        };
+        let eff_since = if in_const == Some(true) {
+            winner
+                .const_since
+                .map_or(winner.since, |cs| cs.max(winner.since))
+        } else {
+            winner.since
         };
         let pres = collect_preserved_hole_ranges(winner, &v_binds);
         (
-            winner.since,
+            eff_since,
             winner.crate_tier,
             Some(SelectedAfter {
                 kind: winner.kind,
                 raw_template: winner.raw_src.clone(),
             }),
             winner.verified_by.or(rule.verified_by),
+            winner.namesake_receivers.as_slice(),
+            winner.introduces_new_syntax || rule.introduces_new_syntax,
             v_binds,
             pres,
             hazard,
         )
     };
 
-    // 6. Compute final `Confidence`, `check_condition`, `verified_by`, and `Applicability` (`design.md §4.4`)!
+    // 6. Compute final `Confidence`, `check_condition`, `verified_by`, `msrv_ambiguous`, `needs_clippy`, and `Applicability` (`design.md §4.4`, `Р3-2`, `Р3-4`, `Р5 §1.2.1`)!
+    let mut effective_verified_by =
+        if (raw_match.via_ufcs || downgraded_to_check) && variant_verified_by.is_none() {
+            Some(VerifiedBy::Build)
+        } else {
+            variant_verified_by
+        };
+
+    // Preserve `Confidence::Check` when `VerifiedBy::Reading` is set (`Р3-4`: type resolution alone cannot discharge a semantic reading check!).
     let mut effective_confidence = if downgraded_to_check {
         Confidence::Check
-    } else if upgraded_check_to_exact && check_notes.is_empty() {
+    } else if upgraded_check_to_exact
+        && check_notes.is_empty()
+        && effective_verified_by != Some(VerifiedBy::Reading)
+    {
         Confidence::Exact
     } else {
         rule.confidence
@@ -1199,6 +1943,66 @@ fn evaluate_raw_match(
 
     if !check_notes.is_empty() {
         effective_confidence = Confidence::Check;
+    }
+
+    let before_proves_std_enum = ed_pat.is_some_and(|ep| {
+        ep.required_idents
+            .iter()
+            .any(|id| matches!(id.as_str(), "Some" | "None" | "Ok" | "Err"))
+    }) || rule.detector.as_deref() == Some("result_map");
+
+    let msrv_ambiguous = variant_namesake_receivers.iter().any(|nr| {
+        let ceiling_exceeded = nr
+            .msrv_ceiling
+            .is_some_and(|ceil| node_ctx.effective_msrv < ceil)
+            || (in_const == Some(true)
+                && nr
+                    .const_ceiling
+                    .is_some_and(|c_ceil| node_ctx.effective_msrv < c_ceil));
+        if !ceiling_exceeded {
+            return false;
+        }
+        let this_receiver_proven = upgraded_check_to_exact
+            || before_proves_std_enum
+            || nr.receiver_hole.as_deref().is_some_and(|rh| {
+                where_preds.iter().any(|(h, p)| {
+                    h == rh
+                        && matches!(
+                            p,
+                            crate::preds::WherePred::LocalType { .. }
+                                | crate::preds::WherePred::ResolvesTo(_)
+                                | crate::preds::WherePred::IntLiteral
+                                | crate::preds::WherePred::UintLiteral
+                                | crate::preds::WherePred::FloatLiteral
+                                | crate::preds::WherePred::StringLiteral
+                                | crate::preds::WherePred::ByteStringLiteral
+                                | crate::preds::WherePred::CStringLiteral
+                                | crate::preds::WherePred::CharLiteral
+                        )
+                })
+            });
+        !this_receiver_proven
+    });
+
+    let needs_clippy = node_ctx.enclosing_clippy_expect;
+    if needs_clippy && effective_verified_by.is_none() {
+        effective_verified_by = Some(VerifiedBy::Build);
+    }
+    if node_ctx.enclosing_rustdoc_expect {
+        // `cargo check` and `cargo clippy` both suppress `unfulfilled_lint_expectations` for `#[expect(rustdoc::...)]`.
+        effective_verified_by = None;
+    }
+
+    // Any replacement introducing new Rust surface syntax inside an item carrying an unknown external
+    // proc-macro attribute is capped at `MaybeIncorrect` (`verified_by = Build`), so real `cargo check`
+    // validates the actual proc-macro in `--verify` / `--fix --verified` without guessing `Cargo.lock` (`Р4`).
+    let proc_macro_syn_risk = variant_introduces_new_syntax
+        && (node_ctx.under_proc_macro_attr || node_ctx.under_cfg_proc_macro_attr);
+    if (msrv_ambiguous || proc_macro_syn_risk)
+        && !node_ctx.enclosing_rustdoc_expect
+        && effective_verified_by.is_none()
+    {
+        effective_verified_by = Some(VerifiedBy::Build);
     }
 
     let check_condition = if effective_confidence == Confidence::Check {
@@ -1212,13 +2016,6 @@ fn evaluate_raw_match(
         None
     };
 
-    let effective_verified_by =
-        if (raw_match.via_ufcs || downgraded_to_check) && variant_verified_by.is_none() {
-            Some(VerifiedBy::Build)
-        } else {
-            variant_verified_by
-        };
-
     let applicability = selected_after.as_ref().map(|_| {
         compute_applicability(
             rule,
@@ -1231,6 +2028,8 @@ fn evaluate_raw_match(
             raw_match.via_ufcs,
             &raw_match.skeleton_flags,
             force_placeholder_from_after,
+            msrv_ambiguous,
+            proc_macro_syn_risk,
         )
     });
 
@@ -1310,10 +2109,76 @@ fn evaluate_raw_match(
         structural_sketch,
         allowed_clippy_lints,
         enclosing_anchor_lines,
+        msrv_ambiguous,
+        needs_clippy,
     })
 }
 
-/// Checks `Pat` -> `Expr` safety and multiplicity changes (`1 -> 2+` or `2+ -> 1`) on `after`!
+fn compact_snippet_one_line(s: &str) -> String {
+    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() > 72 {
+        let mut out: String = joined.chars().take(69).collect();
+        out.push_str("...");
+        out
+    } else {
+        joined
+    }
+}
+
+fn format_where_pred_rejection(
+    hole: &str,
+    pred: &crate::preds::WherePred,
+    bound: &crate::preds::Bound,
+    outcome: Tri,
+    ctx: &PredEvalContext<'_>,
+    to_main_fn: &dyn Fn(&SyntaxNode) -> SyntaxNode,
+) -> String {
+    let bound_text = compact_snippet_one_line(&bound.to_captured().raw_text);
+    if let crate::preds::WherePred::ResolvesTo(targets) = pred {
+        if let Some(node) = bound.as_node()
+            && let Some((leading_cc, segs)) = extract_path_segments(node)
+        {
+            let main_n = to_main_fn(node);
+            let res = resolve_path_at(
+                leading_cc,
+                &segs,
+                &main_n,
+                ctx.file_scope,
+                ctx.effective_env_tier,
+                ctx.effective_msrv,
+                ctx.file_ctx,
+                ctx.parent_loader,
+            );
+            let res_desc = match res {
+                Res::Local => format!(
+                    "`{bound_text}` resolves to a local definition/import in this crate (`Res::Local`), shadowing or distinct from [{}]",
+                    targets.join(", ")
+                ),
+                Res::Path(actual) => format!(
+                    "`{bound_text}` resolved to `{actual}`, which does not match expected [{}]",
+                    targets.join(", ")
+                ),
+                Res::Unknown => format!(
+                    "`{bound_text}` is unresolved/ambiguous (`Res::Unknown`) and did not match expected [{}]",
+                    targets.join(", ")
+                ),
+            };
+            return format!("`where.${hole} = \"{pred}\"` failed: {res_desc}");
+        }
+        return format!(
+            "`where.${hole} = \"{pred}\"` failed: `${hole}` (`{bound_text}`) is not a resolvable path"
+        );
+    }
+
+    let state_word = match outcome {
+        Tri::No => "evaluated to false",
+        Tri::Unknown => "could not be proven statically (`Unknown`)",
+        Tri::Yes => "passed",
+    };
+    format!("`where.${hole} = \"{pred}\"` {state_word} on `${hole}` = `{bound_text}`")
+}
+
+/// Checks `Pat` -> `Expr` safety and multiplicity changes (`1 -> 2+` or `2+ -> 1`) on `after` (`Р5 §1.2.2`)!
 pub(crate) fn check_after_hole_safety(
     ed_pat: Option<&EditionPattern>,
     before_counts: Option<&BTreeMap<String, usize>>,
@@ -1332,14 +2197,15 @@ pub(crate) fn check_after_hole_safety(
             continue;
         };
 
-        // If `bound` came from a `Pat` in `before`, and `after` places `$h` into an expression/non-pat template
-        // (or duplicates it), verify `is_valid_binding_ident_pat`.
+        // If `bound` came from a `Pat` in `before`, and `after` places `$h` into any non-`Pat` position,
+        // verify `is_valid_binding_ident_pat` using the pre-parsed `after` AST (`Р5 §1.2.2`)!
         if bound.from_pat && after_cnt >= 1 {
-            // Check if `$h` appears outside pattern position in `after.raw_src` (conservative check: if `after.kind` is `Expr` and `|$h|` / `let $h` is absent).
-            let pat_like_in_after = after.raw_src.contains(&format!("|${h_name}|"))
-                || after.raw_src.contains(&format!("|mut ${h_name}|"))
-                || after.raw_src.contains(&format!("let ${h_name}"));
-            if !pat_like_in_after && !is_valid_binding_ident_pat(node, true, pred_ctx) {
+            let pat_only_in_after = after
+                .ast_analysis
+                .hole_roles
+                .get(h_name)
+                .is_some_and(|r| !r.is_empty() && r.iter().all(|role| *role == HoleRole::Pat));
+            if !pat_only_in_after && !is_valid_binding_ident_pat(node, true, pred_ctx) {
                 return false;
             }
         }
@@ -1365,18 +2231,24 @@ pub(crate) fn check_after_hole_safety(
     true
 }
 
-/// Detects `HasPlaceholders` hazards prior to `T04` rendering (`design.md §4.4` line 515):
+/// Detects `HasPlaceholders` hazards prior to `T04` rendering using pre-parsed AST roles (`design.md §4.4`, `Р5 §1.2.2`):
 /// 1. Unsuffixed integer literal before an inherent method call (`E0689`, e.g. `1.cast_signed()`).
-/// 2. Moving a `$hole` containing non-local control flow (`?`, `.await`, `return`, `break`, `continue`,
-///    `yield`, `yeet`, `become`, `asm!`, or unallowlisted macro call) into a newly introduced closure or `async` block!
-fn detect_after_placeholder_hazards(after: &CompiledAfter, binds: &Binds) -> bool {
-    let raw = &after.raw_src;
-    let introduces_closure_or_async =
-        raw.contains("||") || raw.contains('|') || raw.contains("async ");
+/// 2. Moving a `$hole` or `$$$seq` containing escaping control flow into a newly introduced closure or `async`/`try`/`gen` block!
+fn detect_after_placeholder_hazards(
+    ed_pat: Option<&EditionPattern>,
+    after: &CompiledAfter,
+    binds: &Binds,
+) -> bool {
+    let analysis = &after.ast_analysis;
     for (h_name, bound) in binds {
+        let newly_in_closure = analysis.closure_holes.contains(h_name)
+            && !ed_pat.is_some_and(|ep| ep.closure_holes.contains(h_name));
+        let newly_in_async = analysis.async_or_try_holes.contains(h_name)
+            && !ed_pat.is_some_and(|ep| ep.async_or_try_holes.contains(h_name));
+        let newly_isolated = newly_in_closure || newly_in_async;
+
         if let Some(node) = bound.as_node() {
-            let needle_dot = format!("${h_name}.");
-            if raw.contains(&needle_dot)
+            if analysis.direct_receiver_holes.contains(h_name)
                 && let Some(int_lit) = parse_int_literal_node(node)
                 && int_lit.suffix.is_none()
             {
@@ -1384,16 +2256,11 @@ fn detect_after_placeholder_hazards(after: &CompiledAfter, binds: &Binds) -> boo
                 return true;
             }
 
-            // Check if `after` introduces a closure (`||` or `|...|`) or `async` block wrapping `$h_name`.
-            if introduces_closure_or_async
-                && raw.contains(&format!("${h_name}"))
-                && subtree_has_escaping_control_flow(node)
-            {
+            if newly_isolated && subtree_has_escaping_control_flow(node) {
                 return true;
             }
         } else if let crate::preds::BoundKind::Seq { ref elements, .. } = bound.kind
-            && introduces_closure_or_async
-            && raw.contains(&format!("$$${h_name}"))
+            && newly_isolated
             && elements
                 .iter()
                 .filter_map(|el| el.as_node())
@@ -1519,6 +2386,8 @@ fn compute_applicability(
     via_ufcs: bool,
     flags: &SkeletonFlags,
     force_placeholder_from_after: bool,
+    msrv_ambiguous: bool,
+    proc_macro_syn_risk: bool,
 ) -> Applicability {
     // 1. `HasPlaceholders` conditions (`design.md §4.4` line 515)
     let crosses_hidden_doc = matches!(
@@ -1532,7 +2401,7 @@ fn compute_applicability(
         return Applicability::HasPlaceholders;
     }
 
-    // 2. `MachineApplicable` conditions (`design.md §4.4` line 513) — ALL must hold!
+    // 2. `MachineApplicable` conditions (`design.md §4.4` line 513, `Р3-2`) — ALL must hold!
     let semver_safe = rule.semver == SemverImpact::None
         || node_ctx.semver_position == SemverPosition::Body
         || (node_ctx.semver_position == SemverPosition::InternalItem
@@ -1551,7 +2420,11 @@ fn compute_applicability(
         && !flags.has_inner_other_attr
         && !flags.has_non_hole_comments
         && !flags.has_expect_risk_lint
-        && !flags.under_ref_expr;
+        && !flags.under_ref_expr
+        && !node_ctx.enclosing_clippy_expect
+        && !node_ctx.enclosing_rustdoc_expect
+        && !msrv_ambiguous
+        && !proc_macro_syn_risk;
 
     if effective_confidence == Confidence::Exact
         && check_condition.is_none()
@@ -1781,5 +2654,339 @@ fn demo() {
             FindingOrigin::DocExample { .. }
         ));
         assert_eq!(out.findings[1].confidence, Confidence::Check);
+    }
+
+    #[test]
+    fn preserves_reading_check_downgrades_clippy_expect_proc_macro_syn_and_unlocks_rustversion_since()
+     {
+        struct YesOracle;
+        impl TypeOracle for YesOracle {
+            fn eval_type_of(
+                &self,
+                _expr_node: &SyntaxNode,
+                _main_node: &SyntaxNode,
+                _categories: &[TypeCategory],
+                _ctx: &PredEvalContext<'_>,
+            ) -> Tri {
+                Tri::Yes
+            }
+            fn eval_implements(
+                &self,
+                _expr_node: &SyntaxNode,
+                _main_node: &SyntaxNode,
+                _trait_name: &str,
+                _ctx: &PredEvalContext<'_>,
+            ) -> Tri {
+                Tri::Yes
+            }
+        }
+
+        let reading_rule = compile_rule(
+            r#"
+id = "reading-check"
+message = "Semantic reading check."
+requires = ["bool_to_result"]
+confidence = "check"
+verified-by = "reading"
+check = { predicate = "type_of($x, bool)", message = "verify side effects manually" }
+status = "preview"
+behavior = "none"
+[[form]]
+before.expr = "legacy_call($x)"
+[[form.after]]
+expr = "$x.ok_or(())"
+"#,
+        );
+        let fctx_95 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 99), RustEdition::Edition2024);
+        let out_read = scan_file(
+            "fn f(b: bool) { let _ = legacy_call(b); }",
+            &fctx_95,
+            &[reading_rule],
+            &(),
+            &YesOracle,
+        );
+        assert_eq!(out_read.findings.len(), 1);
+        assert_eq!(out_read.findings[0].confidence, Confidence::Check);
+        assert_eq!(out_read.findings[0].verified_by, Some(VerifiedBy::Reading));
+
+        let cstr_rule = compile_rule(
+            r#"
+id = "cstr-earned"
+message = "Use c-string."
+requires = ["c_str_literals"]
+confidence = "exact"
+status = "stable"
+earned = "MachineApplicable"
+behavior = "none"
+[[form]]
+before.expr = "make_cstr()"
+[[form.after]]
+expr = "c\"ok\""
+"#,
+        );
+        let pm_code = r#"
+#[tracing::instrument]
+fn traced() {
+    let _ = make_cstr();
+}
+
+#[expect(clippy::something)]
+fn under_expect() {
+    let _ = make_cstr();
+}
+
+fn plain_item() {
+    let _ = make_cstr();
+}
+"#;
+        let out_pm = scan_file_default(pm_code, &fctx_95, std::slice::from_ref(&cstr_rule));
+        assert_eq!(out_pm.findings.len(), 3);
+        // Under external proc-macro `#[tracing::instrument]`, new surface syntax (`c"ok"`) is capped at `MaybeIncorrect` (`Build`):
+        assert_eq!(
+            out_pm.findings[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert_eq!(out_pm.findings[0].verified_by, Some(VerifiedBy::Build));
+        // Under `#[expect(clippy::...)]`, capped at `MaybeIncorrect` with `needs_clippy = true`:
+        assert_eq!(
+            out_pm.findings[1].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(out_pm.findings[1].needs_clippy);
+        // Unattributed `plain_item()` keeps `MachineApplicable`:
+        assert_eq!(
+            out_pm.findings[2].applicability,
+            Some(Applicability::MachineApplicable)
+        );
+
+        // `#[rustversion::since(1.80)]` inside a crate with MSRV 1.70 unlocks a 1.77 rule!
+        let fctx_170 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 70), RustEdition::Edition2021);
+        let rv_code = r#"
+fn unguarded() { let _ = make_cstr(); }
+#[rustversion::since(1.80)]
+fn guarded() { let _ = make_cstr(); }
+"#;
+        let out_rv = scan_file_default(rv_code, &fctx_170, &[cstr_rule]);
+        assert_eq!(out_rv.findings.len(), 1);
+        assert!(out_rv.findings[0].cfg_guarded);
+    }
+
+    #[test]
+    fn round5_after_ast_analysis_namesake_receiver_min_edition_pat_expr_dbg_and_async_diverge() {
+        // 1. Per-variant `min_edition` (`Р5 §1.2.3`): Variant 0 requires Edition 2024 while Variant 1
+        //    is Edition 2021-compatible (`c_str_literals`, 1.77). `rule.edition` MUST remain `None`,
+        //    selecting Variant 1 on Edition 2021 and Variant 0 on Edition 2024!
+        let dual_ed_rule = compile_rule(
+            r#"
+id = "dual-edition-fallback"
+message = "Modernize."
+requires = ["c_str_literals", "edition-2024::let-chains"]
+confidence = "exact"
+status = "stable"
+earned = "MachineApplicable"
+behavior = "none"
+
+[[form]]
+before.expr = "legacy_op($a, $b)"
+
+[[form.after]]
+requires = ["edition-2024::let-chains"]
+expr = "$a || $b"
+
+[[form.after]]
+requires = ["c_str_literals"]
+expr = "fallback_2021($a, $b)"
+"#,
+        );
+        assert_eq!(dual_ed_rule.edition, None);
+        let fctx_2021 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 88), RustEdition::Edition2021);
+        let fctx_2024 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 88), RustEdition::Edition2024);
+        // Also test `$a || $b` with `fallible()?`: `||` is boolean OR (NOT a closure!), so `?` in `$a`
+        // MUST NOT be falsely downgraded to `HasPlaceholders`!
+        let code_or = "fn run() -> Result<bool, ()> { Ok(legacy_op(step()?, false)) }";
+        let out_2021 = scan_file_default(code_or, &fctx_2021, std::slice::from_ref(&dual_ed_rule));
+        assert_eq!(out_2021.findings.len(), 1);
+        assert_eq!(
+            out_2021.findings[0]
+                .selected_after
+                .as_ref()
+                .unwrap()
+                .raw_template,
+            "fallback_2021($a, $b)"
+        );
+        assert_eq!(
+            out_2021.findings[0].applicability,
+            Some(Applicability::MachineApplicable)
+        );
+
+        let out_2024 = scan_file_default(code_or, &fctx_2024, std::slice::from_ref(&dual_ed_rule));
+        assert_eq!(out_2024.findings.len(), 1);
+        assert_eq!(
+            out_2024.findings[0]
+                .selected_after
+                .as_ref()
+                .unwrap()
+                .raw_template,
+            "$a || $b"
+        );
+        assert_eq!(
+            out_2024.findings[0].applicability,
+            Some(Applicability::MachineApplicable)
+        );
+
+        // 2. Per-receiver `namesake_receivers` (`Р5 §1.2.1`): `extract_if` (1.87 on `Vec`, 1.91 on `BTreeSet`).
+        //    `where.n = "int_literal"` constrains `$n`, NOT receiver `$xs`, so at MSRV 1.88 (`< 1.91`)
+        //    `msrv_ambiguous` MUST remain `true` (`MaybeIncorrect`)!
+        let namesake_rule = compile_rule(
+            r#"
+id = "vec-extract-if-test"
+message = "Use extract_if."
+requires = ["extract_if"]
+confidence = "exact"
+status = "stable"
+earned = "MachineApplicable"
+behavior = "none"
+
+[[form]]
+before.expr = "drain_eq(&mut $xs, $n)"
+where.n = "int_literal"
+
+[[form.after]]
+expr = "$xs.extract_if(.., |v| *v == $n)"
+"#,
+        );
+        let out_ambig = scan_file_default(
+            "fn f(mut xs: BTreeSet<i32>) { let _ = drain_eq(&mut xs, 7); }",
+            &fctx_2024,
+            &[namesake_rule],
+        );
+        assert_eq!(out_ambig.findings.len(), 1);
+        assert!(
+            out_ambig.findings[0].msrv_ambiguous,
+            "unrelated `where.n` predicate must NOT clear `msrv_ambiguous` on receiver `$xs`"
+        );
+        assert_eq!(
+            out_ambig.findings[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // 3. Bidirectional `Pat ↔ Expr` local `const` / unit `struct` rejection vs `fn` shadowing (`Р5 §1.3`):
+        let pat_bridge_rule = compile_rule(
+            r#"
+id = "pat-bridge-check"
+message = "Use is_some_and."
+requires = ["is_some_and"]
+confidence = "exact"
+status = "stable"
+earned = "MachineApplicable"
+behavior = "none"
+
+[[form]]
+before.expr = "match $opt { Some($x) => $x > 0, None => false }"
+
+[[form.after]]
+expr = "$opt.is_some_and(|$x| $x > 0)"
+"#,
+        );
+        let const_vs_fn_code = r#"
+const lower_c: i32 = 42;
+struct unit_s;
+fn helper_fn() -> i32 { 0 }
+
+fn test_sites(a: Option<i32>, b: Option<i32>) -> (bool, bool) {
+    let r1 = match a { Some(lower_c) => lower_c > 0, None => false };
+    let r2 = match b { Some(helper_fn) => helper_fn > 0, None => false };
+    (r1, r2)
+}
+"#;
+        let out_pb = scan_file_default(const_vs_fn_code, &fctx_2024, &[pat_bridge_rule]);
+        assert_eq!(
+            out_pb.findings.len(),
+            1,
+            "`const lower_c` must be rejected as a pattern constant, while `fn helper_fn` may be shadowed by a variable binding"
+        );
+        assert_eq!(out_pb.findings[0].start.line, 8);
+
+        // 4. `dbg!(...)` macro ceiling (`Р5 §4.4`) and `async { return; }` non-divergence in `let_else` (`Р5 §2.2`):
+        let dbg_rule = compile_rule(
+            r#"
+id = "dbg-ceiling-check"
+message = "Use c-string."
+requires = ["c_str_literals"]
+confidence = "exact"
+status = "stable"
+earned = "MachineApplicable"
+behavior = "none"
+
+[[form]]
+before.expr = "old_cstr()"
+
+[[form.after]]
+expr = "c\"hi\""
+"#,
+        );
+        let out_dbg = scan_file_default(
+            "fn f() { let _ = dbg!(old_cstr()); let _ = vec![old_cstr()]; }",
+            &fctx_2024,
+            &[dbg_rule],
+        );
+        assert_eq!(out_dbg.findings.len(), 2);
+        assert_eq!(
+            out_dbg.findings[0].applicability,
+            Some(Applicability::MaybeIncorrect),
+            "`dbg!` prints `stringify!(expr)` and must cap inner replacements at MaybeIncorrect"
+        );
+        assert_eq!(
+            out_dbg.findings[1].applicability,
+            Some(Applicability::MachineApplicable),
+            "`vec!` remains an allowlisted pure macro"
+        );
+
+        let let_else_rule = compile_rule(
+            r#"
+id = "let-else-async-check"
+message = "Use let-else."
+requires = ["1.65::lang::let_else"]
+confidence = "check"
+verified-by = "reading"
+status = "stable"
+behavior = "none"
+detector = "let_else"
+
+[[after]]
+stmts = "let $ok_pat = $scrut else { $diverge };"
+"#,
+        );
+        let async_ret_code = r#"
+fn non_diverging(opt: Option<i32>) -> i32 {
+    let x = match opt {
+        Some(v) => v,
+        None => {
+            let _fut = async { return; };
+            0
+        }
+    };
+    x
+}
+
+fn diverging_panic(opt: Option<i32>) -> i32 {
+    let x = match opt {
+        Some(v) => v,
+        None => panic!("missing"),
+    };
+    x
+}
+"#;
+        let out_le = scan_file_default(async_ret_code, &fctx_2024, &[let_else_rule]);
+        assert_eq!(
+            out_le.findings.len(),
+            1,
+            "`async {{ return; }}` must NOT count as diverging from the enclosing function"
+        );
+        assert_eq!(out_le.findings[0].start.line, 14);
     }
 }

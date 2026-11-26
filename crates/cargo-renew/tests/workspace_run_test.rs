@@ -959,8 +959,10 @@ pub fn good(x: Option<u32>) -> bool { x.map_or(false, |v| v == 1) }
     )
     .unwrap();
     assert!(
-        collapsed.contains("hint: >50 sites matched; narrow with --rule"),
-        "expected table collapse >50 sites:\n{collapsed}"
+        collapsed.contains("hint: >50 sites matched; narrow with --rule")
+            && collapsed.contains("fixable")
+            && collapsed.contains("--write-keep"),
+        "expected table collapse >50 sites with fixable column and --write-keep hint:\n{collapsed}"
     );
     assert!(!collapsed.contains("src/lib.rs:1"));
 
@@ -1163,4 +1165,377 @@ rust-version = "1.88"
     }
     hit_files.sort();
     assert_eq!(hit_files, vec!["scripts/run.sh", "src/lib.rs"]);
+}
+
+#[test]
+fn cross_file_mod_context_paired_cfg_attr_paths_and_explicit_relative_imports() {
+    let tmp = TempDir::new().unwrap();
+    let rules_dir = tmp.path().join("rules");
+    write_sample_rules_dir(&rules_dir);
+
+    let ws_dir = tmp.path().join("ws");
+    write_file_all(
+        &ws_dir.join("Cargo.toml"),
+        r#"[package]
+name = "mod-ctx-pkg"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+"#,
+    );
+
+    // `#![cfg_attr(all(not(feature = "std"), not(test)), no_std)]` crate root:
+    // - `#[cfg(test)] mod ext_tests;` MUST inherit `under_cfg_test = true`, unlocking `EnvTier::Std`!
+    // - Paired `#[cfg_attr(unix, path = "sys/unix.rs")] #[cfg_attr(windows, path = "sys/windows.rs")] mod sys;`
+    //   MUST attach BOTH files (`0` `outside_module_tree_files`!) and mark findings `cfg_guarded = true`!
+    // - `#[clippy::msrv = "1.75"] mod legacy_msrv;` MUST cap effective MSRV to `1.75`, suppressing `1.80` `OnceLock` rule!
+    // - `mod explicit_rel;` tests `use super::OnceLock;` and `use crate::reexp::OnceLock;` (`Exact`) vs `struct OnceLock;` (`Res::Local`)!
+    write_file_all(
+        &ws_dir.join("src/lib.rs"),
+        r#"#![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
+#[cfg(test)]
+extern crate std;
+
+pub use core::option::Option;
+#[cfg(feature = "std")]
+pub use std::sync::OnceLock;
+
+pub mod reexp {
+    #[cfg(feature = "std")]
+    pub use std::sync::OnceLock;
+}
+
+#[cfg_attr(unix, path = "sys/unix.rs")]
+#[cfg_attr(windows, path = "sys/windows.rs")]
+pub mod sys;
+
+#[cfg(test)]
+mod ext_tests;
+
+#[clippy::msrv = "1.75"]
+#[cfg(feature = "std")]
+pub mod legacy_msrv;
+
+#[cfg(feature = "std")]
+pub mod explicit_rel;
+"#,
+    );
+
+    write_file_all(
+        &ws_dir.join("src/sys/unix.rs"),
+        r#"pub fn u(x: Option<u32>) -> bool {
+    x.map_or(false, |v| v > 1)
+}
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("src/sys/windows.rs"),
+        r#"pub fn w(x: Option<u32>) -> bool {
+    x.map_or(false, |v| v > 2)
+}
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("src/ext_tests.rs"),
+        r#"use std::sync::OnceLock;
+
+pub fn test_helper() {
+    let _c: OnceLock<u32> = OnceLock::new();
+}
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("src/legacy_msrv.rs"),
+        r#"use std::sync::OnceLock;
+
+pub fn capped_at_175(x: Option<u32>) -> bool {
+    let _c: OnceLock<u32> = OnceLock::new();
+    x.map_or(false, |v| v > 3)
+}
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("src/explicit_rel.rs"),
+        r#"mod via_super {
+    use super::super::OnceLock;
+    pub fn hit_super() {
+        let _c: OnceLock<u32> = OnceLock::new();
+    }
+}
+
+mod via_crate {
+    use crate::reexp::OnceLock;
+    pub fn hit_crate() {
+        let _c: OnceLock<u32> = OnceLock::new();
+    }
+}
+
+mod shadowed {
+    struct OnceLock;
+    impl OnceLock {
+        fn new() -> Self {
+            Self
+        }
+    }
+    pub fn must_not_match() {
+        let _local = OnceLock::new();
+    }
+}
+"#,
+    );
+
+    let out = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--format",
+            "json",
+            "--ignore-clippy-conf-dir",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut hits: Vec<(String, String, bool)> = Vec::new();
+    let mut outside_tree = usize::MAX;
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            let file = v["message"]["spans"][0]["file_name"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let rule = v["renew"]["rule_id"].as_str().unwrap().to_string();
+            let cfg_g = v["renew"]["cfg_guarded"].as_bool().unwrap();
+            hits.push((file, rule, cfg_g));
+        } else if v["reason"] == "renew-summary" {
+            outside_tree = v["stats"]["outside_module_tree_files"].as_u64().unwrap() as usize;
+        }
+    }
+
+    assert_eq!(
+        outside_tree, 0,
+        "both paired `cfg_attr(..., path)` files must be attached!"
+    );
+
+    // 1. Both `src/sys/unix.rs` and `src/sys/windows.rs` matched and inherited `cfg_guarded = true`:
+    assert!(hits.contains(&(
+        "src/sys/unix.rs".to_string(),
+        "option-is-some-and".to_string(),
+        true
+    )));
+    assert!(hits.contains(&(
+        "src/sys/windows.rs".to_string(),
+        "option-is-some-and".to_string(),
+        true
+    )));
+
+    // 2. `src/ext_tests.rs` inherited `under_cfg_test = true`, unlocking `std-lazylock-marker` in `#![no_std]` crate!
+    assert!(hits.contains(&(
+        "src/ext_tests.rs".to_string(),
+        "std-lazylock-marker".to_string(),
+        true
+    )));
+
+    // 3. `src/legacy_msrv.rs` (`#[clippy::msrv = "1.75"]`) matched `1.70` `option-is-some-and`,
+    //    but suppressed `1.80` `std-lazylock-marker`!
+    assert!(
+        hits.iter()
+            .any(|(f, r, _)| f == "src/legacy_msrv.rs" && r == "option-is-some-and")
+    );
+    assert!(
+        !hits
+            .iter()
+            .any(|(f, r, _)| f == "src/legacy_msrv.rs" && r == "std-lazylock-marker")
+    );
+
+    // 4. `src/explicit_rel.rs` matched BOTH `use super::super::OnceLock` and `use crate::reexp::OnceLock` (2 hits),
+    //    and did NOT match `mod shadowed`'s local `struct OnceLock`!
+    let rel_hits: Vec<_> = hits
+        .iter()
+        .filter(|(f, r, _)| f == "src/explicit_rel.rs" && r == "std-lazylock-marker")
+        .collect();
+    assert_eq!(
+        rel_hits.len(),
+        2,
+        "expected exact 2 hits (`via_super` + `via_crate`), 0 on `shadowed`: {hits:?}"
+    );
+
+    // 5. Restricted single-file upward attachment (`cargo renew src/sys/windows.rs`) ALSO preserves `cfg_guarded = true`!
+    let single_out = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--format",
+            "json",
+            "--ignore-clippy-conf-dir",
+            "src/sys/windows.rs",
+        ])
+        .output()
+        .unwrap();
+    assert!(single_out.status.success());
+    let single_stdout = String::from_utf8(single_out.stdout).unwrap();
+    let single_msg: serde_json::Value = single_stdout
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["reason"] == "compiler-message")
+        .expect("expected finding on src/sys/windows.rs");
+    assert_eq!(single_msg["renew"]["cfg_guarded"], true);
+}
+
+#[test]
+fn workspace_exclude_respected_standalone_subcrates_isolated_and_explicit_excluded_path_scanned() {
+    let tmp = TempDir::new().unwrap();
+    let rules_dir = tmp.path().join("rules");
+    write_sample_rules_dir(&rules_dir);
+
+    let ws_dir = tmp.path().join("ws");
+    write_file_all(
+        &ws_dir.join("Cargo.toml"),
+        r#"[workspace]
+members = ["crates/member-a"]
+exclude = ["fuzz"]
+resolver = "2"
+
+[workspace.dependencies]
+serde = "1.0"
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("crates/member-a/Cargo.toml"),
+        r#"[package]
+name = "member-a"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+serde = "1.0"
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("crates/member-a/src/lib.rs"),
+        "pub fn clean() -> bool { true }\n",
+    );
+
+    // Standalone nested crate NOT in `members` and NOT in `exclude`:
+    // Must be auto-discovered with `is_workspace_member = false` (so `serde = "1.0"` does NOT trigger
+    // `.workspace = true`, while its Rust code IS scanned and NOT marked `outside_module_tree`!).
+    write_file_all(
+        &ws_dir.join("examples/standalone-app/Cargo.toml"),
+        r#"[package]
+name = "standalone-app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+serde = "1.0"
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("examples/standalone-app/src/main.rs"),
+        r#"fn main() {
+    let opt = Some(5u32);
+    let _ = opt.map_or(false, |v| v > 1);
+}
+"#,
+    );
+
+    // Excluded nested subworkspace `fuzz/` (`exclude = ["fuzz"]`):
+    // Skipped on default `cargo renew`, scanned when explicitly targeted via `cargo renew fuzz`!
+    write_file_all(
+        &ws_dir.join("fuzz/Cargo.toml"),
+        r#"[package]
+name = "fuzz-runner"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.85"
+
+[workspace]
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("fuzz/src/lib.rs"),
+        r#"pub fn fuzz_entry(opt: Option<u8>) -> bool {
+    opt.map_or(false, |b| b > 0)
+}
+"#,
+    );
+
+    // 1. Default workspace run:
+    let def_out = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--format",
+            "json",
+            "--ignore-clippy-conf-dir",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        def_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&def_out.stderr)
+    );
+    let def_stdout = String::from_utf8(def_out.stdout).unwrap();
+    let mut def_files = Vec::new();
+    let mut def_outside = usize::MAX;
+    for line in def_stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            def_files.push(
+                v["message"]["spans"][0]["file_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        } else if v["reason"] == "renew-summary" {
+            def_outside = v["stats"]["outside_module_tree_files"].as_u64().unwrap() as usize;
+        }
+    }
+    def_files.sort();
+    assert_eq!(def_outside, 0);
+    assert_eq!(
+        def_files,
+        vec![
+            "crates/member-a/Cargo.toml",
+            "examples/standalone-app/src/main.rs"
+        ],
+        "`member-a` gets `.workspace = true`, `standalone-app` gets AST finding without `.workspace = true`, and excluded `fuzz/` is skipped!"
+    );
+
+    // 2. Explicit `cargo renew fuzz`: scans `fuzz/src/lib.rs` cleanly!
+    let fuzz_out = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--format",
+            "compact",
+            "--ignore-clippy-conf-dir",
+            "fuzz",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fuzz_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&fuzz_out.stderr)
+    );
+    let fuzz_txt = String::from_utf8(fuzz_out.stdout).unwrap();
+    assert!(
+        fuzz_txt.contains("fuzz/src/lib.rs:2:5: option-is-some-and"),
+        "explicit `cargo renew fuzz` must scan excluded subcrate:\n{fuzz_txt}"
+    );
 }

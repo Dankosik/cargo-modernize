@@ -4,14 +4,14 @@
 use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
 use crate::context::{
-    EnvTier, FileContext, NodeEffectiveContext, TargetKind, check_in_const,
-    compute_node_effective_context, detect_crate_root_env_tier,
+    EnvTier, FileContext, TargetKind, check_in_const, compute_node_effective_context,
+    detect_crate_root_env_tier,
 };
-use crate::detectors::{detector_root_kind, run_detector};
+use crate::detectors::{find_detector, run_detector_with_ctx};
 use crate::docs::{DocScanStats, ExtractedDocBlock, extract_doc_blocks};
 use crate::engine::{
-    FindingOrigin, check_after_hole_safety, collect_normalized_idents,
-    extract_all_nested_fragments, scan_file,
+    CoordMapper, FileTokenSummary, FindingOrigin, collect_normalized_idents,
+    evaluate_raw_match_for_why, extract_all_nested_fragments, scan_file,
 };
 use crate::filters::extract_file_inline_keeps;
 use crate::fragments::{ExtractedFragment, FragmentSourceKind, FragmentStats};
@@ -22,31 +22,23 @@ use crate::manifest_rules::{
 use crate::matcher::{
     PatternMismatchTrace, RawMatch, match_edition_pattern, trace_edition_pattern_mismatch,
 };
-use crate::preds::{
-    Binds, EvalVal, PredEvalContext, Tri, TypeCategory, TypeOracle, UnknownTypeOracle, WherePred,
-    eval_compute_map, eval_resolves_to_node, eval_where_pred, is_valid_binding_ident_pat,
-    lookup_bind,
-};
+use crate::preds::{TypeOracle, UnknownTypeOracle};
 use crate::rule::{
     BehaviorSpec, ClippyRelation, CompiledAfter, CompiledForm, CompiledRule, Confidence,
     InventoryIndex, RuleDefault, RuleStatus, SemverImpact, VerifiedBy,
 };
 use crate::scan_scope::{SingleFileAttachment, attach_single_file_in_workspace};
-use crate::scope::{
-    ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, resolve_path_at,
-    summarize_source_file_scopes,
-};
+use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{
     LineIndex, MAX_AST_DEPTH, RustEdition, SyntaxKind, SyntaxNode, TextRange, Utf8BomText,
     WalkEvent, parse_source_file,
 };
-use crate::template::{EditionPattern, HoleRole};
 use crate::text_rules::{CompiledTextRule, is_hard_excluded_from_text_rules, scan_text_file};
 use crate::workspace::{DiscoveryOptions, WorkspaceModel};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use rustc_hash::FxHashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,10 +48,15 @@ use std::sync::Arc;
 
 /// Formats comprehensive documentation for `query` (canonical rule ID or legacy alias) across
 /// AST, `Cargo.toml` manifest, and text rule tracks (`design.md §4.7`, `T06`).
-pub fn explain_rule(catalog: &CatalogBundle, query: &str) -> Result<String, String> {
+pub fn explain_rule(
+    catalog: &CatalogBundle,
+    query: &str,
+) -> Result<String, crate::error::RenewError> {
     let trimmed = query.trim();
     let Some(resolved) = catalog.find_rule(trimmed) else {
-        return Err(format!("unknown rule `{trimmed}` in active catalog"));
+        return Err(crate::error::RenewError::Usage(format!(
+            "unknown rule `{trimmed}` in active catalog"
+        )));
     };
 
     let mut out = String::new();
@@ -148,7 +145,7 @@ fn render_ast_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Com
     }
 
     // Before / After examples from paired fixtures + rule templates
-    render_examples_section(out, &catalog.fixtures, &rule.id, Some(rule), None, None);
+    render_examples_section(out, catalog, &rule.id, Some(rule), None, None);
 
     // Behavioral differences
     render_behavior_section(out, &rule.behavior);
@@ -234,7 +231,7 @@ fn render_manifest_rule_explain(
     }
     let _ = writeln!(out, "  Target files: Cargo.toml");
 
-    render_examples_section(out, &catalog.fixtures, &rule.id, None, Some(rule), None);
+    render_examples_section(out, catalog, &rule.id, None, Some(rule), None);
     render_behavior_section(out, &rule.behavior);
     let _ = writeln!(out, "\nSemVer impact: {}", semver_str(rule.semver));
     let _ = writeln!(
@@ -275,7 +272,7 @@ fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Co
         let _ = writeln!(out, "  Excluded globs: {}", spec.exclude_files.join(", "));
     }
 
-    render_examples_section(out, &catalog.fixtures, &spec.id, None, None, Some(rule));
+    render_examples_section(out, catalog, &spec.id, None, None, Some(rule));
     render_behavior_section(out, &spec.behavior);
     let _ = writeln!(out, "\nSemVer impact: none (non-Rust project text file)");
     let _ = writeln!(
@@ -292,7 +289,7 @@ fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Co
 
 fn render_examples_section(
     out: &mut String,
-    fixtures: &BTreeMap<String, String>,
+    catalog: &CatalogBundle,
     rule_id: &str,
     ast_rule: Option<&CompiledRule>,
     manifest_rule: Option<&ManifestRuleSpec>,
@@ -300,11 +297,11 @@ fn render_examples_section(
 ) {
     let _ = writeln!(out, "\nBefore / After:");
 
-    // 1. Check paired fixtures `<id>.<ext>` and `<id>.fixed.<ext>` in `catalog.fixtures`.
+    // 1. Check paired fixtures `<id>.<ext>` and `<id>.fixed.<ext>` in `catalog`.
     let prefix = format!("{rule_id}.");
     let mut found_fixture = false;
-    for (key, before_content) in fixtures {
-        let file_name = key.rsplit('/').next().unwrap_or(key.as_str());
+    for (key, before_content) in catalog.iter_fixtures() {
+        let file_name = key.rsplit('/').next().unwrap_or(key);
         if !file_name.starts_with(&prefix)
             || file_name.contains(".fixed.")
             || file_name.contains(".const.")
@@ -313,10 +310,10 @@ fn render_examples_section(
         }
         let ext = &file_name[prefix.len()..];
         let fixed_suffix = format!("{rule_id}.fixed.{ext}");
-        let fixed_content = fixtures
-            .iter()
-            .find(|(k, _)| k.rsplit('/').next().unwrap_or(k.as_str()) == fixed_suffix)
-            .map(|(_, v)| v.as_str());
+        let fixed_content = catalog
+            .iter_fixtures()
+            .find(|(k, _)| k.rsplit('/').next().unwrap_or(*k) == fixed_suffix)
+            .map(|(_, v)| v);
 
         let (before_snip, after_snip) =
             extract_fixture_example_pair(before_content, fixed_content, rule_id);
@@ -387,7 +384,7 @@ fn render_examples_section(
     } else if let Some(mrule) = manifest_rule
         && !found_fixture
     {
-        match mrule.detector {
+        match &mrule.detector {
             ManifestDetector::RedundantResolverV2 => {
                 let _ = writeln!(
                     out,
@@ -396,6 +393,18 @@ fn render_examples_section(
                 let _ = writeln!(
                     out,
                     "  After:  (removed; Resolver v2 is the default in Edition 2021)"
+                );
+            }
+            ManifestDetector::RedundantEditionDefaultResolver { edition, resolver } => {
+                let _ = writeln!(
+                    out,
+                    "  Before: `resolver = \"{resolver}\"` (in Edition {} `[package]`)",
+                    edition.as_str()
+                );
+                let _ = writeln!(
+                    out,
+                    "  After:  (removed; Resolver v{resolver} is the default in Edition {})",
+                    edition.as_str()
                 );
             }
             ManifestDetector::WorkspaceDependencyInheritance => {
@@ -418,6 +427,27 @@ fn render_examples_section(
                     "  Before: `#![warn(...)]` in `src/lib.rs` / `src/main.rs`"
                 );
                 let _ = writeln!(out, "  After:  `[lints]` table in `Cargo.toml`");
+            }
+            ManifestDetector::DeprecatedUnderscoreKeys => {
+                let _ = writeln!(
+                    out,
+                    "  Before: `[project]`, `dev_dependencies`, `default_features`, `crate_type`, `proc_macro`"
+                );
+                let _ = writeln!(
+                    out,
+                    "  After:  `[package]`, `dev-dependencies`, `default-features`, `crate-type`, `proc-macro`"
+                );
+            }
+            ManifestDetector::RenamedManifestKey {
+                legacy_key,
+                modern_key,
+            } => {
+                let _ = writeln!(out, "  Before: `{legacy_key}`");
+                let _ = writeln!(out, "  After:  `{modern_key}`");
+            }
+            ManifestDetector::RedundantCargoFeature { feature } => {
+                let _ = writeln!(out, "  Before: `cargo-features = [\"{feature}\"]`");
+                let _ = writeln!(out, "  After:  (removed; stabilized at target MSRV)");
             }
         }
     } else if let Some(trule) = text_rule
@@ -692,17 +722,20 @@ pub fn explain_why_not_matched(
     query: &str,
     raw_location: &str,
     opts: &WhyOptions,
-) -> Result<String, String> {
+) -> Result<String, crate::error::RenewError> {
     let trimmed_query = query.trim();
     let Some(resolved) = catalog.find_rule(trimmed_query) else {
-        return Err(format!("unknown rule `{trimmed_query}` in active catalog"));
+        return Err(crate::error::RenewError::Usage(format!(
+            "unknown rule `{trimmed_query}` in active catalog"
+        )));
     };
-    let loc = parse_why_location(raw_location)?;
+    let loc = parse_why_location(raw_location).map_err(crate::error::RenewError::Usage)?;
 
     let cwd = match &opts.cwd {
         Some(c) => c.clone(),
-        None => std::env::current_dir()
-            .map_err(|e| format!("failed to determine current directory: {e}"))?,
+        None => std::env::current_dir().map_err(|e| {
+            crate::error::RenewError::io("failed to determine current directory", e)
+        })?,
     };
     let candidate_path = if loc.file.is_absolute() {
         loc.file.clone()
@@ -710,25 +743,33 @@ pub fn explain_why_not_matched(
         cwd.join(&loc.file)
     };
     if !candidate_path.is_file() {
-        return Err(format!("file `{}` does not exist", loc.file.display()));
+        return Err(crate::error::RenewError::Usage(format!(
+            "file `{}` does not exist",
+            loc.file.display()
+        )));
     }
     let canon_file = candidate_path
         .canonicalize()
         .unwrap_or_else(|_| candidate_path.clone());
-    let raw_bytes = fs::read(&canon_file)
-        .map_err(|e| format!("failed to read `{}`: {e}", canon_file.display()))?;
-    let raw_text = std::str::from_utf8(&raw_bytes)
-        .map_err(|_| format!("file `{}` is not valid UTF-8", canon_file.display()))?;
+    let raw_bytes = fs::read(&canon_file).map_err(|e| {
+        crate::error::RenewError::io(format!("failed to read `{}`", canon_file.display()), e)
+    })?;
+    let raw_text = std::str::from_utf8(&raw_bytes).map_err(|_| {
+        crate::error::RenewError::Usage(format!(
+            "file `{}` is not valid UTF-8",
+            canon_file.display()
+        ))
+    })?;
 
     let all_lines: Vec<&str> = raw_text.lines().collect();
     let max_line = all_lines.len().max(1);
     if loc.line > max_line {
-        return Err(format!(
+        return Err(crate::error::RenewError::Usage(format!(
             "line {} is out of range for `{}` (file has {} line(s))",
             loc.line,
             loc.file.display(),
             all_lines.len()
-        ));
+        )));
     }
     let source_line_text = all_lines.get(loc.line - 1).copied().unwrap_or_default();
 
@@ -759,6 +800,7 @@ pub fn explain_why_not_matched(
     let disc_opts = DiscoveryOptions {
         manifest_path: opts.manifest_path.clone(),
         cwd: Some(file_parent),
+        explicit_target_paths: vec![canon_file.clone()],
         assume_rust_version: opts.assume_rust_version,
         ignore_clippy_conf_dir: opts.ignore_clippy_conf_dir,
         cargo_bin: None,
@@ -867,6 +909,7 @@ fn trace_manifest_rule_why(
         Some(ws),
         Some(SingleFileAttachment::Manifest {
             is_workspace_root,
+            is_workspace_member,
             package_name,
             effective_msrv,
             msrv_reliable,
@@ -931,6 +974,7 @@ fn trace_manifest_rule_why(
 
     let target_input = TargetManifestInput {
         is_workspace_root: *is_workspace_root,
+        is_workspace_member: *is_workspace_member,
         package_name,
         effective_msrv: *effective_msrv,
         msrv_reliable: *msrv_reliable,
@@ -955,7 +999,7 @@ fn trace_manifest_rule_why(
         return;
     }
 
-    let reason = match rule.detector {
+    let reason = match &rule.detector {
         ManifestDetector::RedundantResolverV2 => {
             if effective_edition.is_none() {
                 "virtual workspace has no `[package]` table (removing `resolver = \"2\"` would silently downgrade Cargo to Resolver v1)"
@@ -965,16 +1009,23 @@ fn trace_manifest_rule_why(
                 "line does not declare `resolver = \"2\"` under `[package]` or `[workspace]`"
             }
         }
+        ManifestDetector::RedundantEditionDefaultResolver { .. } => {
+            if effective_edition.is_none() {
+                "virtual workspace has no `[package]` table (removing `resolver` would silently downgrade Cargo to Resolver v1)"
+            } else {
+                "package edition does not match this resolver's default edition or line does not declare that `resolver`"
+            }
+        }
         ManifestDetector::WorkspaceDependencyInheritance => {
-            if !ws.manifest_ctx.has_workspace_table || *is_workspace_root {
-                "only member `Cargo.toml` files inside a workspace with `[workspace.dependencies]` can inherit workspace dependencies"
+            if !ws.manifest_ctx.has_workspace_table || *is_workspace_root || !*is_workspace_member {
+                "only workspace member `Cargo.toml` files inside a workspace with `[workspace.dependencies]` can inherit workspace dependencies"
             } else {
                 "line does not declare a dependency matching `[workspace.dependencies]` with identical version and compatible `default-features`"
             }
         }
         ManifestDetector::WorkspacePackageInheritance => {
-            if !ws.manifest_ctx.has_workspace_table || *is_workspace_root {
-                "only member `Cargo.toml` files inside a workspace with `[workspace.package]` can inherit package fields"
+            if !ws.manifest_ctx.has_workspace_table || *is_workspace_root || !*is_workspace_member {
+                "only workspace member `Cargo.toml` files inside a workspace with `[workspace.package]` can inherit package fields"
             } else {
                 "line does not declare a `[package]` key matching `[workspace.package]` with an identical value"
             }
@@ -985,6 +1036,13 @@ fn trace_manifest_rule_why(
             } else {
                 "`Cargo.toml` already defines `[lints]` or line is not `[package].name`"
             }
+        }
+        ManifestDetector::DeprecatedUnderscoreKeys
+        | ManifestDetector::RenamedManifestKey { .. } => {
+            "line does not use a deprecated Cargo table/key spelling (or modern spelling already exists in the same table)"
+        }
+        ManifestDetector::RedundantCargoFeature { .. } => {
+            "line does not declare the targeted `cargo-features` entry"
         }
     };
     let _ = writeln!(
@@ -1116,10 +1174,39 @@ fn trace_text_rule_why(
         msrv_reliable,
         std::slice::from_ref(rule),
     );
-    if let Some(hit) = hits
+    let line_hits: Vec<_> = hits
         .iter()
-        .find(|h| h.start.line <= line && line <= h.end.line)
-    {
+        .filter(|h| h.start.line <= line && line <= h.end.line)
+        .collect();
+    if rel_path.ends_with(".rs") && !line_hits.is_empty() {
+        let bom = Utf8BomText::new(raw_text);
+        let parsed = parse_source_file(
+            bom.body,
+            effective_edition.unwrap_or(RustEdition::Edition2024),
+        );
+        let summary = FileTokenSummary::from_root(&parsed.root);
+        let lit_ranges: Vec<_> = summary
+            .string_token_ranges
+            .iter()
+            .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
+            .collect();
+        if let Some(hit) = line_hits.iter().copied().find(|h| {
+            let idx = lit_ranges.partition_point(|lit| lit.start <= h.byte_range.start);
+            idx > 0 && h.byte_range.end <= lit_ranges[idx - 1].end
+        }) {
+            let _ = writeln!(
+                out,
+                "Result: text rule `{}` MATCHED on line {} (`{}`).",
+                rule.spec.id, hit.start.line, hit.structural_sketch
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Result: rejected by Rust string-literal gate — text rule `{}` matched pattern `{}` on line {}, but outside a Rust string literal token.",
+                rule.spec.id, rule.spec.pattern, line
+            );
+        }
+    } else if let Some(hit) = line_hits.first().copied() {
         let _ = writeln!(
             out,
             "Result: text rule `{}` MATCHED on line {} (`{}`).",
@@ -1311,8 +1398,12 @@ fn trace_ast_rule_why(
         );
     }
 
-    // Gate 1: Target/Package MSRV gate (`file_ctx.msrv < rule.since`).
-    if file_ctx.msrv < rule.since {
+    // Parse source file up front so Gate 1 accounts for local `#[rustversion::since(...)]` and `#[clippy::msrv]` (`Р5 §1.1`).
+    let parsed = parse_source_file(bom.body, file_ctx.edition);
+    let max_tree_msrv = file_ctx.max_possible_msrv_in_tree(&parsed.root);
+
+    // Gate 1: Maximum possible MSRV anywhere in the file (`max_possible_msrv_in_tree < rule.since`).
+    if max_tree_msrv < rule.since {
         let _ = writeln!(
             out,
             "Result: rejected by version gate — rule `{}` requires Rust >= {}, but target MSRV is Rust {}.",
@@ -1352,8 +1443,6 @@ fn trace_ast_rule_why(
         }
     }
 
-    // Parse source file + macro/attr fragments + doctests.
-    let parsed = parse_source_file(bom.body, file_ctx.edition);
     let file_scope = summarize_source_file_scopes(
         &parsed.root,
         &file_ctx.display_path,
@@ -1366,7 +1455,7 @@ fn trace_ast_rule_why(
     };
     let type_oracle = UnknownTypeOracle;
 
-    let mut seen_frag_spans = HashSet::new();
+    let mut seen_frag_spans = FxHashSet::default();
     let mut frag_stats = FragmentStats::default();
     let top_fragments = extract_all_nested_fragments(
         &parsed.root,
@@ -1379,8 +1468,16 @@ fn trace_ast_rule_why(
     let mut doc_stats = DocScanStats::default();
     let doc_blocks = extract_doc_blocks(&parsed.root, bom.body, file_ctx.edition, &mut doc_stats);
 
-    // Check if target line sits inside a `macro_rules!` or `macro` definition in the main AST!
-    if is_line_inside_macro_def(&parsed.root, bom, raw_text, &line_index, loc.line) {
+    let allows_macro_defs = rule
+        .detector
+        .as_deref()
+        .and_then(find_detector)
+        .is_some_and(|spec| spec.scans_macro_defs);
+
+    // Check if target line sits inside a `macro_rules!` or `macro` definition in the main AST (`Р5 §1.1`)!
+    if !allows_macro_defs
+        && is_line_inside_macro_def(&parsed.root, bom, raw_text, &line_index, loc.line)
+    {
         let _ = writeln!(
             out,
             "Result: rejected by hygiene gate — line {} is inside a `macro_rules!` / `macro` definition (macro definitions are never rewritten).",
@@ -1389,20 +1486,28 @@ fn trace_ast_rule_why(
         return;
     }
 
-    // Determine effective node context (`#[rustversion::before]`, `#![no_std]`, `in_const`) at `loc.line`.
+    // Determine effective node context (`#[rustversion]`, `#[clippy::msrv]`, `#![no_std]`, `in_const`) at `loc.line`.
     let probe_node =
         deepest_node_on_line(&parsed.root, bom, raw_text, &line_index, loc.line, loc.col)
             .unwrap_or_else(|| parsed.root.clone());
     let line_node_ctx = compute_node_effective_context(&probe_node, &file_ctx);
     let line_in_const = check_in_const(&probe_node);
 
-    // Gate 4: Enclosing `#[rustversion::before(...)]` lowered effective MSRV below `rule.since`.
+    // Gate 4: Effective MSRV at `loc.line` is below `rule.since`.
     if line_node_ctx.effective_msrv < rule.since {
-        let _ = writeln!(
-            out,
-            "Result: rejected by node version gate — enclosing `#[rustversion]` attribute lowers effective MSRV at line {} to Rust {}, below required Rust {}.",
-            loc.line, line_node_ctx.effective_msrv, rule.since
-        );
+        if line_node_ctx.effective_msrv < file_ctx.msrv {
+            let _ = writeln!(
+                out,
+                "Result: rejected by node version gate — enclosing `#[rustversion]` attribute lowers effective MSRV at line {} to Rust {}, below required Rust {}.",
+                loc.line, line_node_ctx.effective_msrv, rule.since
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Result: rejected by version gate — rule `{}` requires Rust >= {}, but effective MSRV at line {} is Rust {}.",
+                rule.id, rule.since, loc.line, line_node_ctx.effective_msrv
+            );
+        }
         return;
     }
 
@@ -1518,41 +1623,131 @@ fn trace_ast_rule_why(
         &file_ctx,
         loc.line,
         loc.col,
+        allows_macro_defs,
     );
 
-    // Gate 8: Detector-backed AST rule (`T06-rule-help.md` Boundary).
+    // Gate 8: Detector-backed AST rule (`T06-rule-help.md` Boundary, `Р5 §1.1`).
     if let Some(ref det_name) = rule.detector {
-        let expected_kind = detector_root_kind(det_name);
+        let Some(spec) = find_detector(det_name) else {
+            let _ = writeln!(
+                out,
+                "Result: rule `{}` references unknown detector `{det_name}`.",
+                rule.id
+            );
+            return;
+        };
+        let kinds_desc: Vec<String> = spec.root_kinds.iter().map(|k| format!("{k:?}")).collect();
         let _ = writeln!(
             out,
-            "  detector: rule `{}` passed version/edition/targets/env_tier gates and is implemented by built-in detector `{det_name}`{}",
+            "  detector: rule `{}` passed version/edition/targets/env_tier gates and is implemented by detector `{det_name}` (dispatching on [{}])",
             rule.id,
-            expected_kind.map_or_else(String::new, |k| format!(" (dispatching on `{k:?}`)"))
+            kinds_desc.join(", ")
         );
+
+        let effective_tk = if active_doc_block.is_some() {
+            TargetKind::Test
+        } else {
+            file_ctx.target_kind
+        };
+        let token_summary = if let Some(db) = active_doc_block {
+            FileTokenSummary::from_root(&db.root)
+        } else {
+            FileTokenSummary::from_root(&parsed.root)
+        };
+        if let Some(req_tk) = spec.filter.required_target_kind
+            && req_tk != effective_tk
+        {
+            let _ = writeln!(
+                out,
+                "Result: rejected by detector filter — detector `{det_name}` requires target kind `{}`, found `{effective_tk}`.",
+                req_tk.as_str()
+            );
+            return;
+        }
+        let missing_toks: Vec<String> = spec
+            .filter
+            .required_tokens
+            .iter()
+            .copied()
+            .filter(|&tk| !token_summary.has_token_kind(tk))
+            .map(|tk| format!("{tk:?}"))
+            .collect();
+        if !missing_toks.is_empty() {
+            let _ = writeln!(
+                out,
+                "Result: rejected by detector prefilter — file is missing required token(s) [{}].",
+                missing_toks.join(", ")
+            );
+            return;
+        }
+        let missing_ids: Vec<&str> = spec
+            .filter
+            .required_all_idents
+            .iter()
+            .copied()
+            .filter(|&id| !token_summary.idents.contains(id))
+            .collect();
+        if !missing_ids.is_empty() {
+            let _ = writeln!(
+                out,
+                "Result: rejected by detector prefilter — file is missing required identifier(s) [{}].",
+                missing_ids.join(", ")
+            );
+            return;
+        }
+        if !spec.filter.required_any_ident.is_empty()
+            && !spec
+                .filter
+                .required_any_ident
+                .iter()
+                .any(|&id| token_summary.idents.contains(id))
+        {
+            let _ = writeln!(
+                out,
+                "Result: rejected by detector prefilter — file contains none of [{}].",
+                spec.filter.required_any_ident.join(", ")
+            );
+            return;
+        }
 
         let mut det_matched_any = false;
         let mut det_rejection_notes = Vec::new();
         for site in &candidate_sites {
-            if let Some(rk) = expected_kind
-                && site.node.kind() != rk
-            {
+            if !spec.root_kinds.contains(&site.node.kind()) {
                 continue;
             }
-            if let Some(rm) = run_detector(det_name, &site.node, &file_ctx, site.edition) {
+            let det_ctx = site.coord.make_detector_ctx(
+                &file_ctx,
+                &site.file_scope,
+                parent_loader,
+                &type_oracle,
+                site.edition,
+                &site.node,
+            );
+            if let Some(rm) = run_detector_with_ctx(det_name, &site.node, &det_ctx) {
+                if !raw_match_touches_line(&rm, site, raw_text, &line_index, loc.line) {
+                    continue;
+                }
                 det_matched_any = true;
-                match trace_post_structural_match(
+                match evaluate_raw_match_for_why(
+                    &site.node,
                     rule,
                     None,
                     None,
                     &rule.detector_where,
                     &rule.detector_after,
+                    16,
                     rm,
-                    site,
+                    raw_text,
+                    &line_index,
                     &file_ctx,
+                    site.edition,
+                    &site.file_scope,
                     parent_loader,
                     &type_oracle,
+                    &site.coord,
                 ) {
-                    Ok(()) => {
+                    Ok(_) => {
                         report_post_match_outcome(
                             out,
                             rule,
@@ -1695,19 +1890,26 @@ fn trace_ast_rule_why(
             let mut post_errors = Vec::new();
             for (site, rm) in structural_hits {
                 let site_ed_pat = form.pattern.for_edition(site.edition);
-                match trace_post_structural_match(
+                let spec_score = site_ed_pat.map_or(0, |ep| ep.specificity);
+                match evaluate_raw_match_for_why(
+                    &site.node,
                     rule,
                     Some(form),
                     site_ed_pat,
                     &form.where_preds,
                     &form.after,
+                    spec_score,
                     rm,
-                    site,
+                    raw_text,
+                    &line_index,
                     &file_ctx,
+                    site.edition,
+                    &site.file_scope,
                     parent_loader,
                     &type_oracle,
+                    &site.coord,
                 ) {
-                    Ok(()) => {
+                    Ok(_) => {
                         report_post_match_outcome(
                             out,
                             rule,
@@ -1775,142 +1977,11 @@ fn trace_ast_rule_why(
 // Internal AST candidate collection & post-structural predicate tracing
 // ============================================================================
 
-enum SiteCoord<'a> {
-    Main {
-        bom: Utf8BomText<'a>,
-    },
-    Fragment {
-        bom: Utf8BomText<'a>,
-        body_offset: usize,
-        host_main_node: SyntaxNode,
-        origin: FindingOrigin,
-    },
-    Doc {
-        bom: Utf8BomText<'a>,
-        doc_block: &'a ExtractedDocBlock,
-        extra_tree_offset: usize,
-        frag_host_in_doc: Option<SyntaxNode>,
-    },
-}
-
-impl SiteCoord<'_> {
-    fn map_tree_range_to_disk(
-        &self,
-        tree_range: TextRange,
-        raw_text: &str,
-    ) -> Option<Range<usize>> {
-        let disk_range = match self {
-            Self::Main { bom } => {
-                let r = usize::from(tree_range.start())..usize::from(tree_range.end());
-                bom.to_disk_range(r)
-            }
-            Self::Fragment {
-                bom, body_offset, ..
-            } => {
-                let start = body_offset.checked_add(usize::from(tree_range.start()))?;
-                let end = body_offset.checked_add(usize::from(tree_range.end()))?;
-                bom.to_disk_range(start..end)
-            }
-            Self::Doc {
-                bom,
-                doc_block,
-                extra_tree_offset,
-                ..
-            } => {
-                let s =
-                    u32::try_from(extra_tree_offset.checked_add(usize::from(tree_range.start()))?)
-                        .ok()?;
-                let e =
-                    u32::try_from(extra_tree_offset.checked_add(usize::from(tree_range.end()))?)
-                        .ok()?;
-                let (body_r, _) =
-                    doc_block.map_range_to_body(TextRange::new(s.into(), e.into()))?;
-                bom.to_disk_range(body_r)
-            }
-        };
-        if disk_range.start >= disk_range.end
-            || disk_range.end > raw_text.len()
-            || !raw_text.is_char_boundary(disk_range.start)
-            || !raw_text.is_char_boundary(disk_range.end)
-        {
-            return None;
-        }
-        Some(disk_range)
-    }
-
-    fn scope_anchor_node(&self, node_in_tree: &SyntaxNode) -> SyntaxNode {
-        match self {
-            Self::Main { .. } => node_in_tree.clone(),
-            Self::Fragment { host_main_node, .. } => host_main_node.clone(),
-            Self::Doc {
-                doc_block,
-                extra_tree_offset,
-                frag_host_in_doc,
-                ..
-            } => {
-                if *extra_tree_offset == 0 {
-                    node_in_tree.clone()
-                } else if let Some(host) = frag_host_in_doc {
-                    host.clone()
-                } else {
-                    doc_block.root.clone()
-                }
-            }
-        }
-    }
-
-    fn compute_node_ctx(
-        &self,
-        node_in_tree: &SyntaxNode,
-        file_ctx: &FileContext,
-    ) -> NodeEffectiveContext {
-        let host = match self {
-            Self::Main { .. } => node_in_tree,
-            Self::Fragment { host_main_node, .. } => host_main_node,
-            Self::Doc { doc_block, .. } => &doc_block.host_node,
-        };
-        let mut nctx = compute_node_effective_context(host, file_ctx);
-        if let Self::Doc { doc_block, .. } = self {
-            let (doc_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
-            nctx.effective_env_tier = doc_tier;
-        }
-        nctx
-    }
-
-    fn compute_in_const(&self, tail_node: &SyntaxNode) -> Option<bool> {
-        match self {
-            Self::Main { .. }
-            | Self::Doc {
-                extra_tree_offset: 0,
-                ..
-            } => check_in_const(tail_node),
-            Self::Fragment {
-                host_main_node,
-                origin:
-                    FindingOrigin::MacroArg {
-                        allowlisted_pure_macro,
-                        ..
-                    },
-                ..
-            } => {
-                if let Some(local) = check_in_const(tail_node) {
-                    return Some(local);
-                }
-                if *allowlisted_pure_macro && check_in_const(host_main_node) == Some(true) {
-                    return Some(true);
-                }
-                None
-            }
-            Self::Fragment { .. } | Self::Doc { .. } => check_in_const(tail_node),
-        }
-    }
-}
-
 struct CandidateSite<'a> {
     node: SyntaxNode,
     edition: RustEdition,
     file_scope: Arc<ModuleScopeSummary>,
-    coord: SiteCoord<'a>,
+    coord: CoordMapper<'a>,
     starts_on_line: bool,
     matches_col: bool,
 }
@@ -1927,6 +1998,7 @@ fn collect_candidate_sites_on_line<'a>(
     file_ctx: &FileContext,
     target_line: usize,
     target_col: Option<usize>,
+    allows_macro_defs: bool,
 ) -> Vec<CandidateSite<'a>> {
     let mut out = Vec::new();
 
@@ -1935,11 +2007,12 @@ fn collect_candidate_sites_on_line<'a>(
         main_root,
         file_ctx.edition,
         main_scope,
-        || SiteCoord::Main { bom },
+        || CoordMapper::Main { bom },
         raw_text,
         line_index,
         target_line,
         target_col,
+        allows_macro_defs,
         &mut out,
     );
 
@@ -1961,7 +2034,7 @@ fn collect_candidate_sites_on_line<'a>(
             &frag.root,
             file_ctx.edition,
             main_scope,
-            || SiteCoord::Fragment {
+            || CoordMapper::Fragment {
                 bom,
                 body_offset: frag.body_offset,
                 host_main_node: frag.host_node.clone(),
@@ -1971,6 +2044,7 @@ fn collect_candidate_sites_on_line<'a>(
             line_index,
             target_line,
             target_col,
+            allows_macro_defs,
             &mut out,
         );
     }
@@ -1986,7 +2060,7 @@ fn collect_candidate_sites_on_line<'a>(
             &doc_block.root,
             doc_block.effective_edition,
             &doc_scope,
-            || SiteCoord::Doc {
+            || CoordMapper::Doc {
                 bom,
                 doc_block,
                 extra_tree_offset: 0,
@@ -1996,10 +2070,11 @@ fn collect_candidate_sites_on_line<'a>(
             line_index,
             target_line,
             target_col,
+            allows_macro_defs,
             &mut out,
         );
 
-        let mut doc_seen = HashSet::new();
+        let mut doc_seen = FxHashSet::default();
         let mut dummy_stats = FragmentStats::default();
         let dfrags = extract_all_nested_fragments(
             &doc_block.root,
@@ -2015,7 +2090,7 @@ fn collect_candidate_sites_on_line<'a>(
                 &df.root,
                 doc_block.effective_edition,
                 &doc_scope,
-                || SiteCoord::Doc {
+                || CoordMapper::Doc {
                     bom,
                     doc_block,
                     extra_tree_offset: off,
@@ -2025,6 +2100,7 @@ fn collect_candidate_sites_on_line<'a>(
                 line_index,
                 target_line,
                 target_col,
+                allows_macro_defs,
                 &mut out,
             );
         }
@@ -2043,9 +2119,10 @@ fn collect_sites_from_tree<'a, F>(
     line_index: &LineIndex,
     target_line: usize,
     target_col: Option<usize>,
+    allows_macro_defs: bool,
     out: &mut Vec<CandidateSite<'a>>,
 ) where
-    F: Fn() -> SiteCoord<'a>,
+    F: Fn() -> CoordMapper<'a>,
 {
     let probe_coord = make_coord();
     let mut preorder = root.preorder();
@@ -2057,12 +2134,14 @@ fn collect_sites_from_tree<'a, F>(
                     preorder.skip_subtree();
                     continue;
                 }
-                if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                let is_mac_def =
+                    matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
+                if is_mac_def && !allows_macro_defs {
                     preorder.skip_subtree();
                     continue;
                 }
                 if node.kind() != SyntaxKind::SOURCE_FILE
-                    && let Some(disk_r) =
+                    && let Some((disk_r, _)) =
                         probe_coord.map_tree_range_to_disk(node.text_range(), raw_text)
                 {
                     let s_lc = line_index.line_col(raw_text, disk_r.start);
@@ -2083,6 +2162,10 @@ fn collect_sites_from_tree<'a, F>(
                         });
                     }
                 }
+                if is_mac_def {
+                    preorder.skip_subtree();
+                    continue;
+                }
                 depth += 1;
             }
             WalkEvent::Leave(_) => {
@@ -2099,7 +2182,7 @@ fn raw_match_touches_line(
     line_index: &LineIndex,
     target_line: usize,
 ) -> bool {
-    let Some(disk_r) = site.coord.map_tree_range_to_disk(rm.tree_range, raw_text) else {
+    let Some((disk_r, _)) = site.coord.map_tree_range_to_disk(rm.tree_range, raw_text) else {
         return false;
     };
     let s = line_index.line_col(raw_text, disk_r.start).line;
@@ -2170,338 +2253,6 @@ fn pick_best_structural_mismatch<'a, 'b>(
     }
 
     best.map(|(s, t, _)| (s, t))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn trace_post_structural_match(
-    rule: &CompiledRule,
-    form: Option<&CompiledForm>,
-    ed_pat: Option<&EditionPattern>,
-    where_preds: &[(String, WherePred)],
-    after_variants: &[CompiledAfter],
-    raw_match: RawMatch,
-    site: &CandidateSite<'_>,
-    file_ctx: &FileContext,
-    parent_loader: &dyn ParentScopeLoader,
-    type_oracle: &dyn TypeOracle,
-) -> Result<(), String> {
-    let node_ctx = site.coord.compute_node_ctx(&raw_match.tail_node, file_ctx);
-    if node_ctx.effective_msrv < rule.since {
-        return Err(format!(
-            "enclosing `#[rustversion]` lowers effective MSRV to Rust {} (< required {})",
-            node_ctx.effective_msrv, rule.since
-        ));
-    }
-
-    let in_const = site.coord.compute_in_const(&raw_match.tail_node);
-    let to_main_fn = |n: &SyntaxNode| site.coord.scope_anchor_node(n);
-    let pred_ctx = PredEvalContext {
-        file_scope: &site.file_scope,
-        effective_env_tier: &node_ctx.effective_env_tier,
-        effective_msrv: node_ctx.effective_msrv,
-        file_ctx,
-        parent_loader,
-        type_oracle,
-        to_main_node: &to_main_fn,
-        matched_tail_node: &raw_match.tail_node,
-        in_const_state: in_const,
-    };
-
-    // 1. Scope-aware `Pat` ↔ `Expr` constant check.
-    if let Some(ep) = ed_pat {
-        for (h_name, bound) in &raw_match.binds {
-            if bound.from_pat {
-                let used_in_expr = ep
-                    .hole_roles
-                    .get(h_name)
-                    .is_some_and(|r| r.contains(&HoleRole::Expr));
-                if used_in_expr
-                    && let Some(pnode) = bound.as_node()
-                    && !is_valid_binding_ident_pat(pnode, true, &pred_ctx)
-                {
-                    return Err(format!(
-                        "pattern placeholder `${h_name}` (`{}`) resolves to an imported or local constant rather than a fresh variable binding",
-                        compact_one_line(&pnode.text().to_string())
-                    ));
-                }
-            }
-        }
-    }
-
-    // 2. UFCS qualifier verification.
-    if raw_match.via_ufcs
-        && let Some(ref qual_node) = raw_match.ufcs_qualifier
-    {
-        let mut dummy_notes = Vec::new();
-        if let Some(f) = form
-            && let Some(ref recv_hole) = raw_match.ufcs_receiver_hole
-            && let Some(targets) = f.resolves_to_by_hole.get(recv_hole)
-            && eval_resolves_to_node(qual_node, targets, &pred_ctx, &mut dummy_notes) == Tri::No
-        {
-            return Err(format!(
-                "UFCS qualifier `{}` does not resolve to [{}]",
-                compact_one_line(&qual_node.text().to_string()),
-                targets.join(", ")
-            ));
-        }
-        if (rule.check_pred.is_some() || form.is_some_and(|f| !f.resolves_to_by_hole.is_empty()))
-            && let Some((leading_cc, q_segs)) = extract_path_segments(qual_node)
-            && q_segs.first().is_some_and(|s| s != "Self")
-            && resolve_path_at(
-                leading_cc,
-                &q_segs,
-                &to_main_fn(qual_node),
-                &site.file_scope,
-                &node_ctx.effective_env_tier,
-                node_ctx.effective_msrv,
-                file_ctx,
-                parent_loader,
-            ) == Res::Local
-        {
-            return Err(format!(
-                "UFCS qualifier `{}` resolves to a local type shadowing the standard library type",
-                compact_one_line(&qual_node.text().to_string())
-            ));
-        }
-    }
-
-    // 3. `where` predicates!
-    let mut dummy_notes = Vec::new();
-    for (hole, pred) in where_preds {
-        let Some(bound) = lookup_bind(&raw_match.binds, hole) else {
-            return Err(format!("missing binding for `${hole}`"));
-        };
-        let outcome = eval_where_pred(pred, bound, &raw_match.binds, &pred_ctx, &mut dummy_notes);
-        match outcome {
-            Tri::Yes => {}
-            Tri::Unknown
-                if matches!(pred, WherePred::ResolvesTo(_))
-                    || matches!(
-                        pred,
-                        WherePred::Not(inner) if matches!(inner.as_ref(), WherePred::InConst)
-                    ) => {}
-            Tri::No | Tri::Unknown => {
-                return Err(explain_where_pred_failure(
-                    hole,
-                    pred,
-                    bound,
-                    outcome,
-                    &pred_ctx,
-                    &to_main_fn,
-                ));
-            }
-        }
-    }
-
-    // 4. `check` predicate (`Tri::No` rejects).
-    if let Some(ref cp) = rule.check_pred
-        && cp.eval(&raw_match.binds, &pred_ctx) == Tri::No
-    {
-        return Err(format!(
-            "`check` condition proved false ({})",
-            cp.human_description()
-        ));
-    }
-    if rule.detector.as_deref() == Some("cast_sign")
-        && let (Some(expr_b), Some(from_ty_b)) = (
-            lookup_bind(&raw_match.binds, "expr"),
-            lookup_bind(&raw_match.binds, "from_ty"),
-        )
-        && let Some(expr_n) = expr_b.as_node()
-        && type_oracle.eval_type_of(
-            &to_main_fn(expr_n),
-            &[TypeCategory::parse(from_ty_b.norm_text())],
-            &pred_ctx,
-        ) == Tri::No
-    {
-        return Err(format!(
-            "expression `{}` is not of integer type `{}`",
-            expr_b.norm_text(),
-            from_ty_b.norm_text()
-        ));
-    }
-
-    // 5. `[[form.after]]` variant gates (`since`, `crate_tier`, `const`, `when`, `compute`, hole safety).
-    if after_variants.is_empty() {
-        if !node_ctx
-            .effective_env_tier
-            .supports(rule.crate_tier, file_ctx.target_kind)
-        {
-            return Err(format!(
-                "requires `{}` crate tier, unavailable in `{}`",
-                rule.crate_tier,
-                format_env_tier(&node_ctx.effective_env_tier)
-            ));
-        }
-        if in_const == Some(true)
-            && (!rule.const_allowed
-                || rule
-                    .const_since
-                    .is_none_or(|cs| node_ctx.effective_msrv < cs))
-        {
-            return Err("not allowed in `const` context at this MSRV".to_string());
-        }
-        return Ok(());
-    }
-
-    let before_counts = form.map(|f| &f.pattern.hole_counts);
-    let mut variant_reasons = Vec::new();
-    for (v_idx, cand_after) in after_variants.iter().enumerate() {
-        let label = format!(
-            "after #{} (`{}`)",
-            v_idx,
-            compact_one_line(&cand_after.raw_src)
-        );
-        if node_ctx.effective_msrv < cand_after.since {
-            variant_reasons.push(format!(
-                "{label}: requires Rust >= {} (effective MSRV is {})",
-                cand_after.since, node_ctx.effective_msrv
-            ));
-            continue;
-        }
-        if !node_ctx
-            .effective_env_tier
-            .supports(cand_after.crate_tier, file_ctx.target_kind)
-        {
-            variant_reasons.push(format!(
-                "{label}: requires `{}` crate tier, unavailable in `{}`",
-                cand_after.crate_tier,
-                format_env_tier(&node_ctx.effective_env_tier)
-            ));
-            continue;
-        }
-        if in_const == Some(true)
-            && (!cand_after.const_allowed
-                || cand_after
-                    .const_since
-                    .is_none_or(|cs| node_ctx.effective_msrv < cs))
-        {
-            let cs_note = cand_after.const_since.map_or_else(
-                || "never const-stable".to_string(),
-                |cs| format!("const since Rust {cs}"),
-            );
-            variant_reasons.push(format!("{label}: rejected in `const` context ({cs_note})"));
-            continue;
-        }
-
-        let mut v_binds = raw_match.binds.clone();
-        if let Some(ref w) = cand_after.when {
-            match w.eval(&v_binds) {
-                Some(EvalVal::Bool(true)) => {}
-                other => {
-                    let eval_str = match other {
-                        Some(EvalVal::Bool(b)) => format!("`{b}`"),
-                        Some(EvalVal::Int { value, .. }) => format!("`{value}`"),
-                        Some(EvalVal::Text(t)) => format!("`{t:?}`"),
-                        None => "non-constant / unevaluable".to_string(),
-                    };
-                    variant_reasons.push(format!(
-                        "{label}: `when` predicate `{}` evaluated to {eval_str} (with {})",
-                        w.raw_src,
-                        format_binds_summary(&v_binds)
-                    ));
-                    continue;
-                }
-            }
-        }
-
-        if !eval_compute_map(&cand_after.compute, &mut v_binds) {
-            let keys: Vec<&str> = cand_after.compute.keys().map(String::as_str).collect();
-            variant_reasons.push(format!(
-                "{label}: `compute` expression [{}] could not be evaluated (or overflowed) with {}",
-                keys.join(", "),
-                format_binds_summary(&raw_match.binds)
-            ));
-            continue;
-        }
-
-        if !check_after_hole_safety(ed_pat, before_counts, cand_after, &v_binds, &pred_ctx) {
-            variant_reasons.push(format!(
-                "{label}: replacement duplicates an impure expression or uses an unsafe pattern binding in expression position"
-            ));
-            continue;
-        }
-
-        // At least one `after` variant succeeded!
-        return Ok(());
-    }
-
-    Err(variant_reasons.join("; "))
-}
-
-fn explain_where_pred_failure(
-    hole: &str,
-    pred: &WherePred,
-    bound: &crate::preds::Bound,
-    outcome: Tri,
-    ctx: &PredEvalContext<'_>,
-    to_main_fn: &dyn Fn(&SyntaxNode) -> SyntaxNode,
-) -> String {
-    let bound_text = compact_one_line(&bound.to_captured().raw_text);
-    if let WherePred::ResolvesTo(targets) = pred {
-        if let Some(node) = bound.as_node() {
-            // Inspect exact path resolution at `node`!
-            let path_info = if let Some(qr) = bound.qualifier_range() {
-                extract_qualifier_segments_for_why(node, qr.end())
-            } else {
-                extract_path_segments(node)
-            };
-            if let Some((leading_cc, segs)) = path_info {
-                let main_n = to_main_fn(node);
-                let res = resolve_path_at(
-                    leading_cc,
-                    &segs,
-                    &main_n,
-                    ctx.file_scope,
-                    ctx.effective_env_tier,
-                    ctx.effective_msrv,
-                    ctx.file_ctx,
-                    ctx.parent_loader,
-                );
-                let res_desc = match res {
-                    Res::Local => format!(
-                        "`{bound_text}` resolves to a local definition/import in this crate (`Res::Local`), shadowing or distinct from [{}]",
-                        targets.join(", ")
-                    ),
-                    Res::Path(actual) => format!(
-                        "`{bound_text}` resolved to `{actual}`, which does not match expected [{}]",
-                        targets.join(", ")
-                    ),
-                    Res::Unknown => format!(
-                        "`{bound_text}` is unresolved/ambiguous (`Res::Unknown`) and did not match expected [{}]",
-                        targets.join(", ")
-                    ),
-                };
-                return format!("`where.${hole} = \"{pred}\"` failed: {res_desc}");
-            }
-        }
-        return format!(
-            "`where.${hole} = \"{pred}\"` failed: `${hole}` (`{bound_text}`) is not a resolvable path"
-        );
-    }
-
-    let state_word = match outcome {
-        Tri::No => "evaluated to false",
-        Tri::Unknown => "could not be proven statically (`Unknown`)",
-        Tri::Yes => "passed",
-    };
-    format!("`where.${hole} = \"{pred}\"` {state_word} on `${hole}` = `{bound_text}`")
-}
-
-fn extract_qualifier_segments_for_why(
-    node: &SyntaxNode,
-    qual_end: crate::syntax_adapter::TextSize,
-) -> Option<(bool, Vec<String>)> {
-    let (lc, mut segs) = extract_path_segments(node)?;
-    if node.text_range().end() <= qual_end {
-        return Some((lc, segs));
-    }
-    // `$l<$t>` binds qualifier tokens strictly before `<$t>`, which keeps the same segment names!
-    if segs.is_empty() {
-        return None;
-    }
-    let _ = &mut segs;
-    Some((lc, segs))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2727,17 +2478,6 @@ fn deepest_node_on_line(
         }
     }
     best
-}
-
-fn format_binds_summary(binds: &Binds) -> String {
-    if binds.is_empty() {
-        return "no placeholders".to_string();
-    }
-    binds
-        .iter()
-        .map(|(k, b)| format!("${k} = `{}`", compact_one_line(&b.to_captured().raw_text)))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn format_env_tier(tier: &EnvTier) -> String {

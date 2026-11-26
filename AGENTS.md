@@ -4,17 +4,17 @@
 
 ## Workspace Structure
 
-- `crates/cargo-renew-core` — library crate: inventory & rule schemas, lossless AST adapter over `ra_ap_syntax`/`ra_ap_parser`, pattern matcher, conflict resolver, import scope resolver, local type resolver, and replacement renderer.
-- `crates/cargo-renew` — `cargo renew` CLI subcommand: workspace discovery, MSRV/edition/`no_std`/SemVer resolution, manifest & text rule passes, VCS `--diff`, Clippy deduplication, suppressions, reporting, `--verify`, `--fix`, and `--check`.
+- `catalog` (`cargo-renew-catalog`) — zero-runtime-dependency data crate packaging build-time pre-digested release inventories (`catalog/inventory/`), triage records, modernization rules, and paired fixtures inside its own manifest root so `cargo package` and `cargo install` are self-contained.
+- `crates/cargo-renew-core` — internal workspace engine crate powering `cargo-renew`: inventory & rule schemas, exclusive lossless AST adapter over `ra_ap_syntax`/`ra_ap_parser`, pattern matcher & first-class Rust detectors, conflict resolver, import scope resolver, workspace/VCS/filter passes, and replacement renderer. Never installs global process hooks (`std::panic::set_hook`) on its own.
+- `crates/cargo-renew` — `cargo renew` standalone CLI subcommand: argument parsing, silent worker panic hook installation, report rendering (`text`, `compact`, `github`, `json`), `--write-keep`, `--verify`, `--fix`, `--check`, and exit code mapping (`0` / `1` / `2`).
 - `xtask` — internal maintainer tooling (`publish = false`): `cargo xtask inventory` (extracting release inventories from `rust-lang/rust` using `ra_ap_mbe`), catalog verification (`check-catalog`), pattern mining (`mine-patterns`), and parser stress tests (`stress-ui`).
-- `catalog/` — versioned release inventories (`catalog/inventory/`), triage records, modernization rules, and paired fixtures.
 
 ## Toolchain & Dependency Constraints
 
-- **Build MSRV**: Rust `1.98` (`edition = "2024"`). Note that `cargo-renew` *analyzes* user projects targeting any Rust version (`1.56+`) and any edition (`2015`–`2024`).
+- **Build MSRV & Binary Distribution**: Build MSRV is Rust `1.98` (`edition = "2024"`), tracking pinned `ra_ap_*` parser crates. Note that `cargo-renew` *analyzes* user projects targeting any Rust version (`1.56+`) and any edition (`2015`–`2024`); prebuilt binaries (`cargo-binstall`, GitHub Releases) are the primary distribution channel for users running older Rust toolchains.
 - **Pinned Parser Crates**: `ra_ap_syntax` and `ra_ap_parser` are pinned with exact `=` versions (`=0.0.352`) and accessed exclusively through the thin adapter module in `cargo-renew-core`. Update parser versions only once per Rust release alongside full fixture execution.
-- **Dependency Boundary**: `ra_ap_mbe`, `ra_ap_syntax-bridge`, `ra_ap_tt`, and `salsa` belong strictly to `xtask` and must never be added to `cargo-renew-core` or `cargo-renew`.
-- **Unwind Safety**: Profiles keep `panic = "unwind"` so unexpected parser or detector panics on malformed third-party files can be caught and reported in the run summary without aborting the workspace scan.
+- **Dependency Boundary**: `ra_ap_mbe`, `ra_ap_syntax-bridge`, `ra_ap_tt`, and `salsa` belong strictly to `xtask` and must never be added to `cargo-renew-catalog`, `cargo-renew-core`, or `cargo-renew`.
+- **Unwind Safety**: Profiles keep `panic = "unwind"` so unexpected parser or detector panics on malformed third-party files can be caught by `catch_unwind` and reported in the run summary without aborting the workspace scan; only the CLI binary (`cargo-renew`) installs a silent panic hook.
 - **Language & License**: All code, diagnostics, documentation, comments, and rule explanations are written in English. Dual-licensed under `MIT OR Apache-2.0`.
 
 ## Required Verification Commands

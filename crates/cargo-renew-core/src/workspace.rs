@@ -2,10 +2,10 @@
 //! `rust-toolchain[.toml]` pre-parser, pure static `toml_edit` fallback, and MSRV/edition/`[lints]`
 //! resolution (`design.md §4.6`, `§6`, `T03`, `Р2-4`).
 
-use crate::context::TargetKind;
+use crate::context::{TargetKind, compact_attr_tokens, parse_clippy_msrv_attr};
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{WorkspaceDepEntry, WorkspaceManifestContext, normalize_toml_value};
-use crate::syntax_adapter::{RustEdition, Utf8BomText};
+use crate::syntax_adapter::{RustEdition, SyntaxKind, Utf8BomText, parse_source_file};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,8 @@ pub struct DiscoveryOptions {
     pub manifest_path: Option<PathBuf>,
     /// Working directory to start discovery from (defaults to `env::current_dir()`).
     pub cwd: Option<PathBuf>,
+    /// Explicit positional `<paths>` passed on CLI (used to include `[workspace].exclude`d subcrates when explicitly targeted, `Р3-3`).
+    pub explicit_target_paths: Vec<PathBuf>,
     /// Explicit `--assume-rust-version 1.NN` override (used by corpus & regression runs).
     pub assume_rust_version: Option<RustMinorVersion>,
     /// Ignore `CLIPPY_CONF_DIR` environment variable (enabled on corpus runs & isolated tests).
@@ -79,9 +81,11 @@ pub struct TargetModel {
     pub kind: TargetKind,
     pub src_path: PathBuf,
     pub edition: RustEdition,
+    /// Cargo `required-features` gating this target (`Р3-3`).
+    pub required_features: Vec<String>,
 }
 
-/// Discovered workspace member package with resolved MSRV, edition, dependencies, `[lints]`, and targets.
+/// Discovered workspace member or standalone nested package with resolved MSRV, edition, dependencies, `[lints]`, and targets.
 #[derive(Debug, Clone)]
 pub struct PackageModel {
     pub id: String,
@@ -89,6 +93,8 @@ pub struct PackageModel {
     pub version: String,
     pub manifest_path: PathBuf,
     pub pkg_dir: PathBuf,
+    /// True when part of the enclosing `[workspace].members`; false for standalone nested crates/sub-workspaces (`Р3-3`).
+    pub is_workspace_member: bool,
     pub edition: RustEdition,
     pub basis: VersionBasis,
     pub publish_is_false: bool,
@@ -122,6 +128,57 @@ impl PackageModel {
     }
 }
 
+/// Compiled `[workspace].exclude` matcher supporting both literal prefixes and globs (`examples/*`) (`Р3-3`).
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceExcludeMatcher {
+    globs: GlobSet,
+    prefixes: Vec<String>,
+}
+
+impl WorkspaceExcludeMatcher {
+    pub fn from_root_doc(root_doc: Option<&DocumentMut>) -> Self {
+        let Some(arr) = root_doc
+            .and_then(|d| d.get("workspace"))
+            .and_then(Item::as_table_like)
+            .and_then(|w| w.get("exclude"))
+            .and_then(Item::as_array)
+        else {
+            return Self::default();
+        };
+        let mut builder = GlobSetBuilder::new();
+        let mut prefixes = Vec::new();
+        for v in arr.iter().filter_map(Value::as_str) {
+            let norm = v.trim().trim_start_matches("./").trim_end_matches('/');
+            if norm.is_empty() {
+                continue;
+            }
+            if let Ok(g) = Glob::new(norm) {
+                builder.add(g);
+            }
+            if let Ok(g_sub) = Glob::new(&format!("{norm}/**")) {
+                builder.add(g_sub);
+            }
+            if !norm.contains(['*', '?', '[']) {
+                prefixes.push(norm.to_string());
+            }
+        }
+        Self {
+            globs: builder.build().unwrap_or_default(),
+            prefixes,
+        }
+    }
+
+    pub fn is_excluded_rel_unix(&self, rel_unix: &str) -> bool {
+        if rel_unix.is_empty() {
+            return false;
+        }
+        self.prefixes
+            .iter()
+            .any(|p| rel_unix == p || rel_unix.starts_with(&format!("{p}/")))
+            || self.globs.is_match(rel_unix)
+    }
+}
+
 /// Complete resolved workspace model (`T03`).
 #[derive(Debug, Clone)]
 pub struct WorkspaceModel {
@@ -130,14 +187,33 @@ pub struct WorkspaceModel {
     pub vcs_root: Option<PathBuf>,
     pub used_static_manifest: bool,
     pub excluded_dirs: Vec<PathBuf>,
+    pub exclude_matcher: WorkspaceExcludeMatcher,
     pub packages: Vec<PackageModel>,
     pub manifest_ctx: WorkspaceManifestContext,
     pub warnings: Vec<String>,
 }
 
 impl WorkspaceModel {
+    /// Checks whether `abs_path` falls under a `[workspace].exclude` prefix or glob (`Р3-3`).
+    pub fn is_excluded_path(&self, abs_path: &Path) -> bool {
+        if self.excluded_dirs.iter().any(|ex| abs_path.starts_with(ex)) {
+            return true;
+        }
+        let Ok(rel) = abs_path.strip_prefix(&self.workspace_root) else {
+            return false;
+        };
+        let rel_unix = rel.to_string_lossy().replace('\\', "/");
+        self.exclude_matcher.is_excluded_rel_unix(&rel_unix)
+    }
+}
+
+impl WorkspaceModel {
     /// Discovers the workspace, resolving MSRV, edition, dependencies, and targets safely.
-    pub fn discover(opts: &DiscoveryOptions) -> Result<Self, String> {
+    pub fn discover(opts: &DiscoveryOptions) -> Result<Self, crate::error::RenewError> {
+        Self::discover_inner(opts).map_err(crate::error::RenewError::Workspace)
+    }
+
+    fn discover_inner(opts: &DiscoveryOptions) -> Result<Self, String> {
         let start_dir = match (&opts.manifest_path, &opts.cwd) {
             (Some(mp), _) => {
                 if !mp.is_file() {
@@ -517,7 +593,8 @@ fn resolve_package_basis(
         });
     }
 
-    let clippy_msrv = find_clippy_msrv(pkg_dir, ceiling, opts.ignore_clippy_conf_dir);
+    let clippy_msrv = find_clippy_msrv(pkg_dir, ceiling, opts.ignore_clippy_conf_dir)
+        .or_else(|| find_crate_root_clippy_msrv_attr(pkg_dir));
     let toolchain = find_and_parse_rust_toolchain(pkg_dir, ceiling);
 
     // 1. Explicit `rust-version` and/or `clippy.toml:msrv`.
@@ -782,6 +859,7 @@ fn build_from_cargo_metadata(
                 kind: tk,
                 src_path,
                 edition: t_ed,
+                required_features: t.required_features,
             });
         }
 
@@ -791,6 +869,7 @@ fn build_from_cargo_metadata(
             version: pkg.version.to_string(),
             manifest_path,
             pkg_dir,
+            is_workspace_member: true,
             edition,
             basis,
             publish_is_false,
@@ -807,6 +886,17 @@ fn build_from_cargo_metadata(
         });
     }
 
+    let exclude_matcher = WorkspaceExcludeMatcher::from_root_doc(root_doc.as_ref());
+    discover_standalone_nested_packages(
+        &workspace_root,
+        &ceiling,
+        &exclude_matcher,
+        opts,
+        cached_rustc,
+        warnings,
+        &mut packages,
+    )?;
+
     packages.sort_by(|a, b| a.manifest_path.cmp(&b.manifest_path));
     let manifest_ctx = build_workspace_manifest_ctx(root_doc.as_ref(), &packages);
     let excluded_dirs = extract_workspace_excluded_dirs(&workspace_root, root_doc.as_ref());
@@ -817,6 +907,7 @@ fn build_from_cargo_metadata(
         vcs_root,
         used_static_manifest: false,
         excluded_dirs,
+        exclude_matcher,
         packages,
         manifest_ctx,
         warnings: std::mem::take(warnings),
@@ -899,88 +990,39 @@ fn build_from_static_manifests(
         } else {
             read_toml_doc(&mem_manifest)?
         };
-        let Some(pkg_tbl) = doc.get("package").and_then(Item::as_table_like) else {
-            continue;
-        };
         let pkg_dir = mem_manifest
             .parent()
             .unwrap_or(&workspace_root)
             .to_path_buf();
-
-        let name = pkg_tbl
-            .get("name")
-            .and_then(Item::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        let version = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "version")
-            .unwrap_or_else(|| "0.0.0".to_string());
-        let edition = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "edition")
-            .and_then(|s| s.parse::<RustEdition>().ok())
-            .unwrap_or(RustEdition::Edition2015);
-        let pkg_rv = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "rust-version")
-            .and_then(|s| RustMinorVersion::parse_relaxed(&s));
-        let publish_is_false = resolve_publish_is_false(pkg_tbl, ws_pkg_tbl);
-        let has_links = pkg_tbl
-            .get("links")
-            .and_then(Item::as_str)
-            .is_some_and(|s| !s.is_empty());
-
-        let basis = resolve_package_basis(
-            &name,
-            &pkg_dir,
-            pkg_rv,
-            publish_is_false,
+        if let Some(pkg_model) = build_static_package_model(
+            &doc,
+            mem_manifest,
+            pkg_dir,
+            true,
+            ws_pkg_tbl,
+            &ws_dep_entries,
+            ws_prefer_core,
+            &ws_allowed_clippy,
             &workspace_root,
             &ceiling,
             opts,
             cached_rustc,
             warnings,
-        )?;
-
-        let (prefer_core_prefix, manifest_allowed_clippy_lints) =
-            resolve_pkg_lints(Some(&doc), ws_prefer_core, &ws_allowed_clippy);
-
-        let mut normal_dep_renames = BTreeMap::new();
-        let mut dev_dep_renames = BTreeMap::new();
-        let mut build_dep_renames = BTreeMap::new();
-        let mut normal_known_deps = BTreeSet::new();
-        let mut dev_known_deps = BTreeSet::new();
-        let mut build_known_deps = BTreeSet::new();
-
-        collect_static_deps_from_doc(
-            &doc,
-            &ws_dep_entries,
-            &mut normal_dep_renames,
-            &mut dev_dep_renames,
-            &mut build_dep_renames,
-            &mut normal_known_deps,
-            &mut dev_known_deps,
-            &mut build_known_deps,
-        );
-
-        let targets = discover_static_targets(&doc, pkg_tbl, &pkg_dir, &name, edition);
-
-        packages.push(PackageModel {
-            id: format!("path+file://{}#{name}@{version}", pkg_dir.display()),
-            name,
-            version,
-            manifest_path: mem_manifest,
-            pkg_dir,
-            edition,
-            basis,
-            publish_is_false,
-            has_links,
-            prefer_core_prefix,
-            manifest_allowed_clippy_lints,
-            normal_dep_renames,
-            dev_dep_renames,
-            build_dep_renames,
-            normal_known_deps,
-            dev_known_deps,
-            build_known_deps,
-            targets,
-        });
+        )? {
+            packages.push(pkg_model);
+        }
     }
+
+    let exclude_matcher = WorkspaceExcludeMatcher::from_root_doc(Some(&root_doc));
+    discover_standalone_nested_packages(
+        &workspace_root,
+        &ceiling,
+        &exclude_matcher,
+        opts,
+        cached_rustc,
+        warnings,
+        &mut packages,
+    )?;
 
     if packages.is_empty() {
         return Err(format!(
@@ -999,6 +1041,7 @@ fn build_from_static_manifests(
         vcs_root,
         used_static_manifest: true,
         excluded_dirs,
+        exclude_matcher,
         packages,
         manifest_ctx,
         warnings: std::mem::take(warnings),
@@ -1017,8 +1060,11 @@ fn extract_workspace_excluded_dirs(ws_root: &Path, root_doc: Option<&DocumentMut
     };
     for v in arr.iter() {
         if let Some(rel) = v.as_str() {
-            let p = ws_root.join(rel.trim_end_matches('/'));
-            out.push(p.canonicalize().unwrap_or(p));
+            let norm = rel.trim().trim_start_matches("./").trim_end_matches('/');
+            if !norm.is_empty() && !norm.contains(['*', '?', '[']) {
+                let p = ws_root.join(norm);
+                out.push(p.canonicalize().unwrap_or(p));
+            }
         }
     }
     out
@@ -1291,6 +1337,106 @@ fn resolve_publish_is_false(pkg_tbl: &dyn TableLike, ws_pkg_tbl: Option<&dyn Tab
     false
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_static_package_model(
+    doc: &DocumentMut,
+    manifest_path: PathBuf,
+    pkg_dir: PathBuf,
+    is_workspace_member: bool,
+    ws_pkg_tbl: Option<&dyn TableLike>,
+    ws_dep_entries: &BTreeMap<String, WorkspaceDepEntry>,
+    ws_prefer_core: bool,
+    ws_allowed_clippy: &BTreeSet<String>,
+    workspace_root: &Path,
+    ceiling: &Path,
+    opts: &DiscoveryOptions,
+    cached_rustc: &mut Option<Result<(RustMinorVersion, String), String>>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<PackageModel>, String> {
+    let Some(pkg_tbl) = doc
+        .get("package")
+        .or_else(|| doc.get("project"))
+        .and_then(Item::as_table_like)
+    else {
+        return Ok(None);
+    };
+
+    let name = pkg_tbl
+        .get("name")
+        .and_then(Item::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let version = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "version")
+        .unwrap_or_else(|| "0.0.0".to_string());
+    let edition = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "edition")
+        .and_then(|s| s.parse::<RustEdition>().ok())
+        .unwrap_or(RustEdition::Edition2015);
+    let pkg_rv = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "rust-version")
+        .and_then(|s| RustMinorVersion::parse_relaxed(&s));
+    let publish_is_false = resolve_publish_is_false(pkg_tbl, ws_pkg_tbl);
+    let has_links = pkg_tbl
+        .get("links")
+        .and_then(Item::as_str)
+        .is_some_and(|s| !s.is_empty());
+
+    let basis = resolve_package_basis(
+        &name,
+        &pkg_dir,
+        pkg_rv,
+        publish_is_false,
+        workspace_root,
+        ceiling,
+        opts,
+        cached_rustc,
+        warnings,
+    )?;
+
+    let (prefer_core_prefix, manifest_allowed_clippy_lints) =
+        resolve_pkg_lints(Some(doc), ws_prefer_core, ws_allowed_clippy);
+
+    let mut normal_dep_renames = BTreeMap::new();
+    let mut dev_dep_renames = BTreeMap::new();
+    let mut build_dep_renames = BTreeMap::new();
+    let mut normal_known_deps = BTreeSet::new();
+    let mut dev_known_deps = BTreeSet::new();
+    let mut build_known_deps = BTreeSet::new();
+
+    collect_static_deps_from_doc(
+        doc,
+        ws_dep_entries,
+        &mut normal_dep_renames,
+        &mut dev_dep_renames,
+        &mut build_dep_renames,
+        &mut normal_known_deps,
+        &mut dev_known_deps,
+        &mut build_known_deps,
+    );
+
+    let targets = discover_static_targets(doc, pkg_tbl, &pkg_dir, &name, edition);
+
+    Ok(Some(PackageModel {
+        id: format!("path+file://{}#{name}@{version}", pkg_dir.display()),
+        name,
+        version,
+        manifest_path,
+        pkg_dir,
+        is_workspace_member,
+        edition,
+        basis,
+        publish_is_false,
+        has_links,
+        prefer_core_prefix,
+        manifest_allowed_clippy_lints,
+        normal_dep_renames,
+        dev_dep_renames,
+        build_dep_renames,
+        normal_known_deps,
+        dev_known_deps,
+        build_known_deps,
+        targets,
+    }))
+}
+
 fn parse_workspace_dependencies_table(
     ws_deps: Option<&dyn TableLike>,
 ) -> BTreeMap<String, WorkspaceDepEntry> {
@@ -1306,6 +1452,7 @@ fn parse_workspace_dependencies_table(
                     version: Some(ver.to_string()),
                     package_rename: None,
                     default_features: true,
+                    features: BTreeSet::new(),
                 },
             );
         } else if let Some(tl) = item.as_table_like() {
@@ -1316,12 +1463,21 @@ fn parse_workspace_dependencies_table(
                 .or_else(|| tl.get("default_features"))
                 .and_then(Item::as_bool)
                 .unwrap_or(true);
+            let mut features = BTreeSet::new();
+            if let Some(arr) = tl.get("features").and_then(Item::as_array) {
+                for el in arr.iter() {
+                    if let Some(s) = el.as_str() {
+                        features.insert(s.to_string());
+                    }
+                }
+            }
             out.insert(
                 dep_key.to_string(),
                 WorkspaceDepEntry {
                     version,
                     package_rename,
                     default_features,
+                    features,
                 },
             );
         }
@@ -1427,7 +1583,8 @@ fn discover_static_targets(
                        name: String,
                        kind: TargetKind,
                        path: PathBuf,
-                       ed: RustEdition| {
+                       ed: RustEdition,
+                       required_features: Vec<String>| {
         if path.is_file() {
             let can = path.canonicalize().unwrap_or(path);
             if seen.insert(can.clone()) {
@@ -1436,6 +1593,7 @@ fn discover_static_targets(
                     kind,
                     src_path: can,
                     edition: ed,
+                    required_features,
                 });
             }
         }
@@ -1488,6 +1646,7 @@ fn discover_static_targets(
             .and_then(Item::as_str)
             .and_then(|s| s.parse().ok())
             .unwrap_or(pkg_edition);
+        let req_feats = extract_required_features(lib_tbl);
         push_target(
             &mut targets,
             &mut seen_paths,
@@ -1495,6 +1654,7 @@ fn discover_static_targets(
             kind,
             pkg_dir.join(rel),
             ed,
+            req_feats,
         );
     } else if autolib {
         push_target(
@@ -1504,6 +1664,7 @@ fn discover_static_targets(
             TargetKind::Lib,
             pkg_dir.join("src/lib.rs"),
             pkg_edition,
+            Vec::new(),
         );
     }
 
@@ -1524,6 +1685,7 @@ fn discover_static_targets(
                     .and_then(Item::as_str)
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(pkg_edition);
+                let req_feats = extract_required_features(tbl);
                 let path = if let Some(rel) = tbl.get("path").and_then(Item::as_str) {
                     pkg_dir.join(rel)
                 } else if tk == TargetKind::Bin
@@ -1546,6 +1708,7 @@ fn discover_static_targets(
                     tk,
                     path,
                     ed,
+                    req_feats,
                 );
             }
         }
@@ -1560,6 +1723,7 @@ fn discover_static_targets(
             TargetKind::Bin,
             pkg_dir.join("src/main.rs"),
             pkg_edition,
+            Vec::new(),
         );
         discover_dir_targets(
             &pkg_dir.join("src/bin"),
@@ -1609,6 +1773,7 @@ fn discover_static_targets(
                 TargetKind::CustomBuild,
                 pkg_dir.join(rel),
                 pkg_edition,
+                Vec::new(),
             );
         }
         _ => {
@@ -1619,6 +1784,7 @@ fn discover_static_targets(
                 TargetKind::CustomBuild,
                 pkg_dir.join("build.rs"),
                 pkg_edition,
+                Vec::new(),
             );
         }
     }
@@ -1626,8 +1792,21 @@ fn discover_static_targets(
     targets
 }
 
-/// Discovers `<dir>/*.rs` and `<dir>/*/main.rs` (note: `<dir>/common/mod.rs` without `main.rs`
-/// is intentionally NOT a standalone Cargo target root!).
+fn extract_required_features(tbl: &dyn TableLike) -> Vec<String> {
+    tbl.get("required-features")
+        .or_else(|| tbl.get("required_features"))
+        .and_then(Item::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Discovers `<dir>/*.rs` and `<dir>/*/main.rs` (skipping `<dir>/<subcrate>` when `<subcrate>/Cargo.toml`
+/// exists so standalone subcrates are never misclassified as parent targets, `Р3-3`).
 fn discover_dir_targets(
     dir: &Path,
     kind: TargetKind,
@@ -1654,9 +1833,10 @@ fn discover_dir_targets(
                     kind,
                     src_path: can,
                     edition,
+                    required_features: Vec::new(),
                 });
             }
-        } else if p.is_dir() {
+        } else if p.is_dir() && !p.join("Cargo.toml").is_file() {
             let main_rs = p.join("main.rs");
             if main_rs.is_file() {
                 let dname = p
@@ -1671,6 +1851,7 @@ fn discover_dir_targets(
                         kind,
                         src_path: can,
                         edition,
+                        required_features: Vec::new(),
                     });
                 }
             }
@@ -1734,12 +1915,19 @@ fn build_workspace_manifest_ctx(
     root_doc: Option<&DocumentMut>,
     packages: &[PackageModel],
 ) -> WorkspaceManifestContext {
-    let min_workspace_msrv = packages
+    let member_slice: Vec<&PackageModel> =
+        packages.iter().filter(|p| p.is_workspace_member).collect();
+    let effective_pkgs: Vec<&PackageModel> = if member_slice.is_empty() {
+        packages.iter().collect()
+    } else {
+        member_slice
+    };
+    let min_workspace_msrv = effective_pkgs
         .iter()
         .map(|p| p.basis.version)
         .min()
         .unwrap_or_else(|| RustMinorVersion::new(1, 56));
-    let all_msrv_reliable = packages.iter().all(|p| p.basis.reliable);
+    let all_msrv_reliable = effective_pkgs.iter().all(|p| p.basis.reliable);
 
     let Some(doc) = root_doc else {
         return WorkspaceManifestContext {
@@ -1786,6 +1974,249 @@ fn build_workspace_manifest_ctx(
     }
 }
 
+/// Inspects crate-root inner attributes (`#![clippy::msrv = "1.NN"]`) in `src/lib.rs` / `src/main.rs`
+/// when `Cargo.toml` `rust-version` and `clippy.toml` `msrv` are both absent (`Р3-3`).
+fn find_crate_root_clippy_msrv_attr(pkg_dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
+    for rel in ["src/lib.rs", "src/main.rs"] {
+        let p = pkg_dir.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&p) else {
+            continue;
+        };
+        if bytes.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(raw) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        if !raw.contains("clippy::msrv") {
+            continue;
+        }
+        let bom = Utf8BomText::new(raw);
+        let parsed = parse_source_file(bom.body, RustEdition::Edition2024);
+        for child in parsed.root.children() {
+            if child.kind() != SyntaxKind::ATTR {
+                continue;
+            }
+            let compact = compact_attr_tokens(&child);
+            if compact.starts_with("#![")
+                && let Some(ver) = parse_clippy_msrv_attr(&compact)
+            {
+                return Some((ver, p));
+            }
+        }
+    }
+    None
+}
+
+/// Discovers standalone nested crates and sub-workspaces (`fuzz/`, `examples/<app>/`) inside `workspace_root`
+/// that are not in `[workspace].members`:
+/// - Non-excluded standalone nested crates are discovered automatically with `is_workspace_member = false`.
+/// - `[workspace].exclude`d subcrates are skipped by default, UNLESS explicitly targeted via `opts.explicit_target_paths` (`Р3-3`).
+fn discover_standalone_nested_packages(
+    workspace_root: &Path,
+    ceiling: &Path,
+    exclude_matcher: &WorkspaceExcludeMatcher,
+    opts: &DiscoveryOptions,
+    cached_rustc: &mut Option<Result<(RustMinorVersion, String), String>>,
+    warnings: &mut Vec<String>,
+    packages: &mut Vec<PackageModel>,
+) -> Result<(), String> {
+    let known_manifests: BTreeSet<PathBuf> =
+        packages.iter().map(|p| p.manifest_path.clone()).collect();
+    let canonical_explicit: Vec<PathBuf> = opts
+        .explicit_target_paths
+        .iter()
+        .map(|p| {
+            let abs = if p.is_absolute() {
+                p.clone()
+            } else {
+                workspace_root.join(p)
+            };
+            abs.canonicalize().unwrap_or(abs)
+        })
+        .collect();
+
+    let mut candidate_manifests = Vec::new();
+    collect_nested_manifests_walk(
+        workspace_root,
+        workspace_root,
+        exclude_matcher,
+        &canonical_explicit,
+        &known_manifests,
+        &mut candidate_manifests,
+    );
+
+    for nested_manifest in candidate_manifests {
+        let Ok(doc) = read_toml_doc(&nested_manifest) else {
+            continue;
+        };
+        let Some(nested_dir) = nested_manifest.parent() else {
+            continue;
+        };
+        let sub_manifests = if doc.get("workspace").is_some() {
+            discover_static_member_manifests(nested_dir, &nested_manifest, &doc, &nested_manifest)
+                .unwrap_or_default()
+        } else {
+            vec![nested_manifest.clone()]
+        };
+
+        let sub_ws_pkg = doc
+            .get("workspace")
+            .and_then(Item::as_table_like)
+            .and_then(|w| w.get("package"))
+            .and_then(Item::as_table_like);
+        let sub_ws_deps = parse_workspace_dependencies_table(
+            doc.get("workspace")
+                .and_then(Item::as_table_like)
+                .and_then(|w| w.get("dependencies"))
+                .and_then(Item::as_table_like),
+        );
+        let (sub_prefer_core, sub_allowed_clippy) = extract_lints_summary(
+            doc.get("workspace")
+                .and_then(Item::as_table_like)
+                .and_then(|w| w.get("lints")),
+        );
+
+        for sm in sub_manifests {
+            if packages.iter().any(|p| p.manifest_path == sm) {
+                continue;
+            }
+            let Ok(sdoc) = (if sm == nested_manifest {
+                Ok(doc.clone())
+            } else {
+                read_toml_doc(&sm)
+            }) else {
+                continue;
+            };
+            let pkg_dir = sm.parent().unwrap_or(nested_dir).to_path_buf();
+            if let Some(pkg_model) = build_static_package_model(
+                &sdoc,
+                sm,
+                pkg_dir,
+                false,
+                sub_ws_pkg,
+                &sub_ws_deps,
+                sub_prefer_core,
+                &sub_allowed_clippy,
+                workspace_root,
+                ceiling,
+                opts,
+                cached_rustc,
+                warnings,
+            )? {
+                packages.push(pkg_model);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn collect_nested_manifests_walk(
+    ws_root: &Path,
+    _dir: &Path,
+    exclude_matcher: &WorkspaceExcludeMatcher,
+    explicit_paths: &[PathBuf],
+    known_manifests: &BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    let mut found_set: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut nested_crate_roots: Vec<PathBuf> = Vec::new();
+
+    let ws_root_owned = ws_root.to_path_buf();
+    let explicit_owned = explicit_paths.to_vec();
+    let exclude_clone = exclude_matcher.clone();
+
+    let mut builder = ignore::WalkBuilder::new(ws_root);
+    builder
+        .hidden(true)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .parents(true)
+        .follow_links(false)
+        .sort_by_file_name(|a, b| a.cmp(b));
+
+    builder.filter_entry(move |entry| {
+        let p = entry.path();
+        if p == ws_root_owned {
+            return true;
+        }
+        let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+        if !is_dir {
+            return entry.file_name() == "Cargo.toml";
+        }
+        let dname = entry.file_name().to_str().unwrap_or_default();
+        if dname.starts_with('.')
+            || matches!(dname, "target" | "node_modules" | "catalog" | "vendor")
+        {
+            return false;
+        }
+        let can_dir = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let Ok(rel) = can_dir.strip_prefix(&ws_root_owned) else {
+            return false;
+        };
+        let rel_unix = rel.to_string_lossy().replace('\\', "/");
+        let explicitly_targeted = explicit_owned
+            .iter()
+            .any(|ep| ep.starts_with(&can_dir) || can_dir.starts_with(ep));
+        if (rel_unix == "tests" || rel_unix.starts_with("tests/")) && !explicitly_targeted {
+            return false;
+        }
+        if exclude_clone.is_excluded_rel_unix(&rel_unix) && !explicitly_targeted {
+            return false;
+        }
+        true
+    });
+
+    for dent in builder.build().flatten() {
+        let p = dent.path();
+        if !dent.file_type().is_some_and(|ft| ft.is_dir()) || p == ws_root {
+            continue;
+        }
+        let can_dir = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if nested_crate_roots
+            .iter()
+            .any(|root| can_dir != *root && can_dir.starts_with(root))
+        {
+            continue;
+        }
+        let cand_manifest = can_dir.join("Cargo.toml");
+        if cand_manifest.is_file() && !known_manifests.contains(&cand_manifest) {
+            nested_crate_roots.push(can_dir);
+            found_set.insert(cand_manifest);
+        }
+    }
+
+    // Also allow explicit CLI `<paths>` to target a standalone nested crate inside a gitignored path!
+    for ep in explicit_paths {
+        if !ep.starts_with(ws_root) {
+            continue;
+        }
+        let mut cur = if ep.is_dir() {
+            Some(ep.as_path())
+        } else {
+            ep.parent()
+        };
+        while let Some(d) = cur {
+            if d == ws_root || !d.starts_with(ws_root) {
+                break;
+            }
+            let cand_manifest = d.join("Cargo.toml");
+            if cand_manifest.is_file() && !known_manifests.contains(&cand_manifest) {
+                found_set.insert(cand_manifest);
+                break;
+            }
+            cur = d.parent();
+        }
+    }
+
+    out.extend(found_set);
+}
+
 #[allow(dead_code)]
 fn _keep_table_import(_: &Table) {}
 
@@ -1825,5 +2256,18 @@ mod tests {
             parse_rustc_version_output("rustc 1.99.0-beta.2 (abcdef 2026-09-01)"),
             Some((RustMinorVersion::new(1, 99), "1.99.0-beta.2".to_string()))
         );
+    }
+
+    #[test]
+    fn parses_workspace_exclude_globs() {
+        let doc = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"examples/*\", \"fuzz\"]\n"
+            .parse::<DocumentMut>()
+            .unwrap();
+        let matcher = WorkspaceExcludeMatcher::from_root_doc(Some(&doc));
+        assert!(matcher.is_excluded_rel_unix("examples/demo"));
+        assert!(matcher.is_excluded_rel_unix("examples/demo/src/main.rs"));
+        assert!(matcher.is_excluded_rel_unix("fuzz"));
+        assert!(matcher.is_excluded_rel_unix("fuzz/fuzz_targets/f1.rs"));
+        assert!(!matcher.is_excluded_rel_unix("crates/core/src/lib.rs"));
     }
 }

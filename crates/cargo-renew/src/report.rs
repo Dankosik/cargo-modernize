@@ -16,6 +16,7 @@ pub const TABLE_COLLAPSE_THRESHOLD: usize = 50;
 pub struct ReportRenderOptions {
     pub summary_only: bool,
     pub is_narrowed: bool,
+    pub is_check_mode: bool,
     pub clippy_messages_supplied: bool,
 }
 
@@ -96,7 +97,9 @@ pub fn render_text_report(
     });
 
     let collapse_to_table = opts.summary_only
-        || (displayed_findings.len() > TABLE_COLLAPSE_THRESHOLD && !opts.is_narrowed);
+        || (displayed_findings.len() > TABLE_COLLAPSE_THRESHOLD
+            && !opts.is_narrowed
+            && !opts.is_check_mode);
 
     if !ordered_groups.is_empty() {
         out.push('\n');
@@ -104,7 +107,7 @@ pub fn render_text_report(
             render_rule_table(&ordered_groups, &mut out);
             if !opts.summary_only && displayed_findings.len() > TABLE_COLLAPSE_THRESHOLD {
                 out.push_str(
-                    "\nhint: >50 sites matched; narrow with --rule <id>, <path>, -p <pkg>, or --limit <n>\n",
+                    "\nhint: >50 sites matched; narrow with --rule <id>, --since <1.NN>, <path>, -p <pkg>, or --limit <n>, or baseline with --write-keep --reason \"...\"\n",
                 );
             }
         } else {
@@ -127,6 +130,139 @@ pub fn render_text_report(
     out.push('\n');
 
     out
+}
+
+/// Renders one non-collapsing line per site (`path:line:col: rule-id [since 1.NN, Applicability, fp8] old -> new`)
+/// plus `warning:` lines and the `summary:` footer (`--format compact`, `design.md §4.7`, `Р3-6`).
+pub fn render_compact_report(
+    report: &WorkspaceScanReport,
+    displayed_findings: &[WorkspaceFinding],
+    opts: ReportRenderOptions,
+) -> String {
+    let mut out = String::new();
+
+    for warn in &report.warnings {
+        out.push_str("warning: ");
+        out.push_str(warn);
+        out.push('\n');
+    }
+
+    let mut distinct_rules = BTreeSet::new();
+    for f in displayed_findings {
+        distinct_rules.insert(f.rule_id.as_str());
+    }
+
+    if !opts.summary_only {
+        for f in displayed_findings {
+            let app_label = ApplicabilityBucket::from_opt(f.applicability).label();
+            let fp8 = f.fingerprint.short_hex();
+            let old_one = collapse_inline_snippet(&f.matched_text, 120);
+            out.push_str(&format!(
+                "{}:{}:{}: {} [since {}, {}, {}] ",
+                f.rel_path, f.start.line, f.start.column, f.rule_id, f.since, app_label, fp8
+            ));
+            match &f.suggested_replacement {
+                Some(repl) if !repl.trim().is_empty() => {
+                    let new_one = collapse_inline_snippet(repl, 120);
+                    out.push_str(&old_one);
+                    out.push_str(" -> ");
+                    out.push_str(&new_one);
+                }
+                _ => {
+                    if !old_one.is_empty() {
+                        out.push_str(&old_one);
+                    } else {
+                        out.push_str(first_line_trimmed(&f.message));
+                    }
+                }
+            }
+            out.push('\n');
+        }
+    }
+
+    out.push_str(&format_summary_line(
+        displayed_findings.len(),
+        distinct_rules.len(),
+        &report.stats,
+        opts.clippy_messages_supplied,
+    ));
+    out.push('\n');
+
+    out
+}
+
+/// Renders non-collapsing native GitHub Actions workflow commands (`--format github`, `Р5 §5.3`).
+pub fn render_github_report(
+    report: &WorkspaceScanReport,
+    displayed_findings: &[WorkspaceFinding],
+    opts: ReportRenderOptions,
+) -> String {
+    let mut out = String::new();
+
+    for warn in &report.warnings {
+        out.push_str("::warning title=cargo-renew::");
+        out.push_str(&escape_github_data(warn));
+        out.push('\n');
+    }
+
+    if !opts.summary_only {
+        for f in displayed_findings {
+            let app_label = ApplicabilityBucket::from_opt(f.applicability).label();
+            let fp8 = f.fingerprint.short_hex();
+            let base_msg = first_line_trimmed(&f.message);
+            let mut full_msg = format!("{base_msg} [since {}, {app_label}, {fp8}]", f.since);
+            if let Some(ref repl) = f.suggested_replacement
+                && !repl.trim().is_empty()
+            {
+                let old_one = collapse_inline_snippet(&f.matched_text, 80);
+                let new_one = collapse_inline_snippet(repl, 80);
+                if !old_one.is_empty() {
+                    full_msg.push_str(&format!(" (`{old_one}` -> `{new_one}`)"));
+                } else {
+                    full_msg.push_str(&format!(" (-> `{new_one}`)"));
+                }
+            }
+            out.push_str(&format!(
+                "::warning file={},line={},col={},endLine={},endColumn={},title={}::{}\n",
+                escape_github_property(&f.rel_path),
+                f.start.line,
+                f.start.column,
+                f.end.line,
+                f.end.column,
+                escape_github_property(&f.rule_id),
+                escape_github_data(&full_msg),
+            ));
+        }
+    }
+
+    out
+}
+
+fn escape_github_data(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn escape_github_property(s: &str) -> String {
+    escape_github_data(s)
+        .replace(':', "%3A")
+        .replace(',', "%2C")
+}
+
+fn collapse_inline_snippet(raw: &str, max_chars: usize) -> String {
+    let joined = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined.chars().count() <= max_chars {
+        joined
+    } else {
+        let truncated: String = joined.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{truncated}...")
+    }
 }
 
 fn format_basis_line(
@@ -163,9 +299,14 @@ fn render_rule_table(groups: &[(&str, Vec<&WorkspaceFinding>)], out: &mut String
     for (rule_id, sites) in groups {
         let first = sites[0];
         let count_str = pluralize(sites.len(), "site", "sites");
+        let fixable_count = sites
+            .iter()
+            .filter(|s| s.applicability == Some(Applicability::MachineApplicable))
+            .count();
+        let fixable_str = format!("{fixable_count} fixable");
         let summary = first_line_trimmed(&first.message);
         out.push_str(&format!(
-            "{rule_id:<id_width$}  since {}  {count_str:>10}  {summary}\n",
+            "{rule_id:<id_width$}  since {}  {count_str:>10}  {fixable_str:>11}  {summary}\n",
             first.since
         ));
     }

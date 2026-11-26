@@ -443,14 +443,14 @@ return_family = "same_int_as_receiver"
 canonical_return_type = "Self"
 receiver_families = ["any_int"]
 verified_paths = [
-    "*const T::wrapping_add",
-    "*mut T::wrapping_add",
     "i128::wrapping_add",
     "i16::wrapping_add",
     "i32::wrapping_add",
     "i64::wrapping_add",
     "i8::wrapping_add",
     "isize::wrapping_add",
+    "u128::wrapping_add",
+    "u16::wrapping_add",
 ]
 
 [[method]]
@@ -460,14 +460,14 @@ return_family = "same_int_as_receiver"
 canonical_return_type = "Self"
 receiver_families = ["any_int"]
 verified_paths = [
-    "*const T::wrapping_sub",
-    "*mut T::wrapping_sub",
     "i128::wrapping_sub",
     "i16::wrapping_sub",
     "i32::wrapping_sub",
     "i64::wrapping_sub",
     "i8::wrapping_sub",
     "isize::wrapping_sub",
+    "u128::wrapping_sub",
+    "u16::wrapping_sub",
 ]
 
 [[method]]

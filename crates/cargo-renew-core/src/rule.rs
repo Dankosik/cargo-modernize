@@ -4,11 +4,14 @@
 use crate::context::TargetKind;
 use crate::inventory::{
     CrateTier, EditionChangeEntry, EditionInventoryFile, EntryKind, InventoryEntry, InventoryFile,
-    RustMinorVersion, StdReturnTypesFile,
+    InventoryItem, ItemKind, RustMinorVersion, StdReturnTypesFile, TriageHint,
 };
 use crate::preds::{CheckPred, CompiledEvalExpr, WherePred};
 use crate::syntax_adapter::{RustEdition, strip_raw_ident};
-use crate::template::{CompiledPattern, FragmentKind, rewrite_placeholders};
+use crate::template::{
+    AfterTemplateAnalysis, CompiledPattern, FragmentKind, analyze_after_template,
+    rewrite_placeholders,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -276,6 +279,14 @@ pub struct AfterSpec {
     pub template: BTreeMap<FragmentKind, String>,
 }
 
+/// Per-method namesake MSRV ceiling paired with its receiver placeholder in `after` (`Р5 §1.2.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamesakeReceiverCeiling {
+    pub receiver_hole: Option<String>,
+    pub msrv_ceiling: Option<RustMinorVersion>,
+    pub const_ceiling: Option<RustMinorVersion>,
+}
+
 /// Validated & compiled `[[form.after]]` replacement variant.
 #[derive(Debug, Clone)]
 pub struct CompiledAfter {
@@ -287,10 +298,21 @@ pub struct CompiledAfter {
     pub compute: BTreeMap<String, CompiledEvalExpr>,
     pub requires: Vec<String>,
     pub since: RustMinorVersion,
+    pub min_edition: Option<RustEdition>,
     pub crate_tier: CrateTier,
     pub const_allowed: bool,
     pub const_since: Option<RustMinorVersion>,
     pub verified_by: Option<VerifiedBy>,
+    /// Highest `since` among standard-library methods sharing a `.method(` name in `raw_src` (`Р3-2`).
+    pub namesake_msrv_ceiling: Option<RustMinorVersion>,
+    /// Highest `const_since` among standard-library methods sharing a `.method(` name in `raw_src` (`Р3-2`).
+    pub namesake_const_ceiling: Option<RustMinorVersion>,
+    /// Per-receiver namesake ceilings extracted from the `after` AST (`Р5 §1.2.1`).
+    pub namesake_receivers: Vec<NamesakeReceiverCeiling>,
+    /// AST-analyzed hole roles and control-flow/receiver positions in `after` (`Р5 §1.2.2`).
+    pub ast_analysis: AfterTemplateAnalysis,
+    /// True when this variant's `requires` includes a language or edition syntax stabilization (`Р4`).
+    pub introduces_new_syntax: bool,
 }
 
 /// Validated & compiled `[[form]]`.
@@ -334,6 +356,8 @@ pub struct CompiledRule {
     pub detector_where: Vec<(String, WherePred)>,
     pub detector_after: Vec<CompiledAfter>,
     pub forms: Vec<CompiledForm>,
+    /// True when any `requires` in this rule introduces new Rust surface syntax (`EntryKind::Lang` or edition syntax, `Р4`).
+    pub introduces_new_syntax: bool,
 }
 
 impl CompiledRule {
@@ -343,67 +367,8 @@ impl CompiledRule {
 }
 
 // ============================================================================
-// `InventoryIndex` (embedded `catalog/inventory/*.toml` + disk loader)
+// `InventoryIndex` (embedded `cargo-renew-catalog` + disk loader)
 // ============================================================================
-
-macro_rules! embed_release_inventories {
-    ($($file:literal),* $(,)?) => {
-        &[ $( ($file, include_str!(concat!("../../../catalog/inventory/", $file))) ),* ]
-    };
-}
-
-const EMBEDDED_RELEASE_INVENTORIES: &[(&str, &str)] = embed_release_inventories!(
-    "1.56.toml",
-    "1.57.toml",
-    "1.58.toml",
-    "1.59.toml",
-    "1.60.toml",
-    "1.61.toml",
-    "1.62.toml",
-    "1.63.toml",
-    "1.64.toml",
-    "1.65.toml",
-    "1.66.toml",
-    "1.67.toml",
-    "1.68.toml",
-    "1.69.toml",
-    "1.70.toml",
-    "1.71.toml",
-    "1.72.toml",
-    "1.73.toml",
-    "1.74.toml",
-    "1.75.toml",
-    "1.76.toml",
-    "1.77.toml",
-    "1.78.toml",
-    "1.79.toml",
-    "1.80.toml",
-    "1.81.toml",
-    "1.82.toml",
-    "1.83.toml",
-    "1.84.toml",
-    "1.85.toml",
-    "1.86.toml",
-    "1.87.toml",
-    "1.88.toml",
-    "1.89.toml",
-    "1.90.toml",
-    "1.91.toml",
-    "1.92.toml",
-    "1.93.toml",
-    "1.94.toml",
-    "1.95.toml",
-    "1.96.toml",
-    "1.97.toml",
-    "1.98.toml",
-    "1.99.toml",
-    "1.100.toml",
-);
-
-const EMBEDDED_EDITION_2021: &str = include_str!("../../../catalog/inventory/edition-2021.toml");
-const EMBEDDED_EDITION_2024: &str = include_str!("../../../catalog/inventory/edition-2024.toml");
-const EMBEDDED_STD_RETURN_TYPES: &str =
-    include_str!("../../../catalog/inventory/std-return-types.toml");
 
 #[derive(Debug, Clone)]
 pub struct InventoryIndex {
@@ -411,6 +376,10 @@ pub struct InventoryIndex {
     pub by_feature: BTreeMap<String, Vec<InventoryEntry>>,
     /// Maps canonical item path (`bool::ok_or`, `u32::cast_signed`, `std::sync::LazyLock`) -> `const_since`.
     pub path_const_since: BTreeMap<String, RustMinorVersion>,
+    /// Highest `since` observed across standard-library receiver methods sharing the same method name (`Р3-2`).
+    pub method_max_since: BTreeMap<String, RustMinorVersion>,
+    /// Highest `const_since` observed across standard-library receiver methods sharing the same method name (`Р3-2`).
+    pub method_max_const_since: BTreeMap<String, RustMinorVersion>,
     pub edition_by_id: BTreeMap<String, (RustEdition, RustMinorVersion, EditionChangeEntry)>,
     pub std_return_types: Option<StdReturnTypesFile>,
     pub max_rust_version: RustMinorVersion,
@@ -421,22 +390,47 @@ impl InventoryIndex {
         static INSTANCE: OnceLock<InventoryIndex> = OnceLock::new();
         INSTANCE.get_or_init(|| {
             let mut idx = Self::empty();
-            for (name, src) in EMBEDDED_RELEASE_INVENTORIES {
-                let file: InventoryFile =
-                    toml::from_str(src).unwrap_or_else(|e| panic!("invalid embedded {name}: {e}"));
-                idx.ingest_release_file(file);
+            let (maj, min) = cargo_renew_catalog::PRECOMPUTED_MAX_RUST_VERSION;
+            idx.max_rust_version = RustMinorVersion::new(maj, min);
+
+            for pe in cargo_renew_catalog::PRECOMPUTED_RELEASE_ENTRIES {
+                let entry = convert_precomputed_entry(pe);
+                idx.ingest_entry(entry);
             }
-            let ed21: EditionInventoryFile =
-                toml::from_str(EMBEDDED_EDITION_2021).expect("valid edition-2021.toml");
-            idx.ingest_edition_file(ed21);
-            let ed24: EditionInventoryFile =
-                toml::from_str(EMBEDDED_EDITION_2024).expect("valid edition-2024.toml");
-            idx.ingest_edition_file(ed24);
-            let srt: StdReturnTypesFile =
-                toml::from_str(EMBEDDED_STD_RETURN_TYPES).expect("valid std-return-types.toml");
-            idx.std_return_types = Some(srt);
+            for ed_pe in cargo_renew_catalog::PRECOMPUTED_EDITION_ENTRIES {
+                if let Ok(ed) = ed_pe.edition.parse::<RustEdition>() {
+                    let ver = RustMinorVersion::new(ed_pe.rust_version.0, ed_pe.rust_version.1);
+                    let entry = EditionChangeEntry {
+                        id: ed_pe.id.to_string(),
+                        category: ed_pe.category.to_string(),
+                        title: ed_pe.title.to_string(),
+                        chapter_path: ed_pe.chapter_path.to_string(),
+                        lang_features: ed_pe
+                            .lang_features
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect(),
+                        summary: ed_pe.summary.to_string(),
+                        docs_url: ed_pe.docs_url.to_string(),
+                        triage_hint: ed_pe.triage_hint.and_then(parse_triage_hint_str),
+                    };
+                    idx.edition_by_id.insert(entry.id.clone(), (ed, ver, entry));
+                }
+            }
             idx
         })
+    }
+
+    /// Lazily loads `std-return-types.toml` on first request (`T13`, zero cold-start TOML cost, `Р5`).
+    pub fn std_return_types_loaded(&self) -> Option<&StdReturnTypesFile> {
+        if let Some(ref custom) = self.std_return_types {
+            return Some(custom);
+        }
+        static BUILTIN_SRT: OnceLock<StdReturnTypesFile> = OnceLock::new();
+        Some(BUILTIN_SRT.get_or_init(|| {
+            toml::from_str(cargo_renew_catalog::EMBEDDED_STD_RETURN_TYPES_TOML)
+                .expect("valid embedded std-return-types.toml")
+        }))
     }
 
     pub fn empty() -> Self {
@@ -444,6 +438,8 @@ impl InventoryIndex {
             by_id: BTreeMap::new(),
             by_feature: BTreeMap::new(),
             path_const_since: BTreeMap::new(),
+            method_max_since: BTreeMap::new(),
+            method_max_const_since: BTreeMap::new(),
             edition_by_id: BTreeMap::new(),
             std_return_types: None,
             max_rust_version: RustMinorVersion::new(1, 56),
@@ -485,13 +481,35 @@ impl InventoryIndex {
             self.max_rust_version = file.rust_version;
         }
         for entry in file.entries {
-            if let Some(cs) = entry.const_since {
-                for item in &entry.items {
-                    for p in &item.paths {
-                        self.path_const_since
-                            .entry(p.clone())
+            self.ingest_entry(entry);
+        }
+    }
+
+    pub fn ingest_entry(&mut self, entry: InventoryEntry) {
+        if entry.since > self.max_rust_version {
+            self.max_rust_version = entry.since;
+        }
+        if let Some(cs) = entry.const_since {
+            for item in &entry.items {
+                let is_recv_method = item
+                    .signature
+                    .as_deref()
+                    .is_some_and(|sig| sig.contains("self"));
+                for p in &item.paths {
+                    self.path_const_since
+                        .entry(p.clone())
+                        .and_modify(|prev| {
+                            if cs < *prev {
+                                *prev = cs;
+                            }
+                        })
+                        .or_insert(cs);
+                    if entry.kind != EntryKind::Deprecated && is_recv_method {
+                        let leaf = p.rsplit("::").next().unwrap_or(p);
+                        self.method_max_const_since
+                            .entry(leaf.to_string())
                             .and_modify(|prev| {
-                                if cs < *prev {
+                                if cs > *prev {
                                     *prev = cs;
                                 }
                             })
@@ -499,14 +517,35 @@ impl InventoryIndex {
                     }
                 }
             }
-            if let Some(ref feat) = entry.feature {
-                self.by_feature
-                    .entry(feat.clone())
-                    .or_default()
-                    .push(entry.clone());
-            }
-            self.by_id.insert(entry.id.clone(), entry);
         }
+        if entry.kind == EntryKind::Lib {
+            for item in &entry.items {
+                if item
+                    .signature
+                    .as_deref()
+                    .is_some_and(|sig| sig.contains("self"))
+                {
+                    for p in &item.paths {
+                        let leaf = p.rsplit("::").next().unwrap_or(p);
+                        self.method_max_since
+                            .entry(leaf.to_string())
+                            .and_modify(|prev| {
+                                if entry.since > *prev {
+                                    *prev = entry.since;
+                                }
+                            })
+                            .or_insert(entry.since);
+                    }
+                }
+            }
+        }
+        if let Some(ref feat) = entry.feature {
+            self.by_feature
+                .entry(feat.clone())
+                .or_default()
+                .push(entry.clone());
+        }
+        self.by_id.insert(entry.id.clone(), entry);
     }
 
     pub fn ingest_edition_file(&mut self, file: EditionInventoryFile) {
@@ -560,6 +599,101 @@ impl InventoryIndex {
     }
 }
 
+fn convert_precomputed_entry(
+    pe: &cargo_renew_catalog::PrecomputedInventoryEntry,
+) -> InventoryEntry {
+    let kind = match pe.kind {
+        "lang" => EntryKind::Lang,
+        "lib" => EntryKind::Lib,
+        "const" => EntryKind::Const,
+        "bound_relaxation" => EntryKind::BoundRelaxation,
+        "note" => EntryKind::Note,
+        "deprecated" => EntryKind::Deprecated,
+        _ => EntryKind::Lib,
+    };
+    let items = pe
+        .items
+        .iter()
+        .map(|it| InventoryItem {
+            item_kind: parse_item_kind_str(it.item_kind),
+            family: it.family.map(str::to_string),
+            paths: it.paths.iter().map(|s| (*s).to_string()).collect(),
+            trait_ref: it.trait_ref.map(str::to_string),
+            self_types: it.self_types.iter().map(|s| (*s).to_string()).collect(),
+            where_bounds: it.where_bounds.map(str::to_string),
+            previously_in: it.previously_in.and_then(parse_crate_tier_str),
+            previous_since: it
+                .previous_since
+                .map(|(ma, mi)| RustMinorVersion::new(ma, mi)),
+            reexport_of: it.reexport_of.map(str::to_string),
+            is_prelude: it.is_prelude,
+            signature: it.signature.map(str::to_string),
+            before_signature: it.before_signature.map(str::to_string),
+            after_signature: it.after_signature.map(str::to_string),
+            body: it.body.map(str::to_string),
+            methods: it.methods.iter().map(|s| (*s).to_string()).collect(),
+            docs_url: it.docs_url.map(str::to_string),
+        })
+        .collect();
+
+    InventoryEntry {
+        id: pe.id.to_string(),
+        kind,
+        feature: pe.feature.map(str::to_string),
+        since: RustMinorVersion::new(pe.since.0, pe.since.1),
+        const_since: pe.const_since.map(|(ma, mi)| RustMinorVersion::new(ma, mi)),
+        available_in: pe.available_in.and_then(parse_crate_tier_str),
+        triage_hint: pe.triage_hint.and_then(parse_triage_hint_str),
+        clippy_msrvs: pe.clippy_msrvs.iter().map(|s| (*s).to_string()).collect(),
+        section: pe.section.map(str::to_string),
+        summary: pe.summary.map(str::to_string),
+        pr_url: pe.pr_url.map(str::to_string),
+        items,
+    }
+}
+
+fn parse_crate_tier_str(s: &str) -> Option<CrateTier> {
+    match s {
+        "core" => Some(CrateTier::Core),
+        "alloc" => Some(CrateTier::Alloc),
+        "std" => Some(CrateTier::Std),
+        "proc_macro" => Some(CrateTier::ProcMacro),
+        _ => None,
+    }
+}
+
+fn parse_triage_hint_str(s: &str) -> Option<TriageHint> {
+    match s {
+        "has_trivial_body" => Some(TriageHint::HasTrivialBody),
+        "trait_conversion" => Some(TriageHint::TraitConversion),
+        "const_lifting" => Some(TriageHint::ConstLifting),
+        "prelude_or_promotion" => Some(TriageHint::PreludeOrPromotion),
+        "non_deprecated_alias_companion" => Some(TriageHint::NonDeprecatedAliasCompanion),
+        _ => None,
+    }
+}
+
+fn parse_item_kind_str(s: &str) -> ItemKind {
+    match s {
+        "fn" => ItemKind::Fn,
+        "assoc_fn" => ItemKind::AssocFn,
+        "assoc_const" => ItemKind::AssocConst,
+        "const" => ItemKind::Const,
+        "static" => ItemKind::Static,
+        "struct" => ItemKind::Struct,
+        "enum" => ItemKind::Enum,
+        "union" => ItemKind::Union,
+        "trait" => ItemKind::Trait,
+        "type_alias" => ItemKind::TypeAlias,
+        "macro" => ItemKind::Macro,
+        "trait_impl" => ItemKind::TraitImpl,
+        "crate_promotion" => ItemKind::CratePromotion,
+        "reexport" => ItemKind::Reexport,
+        "type_param_default" => ItemKind::TypeParamDefault,
+        _ => ItemKind::Fn,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ResolvedReq {
     Entries(Vec<InventoryEntry>),
@@ -577,6 +711,7 @@ struct DerivedMetadata {
     const_allowed: bool,
     const_since: Option<RustMinorVersion>,
     min_edition: Option<RustEdition>,
+    introduces_new_syntax: bool,
 }
 
 fn derive_metadata_from_requires(
@@ -600,6 +735,7 @@ fn derive_metadata_from_requires(
     let mut all_lib_reqs_const = true;
     let mut max_const_since: Option<RustMinorVersion> = None;
     let mut min_edition: Option<RustEdition> = None;
+    let mut introduces_new_syntax = false;
 
     let hint_idents: BTreeSet<String> = after_src_hint.map(extract_ident_set).unwrap_or_default();
 
@@ -612,10 +748,14 @@ fn derive_metadata_from_requires(
             } => {
                 since = since.max(ed_since);
                 min_edition = Some(min_edition.map_or(edition, |prev| prev.max(edition)));
+                introduces_new_syntax = true;
             }
             ResolvedReq::Entries(entries) => {
                 for entry in &entries {
                     since = since.max(entry.since);
+                    if entry.kind == EntryKind::Lang {
+                        introduces_new_syntax = true;
+                    }
                     if let Some(tier) = entry.available_in {
                         inferred_tier = inferred_tier.max(tier);
                     }
@@ -692,6 +832,7 @@ fn derive_metadata_from_requires(
         const_allowed,
         const_since,
         min_edition,
+        introduces_new_syntax,
     })
 }
 
@@ -816,7 +957,7 @@ impl CompiledRule {
             }
         }
 
-        let mut edition = raw.edition;
+        let explicit_edition = raw.edition;
 
         // Compile `[[form]]`s
         let mut compiled_forms = Vec::with_capacity(raw.form.len());
@@ -830,7 +971,7 @@ impl CompiledRule {
                 ));
             }
             let (&before_kind, before_src) = fspec.before.iter().next().unwrap();
-            let pattern = CompiledPattern::compile(before_kind, before_src, edition)
+            let pattern = CompiledPattern::compile(before_kind, before_src, explicit_edition)
                 .map_err(|e| format!("rule `{}` form #{form_idx} `before`: {e}", raw.id))?;
 
             let mut where_preds = Vec::new();
@@ -873,9 +1014,6 @@ impl CompiledRule {
                     None,
                     inventory,
                 )?;
-                if let Some(ed) = meta.min_edition {
-                    edition = Some(edition.map_or(ed, |prev| prev.max(ed)));
-                }
                 all_variant_metas.push(meta);
             } else {
                 for (after_idx, aspec) in fspec.after.into_iter().enumerate() {
@@ -889,12 +1027,9 @@ impl CompiledRule {
                         raw.crate_tier,
                         raw.const_override,
                         raw.verified_by,
-                        edition,
+                        explicit_edition,
                         inventory,
                     )?;
-                    if let Some(ed) = meta.min_edition {
-                        edition = Some(edition.map_or(ed, |prev| prev.max(ed)));
-                    }
                     all_variant_metas.push(meta);
                     compiled_afters.push(ca);
                 }
@@ -931,9 +1066,6 @@ impl CompiledRule {
                     None,
                     inventory,
                 )?;
-                if let Some(ed) = meta.min_edition {
-                    edition = Some(edition.map_or(ed, |prev| prev.max(ed)));
-                }
                 all_variant_metas.push(meta);
             } else {
                 for (after_idx, aspec) in raw.after.into_iter().enumerate() {
@@ -947,24 +1079,32 @@ impl CompiledRule {
                         raw.crate_tier,
                         raw.const_override,
                         raw.verified_by,
-                        edition,
+                        explicit_edition,
                         inventory,
                     )?;
-                    if let Some(ed) = meta.min_edition {
-                        edition = Some(edition.map_or(ed, |prev| prev.max(ed)));
-                    }
                     all_variant_metas.push(meta);
                     detector_after.push(ca);
                 }
             }
         }
 
-        // Rule-level `since` is the minimum across variants (`design.md §4.6` line 694)!
+        // Rule-level `since` and `edition` are the minimum across variants so fallback variants remain reachable (`design.md §4.6`, `Р5 §1.2.3`)!
         let since = all_variant_metas
             .iter()
             .map(|m| m.since)
             .min()
             .ok_or_else(|| format!("rule `{}` had no resolvable `requires`", raw.id))?;
+        let edition = explicit_edition.or_else(|| {
+            if all_variant_metas.is_empty() {
+                None
+            } else {
+                all_variant_metas
+                    .iter()
+                    .map(|m| m.min_edition)
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|eds| eds.into_iter().min())
+            }
+        });
         let crate_tier = all_variant_metas
             .iter()
             .map(|m| m.crate_tier)
@@ -974,6 +1114,7 @@ impl CompiledRule {
         let const_since = all_variant_metas.iter().filter_map(|m| m.const_since).min();
 
         let clippy_lints = raw.clippy_lint.map(OneOrMany::into_vec).unwrap_or_default();
+        let introduces_new_syntax = all_variant_metas.iter().any(|m| m.introduces_new_syntax);
 
         Ok(Self {
             id: raw.id,
@@ -1003,6 +1144,7 @@ impl CompiledRule {
             detector_where,
             detector_after,
             forms: compiled_forms,
+            introduces_new_syntax,
         })
     }
 }
@@ -1018,7 +1160,7 @@ fn compile_after_spec(
     rule_tier: Option<CrateTier>,
     rule_const: Option<bool>,
     rule_verified_by: Option<VerifiedBy>,
-    edition: Option<RustEdition>,
+    explicit_edition: Option<RustEdition>,
     inventory: &InventoryIndex,
 ) -> Result<(CompiledAfter, DerivedMetadata), String> {
     let loc = match form_idx {
@@ -1031,7 +1173,30 @@ fn compile_after_spec(
         ));
     }
     let (&kind, raw_src) = aspec.template.iter().next().unwrap();
-    let parse_ed = edition.unwrap_or(RustEdition::Edition2024);
+
+    let effective_requires = if aspec.requires.is_empty() {
+        rule_requires.to_vec()
+    } else {
+        aspec.requires
+    };
+    let explicit_tier = aspec.crate_tier.or(rule_tier);
+    let explicit_const = aspec.const_override.or(rule_const);
+    let meta = derive_metadata_from_requires(
+        rule_id,
+        &effective_requires,
+        explicit_tier,
+        explicit_const,
+        Some(raw_src),
+        inventory,
+    )?;
+
+    let min_edition = match (explicit_edition, meta.min_edition) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let parse_ed = min_edition.unwrap_or(RustEdition::Edition2024);
     let rewritten = rewrite_placeholders(raw_src, parse_ed).map_err(|e| format!("{loc}: {e}"))?;
 
     let when = match aspec.when {
@@ -1040,8 +1205,12 @@ fn compile_after_spec(
     };
 
     let mut compute = BTreeMap::new();
+    let mut compute_sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (k, expr_str) in aspec.compute {
         let clean_k = k.strip_prefix('$').unwrap_or(&k).to_string();
+        if let Ok(rw_comp) = rewrite_placeholders(&expr_str, RustEdition::Edition2024) {
+            compute_sources.insert(clean_k.clone(), rw_comp.hole_counts.into_keys().collect());
+        }
         let compiled = CompiledEvalExpr::compile(&expr_str)
             .map_err(|e| format!("{loc} `compute.{clean_k}`: {e}"))?;
         compute.insert(clean_k, compiled);
@@ -1064,21 +1233,62 @@ fn compile_after_spec(
         }
     }
 
-    let effective_requires = if aspec.requires.is_empty() {
-        rule_requires.to_vec()
-    } else {
-        aspec.requires
-    };
-    let explicit_tier = aspec.crate_tier.or(rule_tier);
-    let explicit_const = aspec.const_override.or(rule_const);
-    let meta = derive_metadata_from_requires(
-        rule_id,
-        &effective_requires,
-        explicit_tier,
-        explicit_const,
-        Some(raw_src),
-        inventory,
-    )?;
+    let mut ast_analysis = analyze_after_template(kind, &rewritten.rewritten_src, parse_ed);
+    // Propagate `compute`-derived holes (`compute = { nc = "negate($c)" }`) into `closure_holes` / `async_or_try_holes`
+    // so control-flow checks see underlying `before` holes as well (`Р5 §1.2.2`).
+    for (comp_key, src_holes) in &compute_sources {
+        if ast_analysis.closure_holes.contains(comp_key) {
+            ast_analysis.closure_holes.extend(src_holes.iter().cloned());
+        }
+        if ast_analysis.async_or_try_holes.contains(comp_key) {
+            ast_analysis
+                .async_or_try_holes
+                .extend(src_holes.iter().cloned());
+        }
+    }
+
+    let mut namesake_msrv_ceiling = None;
+    let mut namesake_const_ceiling = None;
+    let mut namesake_receivers = Vec::new();
+    for mc in &ast_analysis.method_calls {
+        if mc.receiver_is_concrete_literal {
+            continue;
+        }
+        let m_ceil = inventory
+            .method_max_since
+            .get(&mc.method_name)
+            .copied()
+            .filter(|&max_s| max_s > meta.since);
+        let c_ceil = inventory
+            .method_max_const_since
+            .get(&mc.method_name)
+            .copied()
+            .filter(|&max_cs| meta.const_since.is_some_and(|cs| max_cs > cs));
+        if let Some(max_s) = m_ceil {
+            namesake_msrv_ceiling =
+                Some(namesake_msrv_ceiling.map_or(max_s, |prev: RustMinorVersion| prev.max(max_s)));
+        }
+        if let Some(max_cs) = c_ceil {
+            namesake_const_ceiling = Some(
+                namesake_const_ceiling.map_or(max_cs, |prev: RustMinorVersion| prev.max(max_cs)),
+            );
+        }
+        if m_ceil.is_some() || c_ceil.is_some() {
+            let mapped_recv = mc.receiver_hole.as_ref().and_then(|h| {
+                if let Some(srcs) = compute_sources.get(h) {
+                    (srcs.len() == 1).then(|| srcs[0].clone())
+                } else {
+                    Some(h.clone())
+                }
+            });
+            namesake_receivers.push(NamesakeReceiverCeiling {
+                receiver_hole: mapped_recv,
+                msrv_ceiling: m_ceil,
+                const_ceiling: c_ceil,
+            });
+        }
+    }
+    let introduces_new_syntax = meta.introduces_new_syntax;
 
     Ok((
         CompiledAfter {
@@ -1090,10 +1300,16 @@ fn compile_after_spec(
             compute,
             requires: effective_requires,
             since: meta.since,
+            min_edition,
             crate_tier: meta.crate_tier,
             const_allowed: meta.const_allowed,
             const_since: meta.const_since,
             verified_by: aspec.verified_by.or(rule_verified_by),
+            namesake_msrv_ceiling,
+            namesake_const_ceiling,
+            namesake_receivers,
+            ast_analysis,
+            introduces_new_syntax,
         },
         meta,
     ))
@@ -1286,5 +1502,52 @@ before.expr = "foo_b($x)"
         )
         .unwrap();
         assert!(validate_rule_set(&[r1, r2]).is_err());
+    }
+
+    #[test]
+    fn computes_namesake_msrv_ceiling_and_min_syn_metadata() {
+        let inv = InventoryIndex::builtin();
+        let abs_diff_rule = CompiledRule::from_toml_str(
+            r#"
+id = "int-abs-diff"
+message = "Use abs_diff."
+requires = ["int_abs_diff"]
+confidence = "check"
+verified-by = "build"
+status = "preview"
+behavior = "none"
+[[form]]
+before.expr = "if $a > $b { $a - $b } else { $b - $a }"
+[[form.after]]
+expr = "$a.abs_diff($b)"
+"#,
+            inv,
+        )
+        .unwrap();
+        assert_eq!(abs_diff_rule.since, RustMinorVersion::new(1, 60));
+        // `Duration::abs_diff` was stabilized later (1.81+), so `.abs_diff(` has a namesake ceiling > 1.60!
+        let ceiling = abs_diff_rule.forms[0].after[0]
+            .namesake_msrv_ceiling
+            .expect("expected namesake ceiling from Duration::abs_diff");
+        assert!(ceiling >= RustMinorVersion::new(1, 81));
+
+        let cstr_rule = CompiledRule::from_toml_str(
+            r#"
+id = "cstr-lit"
+message = "Use c-string literal."
+requires = ["c_str_literals"]
+confidence = "exact"
+status = "preview"
+behavior = "none"
+[[form]]
+before.expr = "CStr::from_bytes_with_nul_unchecked($b)"
+[[form.after]]
+expr = "c\"hello\""
+"#,
+            inv,
+        )
+        .unwrap();
+        assert!(!abs_diff_rule.introduces_new_syntax);
+        assert!(cstr_rule.introduces_new_syntax);
     }
 }

@@ -157,6 +157,15 @@ fn collect_adjacent_doc_groups(file_root: &SyntaxNode, body: &str) -> Vec<DocGro
             if tokens.is_empty() {
                 return;
             }
+            // Fast pre-check (`Р3-5`): skip allocating `RawDocLine`s for doc groups without any fence delimiter!
+            let has_fence_chars = tokens
+                .iter()
+                .any(|t| t.text().contains("```") || t.text().contains("~~~"));
+            if !has_fence_chars {
+                tokens.clear();
+                *host = None;
+                return;
+            }
             let mut raw_lines = Vec::new();
             for tok in tokens.iter() {
                 append_token_doc_lines(tok, body, &mut raw_lines);

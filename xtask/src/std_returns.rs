@@ -359,12 +359,15 @@ pub fn build_verified_std_return_types(
     let mut methods = Vec::new();
     for spec in CURATED_STD_METHODS {
         let suffix = format!("::{}", spec.name);
+        let allows_raw_ptr = spec.receiver_families.contains(&"raw_ptr")
+            || spec.receiver_families.contains(&"slice_or_vec");
         let mut verified_paths: Vec<String> = snapshot
             .items
             .iter()
             .filter(|it| {
                 it.item_kind == ItemKind::AssocFn
                     && it.canonical_path.ends_with(&suffix)
+                    && (allows_raw_ptr || !it.canonical_path.starts_with('*'))
                     && (it
                         .signature_at_item_stab
                         .contains(spec.expected_ret_substring)

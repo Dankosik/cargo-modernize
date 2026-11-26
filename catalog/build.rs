@@ -1,0 +1,329 @@
+//! Pre-digests `catalog/inventory/*.toml` into compact `&'static` Rust tables at build time (`Р5`)
+//! and embeds `catalog/` rules, fixtures, and config TOMLs from inside `CARGO_MANIFEST_DIR`
+//! with recursive subdirectory `cargo::rerun-if-changed` tracking.
+
+use serde::Deserialize;
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+struct RawInvFile {
+    rust_version: String,
+    #[serde(rename = "entry", default)]
+    entries: Vec<RawInvEntry>,
+}
+
+#[derive(Deserialize)]
+struct RawInvEntry {
+    id: String,
+    kind: String,
+    feature: Option<String>,
+    since: String,
+    const_since: Option<String>,
+    available_in: Option<String>,
+    triage_hint: Option<String>,
+    #[serde(default)]
+    clippy_msrvs: Vec<String>,
+    section: Option<String>,
+    summary: Option<String>,
+    pr_url: Option<String>,
+    #[serde(default)]
+    items: Vec<RawInvItem>,
+}
+
+#[derive(Deserialize)]
+struct RawInvItem {
+    item_kind: String,
+    family: Option<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+    trait_ref: Option<String>,
+    #[serde(default)]
+    self_types: Vec<String>,
+    where_bounds: Option<String>,
+    previously_in: Option<String>,
+    previous_since: Option<String>,
+    reexport_of: Option<String>,
+    is_prelude: Option<bool>,
+    signature: Option<String>,
+    before_signature: Option<String>,
+    after_signature: Option<String>,
+    body: Option<String>,
+    #[serde(default)]
+    methods: Vec<String>,
+    docs_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawEditionFile {
+    edition: String,
+    rust_version: String,
+    #[serde(rename = "entry", default)]
+    entries: Vec<RawEditionEntry>,
+}
+
+#[derive(Deserialize)]
+struct RawEditionEntry {
+    id: String,
+    category: String,
+    title: String,
+    chapter_path: String,
+    #[serde(default)]
+    lang_features: Vec<String>,
+    summary: String,
+    docs_url: String,
+    triage_hint: Option<String>,
+}
+
+fn parse_ver_pair(raw: &str) -> (u32, u32) {
+    let core = raw.trim().split(['-', '+']).next().unwrap_or("1.56");
+    let mut parts = core.split('.');
+    let maj: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let min: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(56);
+    (maj, min)
+}
+
+fn collect_toml_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    println!("cargo::rerun-if-changed={}", dir.display());
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_toml_files(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("toml") {
+            println!("cargo::rerun-if-changed={}", p.display());
+            out.push(p);
+        }
+    }
+}
+
+fn collect_all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    println!("cargo::rerun-if-changed={}", dir.display());
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_all_files(&p, out);
+        } else if p.is_file() {
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+            if fname.starts_with('.') {
+                continue;
+            }
+            println!("cargo::rerun-if-changed={}", p.display());
+            out.push(p);
+        }
+    }
+}
+
+fn to_manifest_rel_unix(manifest_dir: &Path, p: &Path) -> String {
+    p.strip_prefix(manifest_dir)
+        .expect("path must reside inside catalog/")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn fmt_opt_str(opt: &Option<String>) -> String {
+    match opt {
+        Some(s) => format!("Some({s:?})"),
+        None => "None".to_string(),
+    }
+}
+
+fn fmt_opt_ver(opt: &Option<String>) -> String {
+    match opt {
+        Some(s) => {
+            let (ma, mi) = parse_ver_pair(s);
+            format!("Some(({ma}, {mi}))")
+        }
+        None => "None".to_string(),
+    }
+}
+
+fn fmt_str_slice(list: &[String]) -> String {
+    if list.is_empty() {
+        return "&[]".to_string();
+    }
+    let items: Vec<String> = list.iter().map(|s| format!("{s:?}")).collect();
+    format!("&[{}]", items.join(", "))
+}
+
+fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+
+    let mut inv_files = Vec::new();
+    collect_toml_files(&manifest_dir.join("inventory"), &mut inv_files);
+
+    let mut rule_files = Vec::new();
+    collect_toml_files(&manifest_dir.join("rules"), &mut rule_files);
+
+    let mut fixture_files = Vec::new();
+    let fixtures_dir = manifest_dir.join("fixtures");
+    collect_all_files(&fixtures_dir, &mut fixture_files);
+
+    let mut code = String::with_capacity(512 * 1024);
+    code.push_str("// @generated by catalog/build.rs\n");
+
+    let mut max_ver = (1u32, 56u32);
+    let mut release_entries_code = String::with_capacity(384 * 1024);
+    let mut edition_entries_code = String::with_capacity(16 * 1024);
+
+    code.push_str("pub const EMBEDDED_INVENTORIES: &[(&str, &str)] = &[\n");
+    for p in &inv_files {
+        let fname = p.file_name().unwrap().to_string_lossy();
+        let rel = to_manifest_rel_unix(&manifest_dir, p);
+        let _ = writeln!(
+            code,
+            "    ({fname:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {rel:?}))),",
+            fname = fname.as_ref(),
+        );
+
+        let raw = fs::read_to_string(p).expect("read inventory file");
+        if fname.starts_with("edition-") {
+            let ef: RawEditionFile = toml::from_str(&raw)
+                .unwrap_or_else(|e| panic!("invalid edition inventory {}: {e}", p.display()));
+            let rv = parse_ver_pair(&ef.rust_version);
+            for e in &ef.entries {
+                let _ = writeln!(
+                    edition_entries_code,
+                    "    PrecomputedEditionEntry {{ edition: {:?}, rust_version: ({}, {}), id: {:?}, category: {:?}, title: {:?}, chapter_path: {:?}, lang_features: {}, summary: {:?}, docs_url: {:?}, triage_hint: {} }},",
+                    ef.edition,
+                    rv.0,
+                    rv.1,
+                    e.id,
+                    e.category,
+                    e.title,
+                    e.chapter_path,
+                    fmt_str_slice(&e.lang_features),
+                    e.summary,
+                    e.docs_url,
+                    fmt_opt_str(&e.triage_hint),
+                );
+            }
+        } else if fname.starts_with("1.") {
+            let rf: RawInvFile = toml::from_str(&raw)
+                .unwrap_or_else(|e| panic!("invalid release inventory {}: {e}", p.display()));
+            let rv = parse_ver_pair(&rf.rust_version);
+            if rv > max_ver {
+                max_ver = rv;
+            }
+            for e in &rf.entries {
+                let since = parse_ver_pair(&e.since);
+                let mut items_buf = String::from("&[");
+                for it in &e.items {
+                    let is_prel = match it.is_prelude {
+                        Some(b) => format!("Some({b})"),
+                        None => "None".to_string(),
+                    };
+                    let _ = write!(
+                        items_buf,
+                        "PrecomputedInventoryItem {{ item_kind: {:?}, family: {}, paths: {}, trait_ref: {}, self_types: {}, where_bounds: {}, previously_in: {}, previous_since: {}, reexport_of: {}, is_prelude: {}, signature: {}, before_signature: {}, after_signature: {}, body: {}, methods: {}, docs_url: {} }}, ",
+                        it.item_kind,
+                        fmt_opt_str(&it.family),
+                        fmt_str_slice(&it.paths),
+                        fmt_opt_str(&it.trait_ref),
+                        fmt_str_slice(&it.self_types),
+                        fmt_opt_str(&it.where_bounds),
+                        fmt_opt_str(&it.previously_in),
+                        fmt_opt_ver(&it.previous_since),
+                        fmt_opt_str(&it.reexport_of),
+                        is_prel,
+                        fmt_opt_str(&it.signature),
+                        fmt_opt_str(&it.before_signature),
+                        fmt_opt_str(&it.after_signature),
+                        fmt_opt_str(&it.body),
+                        fmt_str_slice(&it.methods),
+                        fmt_opt_str(&it.docs_url),
+                    );
+                }
+                items_buf.push(']');
+                let _ = writeln!(
+                    release_entries_code,
+                    "    PrecomputedInventoryEntry {{ id: {:?}, kind: {:?}, feature: {}, since: ({}, {}), const_since: {}, available_in: {}, triage_hint: {}, clippy_msrvs: {}, section: {}, summary: {}, pr_url: {}, items: {} }},",
+                    e.id,
+                    e.kind,
+                    fmt_opt_str(&e.feature),
+                    since.0,
+                    since.1,
+                    fmt_opt_ver(&e.const_since),
+                    fmt_opt_str(&e.available_in),
+                    fmt_opt_str(&e.triage_hint),
+                    fmt_str_slice(&e.clippy_msrvs),
+                    fmt_opt_str(&e.section),
+                    fmt_opt_str(&e.summary),
+                    fmt_opt_str(&e.pr_url),
+                    items_buf,
+                );
+            }
+        }
+    }
+    code.push_str("];\n\n");
+
+    let _ = writeln!(
+        code,
+        "pub const PRECOMPUTED_MAX_RUST_VERSION: (u32, u32) = ({}, {});\n",
+        max_ver.0, max_ver.1
+    );
+    code.push_str("pub const PRECOMPUTED_RELEASE_ENTRIES: &[PrecomputedInventoryEntry] = &[\n");
+    code.push_str(&release_entries_code);
+    code.push_str("];\n\n");
+
+    code.push_str("pub const PRECOMPUTED_EDITION_ENTRIES: &[PrecomputedEditionEntry] = &[\n");
+    code.push_str(&edition_entries_code);
+    code.push_str("];\n\n");
+
+    code.push_str("pub const EMBEDDED_STD_RETURN_TYPES_TOML: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/inventory/std-return-types.toml\"));\n\n");
+
+    code.push_str("pub const EMBEDDED_AST_RULES: &[(&str, &str)] = &[\n");
+    for p in &rule_files {
+        let rel = to_manifest_rel_unix(&manifest_dir, p);
+        let _ = writeln!(
+            code,
+            "    ({rel:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {rel:?}))),",
+        );
+    }
+    code.push_str("];\n\n");
+
+    code.push_str("pub const EMBEDDED_FIXTURES: &[(&str, &str)] = &[\n");
+    for p in &fixture_files {
+        if fs::read_to_string(p).is_err() {
+            continue;
+        }
+        let fix_rel = p
+            .strip_prefix(&fixtures_dir)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let manifest_rel = to_manifest_rel_unix(&manifest_dir, p);
+        let _ = writeln!(
+            code,
+            "    ({fix_rel:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {manifest_rel:?}))),",
+        );
+    }
+    code.push_str("];\n\n");
+
+    for (const_name, rel_file) in [
+        ("EMBEDDED_REEXPORTS_TOML", "reexports.toml"),
+        ("EMBEDDED_TRIAGE_TOML", "triage.toml"),
+        ("EMBEDDED_MANIFEST_RULES_TOML", "manifest-rules.toml"),
+        ("EMBEDDED_TEXT_RULES_TOML", "text-rules.toml"),
+    ] {
+        let p = manifest_dir.join(rel_file);
+        println!("cargo::rerun-if-changed={}", p.display());
+        let _ = writeln!(
+            code,
+            "pub const {const_name}: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {rel_file:?}));",
+        );
+    }
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out_dir.join("embedded_catalog.rs"), code)
+        .expect("failed to write embedded_catalog.rs");
+}

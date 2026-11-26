@@ -855,6 +855,264 @@ pub fn is_any_literal_node(node: &SyntaxNode) -> bool {
     parse_int_literal_node(&stripped).is_some() || is_float_literal_node(&stripped)
 }
 
+/// Zero-allocation structural AST navigation and control-flow helpers for first-class detectors (`Р5 §2.2`).
+pub mod ast_utils {
+    use super::{
+        AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast,
+        is_comment_token_kind, is_noise_kind, strip_plain_parens, strip_raw_ident,
+    };
+
+    /// Computes `node.text_range()` excluding leading outer attributes, doc comments, and trivia.
+    pub fn non_attr_range(node: &SyntaxNode) -> TextRange {
+        let mut start = node.text_range().start();
+        for el in node.children_with_tokens() {
+            match el {
+                NodeOrToken::Node(ref n)
+                    if matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT) =>
+                {
+                    continue;
+                }
+                NodeOrToken::Token(ref t) if is_noise_kind(t.kind()) => continue,
+                other => {
+                    start = other.text_range().start();
+                    break;
+                }
+            }
+        }
+        TextRange::new(start.min(node.text_range().end()), node.text_range().end())
+    }
+
+    /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
+    #[inline]
+    pub fn peel_parens(node: &SyntaxNode) -> SyntaxNode {
+        strip_plain_parens(node)
+    }
+
+    /// Unwraps plain `(expr)` and modifier-free, comment-free, single-tail `{ expr }` blocks.
+    pub fn peel_blocks_and_parens(node: &SyntaxNode) -> SyntaxNode {
+        let mut curr = strip_plain_parens(node);
+        while curr.kind() == SyntaxKind::BLOCK_EXPR {
+            let plain_block = curr.children_with_tokens().all(|el| match el {
+                NodeOrToken::Token(t) => !is_comment_token_kind(t.kind()) && t.kind().is_trivia(),
+                NodeOrToken::Node(n) => n.kind() == SyntaxKind::STMT_LIST,
+            });
+            if !plain_block {
+                break;
+            }
+            let Some(stmt_list) = curr.children().find(|c| c.kind() == SyntaxKind::STMT_LIST)
+            else {
+                break;
+            };
+            let has_inner_comment_or_attr = stmt_list.children_with_tokens().any(|el| match el {
+                NodeOrToken::Token(t) => is_comment_token_kind(t.kind()),
+                NodeOrToken::Node(n) => n.kind() == SyntaxKind::ATTR,
+            });
+            if has_inner_comment_or_attr {
+                break;
+            }
+            let mut children = stmt_list.children();
+            let Some(only) = children.next() else {
+                break;
+            };
+            if children.next().is_some()
+                || !ast::Expr::can_cast(only.kind())
+                || only.children().any(|c| c.kind() == SyntaxKind::ATTR)
+            {
+                break;
+            }
+            curr = strip_plain_parens(&only);
+        }
+        curr
+    }
+
+    /// Compares a `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`, or `NAME_REF` against `expected`
+    /// segment names (`&["std", "io", "stdout"]` or `&["Ok"]`) with zero heap allocation.
+    pub fn path_eq_segments(node: &SyntaxNode, expected: &[&str]) -> bool {
+        if expected.is_empty() {
+            return false;
+        }
+        let mut seg_idx = 0usize;
+        let mut expect_ident = true;
+        for el in node.descendants_with_tokens() {
+            let Some(tok) = el.into_token() else {
+                continue;
+            };
+            if is_noise_kind(tok.kind()) {
+                continue;
+            }
+            if expect_ident {
+                if tok.kind() != SyntaxKind::IDENT {
+                    return false;
+                }
+                if seg_idx >= expected.len() || strip_raw_ident(tok.text()) != expected[seg_idx] {
+                    return false;
+                }
+                seg_idx += 1;
+                expect_ident = false;
+            } else if tok.kind() == SyntaxKind::COLON2 {
+                expect_ident = true;
+            } else {
+                return false;
+            }
+        }
+        !expect_ident && seg_idx == expected.len()
+    }
+
+    /// Extracts `(callee_expr, args)` from a `CALL_EXPR` node (peeling outer plain parens).
+    pub fn match_call(node: &SyntaxNode) -> Option<(SyntaxNode, Vec<SyntaxNode>)> {
+        let stripped = strip_plain_parens(node);
+        if stripped.kind() != SyntaxKind::CALL_EXPR {
+            return None;
+        }
+        let callee = stripped.first_child()?;
+        let arg_list = stripped
+            .children()
+            .find(|c| c.kind() == SyntaxKind::ARG_LIST)?;
+        let args = arg_list
+            .children()
+            .filter(|c| ast::Expr::can_cast(c.kind()))
+            .collect();
+        Some((callee, args))
+    }
+
+    /// Extracts `(receiver_expr, method_ident_token, args)` from a `METHOD_CALL_EXPR` node.
+    pub fn match_method_call(
+        node: &SyntaxNode,
+    ) -> Option<(SyntaxNode, SyntaxToken, Vec<SyntaxNode>)> {
+        use ra_ap_syntax::ast::HasArgList;
+        let stripped = strip_plain_parens(node);
+        let mc = ast::MethodCallExpr::cast(stripped)?;
+        let recv = mc.receiver()?.syntax().clone();
+        let name_tok = mc.name_ref()?.ident_token()?;
+        let args = mc.arg_list()?.args().map(|a| a.syntax().clone()).collect();
+        Some((recv, name_tok, args))
+    }
+
+    /// Extracts `(pat, body_expr)` pairs for every arm of a `MATCH_EXPR`, returning `None` if any
+    /// arm carries an outer attribute (`#[cfg]`) or a `MATCH_GUARD` (`if cond`).
+    pub fn unguarded_match_arms(match_expr: &SyntaxNode) -> Option<Vec<(SyntaxNode, SyntaxNode)>> {
+        let arm_list = match_expr
+            .children()
+            .find(|c| c.kind() == SyntaxKind::MATCH_ARM_LIST)?;
+        let mut out = Vec::new();
+        for arm in arm_list
+            .children()
+            .filter(|c| c.kind() == SyntaxKind::MATCH_ARM)
+        {
+            if arm
+                .children()
+                .any(|c| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::MATCH_GUARD))
+            {
+                return None;
+            }
+            let pat = arm.children().find(|c| ast::Pat::can_cast(c.kind()))?;
+            let val = arm.children().find(|c| ast::Expr::can_cast(c.kind()))?;
+            out.push((pat, val));
+        }
+        Some(out)
+    }
+
+    /// Returns `true` when evaluating `expr` unconditionally diverges from the enclosing block/function
+    /// (`return`, `become`, unscoped `break`/`continue`, or standard diverging panic macro), while
+    /// treating nested `CLOSURE_EXPR`, `FN`, and `async`/`try`/`const`/`gen` `BLOCK_EXPR`s as boundaries (`Р5 §2.2`).
+    pub fn expr_diverges(expr: &SyntaxNode) -> bool {
+        let stripped = strip_plain_parens(expr);
+        if is_callable_or_isolated_block(&stripped) {
+            return false;
+        }
+        expr_diverges_rec(&stripped, false)
+    }
+
+    fn is_callable_or_isolated_block(node: &SyntaxNode) -> bool {
+        match node.kind() {
+            SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => true,
+            SyntaxKind::BLOCK_EXPR => node.children_with_tokens().any(|e| {
+                matches!(
+                    e.kind(),
+                    SyntaxKind::ASYNC_KW
+                        | SyntaxKind::TRY_KW
+                        | SyntaxKind::CONST_KW
+                        | SyntaxKind::GEN_KW
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    fn is_diverging_std_macro(node: &SyntaxNode) -> bool {
+        if node.kind() != SyntaxKind::MACRO_CALL {
+            return false;
+        }
+        let Some(path) = node.children().find(|c| c.kind() == SyntaxKind::PATH) else {
+            return false;
+        };
+        for name in ["panic", "unreachable", "todo", "unimplemented"] {
+            if path_eq_segments(&path, &[name])
+                || path_eq_segments(&path, &["std", name])
+                || path_eq_segments(&path, &["core", name])
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn expr_diverges_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
+        match node.kind() {
+            SyntaxKind::RETURN_EXPR | SyntaxKind::BECOME_EXPR => return true,
+            SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR => {
+                if !inside_loop {
+                    return true;
+                }
+            }
+            SyntaxKind::MACRO_CALL if is_diverging_std_macro(node) => return true,
+            _ => {}
+        }
+
+        // Only descend into statement lists / block / parens / control-flow structures where an
+        // executed statement diverges; never cross into closures, items, or `async`/`try`/`const`/`gen` blocks!
+        match node.kind() {
+            SyntaxKind::BLOCK_EXPR => {
+                if is_callable_or_isolated_block(node) {
+                    return false;
+                }
+                node.children().any(|c| expr_diverges_rec(&c, inside_loop))
+            }
+            SyntaxKind::STMT_LIST
+            | SyntaxKind::EXPR_STMT
+            | SyntaxKind::PAREN_EXPR
+            | SyntaxKind::MACRO_EXPR => node.children().any(|c| expr_diverges_rec(&c, inside_loop)),
+            SyntaxKind::LET_STMT => {
+                // In `let pat = init;`, `init` always executes (whereas `else { ... }` only executes on refutation).
+                node.children()
+                    .filter(|c| c.kind() != SyntaxKind::LET_ELSE && ast::Expr::can_cast(c.kind()))
+                    .any(|c| expr_diverges_rec(&c, inside_loop))
+            }
+            SyntaxKind::IF_EXPR => {
+                // `if cond { then } else { els }` diverges if `cond` diverges OR both branches exist and diverge.
+                let exprs: Vec<SyntaxNode> = node
+                    .children()
+                    .filter(|c| ast::Expr::can_cast(c.kind()))
+                    .collect();
+                if exprs
+                    .first()
+                    .is_some_and(|c| expr_diverges_rec(c, inside_loop))
+                {
+                    return true;
+                }
+                exprs.len() == 3
+                    && expr_diverges_rec(&exprs[1], inside_loop)
+                    && expr_diverges_rec(&exprs[2], inside_loop)
+            }
+            SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR => {
+                // Do not treat inner loops' unlabeled `break`/`continue` as diverging the outer block.
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

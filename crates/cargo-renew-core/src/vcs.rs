@@ -91,6 +91,8 @@ impl ChangedLines {
 /// Specification for `--diff`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffSpec {
+    /// Compare the working tree against the current commit (`HEAD` in Git / `@-` in Jujutsu; bare `--diff`).
+    WorkingTree,
     /// Read unified diff from standard input (`--diff -`).
     Stdin(String),
     /// Compare against a Git/Jujutsu revision or range (`--diff <rev>`).
@@ -599,6 +601,18 @@ pub fn resolve_diff(
     package_filter: &BTreeSet<String>,
     spec: &DiffSpec,
     vcs_opts: &VcsOptions,
+) -> Result<ResolvedDiff, crate::error::RenewError> {
+    resolve_diff_inner(ws, catalog, config, package_filter, spec, vcs_opts)
+        .map_err(crate::error::RenewError::Vcs)
+}
+
+fn resolve_diff_inner(
+    ws: &WorkspaceModel,
+    catalog: &CatalogBundle,
+    config: &EffectiveConfig,
+    package_filter: &BTreeSet<String>,
+    spec: &DiffSpec,
+    vcs_opts: &VcsOptions,
 ) -> Result<ResolvedDiff, String> {
     let ws_root_canon = ws
         .workspace_root
@@ -614,6 +628,32 @@ pub fn resolve_diff(
             package_filter,
             raw_patch,
         ),
+        DiffSpec::WorkingTree => {
+            let backend = discover_vcs_backend(&ws_root_canon, vcs_opts)?;
+            match backend {
+                VcsBackend::Git { vcs_root, git_bin } => resolve_git_diff(
+                    ws,
+                    &ws_root_canon,
+                    &vcs_root,
+                    &git_bin,
+                    "HEAD",
+                    catalog,
+                    config,
+                    package_filter,
+                ),
+                VcsBackend::Jujutsu { vcs_root, jj_bin } => resolve_jj_diff(
+                    ws,
+                    &ws_root_canon,
+                    &vcs_root,
+                    &jj_bin,
+                    "@-",
+                    true,
+                    catalog,
+                    config,
+                    package_filter,
+                ),
+            }
+        }
         DiffSpec::Revision(rev) => {
             let rev_trimmed = rev.trim();
             if rev_trimmed.is_empty() {
@@ -642,6 +682,7 @@ pub fn resolve_diff(
                     &vcs_root,
                     &jj_bin,
                     rev_trimmed,
+                    false,
                     catalog,
                     config,
                     package_filter,
@@ -680,6 +721,9 @@ fn resolve_git_diff(
             verify_git_commit(&vcs_root_canon, git_bin, left_ref)?;
             verify_git_commit(&vcs_root_canon, git_bin, right_ref)?;
             (rev.to_string(), left_ref.to_string(), false)
+        } else if rev == "HEAD" {
+            verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
+            ("HEAD".to_string(), "HEAD".to_string(), true)
         } else {
             verify_git_commit(&vcs_root_canon, git_bin, rev)?;
             verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
@@ -764,6 +808,18 @@ fn verify_git_commit(vcs_root: &Path, git_bin: &Path, rev: &str) -> Result<(), S
         .output()
         .map_err(|e| format!("failed to run `git rev-parse`: {e}"))?;
     if !out.status.success() {
+        let is_shallow = git_no_locks(vcs_root, git_bin)
+            .args(["rev-parse", "--is-shallow-repository"])
+            .output()
+            .is_ok_and(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true"
+            });
+        if is_shallow {
+            return Err(format!(
+                "unknown or invalid Git commit revision `{rev}` in `{}` (repository is a shallow clone; use `fetch-depth: 0` in `actions/checkout` or run `git fetch --unshallow`)",
+                vcs_root.display()
+            ));
+        }
         return Err(format!(
             "unknown or invalid Git commit revision `{rev}` in `{}`",
             vcs_root.display()
@@ -840,6 +896,7 @@ fn resolve_jj_diff(
     vcs_root: &Path,
     jj_bin: &Path,
     rev: &str,
+    direct_from_rev: bool,
     catalog: &CatalogBundle,
     config: &EffectiveConfig,
     package_filter: &BTreeSet<String>,
@@ -847,7 +904,11 @@ fn resolve_jj_diff(
     let vcs_root_canon = vcs_root
         .canonicalize()
         .unwrap_or_else(|_| vcs_root.to_path_buf());
-    let from_revset = format!("fork_point({rev} | @)");
+    let from_revset = if direct_from_rev {
+        rev.to_string()
+    } else {
+        format!("fork_point({rev} | @)")
+    };
     let force_ignore_wc = env::var_os("CARGO_RENEW_JJ_IGNORE_WORKING_COPY")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
@@ -1349,12 +1410,28 @@ fn compute_msrv_deltas(
         }
         let trans_str = transitions.join(", ");
 
-        let rerun_cmd = if packages.len() == ws.packages.len() {
-            "cargo renew".to_string()
-        } else {
-            let flags: Vec<String> = packages.iter().map(|p| format!("-p {p}")).collect();
-            format!("cargo renew {}", flags.join(" "))
-        };
+        let mut rerun_parts = vec!["cargo renew".to_string()];
+        if packages.len() != ws.packages.len() {
+            for p in &packages {
+                rerun_parts.push(format!("-p {p}"));
+            }
+        }
+        if let Some(ov) = old_msrv
+            && new_msrv > ov
+        {
+            let next_since = RustMinorVersion::new(ov.major, ov.minor.saturating_add(1));
+            let edition_min = match new_edition {
+                RustEdition::Edition2015 => RustMinorVersion::new(1, 0),
+                RustEdition::Edition2018 => RustMinorVersion::new(1, 31),
+                RustEdition::Edition2021 => RustMinorVersion::new(1, 56),
+                RustEdition::Edition2024 => RustMinorVersion::new(1, 85),
+            };
+            let edition_also_raised = old_edition.is_some_and(|oed| new_edition > oed);
+            if !edition_also_raised || edition_min >= next_since {
+                rerun_parts.push(format!("--since {next_since}"));
+            }
+        }
+        let rerun_cmd = rerun_parts.join(" ");
 
         let rule_word = if unlocked_rules_count == 1 {
             "1 catalog rule"

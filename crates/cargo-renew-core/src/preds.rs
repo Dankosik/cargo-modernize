@@ -407,17 +407,22 @@ impl TypeCategory {
 
 /// Seam for lightweight intra-function type resolution (`T13` implements the full resolver;
 /// `UnknownTypeOracle` is the default `Unknown` stub in `T02`).
+/// Both `expr_node` (in the active tree, which may be a macro fragment or doctest) and `main_node`
+/// (its enclosing host node in the main file tree, used to locate enclosing `fn` & `let` bindings)
+/// are passed so literal/chain classification inside macros never loses the inner expression (`Р3-4`).
 pub trait TypeOracle: Send + Sync {
     fn eval_type_of(
         &self,
-        expr_in_main: &SyntaxNode,
+        expr_node: &SyntaxNode,
+        main_node: &SyntaxNode,
         categories: &[TypeCategory],
         ctx: &PredEvalContext<'_>,
     ) -> Tri;
 
     fn eval_implements(
         &self,
-        expr_in_main: &SyntaxNode,
+        expr_node: &SyntaxNode,
+        main_node: &SyntaxNode,
         trait_name: &str,
         ctx: &PredEvalContext<'_>,
     ) -> Tri;
@@ -430,7 +435,8 @@ pub struct UnknownTypeOracle;
 impl TypeOracle for UnknownTypeOracle {
     fn eval_type_of(
         &self,
-        _expr_in_main: &SyntaxNode,
+        _expr_node: &SyntaxNode,
+        _main_node: &SyntaxNode,
         _categories: &[TypeCategory],
         _ctx: &PredEvalContext<'_>,
     ) -> Tri {
@@ -439,7 +445,8 @@ impl TypeOracle for UnknownTypeOracle {
 
     fn eval_implements(
         &self,
-        _expr_in_main: &SyntaxNode,
+        _expr_node: &SyntaxNode,
+        _main_node: &SyntaxNode,
         _trait_name: &str,
         _ctx: &PredEvalContext<'_>,
     ) -> Tri {
@@ -707,11 +714,11 @@ pub fn eval_where_pred(
                 return Tri::No;
             };
             let main_target = (ctx.to_main_node)(target_node);
-            // `local_type($x, ...)` in `where` strictly requires `Tri::Yes` (`design.md §4.5`).
-            match ctx.type_oracle.eval_type_of(&main_target, categories, ctx) {
-                Tri::Yes => Tri::Yes,
-                Tri::No | Tri::Unknown => Tri::No,
-            }
+            // Preserve three-valued Kleene `Tri` so `not(local_type(...))` maps `Unknown -> Unknown`
+            // rather than `Unknown -> No -> Yes` (`Р3-4`). Top-level `where` dispatch in `engine.rs`
+            // still requires `Tri::Yes` and rejects `Tri::Unknown` for `local_type`.
+            ctx.type_oracle
+                .eval_type_of(target_node, &main_target, categories, ctx)
         }
         WherePred::ResolvesTo(targets) => eval_resolves_to_node(node, targets, ctx, check_notes),
         WherePred::Not(inner) => {
@@ -756,10 +763,16 @@ pub fn eval_resolves_to_node(
                 tail.strip_suffix('*')
                     .map_or(tail == last, |prefix| last.starts_with(prefix))
             });
+            let is_bare_or_local_rel = segs.len() == 1
+                || (!leading_cc
+                    && segs
+                        .first()
+                        .is_some_and(|h| matches!(h.as_str(), "self" | "super" | "crate")));
             if let Some(target_example) = matching_target
-                && segs.len() == 1
+                && is_bare_or_local_rel
             {
-                check_notes.push(format!("`{last}` here resolves to `{target_example}`"));
+                let disp = segs.join("::");
+                check_notes.push(format!("`{disp}` here resolves to `{target_example}`"));
                 Tri::Unknown
             } else {
                 Tri::No
@@ -973,15 +986,14 @@ pub fn is_valid_binding_ident_pat(
     }
 
     // Without `mut`, a bare capitalized identifier in pattern position (`None`, `MY_CONST`) can be a
-    // unit variant, unit struct, or `const` item! Reject uppercase names and scope-resolved paths/consts.
+    // unit variant, unit struct, or `const` item! Reject uppercase names and scope-resolved consts/variants (`Р5 §1.3`).
     if !has_mut {
         if ident.starts_with(|c: char| c.is_ascii_uppercase()) {
             return false;
         }
         let main_at = (ctx.to_main_node)(pat_node);
-        if let Res::Path(_) = resolve_path_at(
-            false,
-            &[ident.to_string()],
+        if crate::scope::resolves_to_pat_const_or_variant(
+            ident,
             &main_at,
             ctx.file_scope,
             ctx.effective_env_tier,
@@ -1699,7 +1711,8 @@ impl CheckPred {
                     return Tri::Unknown;
                 };
                 let main_node = (ctx.to_main_node)(node);
-                ctx.type_oracle.eval_type_of(&main_node, categories, ctx)
+                ctx.type_oracle
+                    .eval_type_of(node, &main_node, categories, ctx)
             }
             Self::Implements { hole, trait_name } => {
                 let Some(bound) = lookup_bind(binds, hole) else {
@@ -1709,7 +1722,8 @@ impl CheckPred {
                     return Tri::Unknown;
                 };
                 let main_node = (ctx.to_main_node)(node);
-                ctx.type_oracle.eval_implements(&main_node, trait_name, ctx)
+                ctx.type_oracle
+                    .eval_implements(node, &main_node, trait_name, ctx)
             }
             Self::And(a, b) => a.eval(binds, ctx).and(b.eval(binds, ctx)),
             Self::Or(a, b) => a.eval(binds, ctx).or(b.eval(binds, ctx)),
@@ -1912,5 +1926,75 @@ fn tail_vs_local(flag: bool) -> Result<(), u8> {
         assert_eq!(labeled_blocks.len(), 2);
         assert!(!block_is_tail_of_callable(&labeled_blocks[0]));
         assert!(block_is_tail_of_callable(&labeled_blocks[1]));
+    }
+
+    #[test]
+    fn not_local_type_preserves_kleene_unknown_and_forwards_fragment_and_main_nodes() {
+        struct MockOracle(Tri);
+        impl TypeOracle for MockOracle {
+            fn eval_type_of(
+                &self,
+                expr_node: &SyntaxNode,
+                main_node: &SyntaxNode,
+                _categories: &[TypeCategory],
+                _ctx: &PredEvalContext<'_>,
+            ) -> Tri {
+                assert_eq!(expr_node.kind(), SyntaxKind::PATH_EXPR);
+                assert_eq!(main_node.kind(), SyntaxKind::MACRO_CALL);
+                self.0
+            }
+            fn eval_implements(
+                &self,
+                _expr_node: &SyntaxNode,
+                _main_node: &SyntaxNode,
+                _trait_name: &str,
+                _ctx: &PredEvalContext<'_>,
+            ) -> Tri {
+                self.0
+            }
+        }
+
+        let main_parsed =
+            parse_source_file("fn f() { assert_eq!(x, 0); }", RustEdition::Edition2024);
+        let macro_call = main_parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::MACRO_CALL)
+            .unwrap();
+        let frag_expr = parse_snippet("x", FragmentEntryPoint::Expr, RustEdition::Edition2024)
+            .expect("valid expr");
+        let scope =
+            crate::scope::summarize_source_file_scopes(&main_parsed.root, "src/lib.rs", None);
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 95), RustEdition::Edition2024);
+        let binds: Binds = vec![(
+            "x".to_string(),
+            Bound::from_node(frag_expr.clone(), None, false),
+        )];
+        let not_pred = WherePred::parse("not(local_type($x, raw_ptr))").unwrap();
+
+        for (oracle_ans, expected) in [
+            (Tri::Unknown, Tri::Unknown),
+            (Tri::No, Tri::Yes),
+            (Tri::Yes, Tri::No),
+        ] {
+            let oracle = MockOracle(oracle_ans);
+            let ctx = PredEvalContext {
+                file_scope: &scope,
+                effective_env_tier: &EnvTier::Std,
+                effective_msrv: fctx.msrv,
+                file_ctx: &fctx,
+                parent_loader: &(),
+                type_oracle: &oracle,
+                to_main_node: &|_| macro_call.clone(),
+                matched_tail_node: &frag_expr,
+                in_const_state: Some(false),
+            };
+            let mut notes = Vec::new();
+            assert_eq!(
+                eval_where_pred(&not_pred, &binds[0].1, &binds, &ctx, &mut notes),
+                expected
+            );
+        }
     }
 }

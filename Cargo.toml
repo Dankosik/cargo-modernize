@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "catalog",
     "crates/cargo-renew-core",
     "crates/cargo-renew",
     "xtask",
@@ -13,6 +14,7 @@ rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+cargo-renew-catalog = { path = "catalog", version = "0.1.0" }
 cargo-renew-core = { path = "crates/cargo-renew-core", version = "0.1.0" }
 cargo_metadata = "0.19.2"
 clap = { version = "4.5.32", features = ["derive"] }
@@ -21,13 +23,16 @@ ignore = "0.4.23"
 proptest = "1.12.0"
 ra_ap_parser = "=0.0.352"
 ra_ap_syntax = "=0.0.352"
+rayon = "1.12.0"
 regex = "1.11.1"
+rustc-hash = "2.1.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = "0.10.9"
 tempfile = "3.27.0"
+thiserror = "2.0.12"
 toml = "1.0.0"
-toml_edit = "0.22.24"
+toml_edit = "0.25.19"
 
 [profile.dev]
 panic = "unwind"

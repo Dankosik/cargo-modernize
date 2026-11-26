@@ -38,7 +38,7 @@ pub struct SkeletonFlags {
     pub has_expect_risk_lint: bool,
 }
 
-/// Unfiltered structural match produced by `matcher` on a syntax tree.
+/// Unfiltered structural match produced by `matcher` or a first-class detector on a syntax tree.
 #[derive(Debug, Clone)]
 pub struct RawMatch {
     /// Matched byte range inside the syntax tree (`candidate`'s coordinate space).
@@ -56,6 +56,108 @@ pub struct RawMatch {
     /// Matched via tail `if c { return x; } y` equivalence.
     pub via_return_pair: bool,
     pub skeleton_flags: SkeletonFlags,
+    /// Set by a detector when scope/type ambiguity requires downgrading `Exact -> Check` (`Р5 §2.3`).
+    pub downgraded_to_check: bool,
+    /// Human-readable check notes attached by a detector when downgrading to `Confidence::Check` (`Р5 §2.3`).
+    pub check_notes: Vec<String>,
+}
+
+/// Builder for `RawMatch` in first-class Rust detectors (`Р5 §2.3`), guaranteeing automatic
+/// `non_attr_range`, `scan_skeleton_flags`, and `under_ref_expr` population.
+pub struct MatchBuilder<'a> {
+    candidate: &'a SyntaxNode,
+    tree_range: TextRange,
+    tail_node: SyntaxNode,
+    binds: Binds,
+    has_expect_risk_lint: bool,
+    downgraded_to_check: bool,
+    check_notes: Vec<String>,
+}
+
+impl<'a> MatchBuilder<'a> {
+    pub fn new(candidate: &'a SyntaxNode) -> Self {
+        Self {
+            candidate,
+            tree_range: crate::syntax_adapter::ast_utils::non_attr_range(candidate),
+            tail_node: candidate.clone(),
+            binds: Vec::new(),
+            has_expect_risk_lint: false,
+            downgraded_to_check: false,
+            check_notes: Vec::new(),
+        }
+    }
+
+    pub fn with_range(mut self, tree_range: TextRange) -> Self {
+        self.tree_range = tree_range;
+        self
+    }
+
+    pub fn with_tail_node(mut self, tail_node: SyntaxNode) -> Self {
+        self.tail_node = tail_node;
+        self
+    }
+
+    pub fn bind(mut self, name: &str, node: SyntaxNode) -> Self {
+        self.binds
+            .push((name.to_string(), Bound::from_node(node, None, false)));
+        self
+    }
+
+    pub fn bind_pat(mut self, name: &str, node: SyntaxNode) -> Self {
+        self.binds
+            .push((name.to_string(), Bound::from_node(node, None, true)));
+        self
+    }
+
+    pub fn bind_raw(mut self, name: &str, bound: Bound) -> Self {
+        self.binds.push((name.to_string(), bound));
+        self
+    }
+
+    pub fn bind_computed(
+        mut self,
+        name: &str,
+        text: impl Into<String>,
+        int_val: Option<i128>,
+    ) -> Self {
+        self.binds
+            .push((name.to_string(), Bound::from_computed(text.into(), int_val)));
+        self
+    }
+
+    pub fn with_binds(mut self, binds: Binds) -> Self {
+        self.binds = binds;
+        self
+    }
+
+    pub fn expect_risk_lint(mut self, flag: bool) -> Self {
+        self.has_expect_risk_lint |= flag;
+        self
+    }
+
+    pub fn downgrade_to_check(mut self, note: impl Into<String>) -> Self {
+        self.downgraded_to_check = true;
+        self.check_notes.push(note.into());
+        self
+    }
+
+    pub fn finish(self) -> RawMatch {
+        let mut flags = scan_skeleton_flags(self.candidate, self.tree_range, &self.binds);
+        flags.under_ref_expr = is_directly_under_ref_expr(self.candidate);
+        flags.has_expect_risk_lint |= self.has_expect_risk_lint;
+        RawMatch {
+            tree_range: self.tree_range,
+            tail_node: self.tail_node,
+            binds: self.binds,
+            via_ufcs: false,
+            ufcs_qualifier: None,
+            ufcs_receiver_hole: None,
+            via_return_pair: false,
+            skeleton_flags: flags,
+            downgraded_to_check: self.downgraded_to_check,
+            check_notes: self.check_notes,
+        }
+    }
 }
 
 struct MatchCtx<'a> {
@@ -150,6 +252,8 @@ pub fn match_edition_pattern(
                             ufcs_receiver_hole: mctx.ufcs_receiver_hole,
                             via_return_pair: false,
                             skeleton_flags: flags,
+                            downgraded_to_check: false,
+                            check_notes: Vec::new(),
                         });
                     }
                 }
@@ -1682,6 +1786,8 @@ fn try_match_return_pair(
         ufcs_receiver_hole: mctx.ufcs_receiver_hole,
         via_return_pair: true,
         skeleton_flags: flags,
+        downgraded_to_check: false,
+        check_notes: Vec::new(),
     })
 }
 
@@ -1754,6 +1860,8 @@ fn match_stmts_slices_in_list(
                 ufcs_receiver_hole: mctx.ufcs_receiver_hole,
                 via_return_pair: false,
                 skeleton_flags: flags,
+                downgraded_to_check: false,
+                check_notes: Vec::new(),
             });
         }
     }

@@ -5,11 +5,13 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// Output format for `cargo renew` (`design.md §4.7`, `§9`).
+/// Output format for `cargo renew` (`design.md §4.7`, `§9`, `Р3-6`, `Р5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum OutputFormat {
     #[default]
     Text,
+    Compact,
+    Github,
     Json,
 }
 
@@ -57,13 +59,17 @@ pub struct CliArgs {
     #[arg(long = "manifest-path", value_name = "PATH", global = true)]
     pub manifest_path: Option<PathBuf>,
 
-    /// Output format: human-readable `text` (`format 1`) or Cargo `compiler-message` `json`.
+    /// Output format: human-readable `text` (`format 1`), one-line-per-site `compact`, GitHub Actions PR annotations `github`, or Cargo `compiler-message` `json`.
     #[arg(long = "format", value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 
     /// Print only the header, per-rule counts table, and summary footer.
     #[arg(long = "summary")]
     pub summary: bool,
+
+    /// Report only modernizations unlocked in Rust `<1.NN>` or later (inclusive post-conflict slice).
+    #[arg(long = "since", value_name = "1.NN", value_parser = parse_rust_minor)]
+    pub since: Option<RustMinorVersion>,
 
     /// Run and report only specific rule IDs or aliases (repeatable).
     #[arg(long = "rule", value_name = "ID")]
@@ -81,17 +87,30 @@ pub struct CliArgs {
     #[arg(long = "preview", global = true)]
     pub preview: bool,
 
-    /// Narrow the scan to lines changed relative to a Git/Jujutsu revision, range, or `-` (stdin).
-    #[arg(long = "diff", value_name = "REV", allow_hyphen_values = true)]
+    /// Narrow the scan to lines changed in the working tree (bare `--diff`), relative to a Git/Jujutsu revision, or `-` (stdin).
+    #[arg(
+        long = "diff",
+        value_name = "REV",
+        num_args = 0..=1,
+        default_missing_value = ""
+    )]
     pub diff: Option<String>,
 
-    /// Path to `cargo clippy --message-format=json` output for Clippy deduplication.
+    /// Path to `cargo clippy --message-format=json` output (or `-` for stdin) for Clippy deduplication.
     #[arg(long = "clippy-messages", value_name = "PATH")]
     pub clippy_messages: Option<PathBuf>,
 
     /// Cap the number of reported findings to `<N>`.
     #[arg(long = "limit", value_name = "N")]
     pub limit: Option<usize>,
+
+    /// Idempotently write active unsuppressed findings into `.cargo-renew.toml` (`[[keep-entry]]`) using `--reason <TEXT>`.
+    #[arg(long = "write-keep")]
+    pub write_keep: bool,
+
+    /// Justification recorded for each baseline suppression added by `--write-keep`.
+    #[arg(long = "reason", value_name = "TEXT")]
+    pub reason: Option<String>,
 
     /// Load rules from a directory on disk (`--rules <dir>`).
     #[arg(long = "rules", value_name = "DIR", global = true)]
@@ -125,10 +144,11 @@ impl CliArgs {
         Self::parse_from(args)
     }
 
-    /// Whether the user explicitly narrowed the report (`--diff`, `--rule`, `<paths>`, `-p`, or `--limit`),
-    /// disabling the automatic `> 50` sites table collapse (`design.md §4.7`).
+    /// Whether the user explicitly narrowed the report (`--diff`, `--since`, `--rule`, `<paths>`, `-p`, or `--limit`),
+    /// disabling the automatic `> 50` sites table collapse (`design.md §4.7`, `Р3-6`).
     pub fn is_narrowed(&self) -> bool {
         self.diff.is_some()
+            || self.since.is_some()
             || !self.paths.is_empty()
             || !self.packages.is_empty()
             || !self.rules_only.is_empty()
@@ -209,5 +229,25 @@ mod tests {
             })
         );
         assert_eq!(ex2.assume_rust_version, Some(RustMinorVersion::new(1, 75)));
+    }
+
+    #[test]
+    fn parses_bare_diff_stdin_diff_since_and_compact_format() {
+        let bare = CliArgs::parse_from_iter(["cargo-renew", "--diff", "--format", "compact"]);
+        assert_eq!(bare.diff.as_deref(), Some(""));
+        assert_eq!(bare.format, OutputFormat::Compact);
+        assert!(bare.paths.is_empty());
+        assert!(bare.is_narrowed());
+
+        let stdin_diff =
+            CliArgs::parse_from_iter(["cargo-renew", "--diff", "-", "--since", "1.86"]);
+        assert_eq!(stdin_diff.diff.as_deref(), Some("-"));
+        assert_eq!(stdin_diff.since, Some(RustMinorVersion::new(1, 86)));
+        assert!(stdin_diff.is_narrowed());
+
+        let rev_with_path =
+            CliArgs::parse_from_iter(["cargo-renew", "--diff", "main", "src/lib.rs"]);
+        assert_eq!(rev_with_path.diff.as_deref(), Some("main"));
+        assert_eq!(rev_with_path.paths, vec![PathBuf::from("src/lib.rs")]);
     }
 }

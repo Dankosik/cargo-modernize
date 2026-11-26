@@ -1,0 +1,27 @@
+[package]
+name = "cargo-renew-catalog"
+description = "Embedded release inventories, triage records, and modernization rules for cargo-renew"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+include = [
+    "Cargo.toml",
+    "build.rs",
+    "src/**",
+    "inventory/**/*.toml",
+    "rules/**/*.toml",
+    "fixtures/**",
+    "reexports.toml",
+    "triage.toml",
+    "manifest-rules.toml",
+    "text-rules.toml",
+]
+
+[build-dependencies]
+serde.workspace = true
+toml.workspace = true

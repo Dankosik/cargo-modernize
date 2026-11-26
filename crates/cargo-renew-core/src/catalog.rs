@@ -1,19 +1,16 @@
 //! Self-contained built-in catalog loader and `--rules <dir>` override loader (`design.md §4.2`, `T03`).
 
-use crate::inventory::{EditionInventoryFile, InventoryFile, StdReturnTypesFile};
+use crate::error::RenewError;
 use crate::manifest_rules::{ManifestRuleSpec, ManifestRulesFile};
 use crate::reexports::ReexportsTable;
 use crate::rule::{CompiledRule, InventoryIndex, validate_rule_set};
 use crate::text_rules::{CompiledTextRule, TextRulesFile};
 use crate::triage::TriageFile;
+use cargo_renew_catalog as embedded;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-
-mod embedded {
-    include!(concat!(env!("OUT_DIR"), "/embedded_catalog.rs"));
-}
 
 /// Reference to a resolved rule across the three catalog tracks (`AST`, `Cargo.toml`, `text`).
 #[derive(Debug, Clone, Copy)]
@@ -40,86 +37,78 @@ pub struct CatalogBundle {
     pub ast_rules: Vec<CompiledRule>,
     pub manifest_rules: Vec<ManifestRuleSpec>,
     pub text_rules: Vec<CompiledTextRule>,
-    /// Paired fixture contents keyed by relative `/` path under `fixtures/` (e.g. `"foo.rs"`, `"foo.fixed.rs"`).
-    pub fixtures: BTreeMap<String, String>,
+    /// Zero-copy static fixtures for the built-in catalog (`Р5`).
+    pub embedded_fixtures: &'static [(&'static str, &'static str)],
+    /// Disk-loaded paired fixtures when `--rules <dir>` is supplied.
+    pub disk_fixtures: BTreeMap<String, String>,
 }
 
-static BUILTIN_INVENTORY: OnceLock<Result<Arc<InventoryIndex>, String>> = OnceLock::new();
-static BUILTIN_REEXPORTS: OnceLock<Result<Arc<ReexportsTable>, String>> = OnceLock::new();
+static BUILTIN_INVENTORY: OnceLock<Arc<InventoryIndex>> = OnceLock::new();
+static BUILTIN_REEXPORTS: OnceLock<Arc<ReexportsTable>> = OnceLock::new();
 static BUILTIN_BUNDLE: OnceLock<Result<CatalogBundle, String>> = OnceLock::new();
 
 impl CatalogBundle {
-    /// Shared built-in `InventoryIndex` (`1.56..=1.100`, `edition-2021`, `edition-2024`, `std-return-types`).
-    pub fn builtin_inventory() -> Result<Arc<InventoryIndex>, String> {
-        BUILTIN_INVENTORY
-            .get_or_init(|| {
-                let mut idx = InventoryIndex::empty();
-                for &(fname, src) in embedded::EMBEDDED_INVENTORIES {
-                    if fname.starts_with("edition-") {
-                        let ef: EditionInventoryFile = toml::from_str(src)
-                            .map_err(|e| format!("invalid embedded {fname}: {e}"))?;
-                        idx.ingest_edition_file(ef);
-                    } else if fname == "std-return-types.toml" {
-                        let sf: StdReturnTypesFile = toml::from_str(src)
-                            .map_err(|e| format!("invalid embedded {fname}: {e}"))?;
-                        idx.std_return_types = Some(sf);
-                    } else if fname.starts_with("1.") {
-                        let rf: InventoryFile = toml::from_str(src)
-                            .map_err(|e| format!("invalid embedded {fname}: {e}"))?;
-                        idx.ingest_release_file(rf);
-                    }
-                }
-                Ok(Arc::new(idx))
-            })
-            .clone()
+    /// Iterates `(rel_path, content)` over paired fixtures without cloning built-in fixtures into the heap (`Р5`).
+    pub fn iter_fixtures(&self) -> Box<dyn Iterator<Item = (&str, &str)> + '_> {
+        if !self.disk_fixtures.is_empty() {
+            Box::new(
+                self.disk_fixtures
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+        } else {
+            Box::new(self.embedded_fixtures.iter().copied())
+        }
+    }
+
+    /// Shared built-in `InventoryIndex` (`1.56..=1.100`, `edition-2021`, `edition-2024`, lazy `std-return-types`).
+    pub fn builtin_inventory() -> Result<Arc<InventoryIndex>, RenewError> {
+        Ok(Arc::clone(BUILTIN_INVENTORY.get_or_init(|| {
+            Arc::new(InventoryIndex::builtin().clone())
+        })))
     }
 
     /// Shared built-in `ReexportsTable` (`catalog/reexports.toml`).
-    pub fn builtin_reexports() -> Result<Arc<ReexportsTable>, String> {
-        BUILTIN_REEXPORTS
-            .get_or_init(|| {
-                ReexportsTable::from_toml_str(embedded::EMBEDDED_REEXPORTS_TOML).map(Arc::new)
-            })
-            .clone()
+    pub fn builtin_reexports() -> Result<Arc<ReexportsTable>, RenewError> {
+        Ok(Arc::clone(BUILTIN_REEXPORTS.get_or_init(|| {
+            Arc::new(ReexportsTable::builtin().clone())
+        })))
     }
 
-    /// Loads and validates the built-in embedded catalog (`catalog/`).
-    pub fn builtin() -> Result<Self, String> {
-        BUILTIN_BUNDLE
-            .get_or_init(|| {
-                let inventory = Self::builtin_inventory()?;
-                let reexports = Self::builtin_reexports()?;
-                let triage = TriageFile::parse_toml(embedded::EMBEDDED_TRIAGE_TOML)?;
-                let manifest_file =
-                    ManifestRulesFile::parse_toml(embedded::EMBEDDED_MANIFEST_RULES_TOML)?;
-                let text_file = TextRulesFile::parse_toml(embedded::EMBEDDED_TEXT_RULES_TOML)?;
-                let text_rules = text_file.compile_all()?;
+    /// Loads and validates the built-in embedded catalog once (`&'static`, zero bundle/fixture clone on startup, `Р5`).
+    pub fn builtin() -> Result<&'static Self, RenewError> {
+        match BUILTIN_BUNDLE.get_or_init(|| {
+            let inventory = Self::builtin_inventory().map_err(|e| e.to_string())?;
+            let reexports = Self::builtin_reexports().map_err(|e| e.to_string())?;
+            let triage = TriageFile::parse_toml(embedded::EMBEDDED_TRIAGE_TOML)?;
+            let manifest_file =
+                ManifestRulesFile::parse_toml(embedded::EMBEDDED_MANIFEST_RULES_TOML)?;
+            let text_file = TextRulesFile::parse_toml(embedded::EMBEDDED_TEXT_RULES_TOML)?;
+            let text_rules = text_file.compile_all()?;
 
-                let mut ast_rules = Vec::with_capacity(embedded::EMBEDDED_AST_RULES.len());
-                for &(rel, src) in embedded::EMBEDDED_AST_RULES {
-                    let compiled = CompiledRule::from_toml_str(src, &inventory)
-                        .map_err(|e| format!("failed to compile embedded rule `{rel}`: {e}"))?;
-                    ast_rules.push(compiled);
-                }
-                validate_rule_set(&ast_rules)?;
-                validate_cross_track_rule_ids(&ast_rules, &manifest_file.rules, &text_rules)?;
+            let mut ast_rules = Vec::with_capacity(embedded::EMBEDDED_AST_RULES.len());
+            for &(rel, src) in embedded::EMBEDDED_AST_RULES {
+                let compiled = CompiledRule::from_toml_str(src, &inventory)
+                    .map_err(|e| format!("failed to compile embedded rule `{rel}`: {e}"))?;
+                ast_rules.push(compiled);
+            }
+            validate_rule_set(&ast_rules)?;
+            validate_cross_track_rule_ids(&ast_rules, &manifest_file.rules, &text_rules)?;
 
-                let mut fixtures = BTreeMap::new();
-                for &(rel, src) in embedded::EMBEDDED_FIXTURES {
-                    fixtures.insert(rel.to_string(), src.to_string());
-                }
-
-                Ok(Self {
-                    inventory,
-                    reexports,
-                    triage,
-                    ast_rules,
-                    manifest_rules: manifest_file.rules,
-                    text_rules,
-                    fixtures,
-                })
+            Ok(Self {
+                inventory,
+                reexports,
+                triage,
+                ast_rules,
+                manifest_rules: manifest_file.rules,
+                text_rules,
+                embedded_fixtures: embedded::EMBEDDED_FIXTURES,
+                disk_fixtures: BTreeMap::new(),
             })
-            .clone()
+        }) {
+            Ok(bundle) => Ok(bundle),
+            Err(msg) => Err(RenewError::Catalog(msg.clone())),
+        }
     }
 
     /// Resolves `query` by canonical rule ID or legacy alias across AST, `Cargo.toml`, and text rules (`T06`).
@@ -180,37 +169,41 @@ impl CatalogBundle {
     ///
     /// Supports both flat rule directories (`<dir>/*.toml`) and catalog-shaped directories
     /// (`<dir>/rules/**/*.toml`, `<dir>/manifest-rules.toml`, `<dir>/text-rules.toml`, `<dir>/triage.toml`).
-    pub fn from_rules_dir(dir: &Path) -> Result<Self, String> {
+    pub fn from_rules_dir(dir: &Path) -> Result<Self, RenewError> {
         if !dir.exists() {
-            return Err(format!(
+            return Err(RenewError::Catalog(format!(
                 "rules directory `{}` does not exist",
                 dir.display()
-            ));
+            )));
         }
         let inventory = if dir.join("inventory").is_dir() {
-            Arc::new(InventoryIndex::from_dir(&dir.join("inventory"))?)
+            Arc::new(InventoryIndex::from_dir(&dir.join("inventory")).map_err(RenewError::Catalog)?)
         } else {
             Self::builtin_inventory()?
         };
         let reexports = if dir.join("reexports.toml").is_file() {
             let raw = fs::read_to_string(dir.join("reexports.toml"))
-                .map_err(|e| format!("failed to read reexports.toml: {e}"))?;
-            Arc::new(ReexportsTable::from_toml_str(&raw)?)
+                .map_err(|e| RenewError::io("failed to read reexports.toml", e))?;
+            Arc::new(ReexportsTable::from_toml_str(&raw).map_err(RenewError::Catalog)?)
         } else {
             Self::builtin_reexports()?
         };
         let triage = if dir.join("triage.toml").is_file() {
-            TriageFile::load_from_path(&dir.join("triage.toml"))?
+            TriageFile::load_from_path(&dir.join("triage.toml")).map_err(RenewError::Catalog)?
         } else {
-            TriageFile::parse_toml(embedded::EMBEDDED_TRIAGE_TOML)?
+            TriageFile::parse_toml(embedded::EMBEDDED_TRIAGE_TOML).map_err(RenewError::Catalog)?
         };
         let manifest_rules = if dir.join("manifest-rules.toml").is_file() {
-            ManifestRulesFile::load_from_path(&dir.join("manifest-rules.toml"))?.rules
+            ManifestRulesFile::load_from_path(&dir.join("manifest-rules.toml"))
+                .map_err(RenewError::Catalog)?
+                .rules
         } else {
             Vec::new()
         };
         let text_rules = if dir.join("text-rules.toml").is_file() {
-            TextRulesFile::load_from_path(&dir.join("text-rules.toml"))?.compile_all()?
+            TextRulesFile::load_from_path(&dir.join("text-rules.toml"))
+                .and_then(|tf| tf.compile_all())
+                .map_err(RenewError::Catalog)?
         } else {
             Vec::new()
         };
@@ -239,14 +232,16 @@ impl CatalogBundle {
                 continue;
             }
             let src = fs::read_to_string(&p)
-                .map_err(|e| format!("failed to read rule {}: {e}", p.display()))?;
-            let compiled = CompiledRule::from_toml_str(&src, &inventory)
-                .map_err(|e| format!("failed to compile rule {}: {e}", p.display()))?;
+                .map_err(|e| RenewError::io(format!("failed to read rule {}", p.display()), e))?;
+            let compiled = CompiledRule::from_toml_str(&src, &inventory).map_err(|e| {
+                RenewError::Catalog(format!("failed to compile rule {}: {e}", p.display()))
+            })?;
             ast_rules.push(compiled);
         }
 
-        validate_rule_set(&ast_rules)?;
-        validate_cross_track_rule_ids(&ast_rules, &manifest_rules, &text_rules)?;
+        validate_rule_set(&ast_rules).map_err(RenewError::Catalog)?;
+        validate_cross_track_rule_ids(&ast_rules, &manifest_rules, &text_rules)
+            .map_err(RenewError::Catalog)?;
 
         let mut fixtures = BTreeMap::new();
         let fixture_dir_candidates: [Option<PathBuf>; 2] = [
@@ -267,7 +262,8 @@ impl CatalogBundle {
             ast_rules,
             manifest_rules,
             text_rules,
-            fixtures,
+            embedded_fixtures: &[],
+            disk_fixtures: fixtures,
         })
     }
 }

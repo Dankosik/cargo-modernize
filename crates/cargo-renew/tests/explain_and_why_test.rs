@@ -559,4 +559,153 @@ pub fn check_tty(fd: u32) -> bool {
         out_ns.contains("rejected by `env_tier` gate") && out_ns.contains("no_std"),
         "unexpected output:\n{out_ns}"
     );
+
+    // (l) `Р5 §1.1` & `§2.5`: `why` parity with `engine.rs` under `#[rustversion::since]` on low-MSRV
+    //     crate, shadowed `Ok`/`Err` on multi-root `result_map` detector, and `.rs` string-literal gate on text rules!
+    let r5_ws = tmp.path().join("r5_why_ws");
+    write_file_all(
+        &r5_ws.join("Cargo.toml"),
+        r#"[package]
+name = "r5-why-pkg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.70"
+"#,
+    );
+    write_file_all(
+        &r5_ws.join("rules/rules/result-map.toml"),
+        r#"id = "result-map"
+message = "Use Result::map."
+requires = ["1.64::lib::ready_macro"]
+confidence = "check"
+verified-by = "build"
+status = "stable"
+behavior = "none"
+semver = "none"
+detector = "result_map"
+
+[[after]]
+expr = "$scrut.map(|$ok_pat| $ok_body)"
+"#,
+    );
+    fs::copy(
+        std::path::Path::new(rules_arg).join("rules/duration-coarser-unit.toml"),
+        r5_ws.join("rules/rules/duration-coarser-unit.toml"),
+    )
+    .unwrap();
+    write_file_all(
+        &r5_ws.join("rules/text-rules.toml"),
+        r#"[[rule]]
+id = "nocapture-rs-lit"
+since = "1.70"
+confidence = "exact"
+status = "stable"
+behavior = "none"
+files = ["**/*.rs"]
+pattern = "--nocapture"
+summary = "Avoid legacy --nocapture flag."
+"#,
+    );
+    write_file_all(
+        &r5_ws.join("rules/triage.toml"),
+        "covers = [\"1.64\", \"1.100\"]\n",
+    );
+    write_file_all(
+        &r5_ws.join("src/lib.rs"),
+        r#"use std::time::Duration;
+
+#[rustversion::since(1.91)]
+pub fn unlocked_by_attr() -> Duration {
+    Duration::from_secs(45)
+}
+
+enum CustomOutcome {
+    Ok(i32),
+    Err(i32),
+}
+
+pub fn shadowed_ok(x: CustomOutcome) -> CustomOutcome {
+    use CustomOutcome::{Err, Ok};
+    match x {
+        Ok(v) => Ok(v + 1),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn text_lit_check() -> &'static str {
+    // --nocapture in a comment must be rejected!
+    "--nocapture"
+}
+"#,
+    );
+    let r5_rules_arg = r5_ws.join("rules").to_string_lossy().into_owned();
+
+    // 1. Crate MSRV is 1.70 (< 1.91), yet `#[rustversion::since(1.91)]` unlocks line 5 so `why`
+    //    traces all the way to the `when` predicate (`$n = `45``) instead of rejecting at Gate 1!
+    let (ok_rv, out_rv, err_rv) = run_renew(
+        &r5_ws,
+        &[
+            "why",
+            "--rules",
+            &r5_rules_arg,
+            "duration-coarser-unit",
+            "src/lib.rs:5",
+        ],
+    );
+    assert!(ok_rv, "stderr: {err_rv}");
+    assert!(
+        out_rv.contains("`when` predicate") && out_rv.contains("$n = `45`"),
+        "expected `#[rustversion::since(1.91)]` to pass Gate 1 and reach `when` trace:\n{out_rv}"
+    );
+
+    // 2. `result_map` detector sees `use CustomOutcome::{Err, Ok};` via real `DetectorCtx` in BOTH
+    //    `scan_workspace` and `why`, rejecting shadowed `Ok`/`Err`!
+    let (ok_rm, out_rm, _) = run_renew(
+        &r5_ws,
+        &[
+            "why",
+            "--rules",
+            &r5_rules_arg,
+            "result-map",
+            "src/lib.rs:15",
+        ],
+    );
+    assert!(ok_rm);
+    assert!(
+        out_rm.contains("built-in detector `result_map`, which did not match"),
+        "expected shadowed `Ok`/`Err` to be rejected by `result_map` in `why`:\n{out_rm}"
+    );
+
+    // 3. Text rule on `.rs` rejects `// --nocapture` comment on line 22 (`Rust string-literal gate`)
+    //    while matching `"--nocapture"` string literal on line 23!
+    let (ok_tc, out_tc, _) = run_renew(
+        &r5_ws,
+        &[
+            "why",
+            "--rules",
+            &r5_rules_arg,
+            "nocapture-rs-lit",
+            "src/lib.rs:22",
+        ],
+    );
+    assert!(ok_tc);
+    assert!(
+        out_tc.contains("rejected by Rust string-literal gate"),
+        "expected comment hit on `.rs` to be rejected by string-literal gate:\n{out_tc}"
+    );
+    let (ok_tl, out_tl, _) = run_renew(
+        &r5_ws,
+        &[
+            "why",
+            "--rules",
+            &r5_rules_arg,
+            "nocapture-rs-lit",
+            "src/lib.rs:23",
+        ],
+    );
+    assert!(ok_tl);
+    assert!(
+        out_tl.contains("MATCHED on line 23"),
+        "expected string literal hit on `.rs` to match:\n{out_tl}"
+    );
 }

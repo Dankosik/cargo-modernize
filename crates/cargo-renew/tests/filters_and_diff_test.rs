@@ -1091,7 +1091,7 @@ pub fn Marker() -> u32 {
     // 1. Context line 2 (`a.map_or(...)` in `-U3` patch) MUST NOT be flagged (`0 sites in 0 rules`)!
     // 2. `[workspace.package] rust-version` bump `1.70 -> 1.85` MUST report exact `1 catalog rule newly unlocked`!
     assert!(
-        txt.contains("warning: MSRV/edition raised for `core-lib` (Rust 1.70 -> 1.85): 1 catalog rule newly unlocked across existing code; run `cargo renew` for a full package scan"),
+        txt.contains("warning: MSRV/edition raised for `core-lib` (Rust 1.70 -> 1.85): 1 catalog rule newly unlocked across existing code; run `cargo renew --since 1.71` for a full package scan"),
         "expected MSRV bump unlocked rule warning:\n{txt}"
     );
     assert!(
@@ -1226,4 +1226,382 @@ exit 1
     assert!(txt.contains("src/lib.rs:5"));
     assert!(!txt.contains("src/lib.rs:2"));
     assert!(txt.contains("1 catalog rule newly unlocked"));
+}
+
+#[test]
+fn bare_diff_since_post_conflict_compact_clippy_stdin_deny_warnings_and_exit_code_2() {
+    let tmp = TempDir::new().unwrap();
+    let rules_dir = tmp.path().join("rules");
+    write_t05_rules_dir(&rules_dir);
+
+    // Add a post-conflict pair (`outer-170` superseding `inner-190`) to verify `--since 1.85` runs
+    // AFTER intra-file conflict resolution (`Р3-6`)!
+    write_file_all(
+        &rules_dir.join("rules/inner-190.toml"),
+        r#"id = "inner-190"
+requires = ["1.91::lib::duration_constructors_lite"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+message = "Replace `inner_old(x)` with `inner_new(x)`."
+clippy-lint = { name = "clippy::manual_inner_190", relation = "same-fix" }
+
+[[form]]
+before = { expr = "inner_old($x)" }
+after = [{ expr = "inner_new($x)" }]
+"#,
+    );
+    write_file_all(
+        &rules_dir.join("rules/outer-170.toml"),
+        r#"id = "outer-170"
+requires = ["1.70::lib::is_some_and"]
+supersedes = ["inner-190"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+message = "Replace `outer_wrap(inner_old(x))` as a whole with `outer_modern(x)`."
+
+[[form]]
+before = { expr = "outer_wrap(inner_old($x))" }
+after = [{ expr = "outer_modern($x)" }]
+"#,
+    );
+
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-b", "main"]);
+    write_file_all(
+        &repo.join("Cargo.toml"),
+        r#"[package]
+name = "t03b-cli-pkg"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+"#,
+    );
+    write_file_all(
+        &repo.join(".cargo-renew.toml"),
+        r#"[keep."src/lib.rs"]
+"option-is-some-and@unused_historical_fn" = "Filtered out under --since 1.85 so must not warn unused keep."
+"#,
+    );
+    write_file_all(
+        &repo.join("src/lib.rs"),
+        r#"fn inner_old(x: u32) -> u32 { x }
+fn outer_wrap(x: u32) -> u32 { x }
+
+pub fn baseline(opt: Option<u32>) -> u32 {
+    let _ = opt.map_or(false, |v| v > 0);
+    outer_wrap(inner_old(1))
+}
+"#,
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "initial"]);
+
+    // Modify working tree without committing: add standalone `inner_old(2)` on line 9 + untracked `Makefile`!
+    write_file_all(
+        &repo.join("src/lib.rs"),
+        r#"fn inner_old(x: u32) -> u32 { x }
+fn outer_wrap(x: u32) -> u32 { x }
+
+pub fn baseline(opt: Option<u32>) -> u32 {
+    let _ = opt.map_or(false, |v| v > 0);
+    outer_wrap(inner_old(1))
+}
+pub fn dirty_wt() -> u32 {
+    inner_old(2)
+}
+"#,
+    );
+    write_file_all(
+        &repo.join("Makefile"),
+        "check:\n\tcargo test -- --legacy-check-flag\n",
+    );
+
+    // 1. Bare `--diff --format compact`: compares working tree against `HEAD` (including untracked `Makefile`)!
+    let bare_out = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--diff",
+            "--format",
+            "compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bare_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&bare_out.stderr)
+    );
+    let bare_txt = String::from_utf8_lossy(&bare_out.stdout);
+    let bare_lines: Vec<&str> = bare_txt.lines().collect();
+    assert_eq!(
+        bare_lines.len(),
+        3,
+        "expected 2 site lines + 1 summary line:\n{bare_txt}"
+    );
+    assert!(
+        bare_lines[0]
+            .starts_with("Makefile:2:16: makefile-legacy-flag [since 1.70, MaybeIncorrect, ")
+            && bare_lines[0].ends_with("] --legacy-check-flag -> --modern-check-flag"),
+        "unexpected Makefile compact `old -> new` line:\n{}",
+        bare_lines[0]
+    );
+    assert!(
+        bare_lines[1].starts_with("src/lib.rs:9:5: inner-190 [since 1.91, MachineApplicable, ")
+            && bare_lines[1].contains("] inner_old(2)"),
+        "unexpected AST compact line:\n{}",
+        bare_lines[1]
+    );
+    assert!(bare_lines[2].starts_with("summary: 2 sites in 2 rules"));
+
+    // 2. `--since 1.85 --format compact`:
+    //    - `outer_wrap(inner_old(1))` on line 6 was superseded by `outer-170` (`1.70`), so `inner-190` (`1.90`) MUST NOT leak out!
+    //    - Only standalone `inner_old(2)` on line 9 survives!
+    //    - `.cargo-renew.toml` `keep` for `option-is-some-and` (`1.70 < 1.85`) MUST NOT be flagged as `unused keep`!
+    let since_out = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--since",
+            "1.85",
+            "--format",
+            "compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(since_out.status.success());
+    let since_txt = String::from_utf8_lossy(&since_out.stdout);
+    assert!(
+        since_txt.contains("src/lib.rs:9:5: inner-190"),
+        "expected standalone 1.90 site:\n{since_txt}"
+    );
+    assert!(
+        !since_txt.contains("src/lib.rs:6:"),
+        "superseded inner-190 inside outer-170 must NOT leak under --since 1.85:\n{since_txt}"
+    );
+    assert!(
+        !since_txt.contains("unused keep"),
+        "keep for < 1.85 rule must be excluded from unused-keep audit under --since 1.85:\n{since_txt}"
+    );
+
+    // 3. `--clippy-messages -` (stdin) with `level: "error"` (`-D warnings`) deduplicates `src/lib.rs:9`!
+    let clippy_err_json = r#"{"message":"use inner_new","code":{"code":"clippy::manual_inner_190","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":0,"byte_end":0,"line_start":9,"line_end":9,"column_start":5,"column_end":17,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}
+"#;
+    let mut child = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--since",
+            "1.85",
+            "--clippy-messages",
+            "-",
+            "--format",
+            "compact",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(clippy_err_json.as_bytes())
+        .unwrap();
+    let stdin_clippy_out = child.wait_with_output().unwrap();
+    assert!(stdin_clippy_out.status.success());
+    let stdin_clippy_txt = String::from_utf8_lossy(&stdin_clippy_out.stdout);
+    assert!(
+        stdin_clippy_txt.contains("summary: 0 sites in 0 rules; suppressed by Clippy: 1 site"),
+        "error-level Clippy lint from stdin must deduplicate finding:\n{stdin_clippy_txt}"
+    );
+
+    // 4. Simultaneous `--diff -` and `--clippy-messages -` AND runtime CLI errors exit with code `2` (`Р3-6`)!
+    let conflict_stdin = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--diff",
+            "-",
+            "--clippy-messages",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(conflict_stdin.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&conflict_stdin.stderr).contains("cannot both read from stdin"),
+        "expected clear dual-stdin error message"
+    );
+
+    let unknown_rule = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--rule",
+            "no-such-rule",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_rule.status.code(), Some(2));
+
+    // 5. `Р5` CLI & VCS DX:
+    //    - `cargo renew --diff src/lib.rs` disambiguates existing disk path into working-tree diff + `<path>`!
+    //    - `--format github` emits native `::warning file=...,line=...,col=...,endLine=...,endColumn=...,title=...::`!
+    //    - `--write-keep --reason "..."` idempotently appends `[[keep-entry]]` coexisting with `[keep."src/lib.rs"]`!
+    //    - Shallow Git clone (`--depth 1`) surfaces `fetch-depth: 0` / `git fetch --unshallow` on missing base commit!
+    let diff_path_out = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--diff",
+            "src/lib.rs",
+            "--format",
+            "github",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        diff_path_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&diff_path_out.stderr)
+    );
+    let gh_txt = String::from_utf8_lossy(&diff_path_out.stdout);
+    assert!(
+        gh_txt.contains(
+            "::warning file=src/lib.rs,line=9,col=5,endLine=9,endColumn=17,title=inner-190::"
+        ),
+        "expected GitHub Actions annotation on `src/lib.rs:9` (and Makefile excluded by `--diff src/lib.rs`):\n{gh_txt}"
+    );
+    assert!(
+        !gh_txt.contains("file=Makefile"),
+        "`--diff src/lib.rs` must narrow working-tree diff to `src/lib.rs` only:\n{gh_txt}"
+    );
+
+    // `--write-keep` without `--reason` exits with code `2`:
+    let wk_no_reason = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args(["--rules", rules_dir.to_str().unwrap(), "--write-keep"])
+        .output()
+        .unwrap();
+    assert_eq!(wk_no_reason.status.code(), Some(2));
+
+    // `--write-keep --reason "..."` coexists cleanly with existing `[keep."src/lib.rs"]` in `.cargo-renew.toml`!
+    let wk_first = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--write-keep",
+            "--reason",
+            "Day-one onboarding baseline.",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wk_first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&wk_first.stderr)
+    );
+    let wk_first_txt = String::from_utf8_lossy(&wk_first.stdout);
+    assert!(
+        wk_first_txt.contains("wrote 4 new keep entries"),
+        "expected 4 active findings baselined into `[[keep-entry]]`:\n{wk_first_txt}"
+    );
+    let cfg_on_disk = fs::read_to_string(repo.join(".cargo-renew.toml")).unwrap();
+    assert!(
+        cfg_on_disk.contains("[keep.\"src/lib.rs\"]") && cfg_on_disk.contains("[[keep-entry]]"),
+        "expected `[keep.\"...\"]` and `[[keep-entry]]` to coexist in `.cargo-renew.toml`:\n{cfg_on_disk}"
+    );
+
+    // Subsequent scan reports 0 active sites, and re-running `--write-keep` is strictly idempotent (`0 new keep entries`)!
+    let after_wk = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--format",
+            "compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(after_wk.status.success());
+    let after_wk_txt = String::from_utf8_lossy(&after_wk.stdout);
+    assert!(
+        after_wk_txt.contains("summary: 0 sites in 0 rules; suppressed by keep: 4 sites"),
+        "expected all 4 baselined findings suppressed without TOML conflict:\n{after_wk_txt}"
+    );
+
+    let wk_second = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args([
+            "--rules",
+            rules_dir.to_str().unwrap(),
+            "--write-keep",
+            "--reason",
+            "Day-one onboarding baseline.",
+        ])
+        .output()
+        .unwrap();
+    assert!(wk_second.status.success());
+    assert!(
+        String::from_utf8_lossy(&wk_second.stdout).contains("wrote 0 new keep entries"),
+        "expected repeated `--write-keep` to be idempotent"
+    );
+
+    // Shallow clone (`git clone --depth 1 file://...`) + missing commit revision -> actionable `fetch-depth: 0` hint!
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "second commit"]);
+    let first_sha = String::from_utf8(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD~1"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let shallow_dir = tmp.path().join("shallow-clone");
+    let clone_status = Command::new("git")
+        .args([
+            "clone",
+            "--depth",
+            "1",
+            &format!("file://{}", repo.display()),
+            shallow_dir.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(clone_status.success());
+
+    let shallow_diff = Command::new(cargo_renew_bin())
+        .current_dir(&shallow_dir)
+        .args(["--rules", rules_dir.to_str().unwrap(), "--diff", &first_sha])
+        .output()
+        .unwrap();
+    assert_eq!(shallow_diff.status.code(), Some(2));
+    let shallow_err = String::from_utf8_lossy(&shallow_diff.stderr);
+    assert!(
+        shallow_err.contains("fetch-depth: 0") && shallow_err.contains("--unshallow"),
+        "expected shallow-clone CI hint in stderr:\n{shallow_err}"
+    );
 }

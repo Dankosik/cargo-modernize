@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-const BUILTIN_REEXPORTS_TOML: &str = include_str!("../../../catalog/reexports.toml");
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReexportsFile {
     pub schema_version: u32,
@@ -45,7 +43,7 @@ impl ReexportsTable {
     pub fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<ReexportsTable> = OnceLock::new();
         INSTANCE.get_or_init(|| {
-            Self::from_toml_str(BUILTIN_REEXPORTS_TOML)
+            Self::from_toml_str(cargo_renew_catalog::EMBEDDED_REEXPORTS_TOML)
                 .expect("built-in catalog/reexports.toml must be valid")
         })
     }

@@ -5,10 +5,11 @@
 use crate::catalog::CatalogBundle;
 use crate::config::EffectiveConfig;
 use crate::context::{
-    EnvTier, FileContext, SemverPosition, TargetKind, apply_lint_attr_to_allowed_clippy,
-    compact_attr_tokens, detect_crate_root_env_tier, normalize_clippy_lint_name,
+    EnvTier, FileContext, InheritedModContext, SemverPosition, TargetKind,
+    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, compact_attr_tokens,
+    detect_crate_root_env_tier, normalize_clippy_lint_name,
 };
-use crate::engine::{FileScanStats, Finding, FindingOrigin, scan_file};
+use crate::engine::{FileScanStats, Finding, FindingOrigin, ScanFileOptions, scan_file_dual};
 use crate::filters::{FileInlineKeeps, extract_file_inline_keeps};
 use crate::fingerprint::{FingerprintV1, normalize_pkg_rel_path_unix};
 use crate::fragments::{FragmentStats, extract_fragments_from_tree};
@@ -31,20 +32,22 @@ use crate::text_rules::{
 };
 use crate::workspace::{PackageModel, TargetModel, VersionBasis, WorkspaceModel};
 use ignore::WalkBuilder;
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Once};
 
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 // ============================================================================
-// Silent `catch_unwind` panic hook (`design.md §4.6`, `§6`)
+// Silent `catch_unwind` panic hook (opt-in from CLI binary only, `Р4`)
 // ============================================================================
 
 thread_local! {
@@ -53,7 +56,25 @@ thread_local! {
 
 static INSTALL_PANIC_HOOK: Once = Once::new();
 
-fn ensure_silent_panic_hook_installed() {
+struct SilentPanicScope;
+
+impl SilentPanicScope {
+    fn enter() -> Self {
+        SILENT_PANIC_GUARD.with(|c| c.set(true));
+        Self
+    }
+}
+
+impl Drop for SilentPanicScope {
+    fn drop(&mut self) {
+        SILENT_PANIC_GUARD.with(|c| c.set(false));
+    }
+}
+
+/// Installs a panic-hook wrapper that suppresses default `stderr` output while a scan worker's
+/// `catch_unwind` scope is active. Must only be called by the CLI binary (`crates/cargo-renew/src/main.rs`),
+/// never implicitly inside library calls (`Р4`).
+pub fn install_cli_silent_panic_hook() {
     INSTALL_PANIC_HOOK.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -69,10 +90,8 @@ fn run_with_silent_catch_unwind<F, R>(f: F) -> Result<R, String>
 where
     F: FnOnce() -> R,
 {
-    ensure_silent_panic_hook_installed();
-    SILENT_PANIC_GUARD.with(|c| c.set(true));
+    let _guard = SilentPanicScope::enter();
     let res = catch_unwind(AssertUnwindSafe(f));
-    SILENT_PANIC_GUARD.with(|c| c.set(false));
     res.map_err(|payload| {
         if let Some(s) = payload.downcast_ref::<&str>() {
             (*s).to_string()
@@ -265,7 +284,7 @@ pub fn scan_workspace(
     catalog: &CatalogBundle,
     config: &EffectiveConfig,
     scope: &ScanScope,
-) -> Result<WorkspaceScanReport, String> {
+) -> Result<WorkspaceScanReport, crate::error::RenewError> {
     let mut warnings = ws.warnings.clone();
     let mut stats = WorkspaceScanStats::default();
 
@@ -314,6 +333,20 @@ pub fn scan_workspace(
         }
     }
 
+    // Fast-path exit when `--diff` is empty (0 changed files), avoiding module discovery & worker pool (`Р5 §3.3`)!
+    if scope.paths_are_exhaustive && explicit_paths.is_empty() {
+        return Ok(WorkspaceScanReport {
+            covers: [min_cov, max_cov],
+            basis_groups,
+            warnings,
+            findings: Vec::new(),
+            stats,
+            scanned_rel_paths: BTreeSet::new(),
+            scanned_file_rules: BTreeSet::new(),
+            inline_keeps_by_file: BTreeMap::new(),
+        });
+    }
+
     // 3. Plan Rust module files, manifests, and text files!
     let plan = plan_workspace_files(
         ws,
@@ -325,16 +358,21 @@ pub fn scan_workspace(
     );
 
     // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`).
-    let scope_cache = Arc::new(WorkspaceScopeCache::new(
-        plan.all_known_mod_files
-            .iter()
-            .map(|(disp, (path, ed))| (disp.clone(), path.clone(), *ed)),
+    let scope_cache = Arc::new(WorkspaceScopeCache::with_multi_parents_and_buffers(
+        plan.all_known_mod_files.iter().map(|(disp, (path, ed))| {
+            (
+                disp.clone(),
+                path.clone(),
+                *ed,
+                plan.preloaded_buffers.get(path).cloned(),
+            )
+        }),
         plan.parent_attachments,
     ));
 
-    // 5. Execute AST scans across `plan.rust_files` on 16 MiB stack worker threads with silent `catch_unwind`!
+    // 5. Execute AST scans across `plan.rust_files` on a 16 MiB `rayon` worker pool with `catch_unwind`!
     let ast_outcomes =
-        run_parallel_rust_scans(&plan.rust_files, &catalog.ast_rules, config, &scope_cache);
+        run_parallel_rust_scans(&plan.rust_files, &catalog.ast_rules, config, &scope_cache)?;
 
     let mut all_findings: Vec<WorkspaceFinding> = Vec::new();
     let mut scanned_rel_paths: BTreeSet<String> = BTreeSet::new();
@@ -375,10 +413,7 @@ pub fn scan_workspace(
                 stats.budget_skipped_macros += done.file_stats.budget_skipped_macros;
                 stats.macro_calls_seen += done.file_stats.macro_calls_seen;
                 stats.macro_fragments_parsed += done.file_stats.macro_fragments_parsed;
-                if done.file_stats.macro_calls_seen > done.file_stats.macro_fragments_parsed {
-                    stats.unparsed_macro_fragments +=
-                        done.file_stats.macro_calls_seen - done.file_stats.macro_fragments_parsed;
-                }
+                stats.unparsed_macro_fragments += done.file_stats.macros_with_unparsed_tokens;
                 stats.macro_arg_total_bytes += done.file_stats.macro_arg_total_bytes;
                 stats.macro_arg_parsed_bytes += done.file_stats.macro_arg_parsed_bytes;
                 stats.macro_arg_explained_bytes += done.file_stats.macro_arg_explained_bytes;
@@ -401,10 +436,12 @@ pub fn scan_workspace(
                 }
 
                 // Also run `text-rules.toml` across attached module-tree `.rs` files (`design.md §4.10`, `§6`),
-                // while keeping orphan `.rs`, `include!`, `@generated`, `> 2 MiB`, and non-UTF-8 files excluded!
+                // restricting `.rs` matches to string literal tokens (`Р5 §2.5`) while reusing `done.raw_text`!
                 if !catalog.text_rules.is_empty() {
                     run_text_rules_on_attached_rust_file(
                         &done.planned,
+                        &done.raw_text,
+                        &done.string_literal_disk_ranges,
                         &catalog.text_rules,
                         config,
                         &mut stats,
@@ -499,6 +536,7 @@ pub enum SingleFileAttachment {
     },
     Manifest {
         is_workspace_root: bool,
+        is_workspace_member: bool,
         package_name: String,
         effective_msrv: RustMinorVersion,
         msrv_reliable: bool,
@@ -564,6 +602,7 @@ pub fn attach_single_file_in_workspace(
         }
         return SingleFileAttachment::Manifest {
             is_workspace_root: mf.is_workspace_root,
+            is_workspace_member: mf.is_workspace_member,
             package_name: mf.package_name,
             effective_msrv: mf.effective_msrv,
             msrv_reliable: mf.msrv_reliable,
@@ -604,10 +643,15 @@ pub fn attach_single_file_in_workspace(
                     reliable: rf.file_ctx.is_msrv_reliable,
                     source_label: "workspace".to_string(),
                 });
-            let scope_cache = Arc::new(WorkspaceScopeCache::new(
-                plan.all_known_mod_files
-                    .iter()
-                    .map(|(disp, (path, ed))| (disp.clone(), path.clone(), *ed)),
+            let scope_cache = Arc::new(WorkspaceScopeCache::with_multi_parents_and_buffers(
+                plan.all_known_mod_files.iter().map(|(disp, (path, ed))| {
+                    (
+                        disp.clone(),
+                        path.clone(),
+                        *ed,
+                        plan.preloaded_buffers.get(path).cloned(),
+                    )
+                }),
                 plan.parent_attachments,
             ));
             return SingleFileAttachment::RustModule {
@@ -704,6 +748,13 @@ struct TargetEnvInfo {
     has_cfg_test_extern_std: bool,
     prefer_core_prefix: bool,
     unconditional_root_lints: Vec<String>,
+    root_inner_attrs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct FileAttachmentInstance {
+    target_info: TargetEnvInfo,
+    inherited: InheritedModContext,
 }
 
 #[derive(Debug, Clone)]
@@ -721,6 +772,7 @@ struct PlannedRustFile {
     is_crate_root: bool,
     file_ctx: FileContext,
     unconditional_root_lints: Vec<String>,
+    preloaded_text: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -730,6 +782,7 @@ struct PlannedManifestFile {
     pkg_rel_path: String,
     pkg_dir: PathBuf,
     is_workspace_root: bool,
+    is_workspace_member: bool,
     package_id: Option<String>,
     package_name: String,
     effective_msrv: RustMinorVersion,
@@ -756,22 +809,70 @@ struct ScanPlan {
     manifest_files: Vec<PlannedManifestFile>,
     text_files: Vec<PlannedTextFile>,
     all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
-    parent_attachments: HashMap<String, ParentAttachment>,
+    parent_attachments: HashMap<String, Vec<ParentAttachment>>,
+    preloaded_buffers: HashMap<PathBuf, Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
 struct ModEdge {
+    mod_name: String,
     child_candidates: Vec<PathBuf>,
     inline_chain: Vec<String>,
+    attr_compacts: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
 struct ParsedDiscoveryFile {
+    raw_text: Arc<str>,
+    parsed_as_crate_root: bool,
     mod_edges: Vec<ModEdge>,
     included_paths: Vec<PathBuf>,
     root_env_by_kind: HashMap<TargetKind, (EnvTier, bool)>,
     prefer_core_from_attrs: bool,
     unconditional_root_lints: Vec<String>,
+    root_inner_attrs: Vec<String>,
+}
+
+fn push_parent_attachment(
+    map: &mut HashMap<String, Vec<ParentAttachment>>,
+    child_disp: String,
+    att: ParentAttachment,
+) {
+    let list = map.entry(child_disp).or_default();
+    if !list.contains(&att) {
+        list.push(att);
+    }
+}
+
+fn build_inherited_mod_context(
+    target: &TargetModel,
+    env_tier: &EnvTier,
+    root_inner_attrs: &[String],
+    edge_attrs_top_down: &[String],
+) -> InheritedModContext {
+    let mut ctx = InheritedModContext::default();
+    let expected_std_cfg = match env_tier {
+        EnvTier::ConditionalNoStd { std_cfg, .. } => std_cfg.as_deref(),
+        _ => None,
+    };
+    if !target.required_features.is_empty() {
+        ctx.cfg_guarded = true;
+        if let Some(scfg) = expected_std_cfg
+            && target
+                .required_features
+                .iter()
+                .any(|f| scfg == format!("feature=\"{f}\""))
+        {
+            ctx.matched_std_cfg = true;
+        }
+    }
+    for ra in root_inner_attrs {
+        apply_compact_attr_to_mod_ctx(ra, expected_std_cfg, &mut ctx);
+    }
+    for ea in edge_attrs_top_down {
+        apply_compact_attr_to_mod_ctx(ea, expected_std_cfg, &mut ctx);
+    }
+    ctx
 }
 
 fn plan_workspace_files(
@@ -783,10 +884,23 @@ fn plan_workspace_files(
     stats: &mut WorkspaceScanStats,
 ) -> ScanPlan {
     let mut parse_cache: HashMap<PathBuf, ParsedDiscoveryFile> = HashMap::new();
-    let mut parent_attachments: HashMap<String, ParentAttachment> = HashMap::new();
+    let mut parent_attachments: HashMap<String, Vec<ParentAttachment>> = HashMap::new();
     let mut all_known_mod_files: HashMap<String, (PathBuf, RustEdition)> = HashMap::new();
-    let mut file_targets: BTreeMap<PathBuf, Vec<TargetEnvInfo>> = BTreeMap::new();
+    let mut file_targets: BTreeMap<PathBuf, Vec<FileAttachmentInstance>> = BTreeMap::new();
     let mut included_files: BTreeSet<PathBuf> = BTreeSet::new();
+
+    // Always register target crate roots in `all_known_mod_files` so `crate::...` resolution
+    // works even in restricted (`--diff` / single-file) mode (`Р3-3`)!
+    for pkg in active_packages {
+        for t in &pkg.targets {
+            if t.src_path.is_file() {
+                let disp = to_ws_rel_unix(&ws.workspace_root, &t.src_path);
+                all_known_mod_files
+                    .entry(disp)
+                    .or_insert_with(|| (t.src_path.clone(), t.edition));
+            }
+        }
+    }
 
     let restricted_mode = paths_are_exhaustive || !explicit_paths.is_empty();
 
@@ -799,14 +913,14 @@ fn plan_workspace_files(
                 }
                 let root_info =
                     inspect_target_root(pkg_idx, target_idx, pkg, target, &mut parse_cache, stats);
-                let mut queue: VecDeque<PathBuf> = VecDeque::new();
-                let mut visited_in_target: HashSet<PathBuf> = HashSet::new();
+                let mut queue: VecDeque<(PathBuf, Vec<String>)> = VecDeque::new();
+                let mut visited_in_target: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
 
                 let root_can = target.src_path.clone();
-                visited_in_target.insert(root_can.clone());
-                queue.push_back(root_can.clone());
+                visited_in_target.insert((root_can.clone(), Vec::new()));
+                queue.push_back((root_can.clone(), Vec::new()));
 
-                while let Some(curr_path) = queue.pop_front() {
+                while let Some((curr_path, edge_attrs)) = queue.pop_front() {
                     let is_root = curr_path == root_can;
                     let curr_disp = to_ws_rel_unix(&ws.workspace_root, &curr_path);
                     all_known_mod_files
@@ -814,10 +928,24 @@ fn plan_workspace_files(
                         .or_insert_with(|| (curr_path.clone(), target.edition));
 
                     if !config.is_path_excluded(&curr_path, Some(&pkg.pkg_dir)) {
-                        file_targets
-                            .entry(curr_path.clone())
-                            .or_default()
-                            .push(root_info.clone());
+                        let inherited = if is_root {
+                            // On the crate root itself, `compute_node_effective_context` walks its own `#![...]`
+                            // inner attributes directly; only target-level `required-features` come from `inherited`.
+                            build_inherited_mod_context(target, &root_info.env_tier, &[], &[])
+                        } else {
+                            build_inherited_mod_context(
+                                target,
+                                &root_info.env_tier,
+                                &root_info.root_inner_attrs,
+                                &edge_attrs,
+                            )
+                        };
+                        file_targets.entry(curr_path.clone()).or_default().push(
+                            FileAttachmentInstance {
+                                target_info: root_info.clone(),
+                                inherited,
+                            },
+                        );
                     }
 
                     let Some(disc) = get_or_parse_discovery_file(
@@ -839,14 +967,20 @@ fn plan_workspace_files(
                                 let child_can =
                                     cand.canonicalize().unwrap_or_else(|_| cand.clone());
                                 let child_disp = to_ws_rel_unix(&ws.workspace_root, &child_can);
-                                parent_attachments.entry(child_disp).or_insert_with(|| {
+                                push_parent_attachment(
+                                    &mut parent_attachments,
+                                    child_disp,
                                     ParentAttachment {
                                         parent_display_path: curr_disp.clone(),
                                         inline_module_chain: edge.inline_chain.clone(),
-                                    }
-                                });
-                                if visited_in_target.insert(child_can.clone()) {
-                                    queue.push_back(child_can);
+                                        child_mod_name: edge.mod_name.clone(),
+                                    },
+                                );
+                                let mut next_attrs = edge_attrs.clone();
+                                next_attrs.extend(edge.attr_compacts.iter().cloned());
+                                if visited_in_target.insert((child_can.clone(), next_attrs.clone()))
+                                {
+                                    queue.push_back((child_can, next_attrs));
                                 }
                                 break;
                             }
@@ -951,16 +1085,24 @@ fn plan_workspace_files(
         } else {
             active_packages.iter().map(|p| p.pkg_dir.clone()).collect()
         };
-        let mut visited_disk = HashSet::new();
+        let mut visited_disk = FxHashSet::default();
         for wroot in walk_roots {
             for file_path in walk_non_ignored_files(&wroot) {
                 if !visited_disk.insert(file_path.clone()) {
                     continue;
                 }
-                if ws.excluded_dirs.iter().any(|ex| file_path.starts_with(ex)) {
+                let owning = find_owning_any_package(&ws.packages, &file_path);
+                // Respect `[workspace].exclude` globs (`examples/*`, `fuzz`), unless an active standalone
+                // nested package (`pkg_dir != ws.workspace_root`) explicitly owns `file_path` (`Р3-3`)!
+                let owned_by_nested_active = owning.is_some_and(|op| {
+                    op.pkg_dir != ws.workspace_root
+                        && active_packages
+                            .iter()
+                            .any(|ap| ap.manifest_path == op.manifest_path)
+                });
+                if ws.is_excluded_path(&file_path) && !owned_by_nested_active {
                     continue;
                 }
-                let owning = find_owning_any_package(&ws.packages, &file_path);
                 let pkg_dir = owning.map(|p| p.pkg_dir.as_path());
                 if config.is_path_excluded(&file_path, pkg_dir) {
                     continue;
@@ -1023,12 +1165,18 @@ fn plan_workspace_files(
         }
     }
 
+    let preloaded_buffers: HashMap<PathBuf, Arc<str>> = parse_cache
+        .into_iter()
+        .map(|(p, d)| (p, d.raw_text))
+        .collect();
+
     // Intersect target constraints for every discovered Rust module file (`design.md §4.6` line 634)!
     let mut rust_files = Vec::with_capacity(file_targets.len());
     for (disk_path, t_infos) in file_targets {
-        if let Some(planned) =
+        if let Some(mut planned) =
             intersect_target_envs_for_file(ws, active_packages, disk_path, &t_infos)
         {
+            planned.preloaded_text = preloaded_buffers.get(&planned.disk_path).cloned();
             rust_files.push(planned);
         }
     }
@@ -1039,6 +1187,7 @@ fn plan_workspace_files(
         text_files,
         all_known_mod_files,
         parent_attachments,
+        preloaded_buffers,
     }
 }
 
@@ -1068,6 +1217,7 @@ fn make_manifest_task(
             pkg_rel_path: pkg_rel,
             pkg_dir: pkg.pkg_dir.clone(),
             is_workspace_root,
+            is_workspace_member: pkg.is_workspace_member,
             package_id: Some(pkg.id.clone()),
             package_name: pkg.name.clone(),
             effective_msrv: pkg.basis.version,
@@ -1082,6 +1232,7 @@ fn make_manifest_task(
             pkg_rel_path: "Cargo.toml".to_string(),
             pkg_dir: ws.workspace_root.clone(),
             is_workspace_root,
+            is_workspace_member: is_workspace_root,
             package_id: None,
             package_name: "workspace".to_string(),
             effective_msrv: ws.manifest_ctx.min_workspace_msrv,
@@ -1133,15 +1284,16 @@ fn intersect_target_envs_for_file(
     ws: &WorkspaceModel,
     active_packages: &[&PackageModel],
     disk_path: PathBuf,
-    t_infos: &[TargetEnvInfo],
+    t_infos: &[FileAttachmentInstance],
 ) -> Option<PlannedRustFile> {
     let first = t_infos.first()?;
-    let pkg = active_packages[first.pkg_idx];
+    let pkg = active_packages[first.target_info.pkg_idx];
 
     // Prefer `Lib` / `ProcMacro` / `Bin` as the primary reporting target when shared with `Test`.
-    let primary_info = t_infos
+    let primary_inst = t_infos
         .iter()
-        .min_by_key(|ti| {
+        .min_by_key(|inst| {
+            let ti = &inst.target_info;
             let tk = active_packages[ti.pkg_idx].targets[ti.target_idx].kind;
             match tk {
                 TargetKind::Lib => 0,
@@ -1154,27 +1306,33 @@ fn intersect_target_envs_for_file(
             }
         })
         .unwrap_or(first);
+    let primary_info = &primary_inst.target_info;
     let primary_target = &active_packages[primary_info.pkg_idx].targets[primary_info.target_idx];
 
     let mut min_edition = primary_target.edition;
     let mut min_msrv = pkg.basis.version;
     let mut all_reliable = pkg.basis.reliable;
-    let mut env_tier = first.env_tier.clone();
-    let mut has_cfg_test_extern_std = first.has_cfg_test_extern_std;
+    let mut env_tier = first.target_info.env_tier.clone();
+    let mut has_cfg_test_extern_std = first.target_info.has_cfg_test_extern_std;
+    let mut inherited = first.inherited.clone();
     let mut is_published_api_target = false;
     let mut has_links = false;
     let mut prefer_core_prefix = false;
     let mut is_crate_root = false;
     let mut unconditional_root_lints = Vec::new();
+    let mut crate_root_keys: Vec<String> = Vec::new();
 
     // Intersect `dep_renames` (keep renames consistent across all including targets) and union `known_deps`.
     let mut dep_renames = pkg
-        .dep_renames_for(active_packages[first.pkg_idx].targets[first.target_idx].kind)
+        .dep_renames_for(
+            active_packages[first.target_info.pkg_idx].targets[first.target_info.target_idx].kind,
+        )
         .clone();
     let mut known_deps = BTreeSet::new();
     let mut crate_allowed_clippy_lints: Option<BTreeSet<String>> = None;
 
-    for ti in t_infos {
+    for inst in t_infos {
+        let ti = &inst.target_info;
         let p = active_packages[ti.pkg_idx];
         let t = &p.targets[ti.target_idx];
         min_edition = min_edition.min(t.edition);
@@ -1182,11 +1340,16 @@ fn intersect_target_envs_for_file(
         all_reliable &= p.basis.reliable;
         env_tier = env_tier.intersect(&ti.env_tier);
         has_cfg_test_extern_std &= ti.has_cfg_test_extern_std;
+        inherited = inherited.intersect(&inst.inherited);
         if !p.publish_is_false && t.kind.is_library_like() {
             is_published_api_target = true;
         }
         has_links |= p.has_links && t.kind == TargetKind::CustomBuild;
         prefer_core_prefix |= p.prefer_core_prefix || ti.prefer_core_prefix;
+        let root_disp = to_ws_rel_unix(&ws.workspace_root, &t.src_path);
+        if !crate_root_keys.contains(&root_disp) {
+            crate_root_keys.push(root_disp);
+        }
         if t.src_path == disk_path {
             is_crate_root = true;
             unconditional_root_lints.extend(ti.unconditional_root_lints.iter().cloned());
@@ -1199,6 +1362,9 @@ fn intersect_target_envs_for_file(
             .collect();
         for root_attr in &ti.unconditional_root_lints {
             apply_lint_attr_to_allowed_clippy(root_attr, &mut target_allowed);
+        }
+        for edge_allowed in &inst.inherited.allowed_clippy_lints {
+            target_allowed.insert(edge_allowed.clone());
         }
         match &mut crate_allowed_clippy_lints {
             None => crate_allowed_clippy_lints = Some(target_allowed),
@@ -1230,6 +1396,8 @@ fn intersect_target_envs_for_file(
         dep_renames,
         known_deps: Some(known_deps),
         crate_allowed_clippy_lints: crate_allowed_clippy_lints.unwrap_or_default(),
+        inherited,
+        crate_root_keys,
     };
 
     Some(PlannedRustFile {
@@ -1246,6 +1414,7 @@ fn intersect_target_envs_for_file(
         is_crate_root,
         file_ctx,
         unconditional_root_lints,
+        preloaded_text: None,
     })
 }
 
@@ -1272,6 +1441,7 @@ fn inspect_target_root(
             has_cfg_test_extern_std,
             prefer_core_prefix: pkg.prefer_core_prefix || disc.prefer_core_from_attrs,
             unconditional_root_lints: disc.unconditional_root_lints.clone(),
+            root_inner_attrs: disc.root_inner_attrs.clone(),
         }
     } else {
         TargetEnvInfo {
@@ -1281,12 +1451,13 @@ fn inspect_target_root(
             has_cfg_test_extern_std: true,
             prefer_core_prefix: pkg.prefer_core_prefix,
             unconditional_root_lints: Vec::new(),
+            root_inner_attrs: Vec::new(),
         }
     }
 }
 
 /// Upward $O(\text{depth})$ attachment of a single `.rs` file `cand_file` to all `Target`s of `pkg`
-/// (`06-diff-config-and-stress-testing.md §1.1`).
+/// (`06-diff-config-and-stress-testing.md §1.1`, `Р3-3`).
 #[allow(clippy::too_many_arguments)]
 fn attach_file_bottom_up(
     ws: &WorkspaceModel,
@@ -1295,18 +1466,19 @@ fn attach_file_bottom_up(
     cand_file: &Path,
     parse_cache: &mut HashMap<PathBuf, ParsedDiscoveryFile>,
     pkg_rs_index_cache: &mut HashMap<usize, Vec<PathBuf>>,
-    parent_attachments: &mut HashMap<String, ParentAttachment>,
+    parent_attachments: &mut HashMap<String, Vec<ParentAttachment>>,
     all_known_mod_files: &mut HashMap<String, (PathBuf, RustEdition)>,
     included_files: &mut BTreeSet<PathBuf>,
     stats: &mut WorkspaceScanStats,
-) -> Vec<TargetEnvInfo> {
-    let mut matched_targets: Vec<TargetEnvInfo> = Vec::new();
-    let mut visited_upward: HashSet<PathBuf> = HashSet::new();
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
-    queue.push_back(cand_file.to_path_buf());
-    visited_upward.insert(cand_file.to_path_buf());
+) -> Vec<FileAttachmentInstance> {
+    let mut matched_targets: Vec<FileAttachmentInstance> = Vec::new();
+    let mut visited_upward: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
+    // Queue carries `(curr_path, suffix_edge_attrs_top_down_from_curr_to_cand)`.
+    let mut queue: VecDeque<(PathBuf, Vec<String>)> = VecDeque::new();
+    queue.push_back((cand_file.to_path_buf(), Vec::new()));
+    visited_upward.insert((cand_file.to_path_buf(), Vec::new()));
 
-    while let Some(curr) = queue.pop_front() {
+    while let Some((curr, suffix_attrs)) = queue.pop_front() {
         let curr_disp = to_ws_rel_unix(&ws.workspace_root, &curr);
         all_known_mod_files
             .entry(curr_disp.clone())
@@ -1317,19 +1489,24 @@ fn attach_file_bottom_up(
         for (t_idx, t) in pkg.targets.iter().enumerate() {
             if t.src_path == curr {
                 is_any_root = true;
-                matched_targets.push(inspect_target_root(
-                    pkg_idx,
-                    t_idx,
-                    pkg,
-                    t,
-                    parse_cache,
-                    stats,
-                ));
+                let root_info = inspect_target_root(pkg_idx, t_idx, pkg, t, parse_cache, stats);
+                let inherited = if curr == cand_file {
+                    build_inherited_mod_context(t, &root_info.env_tier, &[], &[])
+                } else {
+                    build_inherited_mod_context(
+                        t,
+                        &root_info.env_tier,
+                        &root_info.root_inner_attrs,
+                        &suffix_attrs,
+                    )
+                };
+                matched_targets.push(FileAttachmentInstance {
+                    target_info: root_info,
+                    inherited,
+                });
             }
         }
         if is_any_root && curr == cand_file {
-            // Even when `cand_file` is `src/lib.rs`, also check if another target (e.g. `tests/it.rs`) includes it?
-            // Usually crate roots are distinct; continue upward only for non-roots.
             continue;
         }
 
@@ -1353,17 +1530,22 @@ fn attach_file_bottom_up(
                 attached_curr = true;
                 continue;
             }
-            if let Some(inline_chain) = disc_claims_child(disc, &curr) {
+            for matched_edge in disc_claiming_edges(disc, &curr) {
                 attached_curr = true;
                 let par_disp = to_ws_rel_unix(&ws.workspace_root, &par_can);
-                parent_attachments
-                    .entry(curr_disp.clone())
-                    .or_insert_with(|| ParentAttachment {
+                push_parent_attachment(
+                    parent_attachments,
+                    curr_disp.clone(),
+                    ParentAttachment {
                         parent_display_path: par_disp,
-                        inline_module_chain: inline_chain,
-                    });
-                if visited_upward.insert(par_can.clone()) {
-                    queue.push_back(par_can);
+                        inline_module_chain: matched_edge.inline_chain.clone(),
+                        child_mod_name: matched_edge.mod_name.clone(),
+                    },
+                );
+                let mut combined = matched_edge.attr_compacts.clone();
+                combined.extend(suffix_attrs.iter().cloned());
+                if visited_upward.insert((par_can.clone(), combined.clone())) {
+                    queue.push_back((par_can.clone(), combined));
                 }
             }
         }
@@ -1413,16 +1595,21 @@ fn attach_file_bottom_up(
                     if included_files.contains(&curr) {
                         continue;
                     }
-                    if let Some(inline_chain) = disc_claims_child(disc, &curr) {
+                    for matched_edge in disc_claiming_edges(disc, &curr) {
                         let par_disp = to_ws_rel_unix(&ws.workspace_root, &other_rs);
-                        parent_attachments
-                            .entry(curr_disp.clone())
-                            .or_insert_with(|| ParentAttachment {
+                        push_parent_attachment(
+                            parent_attachments,
+                            curr_disp.clone(),
+                            ParentAttachment {
                                 parent_display_path: par_disp,
-                                inline_module_chain: inline_chain,
-                            });
-                        if visited_upward.insert(other_rs.clone()) {
-                            queue.push_back(other_rs);
+                                inline_module_chain: matched_edge.inline_chain.clone(),
+                                child_mod_name: matched_edge.mod_name.clone(),
+                            },
+                        );
+                        let mut combined = matched_edge.attr_compacts.clone();
+                        combined.extend(suffix_attrs.iter().cloned());
+                        if visited_upward.insert((other_rs.clone(), combined.clone())) {
+                            queue.push_back((other_rs.clone(), combined));
                         }
                     }
                 }
@@ -1430,10 +1617,16 @@ fn attach_file_bottom_up(
         }
     }
 
-    // Deduplicate `matched_targets` by `(pkg_idx, target_idx)`.
-    let mut seen_ti = BTreeSet::new();
-    matched_targets.retain(|ti| seen_ti.insert((ti.pkg_idx, ti.target_idx)));
-    matched_targets
+    // Merge duplicate `(pkg_idx, target_idx)` paths by intersecting their `InheritedModContext`!
+    let mut merged: BTreeMap<(usize, usize), FileAttachmentInstance> = BTreeMap::new();
+    for inst in matched_targets {
+        let key = (inst.target_info.pkg_idx, inst.target_info.target_idx);
+        merged
+            .entry(key)
+            .and_modify(|prev| prev.inherited = prev.inherited.intersect(&inst.inherited))
+            .or_insert(inst);
+    }
+    merged.into_values().collect()
 }
 
 fn standard_parent_candidates(curr: &Path, pkg: &PackageModel) -> Vec<PathBuf> {
@@ -1511,17 +1704,17 @@ fn standard_parent_candidates(curr: &Path, pkg: &PackageModel) -> Vec<PathBuf> {
     out
 }
 
-fn disc_claims_child(disc: &ParsedDiscoveryFile, child: &Path) -> Option<Vec<String>> {
+fn disc_claiming_edges<'a>(disc: &'a ParsedDiscoveryFile, child: &Path) -> Vec<&'a ModEdge> {
+    let mut out = Vec::new();
     for edge in &disc.mod_edges {
-        for cand in &edge.child_candidates {
-            if cand == child
-                || (cand.is_file() && cand.canonicalize().ok().as_deref() == Some(child))
-            {
-                return Some(edge.inline_chain.clone());
-            }
+        let matches_child = edge.child_candidates.iter().any(|cand| {
+            cand == child || (cand.is_file() && cand.canonicalize().ok().as_deref() == Some(child))
+        });
+        if matches_child {
+            out.push(edge);
         }
     }
-    None
+    out
 }
 
 fn get_or_parse_discovery_file<'a>(
@@ -1531,14 +1724,28 @@ fn get_or_parse_discovery_file<'a>(
     cache: &'a mut HashMap<PathBuf, ParsedDiscoveryFile>,
     stats: &mut WorkspaceScanStats,
 ) -> Option<&'a ParsedDiscoveryFile> {
-    if !cache.contains_key(path) {
-        let bytes = fs::read(path).ok()?;
-        if bytes.len() > MAX_FILE_BYTES {
-            return None;
+    let existing_raw = cache.get(path).and_then(|d| {
+        if !is_crate_root || d.parsed_as_crate_root {
+            None
+        } else {
+            Some(Arc::clone(&d.raw_text))
         }
-        let raw = std::str::from_utf8(&bytes).ok()?;
-        stats.discovery_rs_files_parsed += 1;
-        let parsed = parse_discovery_file(path, raw, edition, is_crate_root);
+    });
+    if !cache.contains_key(path) || existing_raw.is_some() {
+        let raw_arc: Arc<str> = if let Some(r) = existing_raw {
+            r
+        } else {
+            let bytes = fs::read(path).ok()?;
+            if bytes.len() > MAX_FILE_BYTES {
+                return None;
+            }
+            let s = String::from_utf8(bytes).ok()?;
+            Arc::from(s)
+        };
+        let (parsed, did_ast_parse) = parse_discovery_file(path, raw_arc, edition, is_crate_root);
+        if did_ast_parse {
+            stats.discovery_rs_files_parsed += 1;
+        }
         cache.insert(path.to_path_buf(), parsed);
     }
     cache.get(path)
@@ -1546,11 +1753,27 @@ fn get_or_parse_discovery_file<'a>(
 
 fn parse_discovery_file(
     file_path: &Path,
-    raw: &str,
+    raw_arc: Arc<str>,
     edition: RustEdition,
     is_crate_root: bool,
-) -> ParsedDiscoveryFile {
-    let bom = Utf8BomText::new(raw);
+) -> (ParsedDiscoveryFile, bool) {
+    let bom = Utf8BomText::new(&raw_arc);
+    // Leaf `.rs` files without `mod` or `include` cannot declare child modules or `include!` edges (`Р5 §3.2.2`)!
+    if !is_crate_root && !bom.body.contains("mod") && !bom.body.contains("include") {
+        return (
+            ParsedDiscoveryFile {
+                raw_text: raw_arc,
+                parsed_as_crate_root: false,
+                mod_edges: Vec::new(),
+                included_paths: Vec::new(),
+                root_env_by_kind: HashMap::new(),
+                prefer_core_from_attrs: false,
+                unconditional_root_lints: Vec::new(),
+                root_inner_attrs: Vec::new(),
+            },
+            false,
+        );
+    }
     let parsed = parse_source_file(bom.body, edition);
 
     let file_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
@@ -1568,6 +1791,22 @@ fn parse_discovery_file(
         file_dir.join(stem)
     };
 
+    // File-level inner `#![...]` attributes on non-root module files also apply to child modules declared inside them!
+    let mut file_inner_attrs = Vec::new();
+    for child in parsed.root.children() {
+        if child.kind() == SyntaxKind::ATTR {
+            let compact = compact_attr_tokens(&child);
+            if compact.starts_with("#![") {
+                file_inner_attrs.push(compact);
+            }
+        }
+    }
+    let initial_tree_attrs: &[String] = if is_crate_root {
+        &[]
+    } else {
+        &file_inner_attrs
+    };
+
     let mut mod_edges = Vec::new();
     let mut included_paths = Vec::new();
     let local_mod_macros = collect_local_mod_declaring_macros(&parsed.root);
@@ -1578,12 +1817,13 @@ fn parse_discovery_file(
         file_dir,
         &base_mod_dir,
         &[],
+        initial_tree_attrs,
         &local_mod_macros,
         &mut mod_edges,
         &mut included_paths,
     );
 
-    let mut seen_spans = HashSet::new();
+    let mut seen_spans = FxHashSet::default();
     let mut frag_stats = FragmentStats::default();
     let frags = extract_fragments_from_tree(
         &parsed.root,
@@ -1594,14 +1834,23 @@ fn parse_discovery_file(
         &mut frag_stats,
     );
     for frag in &frags {
-        // Compute enclosing inline `mod` chain for `frag.host_node` in `parsed.root`!
-        let (inline_chain, frag_mod_dir) =
-            enclosing_inline_mod_context(&frag.host_node, &base_mod_dir);
+        // Compute enclosing inline `mod` chain & outer attributes for `frag.host_node` in `parsed.root`!
+        let (inline_chain, frag_mod_dir, mut host_attrs) =
+            enclosing_inline_mod_context(&frag.host_node, &base_mod_dir, initial_tree_attrs);
+        if let crate::fragments::FragmentSourceKind::MacroArg { ref macro_name, .. } =
+            frag.source_kind
+        {
+            let leaf = macro_name.rsplit("::").next().unwrap_or(macro_name);
+            if matches!(leaf, "cfg_if" | "cfg_select") {
+                host_attrs.push("#[cfg(cfg_if)]".to_string());
+            }
+        }
         collect_mod_and_include_from_tree(
             &frag.root,
             file_dir,
             &frag_mod_dir,
             &inline_chain,
+            &host_attrs,
             &local_mod_macros,
             &mut mod_edges,
             &mut included_paths,
@@ -1611,6 +1860,7 @@ fn parse_discovery_file(
     let mut root_env_by_kind = HashMap::new();
     let mut prefer_core_from_attrs = false;
     let mut unconditional_root_lints = Vec::new();
+    let mut root_inner_attrs = Vec::new();
 
     if is_crate_root {
         for tk in [
@@ -1624,14 +1874,7 @@ fn parse_discovery_file(
         ] {
             root_env_by_kind.insert(tk, detect_crate_root_env_tier(&parsed.root, tk));
         }
-        for child in parsed.root.children() {
-            if child.kind() != SyntaxKind::ATTR {
-                continue;
-            }
-            let compact = compact_attr_tokens(&child);
-            if !compact.starts_with("#![") {
-                continue;
-            }
+        for compact in file_inner_attrs {
             if (compact.contains("std_instead_of_core")
                 || compact.contains("alloc_instead_of_core"))
                 && (compact.starts_with("#![warn(")
@@ -1648,45 +1891,59 @@ fn parse_discovery_file(
                 || compact.starts_with("#![allow(")
                 || compact.starts_with("#![expect(")
             {
-                unconditional_root_lints.push(compact);
+                unconditional_root_lints.push(compact.clone());
             }
+            root_inner_attrs.push(compact);
         }
     }
 
-    ParsedDiscoveryFile {
-        mod_edges,
-        included_paths,
-        root_env_by_kind,
-        prefer_core_from_attrs,
-        unconditional_root_lints,
-    }
+    (
+        ParsedDiscoveryFile {
+            raw_text: raw_arc,
+            parsed_as_crate_root: is_crate_root,
+            mod_edges,
+            included_paths,
+            root_env_by_kind,
+            prefer_core_from_attrs,
+            unconditional_root_lints,
+            root_inner_attrs,
+        },
+        true,
+    )
 }
 
 fn enclosing_inline_mod_context(
     host_node: &SyntaxNode,
     root_mod_dir: &Path,
-) -> (Vec<String>, PathBuf) {
+    initial_attrs: &[String],
+) -> (Vec<String>, PathBuf, Vec<String>) {
     let mut chain = Vec::new();
-    let mut anc_mods: Vec<SyntaxNode> = host_node
-        .ancestors()
-        .filter(|a| a.kind() == SyntaxKind::MODULE)
-        .collect();
-    anc_mods.reverse();
+    let mut attrs = initial_attrs.to_vec();
+    let mut anc_list: Vec<SyntaxNode> = host_node.ancestors().collect();
+    anc_list.reverse();
 
     let mut curr_dir = root_mod_dir.to_path_buf();
-    for m in anc_mods {
-        let Some(name) = module_item_name(&m) else {
+    for anc in anc_list {
+        if anc.kind() == SyntaxKind::SOURCE_FILE {
             continue;
-        };
-        chain.push(name.clone());
-        let explicit = extract_path_attrs_on_module(&m);
-        if let Some(first_rel) = explicit.first() {
-            curr_dir = curr_dir.join(first_rel);
-        } else {
-            curr_dir = curr_dir.join(&name);
+        }
+        for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+            attrs.push(compact_attr_tokens(&attr));
+        }
+        if anc.kind() == SyntaxKind::MODULE {
+            let Some(name) = module_item_name(&anc) else {
+                continue;
+            };
+            chain.push(name.clone());
+            let explicit = extract_path_attrs_on_module(&anc);
+            if let Some((_, first_rel)) = explicit.first() {
+                curr_dir = curr_dir.join(first_rel);
+            } else {
+                curr_dir = curr_dir.join(&name);
+            }
         }
     }
-    (chain, curr_dir)
+    (chain, curr_dir, attrs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1695,11 +1952,12 @@ fn collect_mod_and_include_from_tree(
     file_dir: &Path,
     base_mod_dir: &Path,
     initial_chain: &[String],
-    local_mod_macros: &HashSet<String>,
+    initial_attrs: &[String],
+    local_mod_macros: &FxHashSet<String>,
     mod_edges: &mut Vec<ModEdge>,
     included_paths: &mut Vec<PathBuf>,
 ) {
-    let mut stack: Vec<(String, PathBuf)> = Vec::new();
+    let mut stack: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
     let mut preorder = tree_root.preorder();
 
     while let Some(ev) = preorder.next() {
@@ -1714,45 +1972,76 @@ fn collect_mod_and_include_from_tree(
                     };
                     let curr_dir = stack
                         .last()
-                        .map_or_else(|| base_mod_dir.to_path_buf(), |(_, d)| d.clone());
+                        .map_or_else(|| base_mod_dir.to_path_buf(), |(_, d, _)| d.clone());
+                    let mut acc_attrs: Vec<String> = stack
+                        .last()
+                        .map_or_else(|| initial_attrs.to_vec(), |(_, _, a)| a.clone());
+                    for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                        acc_attrs.push(compact_attr_tokens(&attr));
+                    }
+
                     let explicit_paths = extract_path_attrs_on_module(&node);
                     let has_inline_body =
                         node.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST);
 
                     if has_inline_body {
-                        let next_dir = if let Some(first_rel) = explicit_paths.first() {
+                        if let Some(item_list) =
+                            node.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
+                        {
+                            for inner_attr in item_list
+                                .children()
+                                .filter(|c| c.kind() == SyntaxKind::ATTR)
+                            {
+                                let c = compact_attr_tokens(&inner_attr);
+                                if c.starts_with("#![") {
+                                    acc_attrs.push(c);
+                                }
+                            }
+                        }
+                        let next_dir = if let Some((_, first_rel)) = explicit_paths.first() {
                             curr_dir.join(first_rel)
                         } else {
                             curr_dir.join(&mod_name)
                         };
-                        stack.push((mod_name, next_dir));
+                        stack.push((mod_name, next_dir, acc_attrs));
                     } else {
                         let mut full_chain = initial_chain.to_vec();
-                        full_chain.extend(stack.iter().map(|(n, _)| n.clone()));
+                        full_chain.extend(stack.iter().map(|(n, _, _)| n.clone()));
 
-                        let candidates = if !explicit_paths.is_empty() {
-                            let mut cands: Vec<PathBuf> = explicit_paths
-                                .iter()
-                                .map(|rel| curr_dir.join(rel))
-                                .collect();
-                            if curr_dir != file_dir {
-                                cands.extend(
-                                    explicit_paths.into_iter().map(|rel| file_dir.join(rel)),
-                                );
+                        if !explicit_paths.is_empty() {
+                            // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
+                            // platform `cfg_attr` attributes attach EVERY target file with its `cfg` guard (`Р3-3`)!
+                            for (opt_cfg_pred, rel) in explicit_paths {
+                                let mut cands = vec![curr_dir.join(&rel)];
+                                if curr_dir != file_dir {
+                                    cands.push(file_dir.join(&rel));
+                                }
+                                let mut edge_attrs = acc_attrs.clone();
+                                if let Some(pred) = opt_cfg_pred
+                                    && pred != "all()"
+                                {
+                                    edge_attrs.push(format!("#[cfg({pred})]"));
+                                }
+                                mod_edges.push(ModEdge {
+                                    mod_name: mod_name.clone(),
+                                    child_candidates: cands,
+                                    inline_chain: full_chain.clone(),
+                                    attr_compacts: edge_attrs,
+                                });
                             }
-                            cands
                         } else {
-                            default_mod_child_candidates(
-                                &curr_dir,
-                                file_dir,
-                                base_mod_dir,
-                                &mod_name,
-                            )
-                        };
-                        mod_edges.push(ModEdge {
-                            child_candidates: candidates,
-                            inline_chain: full_chain,
-                        });
+                            mod_edges.push(ModEdge {
+                                mod_name: mod_name.clone(),
+                                child_candidates: default_mod_child_candidates(
+                                    &curr_dir,
+                                    file_dir,
+                                    base_mod_dir,
+                                    &mod_name,
+                                ),
+                                inline_chain: full_chain,
+                                attr_compacts: acc_attrs,
+                            });
+                        }
                         preorder.skip_subtree();
                     }
                 }
@@ -1770,11 +2059,18 @@ fn collect_mod_and_include_from_tree(
                     {
                         let curr_dir = stack
                             .last()
-                            .map_or_else(|| base_mod_dir.to_path_buf(), |(_, d)| d.clone());
+                            .map_or_else(|| base_mod_dir.to_path_buf(), |(_, d, _)| d.clone());
+                        let mut acc_attrs: Vec<String> = stack
+                            .last()
+                            .map_or_else(|| initial_attrs.to_vec(), |(_, _, a)| a.clone());
+                        for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                            acc_attrs.push(compact_attr_tokens(&attr));
+                        }
                         let mut full_chain = initial_chain.to_vec();
-                        full_chain.extend(stack.iter().map(|(n, _)| n.clone()));
+                        full_chain.extend(stack.iter().map(|(n, _, _)| n.clone()));
                         for mod_name in idents {
                             mod_edges.push(ModEdge {
+                                mod_name: mod_name.clone(),
                                 child_candidates: default_mod_child_candidates(
                                     &curr_dir,
                                     file_dir,
@@ -1782,6 +2078,7 @@ fn collect_mod_and_include_from_tree(
                                     &mod_name,
                                 ),
                                 inline_chain: full_chain.clone(),
+                                attr_compacts: acc_attrs.clone(),
                             });
                         }
                     }
@@ -1822,8 +2119,8 @@ fn default_mod_child_candidates(
 }
 
 /// Finds same-file `macro_rules! foo { ... mod $m; ... }` helper macros (used across `tokio`, `clap`, etc.).
-fn collect_local_mod_declaring_macros(root: &SyntaxNode) -> HashSet<String> {
-    let mut out = HashSet::new();
+fn collect_local_mod_declaring_macros(root: &SyntaxNode) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
     for node in root
         .descendants()
         .filter(|n| n.kind() == SyntaxKind::MACRO_RULES)
@@ -1887,10 +2184,17 @@ fn module_item_name(mod_node: &SyntaxNode) -> Option<String> {
         .map(|t| strip_raw_ident(t.text()).to_string())
 }
 
-/// Extracts string values from both `#[path = "..."]` AND `#[cfg_attr(..., path = "...")]` on a `MODULE`!
-fn extract_path_attrs_on_module(mod_node: &SyntaxNode) -> Vec<String> {
+/// Extracts `(optional_cfg_attr_predicate, path_value)` from both `#[path = "..."]` AND `#[cfg_attr(pred, path = "...")]` on a `MODULE`!
+fn extract_path_attrs_on_module(mod_node: &SyntaxNode) -> Vec<(Option<String>, String)> {
     let mut out = Vec::new();
     for attr in mod_node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+        let compact = compact_attr_tokens(&attr);
+        let opt_cfg_pred = compact
+            .strip_prefix("#[cfg_attr(")
+            .and_then(|s| s.strip_suffix(")]"))
+            .and_then(|inner| inner.split_once(','))
+            .map(|(pred, _)| pred.trim().to_string());
+
         let toks: Vec<_> = attr
             .descendants_with_tokens()
             .filter_map(NodeOrToken::into_token)
@@ -1902,7 +2206,7 @@ fn extract_path_attrs_on_module(mod_node: &SyntaxNode) -> Vec<String> {
                 && win[1].kind() == SyntaxKind::EQ
                 && let Some(val) = parse_string_token_value(&win[2])
             {
-                out.push(val);
+                out.push((opt_cfg_pred.clone(), val));
             }
         }
     }
@@ -1944,6 +2248,8 @@ fn extract_literal_include_path(macro_call: &SyntaxNode) -> Option<String> {
 
 struct ScannedRustDone {
     planned: PlannedRustFile,
+    raw_text: Arc<str>,
+    string_literal_disk_ranges: Vec<std::ops::Range<usize>>,
     findings: Vec<WorkspaceFinding>,
     file_stats: FileScanStats,
     off_by_default_counts: BTreeMap<String, usize>,
@@ -1965,9 +2271,9 @@ fn run_parallel_rust_scans(
     all_ast_rules: &[CompiledRule],
     config: &EffectiveConfig,
     scope_cache: &Arc<WorkspaceScopeCache>,
-) -> Vec<RustTaskResult> {
+) -> Result<Vec<RustTaskResult>, crate::error::RenewError> {
     if files.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let worker_count = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
@@ -1975,41 +2281,23 @@ fn run_parallel_rust_scans(
         .min(files.len())
         .max(1);
 
-    let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, RustTaskResult)>> = Mutex::new(Vec::with_capacity(files.len()));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(worker_count)
+        .stack_size(WORKER_STACK_BYTES)
+        .thread_name(|w| format!("cargo-renew-worker-{w}"))
+        .build()
+        .map_err(|e| {
+            crate::error::RenewError::Workspace(format!("failed to build rayon worker pool: {e}"))
+        })?;
 
-    std::thread::scope(|s| {
-        for w in 0..worker_count {
-            let next_ref = &next_idx;
-            let results_ref = &results;
-            let scope_cache = Arc::clone(scope_cache);
-            let builder = std::thread::Builder::new()
-                .name(format!("cargo-renew-worker-{w}"))
-                .stack_size(WORKER_STACK_BYTES);
-            builder
-                .spawn_scoped(s, move || {
-                    loop {
-                        let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if idx >= files.len() {
-                            break;
-                        }
-                        let planned = &files[idx];
-                        let out = execute_single_rust_file(
-                            planned,
-                            all_ast_rules,
-                            config,
-                            scope_cache.as_ref(),
-                        );
-                        results_ref.lock().unwrap().push((idx, out));
-                    }
-                })
-                .expect("failed to spawn 16 MiB cargo-renew worker thread");
-        }
-    });
-
-    let mut collected = results.into_inner().unwrap();
-    collected.sort_by_key(|(idx, _)| *idx);
-    collected.into_iter().map(|(_, r)| r).collect()
+    Ok(pool.install(|| {
+        files
+            .par_iter()
+            .map(|planned| {
+                execute_single_rust_file(planned, all_ast_rules, config, scope_cache.as_ref())
+            })
+            .collect()
+    }))
 }
 
 fn execute_single_rust_file(
@@ -2018,27 +2306,33 @@ fn execute_single_rust_file(
     config: &EffectiveConfig,
     scope_cache: &WorkspaceScopeCache,
 ) -> RustTaskResult {
-    let bytes = match fs::read(&planned.disk_path) {
-        Ok(b) => b,
-        Err(_) => return RustTaskResult::SkippedNonUtf8,
-    };
-    if bytes.len() > MAX_FILE_BYTES {
-        return RustTaskResult::SkippedLarge {
-            rel_path: planned.rel_path.clone(),
+    let raw_arc: Arc<str> = if let Some(ref pre) = planned.preloaded_text {
+        Arc::clone(pre)
+    } else {
+        let bytes = match fs::read(&planned.disk_path) {
+            Ok(b) => b,
+            Err(_) => return RustTaskResult::SkippedNonUtf8,
         };
-    }
-    let Ok(raw_text) = std::str::from_utf8(&bytes) else {
-        return RustTaskResult::SkippedNonUtf8;
+        if bytes.len() > MAX_FILE_BYTES {
+            return RustTaskResult::SkippedLarge {
+                rel_path: planned.rel_path.clone(),
+            };
+        }
+        let Ok(s) = String::from_utf8(bytes) else {
+            return RustTaskResult::SkippedNonUtf8;
+        };
+        Arc::from(s)
     };
+    let raw_text: &str = &raw_arc;
 
     // Check `@generated` / `DO NOT EDIT` / `rust-bindgen` in first 30 lines AFTER stripping UTF-8 BOM (`design.md §4.6` line 648)!
     if has_generated_marker_in_first_30_lines(raw_text) {
         return RustTaskResult::SkippedGenerated;
     }
 
-    // Partition rules into active rules vs `default = "off"` rules (so `summary:` can report off-by-default site counts!).
-    let mut active_rules: Vec<CompiledRule> = Vec::new();
-    let mut off_rules: Vec<CompiledRule> = Vec::new();
+    // Partition rules into `&CompiledRule` slices (zero `CompiledRule::clone()` per file, `Р3-5`)!
+    let mut active_rules: Vec<&CompiledRule> = Vec::new();
+    let mut off_rules: Vec<&CompiledRule> = Vec::new();
     for r in all_ast_rules {
         let (enabled, only_off_by_default) = config.is_rule_enabled(
             &r.id,
@@ -2048,13 +2342,13 @@ fn execute_single_rust_file(
             Some(&planned.pkg_dir),
         );
         if enabled {
-            active_rules.push(r.clone());
+            active_rules.push(r);
         } else if only_off_by_default {
-            off_rules.push(r.clone());
+            off_rules.push(r);
         }
     }
 
-    let scanned_rules: Vec<String> = active_rules
+    let mut scanned_rules: Vec<String> = active_rules
         .iter()
         .filter(|r| {
             planned.file_ctx.msrv >= r.since
@@ -2074,44 +2368,49 @@ fn execute_single_rust_file(
     let inline_keeps = extract_file_inline_keeps(raw_text, &planned.rel_path, RuleTrack::Ast);
 
     let scan_outcome = run_with_silent_catch_unwind(|| {
-        let out = scan_file(
+        let dual = scan_file_dual(
             raw_text,
             &planned.file_ctx,
             &active_rules,
+            &off_rules,
             scope_cache,
             &UnknownTypeOracle,
+            ScanFileOptions { eager_stats: false },
         );
-        let mut off_counts = BTreeMap::new();
-        if !off_rules.is_empty() {
-            let off_out = scan_file(
-                raw_text,
-                &planned.file_ctx,
-                &off_rules,
-                scope_cache,
-                &UnknownTypeOracle,
-            );
-            for f in off_out.findings {
-                *off_counts.entry(f.rule_id).or_insert(0) += 1;
-            }
+        if let Some(scope) = dual.file_scope {
+            scope_cache.seed_file_root_scope(&planned.file_ctx.display_path, scope);
         }
-        (out, off_counts)
+        let off_counts: BTreeMap<String, usize> = dual.off_by_default_hits.into_iter().collect();
+        (
+            dual.active_findings,
+            dual.stats,
+            off_counts,
+            dual.string_literal_disk_ranges,
+        )
     });
 
-    let (scan_out, off_by_default_counts) = match scan_outcome {
-        Ok(pair) => pair,
-        Err(reason) => {
-            return RustTaskResult::Panicked {
-                rel_path: planned.rel_path.clone(),
-                reason,
-            };
+    let (active_findings, file_stats, off_by_default_counts, string_literal_disk_ranges) =
+        match scan_outcome {
+            Ok(quad) => quad,
+            Err(reason) => {
+                return RustTaskResult::Panicked {
+                    rel_path: planned.rel_path.clone(),
+                    reason,
+                };
+            }
+        };
+
+    for f in &active_findings {
+        if !scanned_rules.contains(&f.rule_id) {
+            scanned_rules.push(f.rule_id.clone());
         }
-    };
+    }
 
     let pkg_rel_unix = normalize_pkg_rel_path_unix(&planned.pkg_rel_path);
     let mut ordinal_counters: HashMap<(String, String, String), u32> = HashMap::new();
-    let mut findings = Vec::with_capacity(scan_out.findings.len());
+    let mut findings = Vec::with_capacity(active_findings.len());
 
-    for f in scan_out.findings {
+    for f in active_findings {
         let ord_key = (
             f.rule_id.clone(),
             f.scope_chain.clone(),
@@ -2196,8 +2495,10 @@ fn execute_single_rust_file(
 
     RustTaskResult::Scanned(Box::new(ScannedRustDone {
         planned: planned.clone(),
+        raw_text: raw_arc,
+        string_literal_disk_ranges,
         findings,
-        file_stats: scan_out.stats,
+        file_stats,
         off_by_default_counts,
         unconditional_root_lints: if planned.is_crate_root {
             planned.unconditional_root_lints.clone()
@@ -2286,6 +2587,7 @@ fn run_manifest_file_scan(
         .map_or(&[][..], Vec::as_slice);
     let target_in = TargetManifestInput {
         is_workspace_root: task.is_workspace_root,
+        is_workspace_member: task.is_workspace_member,
         package_name: &task.package_name,
         effective_msrv: task.effective_msrv,
         msrv_reliable: task.msrv_reliable,
@@ -2537,8 +2839,11 @@ fn run_text_file_scan(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_text_rules_on_attached_rust_file(
     planned: &PlannedRustFile,
+    raw_text: &str,
+    string_literal_ranges: &[std::ops::Range<usize>],
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
     stats: &mut WorkspaceScanStats,
@@ -2552,16 +2857,6 @@ fn run_text_rules_on_attached_rust_file(
     if matching_path_rules.is_empty() {
         return;
     }
-
-    let Ok(bytes) = fs::read(&planned.disk_path) else {
-        return;
-    };
-    if bytes.len() > MAX_FILE_BYTES {
-        return;
-    }
-    let Ok(raw_text) = std::str::from_utf8(&bytes) else {
-        return;
-    };
 
     let effective_msrv = planned.file_ctx.msrv;
     let effective_edition = Some(planned.file_ctx.edition);
@@ -2591,6 +2886,15 @@ fn run_text_rules_on_attached_rust_file(
         }
     }
 
+    // Text rules on `.rs` files only match inside Rust string literal tokens (`Р5 §2.5`)!
+    if string_literal_ranges.is_empty() {
+        return;
+    }
+    let inside_rust_string_lit = |byte_range: &std::ops::Range<usize>| -> bool {
+        let idx = string_literal_ranges.partition_point(|lit| lit.start <= byte_range.start);
+        idx > 0 && byte_range.end <= string_literal_ranges[idx - 1].end
+    };
+
     if !off_rules.is_empty() {
         for f in scan_text_file(
             raw_text,
@@ -2600,10 +2904,12 @@ fn run_text_rules_on_attached_rust_file(
             msrv_reliable,
             &off_rules,
         ) {
-            *stats
-                .off_by_default_rule_sites
-                .entry(f.rule_id)
-                .or_insert(0) += 1;
+            if inside_rust_string_lit(&f.byte_range) {
+                *stats
+                    .off_by_default_rule_sites
+                    .entry(f.rule_id)
+                    .or_insert(0) += 1;
+            }
         }
     }
     if active.is_empty() {
@@ -2617,7 +2923,10 @@ fn run_text_rules_on_attached_rust_file(
         effective_edition,
         msrv_reliable,
         &active,
-    );
+    )
+    .into_iter()
+    .filter(|h| inside_rust_string_lit(&h.byte_range))
+    .collect();
     let pkg_rel_unix = normalize_pkg_rel_path_unix(&planned.pkg_rel_path);
     let mut ordinals: HashMap<(String, String), u32> = HashMap::new();
 

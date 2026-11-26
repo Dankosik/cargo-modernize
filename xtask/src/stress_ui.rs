@@ -1,7 +1,9 @@
 use crate::git_repo;
-use cargo_renew_core::context::{EnvTier, FileContext, TargetKind};
-use cargo_renew_core::engine::scan_file_default;
+use cargo_renew_core::context::{EnvTier, FileContext, InheritedModContext, TargetKind};
+use cargo_renew_core::detectors::CATALOG_DETECTORS;
+use cargo_renew_core::engine::{ScanFileOptions, scan_file_with_options};
 use cargo_renew_core::inventory::RustMinorVersion;
+use cargo_renew_core::preds::UnknownTypeOracle;
 use cargo_renew_core::rule::{CompiledRule, InventoryIndex, validate_rule_set};
 use cargo_renew_core::syntax_adapter::RustEdition;
 use std::collections::BTreeMap;
@@ -305,10 +307,19 @@ fn run_one_buffer(
         dep_renames: BTreeMap::new(),
         known_deps: None,
         crate_allowed_clippy_lints: std::collections::BTreeSet::new(),
+        inherited: InheritedModContext::default(),
+        crate_root_keys: Vec::new(),
     };
 
     let t0 = Instant::now();
-    let out = scan_file_default(src, &ctx, rules);
+    let out = scan_file_with_options(
+        src,
+        &ctx,
+        rules,
+        &(),
+        &UnknownTypeOracle,
+        ScanFileOptions { eager_stats: true },
+    );
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     // Validate UTF-8 char boundaries and ordering on every finding!
@@ -704,9 +715,26 @@ detector = "cargo_directives"
 "#,
     ];
 
-    let mut compiled = Vec::with_capacity(rule_tomls.len());
+    let mut compiled = Vec::with_capacity(rule_tomls.len() + CATALOG_DETECTORS.len());
     for src in rule_tomls {
         compiled.push(CompiledRule::from_toml_str(src, inv)?);
+    }
+    for spec in CATALOG_DETECTORS {
+        let synthetic_toml = format!(
+            r#"
+id = "stress-cat-det-{id}"
+message = "Catalog detector `{name}` stress rule."
+requires = ["is_none_or"]
+confidence = "check"
+verified-by = "build"
+status = "preview"
+behavior = "none"
+detector = "{name}"
+"#,
+            id = spec.name.replace('_', "-"),
+            name = spec.name,
+        );
+        compiled.push(CompiledRule::from_toml_str(&synthetic_toml, inv)?);
     }
     validate_rule_set(&compiled)?;
     Ok(compiled)

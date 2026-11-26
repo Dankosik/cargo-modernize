@@ -9,6 +9,7 @@ pub mod context;
 pub mod detectors;
 pub mod docs;
 pub mod engine;
+pub mod error;
 pub mod explain;
 pub mod filters;
 pub mod fingerprint;
@@ -31,22 +32,26 @@ pub mod workspace;
 
 pub use catalog::{CatalogBundle, CatalogRuleRef, ResolvedCatalogRule};
 pub use config::{
-    CONFIG_FILE_NAME, ConfigLayer, EffectiveConfig, KeepMapDetailed, KeepMapValue, KeepSection,
-    KeepTableEntry, KeepVerdict, RawRenewConfig, ResolvedKeepRule,
+    BaselineKeepEntry, CONFIG_FILE_NAME, ConfigLayer, EffectiveConfig, KeepMapDetailed,
+    KeepMapValue, KeepSection, KeepTableEntry, KeepVerdict, RawRenewConfig, ResolvedKeepRule,
+    write_keep_entries_to_config,
 };
 pub use context::{
-    EnvTier, FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
-    apply_lint_attr_to_allowed_clippy, detect_crate_root_env_tier, normalize_clippy_lint_name,
+    EnvTier, FileContext, InheritedModContext, NodeEffectiveContext, SemverPosition, TargetKind,
+    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, detect_crate_root_env_tier,
+    normalize_clippy_lint_name, parse_clippy_msrv_attr,
 };
 pub use engine::{
-    FileScanStats, Finding, FindingOrigin, ScanFileOutput, SelectedAfter, scan_file,
-    scan_file_default,
+    DualScanFileOutput, FileScanStats, Finding, FindingOrigin, ScanFileOptions, ScanFileOutput,
+    SelectedAfter, scan_file, scan_file_default, scan_file_dual, scan_file_with_options,
 };
+pub use error::RenewError;
 pub use explain::{
     WhyLocation, WhyOptions, explain_rule, explain_why_not_matched, parse_why_location,
 };
 pub use filters::{
-    ClippyMessagesIndex, FileInlineKeeps, apply_post_scan_filters, extract_file_inline_keeps,
+    ClippyMessagesIndex, FileInlineKeeps, PostScanFilterOptions, apply_post_scan_filters,
+    extract_file_inline_keeps,
 };
 pub use fingerprint::{FingerprintV1, normalize_pkg_rel_path_unix, scope_chain_matches_selector};
 pub use manifest_rules::{
@@ -65,7 +70,8 @@ pub use rule::{
 };
 pub use scan_scope::{
     BasisGroup, MAX_FILE_BYTES, MsrvDeltaNotice, RuleTrack, ScanScope, StaleFingerprintNotice,
-    WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats, scan_workspace,
+    WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats,
+    install_cli_silent_panic_hook, scan_workspace,
 };
 pub use scope::{ModuleScopeSummary, ParentScopeLoader, Res, summarize_source_file_scopes};
 pub use scope_cache::{ParentAttachment, WorkspaceScopeCache};
