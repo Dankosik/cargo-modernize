@@ -832,6 +832,29 @@ pub fn literal_byte_len(node: &SyntaxNode) -> Option<usize> {
     None
 }
 
+/// Decodes a string, char, byte-string, or byte literal into its exact UTF-8 / raw byte sequence.
+pub fn literal_pattern_bytes(node: &SyntaxNode) -> Option<Vec<u8>> {
+    let stripped = strip_plain_parens(node);
+    if stripped.kind() != SyntaxKind::LITERAL {
+        return None;
+    }
+    let tok = stripped.first_token()?;
+    if let Some(s) = ast::String::cast(tok.clone()) {
+        return Some(s.value().ok()?.as_bytes().to_vec());
+    }
+    if let Some(c) = ast::Char::cast(tok.clone()) {
+        let mut buf = [0u8; 4];
+        return Some(c.value().ok()?.encode_utf8(&mut buf).as_bytes().to_vec());
+    }
+    if let Some(bs) = ast::ByteString::cast(tok.clone()) {
+        return Some(bs.value().ok()?.into_owned());
+    }
+    if let Some(b) = ast::Byte::cast(tok) {
+        return Some(vec![b.value().ok()?]);
+    }
+    None
+}
+
 /// Checks if `node` is a literal of a specific `SyntaxKind` (`STRING`, `BYTE_STRING`, `C_STRING`, `CHAR`, `BYTE`).
 pub fn is_token_literal_kind(node: &SyntaxNode, expected: SyntaxKind) -> bool {
     let stripped = strip_plain_parens(node);

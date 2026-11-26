@@ -203,13 +203,15 @@ OPTIONS:
         file_ctx.has_links = cfg.has_links;
         let out = scan_file_default(&before_src, &file_ctx, std::slice::from_ref(rule));
 
-        // Expected positive lines: any line containing `//~ <id>`
+        // Expected positive counts per line: each occurrence of `//~ <id>` on a line expects one finding.
         let marker = format!("//~ {}", rule.meta.id);
-        let expected_lines: BTreeSet<usize> = before_src
-            .lines()
-            .enumerate()
-            .filter_map(|(idx, l)| l.contains(&marker).then_some(idx + 1))
-            .collect();
+        let mut expected_lines: BTreeMap<usize, usize> = BTreeMap::new();
+        for (idx, line) in before_src.lines().enumerate() {
+            let count = line.matches(&marker).count();
+            if count > 0 {
+                expected_lines.insert(idx + 1, count);
+            }
+        }
         if expected_lines.is_empty() {
             return Err(format!(
                 "fixture `{}` must contain at least one `{marker}` positive annotation",
@@ -217,10 +219,13 @@ OPTIONS:
             ));
         }
 
-        let actual_lines: BTreeSet<usize> = out.findings.iter().map(|f| f.start.line).collect();
+        let mut actual_lines: BTreeMap<usize, usize> = BTreeMap::new();
+        for f in &out.findings {
+            *actual_lines.entry(f.start.line).or_insert(0) += 1;
+        }
         if expected_lines != actual_lines {
             return Err(format!(
-                "fixture mismatch for `{}` ({}): expected findings on lines {:?}, got {:?}",
+                "fixture mismatch for `{}` ({}): expected line counts {:?}, got {:?}",
                 rule.meta.id,
                 before_path.display(),
                 expected_lines,
@@ -228,8 +233,20 @@ OPTIONS:
             ));
         }
 
-        // Check `<id>.fixed.rs` if present!
+        // Check `<id>.fixed.rs`: mandatory whenever the rule emits replacements, and verify idempotency!
         let fixed_path = fixtures_dir.join(format!("{}.fixed.rs", rule.meta.id));
+        let has_replacements = out
+            .findings
+            .iter()
+            .any(|f| f.suggested_replacement.is_some());
+        if has_replacements && !fixed_path.is_file() {
+            return Err(format!(
+                "rule `{}` emits suggested replacements in `{}` but paired `{}` is missing",
+                rule.meta.id,
+                before_path.display(),
+                fixed_path.display()
+            ));
+        }
         if fixed_path.is_file() {
             let expected_fixed = fs::read_to_string(&fixed_path)
                 .map_err(|e| format!("failed to read {}: {e}", fixed_path.display()))?;
@@ -241,6 +258,27 @@ OPTIONS:
                     fixed_path.display(),
                     expected_fixed,
                     actual_fixed
+                ));
+            }
+            // Idempotency check: re-scanning the fixed fixture must not re-fire on any replaced site.
+            let expected_remaining = out
+                .findings
+                .iter()
+                .filter(|f| f.suggested_replacement.is_none())
+                .count();
+            let mut fixed_ctx = file_ctx.clone();
+            fixed_ctx.display_path = fixed_path.to_string_lossy().to_string();
+            let rescan = scan_file_default(&expected_fixed, &fixed_ctx, std::slice::from_ref(rule));
+            if rescan.findings.len() != expected_remaining {
+                let rescan_lines: Vec<usize> =
+                    rescan.findings.iter().map(|f| f.start.line).collect();
+                return Err(format!(
+                    "idempotency failure for `{}` on `{}`: expected {} remaining finding(s), got {} on lines {:?}",
+                    rule.meta.id,
+                    fixed_path.display(),
+                    expected_remaining,
+                    rescan.findings.len(),
+                    rescan_lines
                 ));
             }
         }

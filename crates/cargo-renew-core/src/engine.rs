@@ -1200,6 +1200,19 @@ pub(crate) fn run_rule_on_node_for_why(
 
     let mut findings = Vec::new();
     for em in rctx.emissions {
+        if let Some(min_ed) = rule.meta.edition
+            && wctx.edition < min_ed
+        {
+            rejects.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "edition {} < rule minimum edition {}",
+                    wctx.edition.as_str(),
+                    min_ed.as_str()
+                ),
+            });
+            continue;
+        }
         let nctx = wctx.coord.compute_effective_context(node, wctx.file_ctx);
         if nctx.effective_msrv < rule.meta.since {
             rejects.push(WhyReject {
@@ -1226,13 +1239,26 @@ pub(crate) fn run_rule_on_node_for_why(
         }
         if let Some(in_c) = wctx.coord.compute_in_const(node)
             && in_c
-            && !em.const_allowed_override.unwrap_or(rule.meta.const_allowed)
         {
-            rejects.push(WhyReject {
-                tree_range: em.tree_range,
-                reason: "rule replacement is not allowed in `const` context".to_string(),
-            });
-            continue;
+            if !em.const_allowed_override.unwrap_or(rule.meta.const_allowed) {
+                rejects.push(WhyReject {
+                    tree_range: em.tree_range,
+                    reason: "rule replacement is not allowed in `const` context".to_string(),
+                });
+                continue;
+            }
+            if let Some(cs) = rule.meta.const_since
+                && nctx.effective_msrv < cs
+            {
+                rejects.push(WhyReject {
+                    tree_range: em.tree_range,
+                    reason: format!(
+                        "effective MSRV {} < rule const-stabilization Rust {cs}",
+                        nctx.effective_msrv
+                    ),
+                });
+                continue;
+            }
         }
         if let Some(f) = evaluate_emission(rule, node, em, &env, false) {
             findings.push(f);
@@ -1562,7 +1588,6 @@ fn compute_applicability(
         && !msrv_ambiguous
         && !force_maybe_incorrect;
 
-    let _ = effective_verified_by;
     if effective_confidence == Confidence::Exact
         && check_condition.is_none()
         && meta.behavior.is_none()
@@ -1572,9 +1597,150 @@ fn compute_applicability(
         && origin_allows_machine
         && skeleton_clean
         && !via_ufcs
+        && effective_verified_by.is_none()
     {
         Applicability::MachineApplicable
     } else {
         Applicability::MaybeIncorrect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::CatalogBundle;
+
+    fn builtin_rule(id: &str) -> CompiledRule {
+        CatalogBundle::builtin()
+            .expect("builtin catalog")
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing builtin rule `{id}`"))
+    }
+
+    #[test]
+    fn applicability_enforces_verified_by_dbg_clippy_expect_proc_macro_and_rustversion() {
+        let dur_rule = builtin_rule("duration-units");
+        let unsafe_ext_rule = builtin_rule("unsafe-extern");
+
+        // 1. Pure exact C1 rule with resolved `Duration` -> `MachineApplicable` in normal code,
+        //    downgraded to `MaybeIncorrect` inside `dbg!(...)` and under `#[expect(clippy::...)]`.
+        let src = r#"
+use std::time::Duration;
+
+pub fn exact_site() -> Duration {
+    Duration::from_secs(120)
+}
+
+pub fn dbg_site() -> Duration {
+    dbg!(Duration::from_secs(120))
+}
+
+#[expect(clippy::duration_suboptimal_units)]
+pub fn expect_site() -> Duration {
+    Duration::from_secs(120)
+}
+"#;
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let out = scan_file_default(src, &fc, std::slice::from_ref(&dur_rule));
+        assert_eq!(out.findings.len(), 3, "findings: {:?}", out.findings);
+        assert_eq!(
+            out.findings[0].applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(
+            out.findings[1].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert_eq!(
+            out.findings[2].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(out.findings[2].needs_clippy);
+
+        // 2. Any rule with `verified-by = "reading"` or `"build"` MUST NOT be `MachineApplicable`.
+        let let_else_rule = builtin_rule("let-else");
+        let le_src = "pub fn f(o: Option<i32>) -> i32 { let x = match o { Some(x) => x, None => return 0 }; x }\n";
+        let le_out = scan_file_default(le_src, &fc, std::slice::from_ref(&let_else_rule));
+        assert_eq!(le_out.findings.len(), 1);
+        assert_eq!(
+            le_out.findings[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // 3. `introduces_new_syntax` rule (`unsafe-extern`) under proc-macro attr downgrades to `MaybeIncorrect`.
+        let pm_src = "#[my_proc_macro::attr]\nextern \"C\" { fn foo(); }\n";
+        let pm_out = scan_file_default(pm_src, &fc, std::slice::from_ref(&unsafe_ext_rule));
+        assert_eq!(pm_out.findings.len(), 1);
+        assert_eq!(
+            pm_out.findings[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // 4. `#[rustversion::since(1.91)]` unlocks `duration-units` inside a Rust 1.70 crate.
+        let low_fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 70), RustEdition::Edition2021);
+        let rv_src = r#"
+use std::time::Duration;
+pub fn locked() -> Duration { Duration::from_secs(120) }
+#[rustversion::since(1.91)]
+pub fn unlocked() -> Duration { Duration::from_secs(120) }
+"#;
+        let rv_out = scan_file_default(rv_src, &low_fc, std::slice::from_ref(&dur_rule));
+        assert_eq!(rv_out.findings.len(), 1);
+        assert_eq!(rv_out.findings[0].start.line, 5);
+    }
+
+    #[test]
+    fn const_context_gating_allows_const_types_consts_and_skips_non_const_apis() {
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let rules = vec![
+            builtin_rule("core-ffi-c-types"),
+            builtin_rule("char-max-len"),
+            builtin_rule("size-of-prelude"),
+            builtin_rule("nonzero-const-min"),
+            builtin_rule("bool-ok-or"),
+        ];
+        let src = r#"
+use core::num::NonZeroU32;
+pub const C: std::os::raw::c_int = 0;
+pub const SZ: usize = std::mem::size_of::<u64>();
+pub const ONE: NonZeroU32 = NonZeroU32::new(1).unwrap();
+pub const fn check(ok: bool) -> Result<(), ()> {
+    if ok { Ok(()) } else { Err(()) }
+}
+"#;
+        let out = scan_file_default(src, &fc, &rules);
+        let ids: Vec<&str> = out.findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert!(ids.contains(&"core-ffi-c-types"), "ids={ids:?}");
+        assert!(ids.contains(&"size-of-prelude"), "ids={ids:?}");
+        assert!(ids.contains(&"nonzero-const-min"), "ids={ids:?}");
+        assert!(
+            !ids.contains(&"bool-ok-or"),
+            "non-const `bool-ok-or` must not fire inside `const fn`: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn conflict_resolver_keeps_nested_hole_and_dedups_skeleton_overlap() {
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let rules = vec![builtin_rule("duration-units"), builtin_rule("bool-ok-or")];
+        let src = r#"
+use std::time::Duration;
+pub fn f(valid: bool) -> Result<(), Duration> {
+    if valid { Ok(()) } else { Err(Duration::from_secs(120)) }
+}
+"#;
+        let out = scan_file_default(src, &fc, &rules);
+        // `Duration::from_secs(120)` sits inside a preserved hole (`err_expr`) of `bool-ok-or`,
+        // so both findings survive file-level conflict resolution!
+        let ids: Vec<&str> = out.findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert!(ids.contains(&"bool-ok-or"), "ids={ids:?}");
+        assert!(ids.contains(&"duration-units"), "ids={ids:?}");
     }
 }

@@ -11,6 +11,7 @@
 use crate::context::EnvTier;
 use crate::rule::Applicability;
 use crate::rules::RuleCtx;
+use crate::scope::ScopeBinding;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils,
     is_noise_kind, parse_snippet, strip_plain_parens,
@@ -38,10 +39,48 @@ pub fn recv(expr: &SyntaxNode) -> String {
     let text = inner.text().to_string();
     let trimmed = text.trim();
     if needs_receiver_parens(&inner, trimmed) {
-        format!("({trimmed})")
+        wrap_parens_safely(trimmed)
     } else {
         trimmed.to_string()
     }
+}
+
+fn wrap_parens_safely(trimmed: &str) -> String {
+    if ends_with_line_comment(trimmed) {
+        format!("({trimmed}\n)")
+    } else {
+        format!("({trimmed})")
+    }
+}
+
+fn ends_with_line_comment(s: &str) -> bool {
+    let last_line = s.rsplit('\n').next().unwrap_or(s);
+    // Conservative check: ignore `//` inside quotes on the same line by scanning outside strings.
+    let bytes = last_line.as_bytes();
+    let mut in_str = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+        } else {
+            if bytes[i] == b'"' {
+                in_str = true;
+                i += 1;
+            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                return true;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    false
 }
 
 fn needs_receiver_parens(node: &SyntaxNode, text: &str) -> bool {
@@ -62,6 +101,7 @@ fn needs_receiver_parens(node: &SyntaxNode, text: &str) -> bool {
             | SyntaxKind::YIELD_EXPR
             | SyntaxKind::BECOME_EXPR
             | SyntaxKind::LET_EXPR
+            | SyntaxKind::RECORD_EXPR
             | SyntaxKind::IF_EXPR
             | SyntaxKind::MATCH_EXPR
             | SyntaxKind::WHILE_EXPR
@@ -125,7 +165,10 @@ pub fn negate(expr: &SyntaxNode) -> String {
     ) {
         format!("!{}", stripped.text())
     } else {
-        format!("!({})", stripped.text())
+        format!(
+            "!{}",
+            wrap_parens_safely(stripped.text().to_string().trim())
+        )
     }
 }
 
@@ -176,11 +219,22 @@ pub fn qualify_root_mod(
     let root_crate = preferred.split("::").next().unwrap_or("core");
 
     if ctx.edition() == RustEdition::Edition2015 && root_crate == "core" {
-        if ctx.file_scope.bindings.contains_key("core") {
+        let has_extern_core = matches!(
+            ctx.file_scope.bindings.get("core"),
+            Some(ScopeBinding::Use(p)) if p == "core"
+        );
+        if has_extern_core && !is_root_crate_shadowed(anchor, ctx.file_scope, "core") {
             return Some(preferred.to_string());
         }
-        return (nctx.effective_env_tier == EnvTier::Std && std_mod.starts_with("std"))
-            .then(|| std_mod.to_string());
+        return (nctx.effective_env_tier == EnvTier::Std && std_mod.starts_with("std")).then(
+            || {
+                if is_root_crate_shadowed(anchor, ctx.file_scope, "std") {
+                    format!("::{std_mod}")
+                } else {
+                    std_mod.to_string()
+                }
+            },
+        );
     }
 
     let shadowed = is_root_crate_shadowed(anchor, ctx.file_scope, root_crate);
@@ -189,6 +243,10 @@ pub fn qualify_root_mod(
     } else {
         Some(preferred.to_string())
     }
+}
+
+fn binding_shadows_root_crate(binding: &ScopeBinding, root_crate: &str) -> bool {
+    !matches!(binding, ScopeBinding::Use(p) if p == root_crate)
 }
 
 fn is_root_crate_shadowed(
@@ -207,13 +265,21 @@ fn is_root_crate_shadowed(
     }
     chain.reverse();
     let mut cur = std::sync::Arc::clone(file_scope);
-    if cur.bindings.contains_key(root_crate) {
+    if cur
+        .bindings
+        .get(root_crate)
+        .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+    {
         return true;
     }
     for seg in &chain {
         if let Some(child) = cur.inline_children.get(seg) {
             cur = std::sync::Arc::clone(child);
-            if cur.bindings.contains_key(root_crate) {
+            if cur
+                .bindings
+                .get(root_crate)
+                .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+            {
                 return true;
             }
         } else {
@@ -224,9 +290,10 @@ fn is_root_crate_shadowed(
 }
 
 /// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:
-/// - Wraps `<scrut>` in `(...)` when it ends with `}` (`if`, `match`, struct literal, block).
-/// - Uses single-line `else { <diverge>; }` for short single-line expressions and 3-line formatting
-///   when `<diverge>` spans multiple lines or is a block.
+/// - Wraps `<scrut>` in `(...)` when it ends with `}` (`if`, `match`, struct literal, block)
+///   and is not already parenthesized.
+/// - Reuses a plain `{ ... }` block as `else { ... };`, while wrapping `unsafe { ... }` / labeled
+///   blocks and non-block diverging expressions in `else { ... };`.
 pub fn format_let_else(
     pat: &SyntaxNode,
     scrut: &SyntaxNode,
@@ -236,19 +303,40 @@ pub fn format_let_else(
     let pat_txt = pat.text().to_string();
     let scrut_raw = scrut.text().to_string();
     let scrut_trimmed = scrut_raw.trim();
-    let scrut_txt = if scrut_ends_with_brace(scrut, scrut_trimmed) {
-        format!("({scrut_trimmed})")
+    let already_parens = scrut.kind() == SyntaxKind::PAREN_EXPR;
+    let scrut_txt = if !already_parens && scrut_ends_with_brace(scrut, scrut_trimmed) {
+        wrap_parens_safely(scrut_trimmed)
     } else {
         scrut_trimmed.to_string()
     };
 
     let div_raw = diverge.text().to_string();
     let div_trimmed = div_raw.trim();
-    if diverge.kind() == SyntaxKind::BLOCK_EXPR {
+    if is_plain_block_expr(diverge) {
         format!("let {pat_txt} = {scrut_txt} else {div_trimmed};")
     } else {
         format!("let {pat_txt} = {scrut_txt} else {{\n{indent}    {div_trimmed};\n{indent}}};")
     }
+}
+
+fn is_plain_block_expr(node: &SyntaxNode) -> bool {
+    if node.kind() != SyntaxKind::BLOCK_EXPR {
+        return false;
+    }
+    // Reject `unsafe { ... }`, `const { ... }`, `async { ... }`, `try { ... }`, `gen { ... }`,
+    // and labeled `'a: { ... }` blocks because `let ... else` syntax requires a plain `{ ... }` block!
+    !node.children_with_tokens().any(|el| {
+        matches!(
+            el.kind(),
+            SyntaxKind::UNSAFE_KW
+                | SyntaxKind::ASYNC_KW
+                | SyntaxKind::TRY_KW
+                | SyntaxKind::CONST_KW
+                | SyntaxKind::GEN_KW
+                | SyntaxKind::LABEL
+                | SyntaxKind::ATTR
+        )
+    })
 }
 
 fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
@@ -314,10 +402,14 @@ pub fn validate_replacement(
     {
         let rel_start = disk_range.start - mac_range.start;
         let rel_end = disk_range.end - mac_range.start;
+        let (Some(prefix), Some(suffix)) = (mac_src.get(..rel_start), mac_src.get(rel_end..))
+        else {
+            return false;
+        };
         let mut spliced = String::with_capacity(mac_src.len() + replacement.len());
-        spliced.push_str(&mac_src[..rel_start]);
+        spliced.push_str(prefix);
         spliced.push_str(replacement);
-        spliced.push_str(&mac_src[rel_end..]);
+        spliced.push_str(suffix);
         if parse_snippet(&spliced, FragmentEntryPoint::Expr, edition).is_err()
             && parse_snippet(&spliced, FragmentEntryPoint::MacroItems, edition).is_err()
         {
@@ -400,6 +492,44 @@ mod tests {
 
         let float_dot = parse_snippet("1.", FragmentEntryPoint::Expr, ed).unwrap();
         assert_eq!(recv(&float_dot), "(1.)");
+
+        let rec = parse_snippet("(MyStruct { a: 1 })", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(recv(&rec), "(MyStruct { a: 1 })");
+    }
+
+    #[test]
+    fn format_let_else_handles_unsafe_block_existing_parens_and_utf8_splice() {
+        let ed = RustEdition::Edition2024;
+        let pat = parse_snippet("Some(x)", FragmentEntryPoint::Pattern, ed).unwrap();
+        let scrut_paren =
+            parse_snippet("(if flag { a } else { b })", FragmentEntryPoint::Expr, ed).unwrap();
+        let div_unsafe = parse_snippet(
+            "unsafe { core::hint::unreachable_unchecked() }",
+            FragmentEntryPoint::Expr,
+            ed,
+        )
+        .unwrap();
+        let rendered = format_let_else(&pat, &scrut_paren, &div_unsafe, "    ");
+        assert!(
+            rendered.starts_with("let Some(x) = (if flag { a } else { b }) else {"),
+            "must not double-wrap scrutinee or emit `else unsafe {{ ... }}`: {rendered}"
+        );
+        assert!(
+            parse_snippet(&rendered, FragmentEntryPoint::MacroStmts, ed).is_ok(),
+            "rendered let-else must parse cleanly: {rendered}"
+        );
+
+        // Non-UTF-8 char boundary inside macro slice must return `false`, never panic.
+        let utf8_src = "assert!(matches!(\"🦀\", _))";
+        let crab_pos = utf8_src.find('🦀').unwrap();
+        assert!(!validate_replacement(
+            utf8_src,
+            (crab_pos + 1)..(crab_pos + 2),
+            "x",
+            ed,
+            ReplacementKind::Expr,
+            Some(0..utf8_src.len()),
+        ));
     }
 
     #[test]

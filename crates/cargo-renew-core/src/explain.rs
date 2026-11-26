@@ -8,7 +8,7 @@ use crate::context::{EnvTier, FileContext, TargetKind, detect_crate_root_env_tie
 use crate::engine::{
     CoordMapper, FileTokenSummary, WhyEvalCtx, run_rule_on_node_for_why, scan_file,
 };
-use crate::filters::extract_file_inline_keeps;
+use crate::filters::extract_file_inline_keeps_excluding;
 use crate::inventory::{EntryKind, InventoryEntry, RustMinorVersion};
 use crate::manifest_rules::{
     ManifestDetector, ManifestRuleSpec, TargetManifestInput, scan_manifest_toml,
@@ -1336,14 +1336,24 @@ fn trace_ast_rule_why(
     }
 
     // Gate 6: Run real scan on file and check if rule actually matched at `loc.line` (or was inline-kept).
+    let summary = FileTokenSummary::from_root(&parsed.root);
+    let string_literal_disk_ranges: Vec<std::ops::Range<usize>> = summary
+        .string_token_ranges
+        .iter()
+        .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
+        .collect();
     let scan = scan_file(
         raw_text,
         &file_ctx,
         std::slice::from_ref(rule),
         parent_loader,
     );
-    let inline_keeps =
-        extract_file_inline_keeps(raw_text, &rel_path, crate::scan_scope::RuleTrack::Ast);
+    let inline_keeps = extract_file_inline_keeps_excluding(
+        raw_text,
+        &rel_path,
+        crate::scan_scope::RuleTrack::Ast,
+        &string_literal_disk_ranges,
+    );
     if let Some(hit) = scan
         .findings
         .iter()
@@ -1376,7 +1386,6 @@ fn trace_ast_rule_why(
     }
 
     // Gate 7: Token prefilter check
-    let summary = FileTokenSummary::from_root(&parsed.root);
     if !summary.passes_filter(&rule.spec.filter, file_ctx.target_kind) {
         let mut missing = Vec::new();
         for &id in rule.spec.filter.required_all_idents {

@@ -11,5 +11,15 @@ pub fn negative(mut bytes: &[u8]) -> &[u8] {
             break;
         }
     }
+    'outer: loop {
+        while let Some((first, rest)) = bytes.split_first() {
+            if first.is_ascii_whitespace() {
+                bytes = rest;
+            } else {
+                break 'outer;
+            }
+        }
+        break;
+    }
     bytes
 }

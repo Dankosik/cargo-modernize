@@ -699,6 +699,35 @@ pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), String> {
         }
     }
 
+    for m in metas {
+        if m.earned == Some(Applicability::MachineApplicable) {
+            if m.track != RuleTrackKind::RustAst {
+                return Err(format!(
+                    "rule `{}` sets `earned = \"MachineApplicable\"`, which is only valid for executable `rust-ast` rules",
+                    m.id
+                ));
+            }
+            if m.confidence != Confidence::Exact {
+                return Err(format!(
+                    "rule `{}` sets `earned = \"MachineApplicable\"`, which requires `confidence = \"exact\"`",
+                    m.id
+                ));
+            }
+            if !m.behavior.is_none() {
+                return Err(format!(
+                    "rule `{}` sets `earned = \"MachineApplicable\"`, which requires `behavior = \"none\"`",
+                    m.id
+                ));
+            }
+            if m.verified_by.is_some() {
+                return Err(format!(
+                    "rule `{}` sets `earned = \"MachineApplicable\"` alongside `verified-by`; omit `verified-by` for rules that do not require manual/build verification or drop `earned`",
+                    m.id
+                ));
+            }
+        }
+    }
+
     // Verify `supersedes` contains no cycles.
     let by_id: BTreeMap<&str, &RuleMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut visiting = BTreeSet::new();
@@ -1103,6 +1132,7 @@ fn derive_metadata_from_requires(
     let mut matched_specific_item_tier: Option<CrateTier> = None;
     let mut has_lib_req = false;
     let mut all_lib_reqs_const = true;
+    let mut all_lib_reqs_allow_explicit_const = true;
     let mut max_const_since: Option<RustMinorVersion> = None;
     let mut min_edition: Option<RustEdition> = None;
     let mut introduces_new_syntax = false;
@@ -1144,7 +1174,32 @@ fn derive_metadata_from_requires(
 
                     if matches!(entry.kind, EntryKind::Lib | EntryKind::Const) {
                         has_lib_req = true;
+                        let all_pure_const_or_type = !entry.items.is_empty()
+                            && entry.items.iter().all(|it| {
+                                matches!(
+                                    it.item_kind,
+                                    ItemKind::AssocConst | ItemKind::Const | ItemKind::TypeAlias
+                                )
+                            });
+                        let all_non_fn_items = !entry.items.is_empty()
+                            && entry.items.iter().all(|it| {
+                                matches!(
+                                    it.item_kind,
+                                    ItemKind::AssocConst
+                                        | ItemKind::Const
+                                        | ItemKind::TypeAlias
+                                        | ItemKind::Struct
+                                        | ItemKind::Enum
+                                        | ItemKind::Union
+                                        | ItemKind::Macro
+                                        | ItemKind::Reexport
+                                        | ItemKind::CratePromotion
+                                )
+                            });
                         let effective_cs = entry.const_since.or_else(|| {
+                            if all_pure_const_or_type {
+                                return Some(entry.since);
+                            }
                             let mut item_cs: Option<RustMinorVersion> = None;
                             for item in &entry.items {
                                 for p in &item.paths {
@@ -1162,6 +1217,9 @@ fn derive_metadata_from_requires(
                             max_const_since = Some(max_const_since.map_or(cs, |prev| prev.max(cs)));
                         } else {
                             all_lib_reqs_const = false;
+                            if !all_non_fn_items {
+                                all_lib_reqs_allow_explicit_const = false;
+                            }
                         }
                     }
                 }
@@ -1175,7 +1233,7 @@ fn derive_metadata_from_requires(
     let (const_allowed, const_since) = match explicit_const {
         Some(false) => (false, None),
         Some(true) => {
-            if has_lib_req && !all_lib_reqs_const {
+            if has_lib_req && !all_lib_reqs_const && !all_lib_reqs_allow_explicit_const {
                 return Err(format!(
                     "rule `{rule_id}` sets `const = true`, but required library API in `{requires:?}` has no `#[rustc_const_stable]` in inventory"
                 ));

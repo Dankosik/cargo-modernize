@@ -4,6 +4,15 @@ pub fn positive() -> &'static CStr {
     c"hello" //~ c-str-literals
 }
 
-pub fn negative(bytes: &[u8]) -> Option<&CStr> {
-    CStr::from_bytes_with_nul(bytes).ok()
+pub fn negative(bytes: &[u8]) -> (Option<&CStr>, Option<&'static CStr>, Option<&'static CStr>) {
+    let dyn_cstr = CStr::from_bytes_with_nul(bytes).ok();
+    let interior_nul = CStr::from_bytes_with_nul(b"a\x00b\0").ok();
+    let escaped_backslash = CStr::from_bytes_with_nul(b"foo\\0").ok();
+    (dyn_cstr, interior_nul, escaped_backslash)
+}
+
+pub fn negative_unwrap_edge_cases() -> (&'static CStr, &'static CStr) {
+    let a = CStr::from_bytes_with_nul(b"a\x00b\0").unwrap();
+    let b = CStr::from_bytes_with_nul(b"foo\\0").unwrap();
+    (a, b)
 }

@@ -1,7 +1,9 @@
 //! Local exporter for `C4` (`needs-types`) modernization entries targeting upstream `rust-clippy`
 //! (`cargo xtask export-clippy-candidates [--out <PATH>]`).
 
-use cargo_renew_core::rule::{InventoryIndex, RawRuleEntryFile, RuleClass, RuleMeta};
+use cargo_renew_core::rule::{
+    ClippyRelation, InventoryIndex, RawRuleEntryFile, RuleClass, RuleMeta,
+};
 use cargo_renew_core::triage::{TriageFile, TriageOutcome};
 use std::fmt::Write as _;
 use std::fs;
@@ -66,14 +68,13 @@ OPTIONS:
     }
     c4_entries.sort_by(|a, b| b.since.cmp(&a.since).then_with(|| a.id.cmp(&b.id)));
 
-    let open_candidates: Vec<&RuleMeta> = c4_entries
-        .iter()
-        .filter(|e| e.clippy_lints.is_empty())
-        .collect();
-    let covered_by_clippy: Vec<&RuleMeta> = c4_entries
-        .iter()
-        .filter(|e| !e.clippy_lints.is_empty())
-        .collect();
+    let is_covered = |e: &&RuleMeta| {
+        e.clippy_lints
+            .iter()
+            .any(|cl| cl.relation == ClippyRelation::SameFix)
+    };
+    let open_candidates: Vec<&RuleMeta> = c4_entries.iter().filter(|e| !is_covered(e)).collect();
+    let covered_by_clippy: Vec<&RuleMeta> = c4_entries.iter().filter(is_covered).collect();
 
     let needs_types_triage_count = triage
         .entries
@@ -140,7 +141,14 @@ OPTIONS:
 }
 
 fn write_candidate_section(md: &mut String, e: &RuleMeta, inv: &InventoryIndex) {
-    let lints: Vec<&str> = e.clippy_lints.iter().map(|c| c.name.as_str()).collect();
+    let lints: Vec<String> = e
+        .clippy_lints
+        .iter()
+        .map(|c| match c.relation {
+            ClippyRelation::SameFix => c.name.clone(),
+            ClippyRelation::Risk => format!("{} (risk)", c.name),
+        })
+        .collect();
     let lint_tag = if lints.is_empty() {
         "none".to_string()
     } else {

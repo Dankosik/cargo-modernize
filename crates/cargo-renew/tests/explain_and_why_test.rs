@@ -121,6 +121,48 @@ rust-version = "1.75"
     assert!(auto_txt.contains("async-fn-in-trait"));
     assert!(!auto_txt.contains("duration-units")); // 1.91 > 1.75
     assert!(!auto_txt.contains("let-chains")); // edition 2024 > 2021
+
+    // 4. Mixed-MSRV workspace (`1.85` data crate + `1.98` engine crate):
+    //    - at workspace root: uses max MSRV (`1.98`), so `--since 1.88` shows 1.88..=1.98 guidelines!
+    //    - with `-p low-crate` or `cd low-crate`: narrows to `1.85`!
+    let mixed_ws = tmp.path().join("mixed_ws");
+    write_file_all(
+        &mixed_ws.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"low-crate\", \"high-crate\"]\nresolver = \"2\"\n",
+    );
+    write_file_all(
+        &mixed_ws.join("low-crate/Cargo.toml"),
+        "[package]\nname = \"low-crate\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.85\"\n",
+    );
+    write_file_all(&mixed_ws.join("low-crate/src/lib.rs"), "pub fn lo() {}\n");
+    write_file_all(
+        &mixed_ws.join("high-crate/Cargo.toml"),
+        "[package]\nname = \"high-crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(&mixed_ws.join("high-crate/src/lib.rs"), "pub fn hi() {}\n");
+
+    let (ok_m1, root_txt, err_m1) =
+        run_renew(&mixed_ws, &["guidelines", "list", "--since", "1.88"]);
+    assert!(ok_m1, "stderr: {err_m1}");
+    assert!(
+        root_txt.contains("msrv <= 1.98, since >= 1.88, edition <= 2024"),
+        "workspace root should use max MSRV across members:\n{root_txt}"
+    );
+    assert!(root_txt.contains("duration-units"));
+
+    let (ok_m2, pkg_txt, err_m2) = run_renew(&mixed_ws, &["-p", "low-crate", "guidelines", "list"]);
+    assert!(ok_m2, "stderr: {err_m2}");
+    assert!(
+        pkg_txt.contains("msrv <= 1.85, edition <= 2021"),
+        "`-p low-crate` should narrow guidelines to low-crate MSRV/edition:\n{pkg_txt}"
+    );
+
+    let (ok_m3, sub_txt, err_m3) = run_renew(&mixed_ws.join("low-crate"), &["guidelines", "list"]);
+    assert!(ok_m3, "stderr: {err_m3}");
+    assert!(
+        sub_txt.contains("msrv <= 1.85, edition <= 2021"),
+        "running inside member subdir should narrow guidelines to that member:\n{sub_txt}"
+    );
 }
 
 #[test]
@@ -233,6 +275,16 @@ pub mod option_cases {
 
     pub fn other_map_or(x: Option<i32>) -> bool {
         x.map_or(true, |v| v > 0)
+    }
+}
+
+pub mod raw_str_keep_case {
+    use std::time::Duration;
+
+    pub fn not_a_keep_comment() -> (&'static str, Duration) {
+        let _doc = "
+// cargo-renew: keep duration-units — inside a string literal!";
+        (_doc, Duration::from_secs(45))
     }
 }
 "#,
@@ -404,5 +456,14 @@ pub fn unlocked_by_attr() -> Duration {
     assert!(
         out_c4.contains("guideline-only (`C4`)"),
         "expected C4 guideline-only message:\n{out_c4}"
+    );
+
+    // (m) `// cargo-renew: keep` inside a string literal must NOT be treated as an inline keep by `why`!
+    let (ok_str, out_str, err_str) =
+        run_renew(&ws_dir, &["why", "duration-units", "src/lib.rs:43"]);
+    assert!(ok_str, "stderr: {err_str}");
+    assert!(
+        !out_str.contains("suppressed by an inline") && out_str.contains("smaller than 60 seconds"),
+        "string literal containing `// cargo-renew: keep` must not fool `why`:\n{out_str}"
     );
 }

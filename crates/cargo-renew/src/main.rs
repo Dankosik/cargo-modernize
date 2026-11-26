@@ -56,15 +56,15 @@ fn run(args: CliArgs) -> Result<ExitCode, RenewError> {
                     class,
                     format,
                 } => {
-                    let (eff_msrv, eff_ed) = if msrv.is_none() && edition.is_none() {
+                    let (ws_msrv, ws_ed) = if msrv.is_none() || edition.is_none() {
                         detect_workspace_guidelines_bounds(&args)
                     } else {
-                        (*msrv, *edition)
+                        (None, None)
                     };
                     let filter = GuidelinesFilter {
-                        msrv: eff_msrv.or(args.assume_rust_version),
+                        msrv: (*msrv).or(args.assume_rust_version).or(ws_msrv),
                         since: *since,
-                        edition: eff_ed,
+                        edition: (*edition).or(ws_ed),
                         impact: *impact,
                         class: *class,
                         include_preview: true,
@@ -364,15 +364,12 @@ fn detect_workspace_guidelines_bounds(
     Option<cargo_renew_core::inventory::RustMinorVersion>,
     Option<cargo_renew_core::RustEdition>,
 ) {
-    if args.manifest_path.is_none() && args.assume_rust_version.is_some() {
-        return (args.assume_rust_version, None);
-    }
     let Ok(cwd) = std::env::current_dir() else {
-        return (None, None);
+        return (args.assume_rust_version, None);
     };
     let disc = DiscoveryOptions {
         manifest_path: args.manifest_path.clone(),
-        cwd: Some(cwd),
+        cwd: Some(cwd.clone()),
         explicit_target_paths: Vec::new(),
         assume_rust_version: args.assume_rust_version,
         ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
@@ -380,11 +377,52 @@ fn detect_workspace_guidelines_bounds(
         rustc_bin: None,
     };
     let Ok(ws) = WorkspaceModel::discover(&disc) else {
-        return (None, None);
+        return (args.assume_rust_version, None);
     };
-    let min_msrv = ws.packages.iter().map(|p| p.basis.version).min();
-    let max_ed = ws.packages.iter().map(|p| p.edition).max();
-    (min_msrv, max_ed)
+    let canon_cwd = cwd.canonicalize().unwrap_or(cwd);
+    let canon_ws_root = ws
+        .workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| ws.workspace_root.clone());
+
+    let selected: Vec<&cargo_renew_core::PackageModel> = if !args.packages.is_empty() {
+        ws.packages
+            .iter()
+            .filter(|p| args.packages.iter().any(|req| req == &p.name))
+            .collect()
+    } else if ws.packages.len() > 1 && canon_cwd != canon_ws_root {
+        // Inside a specific workspace member directory: narrow to the deepest matching member.
+        let mut best: Option<(usize, &cargo_renew_core::PackageModel)> = None;
+        for pkg in &ws.packages {
+            let pkg_dir = pkg
+                .manifest_path
+                .parent()
+                .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+            if let Some(dir) = pkg_dir
+                && canon_cwd.starts_with(&dir)
+            {
+                let depth = dir.components().count();
+                if best.is_none_or(|(d, _)| depth > d) {
+                    best = Some((depth, pkg));
+                }
+            }
+        }
+        best.map(|(_, p)| vec![p])
+            .unwrap_or_else(|| ws.packages.iter().collect())
+    } else {
+        ws.packages.iter().collect()
+    };
+
+    let pkgs: Vec<&cargo_renew_core::PackageModel> = if selected.is_empty() {
+        ws.packages.iter().collect()
+    } else {
+        selected
+    };
+    // Use `max` for both MSRV and edition across selected packages so guidelines applicable to
+    // any crate in a mixed-MSRV workspace (e.g. a 1.85 data crate + 1.98 engine) are not hidden.
+    let max_msrv = pkgs.iter().map(|p| p.basis.version).max();
+    let max_ed = pkgs.iter().map(|p| p.edition).max();
+    (max_msrv, max_ed)
 }
 
 fn validate_known_rules(requested: &[String], catalog: &CatalogBundle) -> Result<(), RenewError> {

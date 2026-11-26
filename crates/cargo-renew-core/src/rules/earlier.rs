@@ -10,7 +10,7 @@ use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasLoopBody, HasName};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast,
     ast_utils, is_noise_kind, non_noise_tokens, parse_snippet, parse_string_literal_value,
@@ -92,17 +92,48 @@ fn check_let_else(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ok.0.kind() == SyntaxKind::WILDCARD_PAT {
         return;
     }
-    // Preserve `mut` on `let mut x = match ... { Some(x) => x, ... }`: only collapse when `lhs` has no `mut`.
-    let lhs_has_mut = matches!(&lhs, ast::Pat::IdentPat(ip) if ip.mut_token().is_some());
-    let same = !lhs_has_mut
-        && extract_binding_ident_str(lhs.syntax())
-            .zip(extract_binding_ident_str(&ok.1))
-            .is_some_and(|(a, b)| a == b);
-
-    let mut repl = sugg::format_let_else(&ok.0, scrut.syntax(), div, ctx.line_indent(n));
-    if !same {
-        repl.push_str(&format!(" let {} = {};", lhs.syntax().text(), ok.1.text()));
+    let Some(ok_val_id) = extract_binding_ident_str(&ok.1) else {
+        return;
+    };
+    // Ensure `ok.1` is actually bound by `ok.0` (avoid rewriting `match flag { Flag::Yes => outer, ... }`).
+    if !pat_introduces_ident(&ok.0, &ok_val_id) {
+        ctx.reject(
+            n,
+            "ok arm expression is not a binding introduced by the arm pattern",
+        );
+        return;
     }
+
+    let lhs_has_mut = matches!(&lhs, ast::Pat::IdentPat(ip) if ip.mut_token().is_some());
+    let same =
+        !lhs_has_mut && extract_binding_ident_str(lhs.syntax()).is_some_and(|a| a == ok_val_id);
+
+    let repl = if same {
+        sugg::format_let_else(&ok.0, scrut.syntax(), div, ctx.line_indent(n))
+    } else if let Some(renamed_pat) = try_rename_single_binding_in_pat(&ok.0, &ok_val_id, &lhs) {
+        let parsed_pat =
+            parse_snippet(&renamed_pat, FragmentEntryPoint::Pattern, ctx.edition()).ok();
+        if let Some(new_pat_node) = parsed_pat {
+            sugg::format_let_else(&new_pat_node, scrut.syntax(), div, ctx.line_indent(n))
+        } else {
+            return;
+        }
+    } else {
+        // Fallback `let <pat> = <scrut> else { ... }; let <lhs> = <ok_val>;` leaks `<ok_val>` into the
+        // enclosing scope, so ONLY allow it when `<ok_val>` is never referenced after this statement!
+        if !is_unused_after_stmt_slice(&ok_val_id, n) {
+            ctx.reject(
+                n,
+                format!(
+                    "arm binding `{ok_val_id}` would shadow a binding used later in this block"
+                ),
+            );
+            return;
+        }
+        let mut r = sugg::format_let_else(&ok.0, scrut.syntax(), div, ctx.line_indent(n));
+        r.push_str(&format!(" let {} = {};", lhs.syntax().text(), ok.1.text()));
+        r
+    };
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .replacement_kind(ReplacementKind::Stmts)
         .verified_by(VerifiedBy::Reading)
@@ -111,6 +142,58 @@ fn check_let_else(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             scrut.syntax().text_range(),
             div.text_range(),
         ]);
+}
+
+fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
+    pat.descendants()
+        .filter(|n| n.kind() == SyntaxKind::IDENT_PAT)
+        .any(|ip| {
+            ast::IdentPat::cast(ip)
+                .and_then(|p| p.name())
+                .and_then(|nm| nm.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == ident)
+        })
+}
+
+/// If `lhs` is a simple `IdentPat` (optionally `mut x`, without `ref` or `@ subpat`) and `pat`
+/// contains exactly one simple `IdentPat` binding `old_ident` (without `ref`/`mut`/`@`), returns
+/// `pat`'s source text with that binding replaced by `lhs` (e.g. `Ok(b)` + `let bytes` -> `Ok(bytes)`).
+fn try_rename_single_binding_in_pat(
+    pat: &SyntaxNode,
+    old_ident: &str,
+    lhs: &ast::Pat,
+) -> Option<String> {
+    let ast::Pat::IdentPat(lhs_ip) = lhs else {
+        return None;
+    };
+    if lhs_ip.ref_token().is_some() || lhs_ip.pat().is_some() {
+        return None;
+    }
+    let matches: Vec<ast::IdentPat> = pat
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|ip| {
+            ip.name()
+                .and_then(|nm| nm.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == old_ident)
+        })
+        .collect();
+    if matches.len() != 1 {
+        return None;
+    }
+    let target = &matches[0];
+    if target.ref_token().is_some() || target.pat().is_some() || target.mut_token().is_some() {
+        return None;
+    }
+    let pat_start: usize = pat.text_range().start().into();
+    let rel_start: usize = usize::from(target.syntax().text_range().start()) - pat_start;
+    let rel_end: usize = usize::from(target.syntax().text_range().end()) - pat_start;
+    let raw = pat.text().to_string();
+    let mut out = String::with_capacity(raw.len() + 8);
+    out.push_str(raw.get(..rel_start)?);
+    out.push_str(&lhs.syntax().text().to_string());
+    out.push_str(raw.get(rel_end..)?);
+    Some(out)
 }
 
 fn empty_or_discard_pat(pat: &SyntaxNode) -> bool {
@@ -122,12 +205,15 @@ fn empty_or_discard_pat(pat: &SyntaxNode) -> bool {
             compact.push_str(t.text());
         }
     }
+    if compact == "_" {
+        return true;
+    }
     let head = compact
         .strip_suffix("(())")
         .or_else(|| compact.strip_suffix("(_)"))
         .or_else(|| compact.strip_suffix("(..)"))
         .unwrap_or(&compact);
-    head.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+    head.starts_with(|c: char| c.is_ascii_uppercase())
         && head
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
@@ -298,7 +384,12 @@ const C_FFI_TYPE_NAMES: &[&str] = &[
 ];
 
 fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some(ffi_prefix) = sugg::qualify_root_mod(ctx, n, "core::ffi", "core::ffi") else {
+    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
+        "std::ffi"
+    } else {
+        "core::ffi"
+    };
+    let Some(ffi_prefix) = sugg::qualify_root_mod(ctx, n, "core::ffi", std_fallback) else {
         return;
     };
     let match_prefix = |p: &ast::Path| -> Option<(TextRange, Option<String>)> {
@@ -620,18 +711,20 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let arg_txt: String = non_noise_tokens(&args[0])
         .map(|t| t.text().to_string())
         .collect();
+    let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+        return;
+    };
     let std_stream = if arg_txt.ends_with("Stream::Stdout") {
-        "std::io::stdout()"
+        format!("{std_io}::stdout()")
     } else if arg_txt.ends_with("Stream::Stderr") {
-        "std::io::stderr()"
+        format!("{std_io}::stderr()")
     } else if arg_txt.ends_with("Stream::Stdin") {
-        "std::io::stdin()"
+        format!("{std_io}::stdin()")
     } else {
         return;
     };
-    let repl = format!("std::io::IsTerminal::is_terminal(&{std_stream})");
-    ctx.emit(n.text_range(), Some(repl))
-        .verified_by(VerifiedBy::Build);
+    let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
+    ctx.emit(n.text_range(), Some(repl));
 }
 
 // ============================================================================
@@ -672,7 +765,7 @@ fn check_arc_unwrap_or_clone(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let Some(qual) = path.qualifier() else { return };
-    if ctx.resolves_to(
+    let res = ctx.resolves_to(
         qual.syntax(),
         &[
             "alloc::sync::Arc",
@@ -680,8 +773,8 @@ fn check_arc_unwrap_or_clone(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             "alloc::rc::Rc",
             "std::rc::Rc",
         ],
-    ) == Tri::No
-    {
+    );
+    if res == Tri::No {
         return;
     }
     let Some((param, body)) = ast_utils::match_closure_1(&args[0]) else {
@@ -710,9 +803,15 @@ fn check_arc_unwrap_or_clone(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         qual.syntax().text(),
         c_args[0].text()
     );
-    ctx.emit(n.text_range(), Some(repl))
-        .verified_by(VerifiedBy::Build)
+    let mut eb = ctx
+        .emit(n.text_range(), Some(repl))
         .preserved_holes(vec![c_args[0].text_range()]);
+    if res != Tri::Yes {
+        eb = eb
+            .downgrade_to_check("verify `Arc` / `Rc` resolves to standard library type")
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================
@@ -801,16 +900,48 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if !passes_mut_var {
             continue;
         }
-        // Only drop `mut` when `var_name` is NOT mutated later; keep `mut` otherwise!
-        // Also ensure `reader` is unused afterwards if it's a bare variable (moving into `io::read_to_string(r)`).
-        if let Some(r_ident) = extract_binding_ident_str(&reader)
-            && !is_unused_after_stmt_slice(&r_ident, &win[1])
-        {
+        // Guard against E0507 (`self.reader` / `arr[i]` cannot be moved out) and E0382 (moving a
+        // reader variable that is used later in this block or declared outside an enclosing loop!).
+        let peeled_reader = ast_utils::peel_parens(&reader);
+        if matches!(
+            peeled_reader.kind(),
+            SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
+        ) {
             ctx.reject(
                 &win[1],
-                format!("reader `{r_ident}` is still used after `read_to_string`"),
+                "field/index reader cannot be moved by value into `std::io::read_to_string`",
             );
             continue;
+        }
+        if let Some(r_ident) = extract_binding_ident_str(&peeled_reader) {
+            if !is_unused_after_stmt_slice(&r_ident, &win[1]) {
+                ctx.reject(
+                    &win[1],
+                    format!("reader `{r_ident}` is still used after `read_to_string`"),
+                );
+                continue;
+            }
+            let inside_loop = n.ancestors().any(|a| {
+                matches!(
+                    a.kind(),
+                    SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
+                )
+            });
+            if inside_loop {
+                let declared_here_before = stmts
+                    .iter()
+                    .take_while(|s| s.text_range().start() < win[0].text_range().start())
+                    .filter_map(|s| ast::LetStmt::cast(s.clone()))
+                    .filter_map(|ls| ls.pat())
+                    .any(|p| pat_introduces_ident(p.syntax(), &r_ident));
+                if !declared_here_before {
+                    ctx.reject(
+                        &win[1],
+                        format!("reader `{r_ident}` may be reused across loop iterations"),
+                    );
+                    continue;
+                }
+            }
         }
         let mut_kw = if is_mutated_after_stmt_slice(&var_name, &win[1]) {
             "mut "
@@ -957,7 +1088,12 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(else_inner) = extract_single_block_expr(&else_b) else {
         return;
     };
-    if else_inner.kind() != SyntaxKind::BREAK_EXPR {
+    // Must be an unlabeled `break` without value (NEVER delete `break 'outer;`!).
+    let Some(brk) = ast::BreakExpr::cast(else_inner) else {
+        return;
+    };
+    if brk.lifetime().is_some() || brk.expr().is_some() {
+        ctx.reject(n, "`else` branch uses labeled or value `break`");
         return;
     }
     let parent_is_semi_stmt = n.parent().is_some_and(|p| {
@@ -996,7 +1132,50 @@ pub const VEC_POP_IF: RuleSpec = RuleSpec {
     check: check_vec_pop_if,
 };
 
+/// Adapts a predicate passed to `Option::<&T>::is_some_and(pred)` so it compiles with
+/// `Vec::pop_if` / `Option::take_if` (which pass `&mut T` rather than `&T`):
+/// - Rejects `|&x|` (ref-pattern cannot match `&mut T`) and explicit `|x: &T|` annotations.
+/// - Wraps bare function paths (`String::is_empty`) in `|x| f(x)` so `&mut T` auto-derefs to `&T`.
+fn adapt_ref_pred_for_mut_ref(pred: &SyntaxNode) -> Option<String> {
+    let p = ast_utils::peel_parens(pred);
+    if let Some(cl) = ast::ClosureExpr::cast(p.clone()) {
+        let param_list = cl.param_list()?;
+        let mut params = param_list.params();
+        let only = params.next()?;
+        if params.next().is_some() {
+            return None;
+        }
+        let pat = only.pat()?;
+        if matches!(pat, ast::Pat::RefPat(_)) {
+            return None;
+        }
+        if let Some(ty) = only.ty() {
+            let ty_txt: String = ty
+                .syntax()
+                .text()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if !ty_txt.starts_with("&mut") {
+                return None;
+            }
+        }
+        return Some(pred.text().to_string());
+    }
+    if p.kind() == SyntaxKind::PATH_EXPR {
+        let param = ["x", "v", "item"]
+            .into_iter()
+            .find(|&cand| !ast_utils::mentions_ident(&p, cand))?;
+        return Some(format!("|{param}| {}({param})", p.text()));
+    }
+    None
+}
+
 fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.is_unshadowed_prelude("None", n) == Tri::No {
+        return;
+    }
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -1031,7 +1210,14 @@ fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if !ast_utils::path_eq_segments(&else_inner, &["None"]) {
             return;
         }
-        let repl = format!("{}.pop_if({})", sugg::recv(&v_recv), c_args[0].text());
+        let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
+            ctx.reject(
+                n,
+                "predicate pattern/type expects `&T` and is incompatible with `Vec::pop_if`'s `&mut T` parameter",
+            );
+            return;
+        };
+        let repl = format!("{}.pop_if({adapted_pred})", sugg::recv(&v_recv));
         ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
@@ -1099,11 +1285,11 @@ fn check_nonzero_const_min(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_unsigned_nz && !is_signed_nz {
         return;
     }
-    if ctx.resolves_to(
+    let res = ctx.resolves_to(
         qual.syntax(),
         &["core::num::NonZero*", "std::num::NonZero*"],
-    ) == Tri::No
-    {
+    );
+    if res == Tri::No {
         return;
     }
     let Some((val, _)) = eval_const_int_ast(&c_args[0]) else {
@@ -1114,7 +1300,13 @@ fn check_nonzero_const_min(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
     if is_unsigned_nz && val == 1 {
         let repl = format!("{}::MIN", qual.syntax().text());
-        ctx.emit(n.text_range(), Some(repl)).const_ok(true);
+        let mut eb = ctx.emit(n.text_range(), Some(repl)).const_ok(true);
+        if res != Tri::Yes {
+            eb = eb
+                .downgrade_to_check("verify `NonZero*` resolves to `core::num::NonZero*`")
+                .verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
     } else if ctx.msrv_at(n) >= RustMinorVersion::new(1, 83) && ctx.in_const(n) == Some(false) {
         // Avoid double-wrapping if already inside `const { ... }`
         let inside_const_block = n.ancestors().any(|a| {
@@ -1124,8 +1316,16 @@ fn check_nonzero_const_min(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         });
         if !inside_const_block {
             let repl = format!("const {{ {} }}", n.text());
-            ctx.emit(n.text_range(), Some(repl))
+            let mut eb = ctx
+                .emit(n.text_range(), Some(repl))
+                .message(
+                    "wrap constant `NonZero*::new(...).unwrap()` in `const { ... }` to verify non-zero at compile time",
+                )
                 .verified_by(VerifiedBy::Build);
+            if res != Tri::Yes {
+                eb = eb.downgrade_to_check("verify `NonZero*` resolves to `core::num::NonZero*`");
+            }
+            let _ = eb;
         }
     }
 }
@@ -1182,15 +1382,40 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
     };
 
-    if (is_ready_id(&arms[0]) && is_pending_return(&arms[1]))
-        || (is_ready_id(&arms[1]) && is_pending_return(&arms[0]))
-    {
-        let qual = sugg::qualify(ctx, n, "core::task::ready", "std::task::ready");
-        let repl = format!("{qual}!({})", scrut.syntax().text());
-        ctx.emit(n.text_range(), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![scrut.syntax().text_range()]);
+    let pending_arm = if is_ready_id(&arms[0]) && is_pending_return(&arms[1]) {
+        Some(&arms[1].0)
+    } else if is_ready_id(&arms[1]) && is_pending_return(&arms[0]) {
+        Some(&arms[0].0)
+    } else {
+        None
+    };
+    let Some(pending_pat) = pending_arm else {
+        return;
+    };
+    let res = ctx.resolves_to(
+        pending_pat,
+        &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+    );
+    if res == Tri::No {
+        ctx.reject(
+            n,
+            "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+        );
+        return;
     }
+    let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready") else {
+        return;
+    };
+    let repl = format!("{qual}!({})", scrut.syntax().text());
+    let mut eb = ctx
+        .emit(n.text_range(), Some(repl))
+        .preserved_holes(vec![scrut.syntax().text_range()]);
+    if res != Tri::Yes {
+        eb = eb
+            .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================
@@ -1218,14 +1443,36 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if c_args.len() != 1 {
         return;
     }
-    if ctx.resolves_to(&callee, &["core::iter::repeat", "std::iter::repeat"]) == Tri::No {
+    if let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+        && pe
+            .path()
+            .and_then(|p| p.segment())
+            .and_then(|s| s.generic_arg_list())
+            .is_some()
+    {
+        ctx.reject(
+            n,
+            "`iter::repeat::<T>` carries explicit turbofish generic arguments",
+        );
         return;
     }
-    let qual = sugg::qualify(ctx, n, "core::iter::repeat_n", "std::iter::repeat_n");
+    let res = ctx.resolves_to(&callee, &["core::iter::repeat", "std::iter::repeat"]);
+    if res == Tri::No {
+        return;
+    }
+    let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::iter::repeat_n", "std::iter::repeat_n")
+    else {
+        return;
+    };
     let repl = format!("{qual}({}, {})", c_args[0].text(), args[0].text());
-    ctx.emit(n.text_range(), Some(repl))
+    let mut eb = ctx
+        .emit(n.text_range(), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![c_args[0].text_range(), args[0].text_range()]);
+    if res != Tri::Yes {
+        eb = eb.downgrade_to_check("verify `repeat` resolves to `core::iter::repeat`");
+    }
+    let _ = eb;
 }
 
 // ============================================================================
@@ -1273,6 +1520,9 @@ pub const OPTION_TAKE_IF: RuleSpec = RuleSpec {
 };
 
 fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.is_unshadowed_prelude("None", n) == Tri::No {
+        return;
+    }
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -1311,7 +1561,14 @@ fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ) {
         return;
     }
-    let repl = format!("{}.take_if({})", sugg::recv(&opt_recv), c_args[0].text());
+    let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
+        ctx.reject(
+            n,
+            "predicate pattern/type expects `&T` and is incompatible with `Option::take_if`'s `&mut T` parameter",
+        );
+        return;
+    };
+    let repl = format!("{}.take_if({adapted_pred})", sugg::recv(&opt_recv));
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![opt_recv.text_range(), c_args[0].text_range()]);
@@ -1333,9 +1590,10 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if !matches!(strip_raw_ident(m.text()), "unwrap" | "expect")
-        || (strip_raw_ident(m.text()) == "unwrap" && !args.is_empty())
-    {
+    let m_name = strip_raw_ident(m.text());
+    let valid_unwrap =
+        (m_name == "unwrap" && args.is_empty()) || (m_name == "expect" && args.len() == 1);
+    if !valid_unwrap {
         return;
     }
     let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
@@ -1357,21 +1615,78 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let Some(qual) = path.qualifier() else { return };
-    if ctx.resolves_to(qual.syntax(), &["core::ffi::CStr", "std::ffi::CStr"]) == Tri::No {
+    let res = ctx.resolves_to(qual.syntax(), &["core::ffi::CStr", "std::ffi::CStr"]);
+    if res == Tri::No {
         return;
     }
     let lit_text = ast_utils::peel_parens(&c_args[0]).text().to_string();
-    let Some(body) = lit_text
-        .strip_prefix("b\"")
-        .and_then(|s| s.strip_suffix("\\0\""))
-    else {
+    let Some(body) = extract_c_str_literal_body(&lit_text) else {
+        ctx.reject(
+            n,
+            "byte string literal does not end with a single unescaped NUL terminator (`\\0` / `\\x00`) without interior NULs",
+        );
         return;
     };
-    if body.contains("\\0") {
-        return;
-    }
     let repl = format!("c\"{body}\"");
-    ctx.emit(n.text_range(), Some(repl)).const_ok(true);
+    let mut eb = ctx.emit(n.text_range(), Some(repl)).const_ok(true);
+    if res != Tri::Yes {
+        eb = eb
+            .downgrade_to_check("verify `CStr` resolves to `core::ffi::CStr`")
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
+}
+
+/// Validates a non-raw byte string literal `b"..."` for conversion to `c"..."`:
+/// - Must end with an unescaped `\0` or `\x00` (even number of preceding backslashes).
+/// - Must contain NO interior unescaped `\0` or `\x00` (nor literal NUL byte `0x00`).
+fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
+    let inner = lit_text.strip_circumfix("b\"", '"')?;
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    let mut last_nul_start: Option<(usize, usize)> = None;
+    let mut nul_count = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == 0 {
+            return None;
+        }
+        if bytes[i] == b'\\' {
+            if i + 1 >= bytes.len() {
+                return None;
+            }
+            match bytes[i + 1] {
+                b'0' => {
+                    nul_count += 1;
+                    last_nul_start = Some((i, i + 2));
+                    i += 2;
+                }
+                b'x' => {
+                    if i + 3 >= bytes.len() {
+                        return None;
+                    }
+                    if bytes[i + 2] == b'0' && bytes[i + 3] == b'0' {
+                        nul_count += 1;
+                        last_nul_start = Some((i, i + 4));
+                    }
+                    i += 4;
+                }
+                _ => {
+                    i += 2;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    if nul_count == 1
+        && let Some((nul_start, nul_end)) = last_nul_start
+        && nul_end == bytes.len()
+    {
+        return inner.get(..nul_start);
+    }
+    None
 }
 
 // ============================================================================
@@ -1439,23 +1754,33 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let Some(qual) = path.qualifier() else { return };
-    if ctx.resolves_to(qual.syntax(), &["std::path::Path"]) == Tri::No {
+    let res = ctx.resolves_to(qual.syntax(), &["std::path::Path"]);
+    if res == Tri::No {
         return;
     }
-    let repl = format!("std::fs::exists({})", c_args[0].text());
-    ctx.emit(n.text_range(), Some(repl))
-        .verified_by(VerifiedBy::Build)
+    let Some(std_fs) = sugg::qualify_root_mod(ctx, n, "std::fs", "std::fs") else {
+        return;
+    };
+    let repl = format!("{std_fs}::exists({})", c_args[0].text());
+    let mut eb = ctx
+        .emit(n.text_range(), Some(repl))
         .preserved_holes(vec![c_args[0].text_range()]);
+    if res != Tri::Yes {
+        eb = eb
+            .downgrade_to_check("verify `Path` resolves to `std::path::Path`")
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================
-// 22. `ptr-addr-eq` (1.76::lib::ptr_addr_eq, C1)
+// 22. `ptr-addr-eq` (1.76::lib::ptr_addr_eq, C3)
 // ============================================================================
 
 pub const PTR_ADDR_EQ: RuleSpec = RuleSpec {
     id: "ptr-addr-eq",
     root_kinds: &[SyntaxKind::BIN_EXPR],
-    filter: DetectorFilter::tokens_and_any_ident(&[SyntaxKind::AS_KW, SyntaxKind::EQ2], &["usize"]),
+    filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::EQ2]),
     scans_macro_defs: false,
     check: check_ptr_addr_eq,
 };
@@ -1464,22 +1789,62 @@ fn check_ptr_addr_eq(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((lhs, rhs)) = ast_utils::match_bin_op(n, SyntaxKind::EQ2) else {
         return;
     };
-    let unwrap_ptr_as_usize = |e: &SyntaxNode| -> Option<SyntaxNode> {
+    let unwrap_ptr_cast = |e: &SyntaxNode| -> Option<SyntaxNode> {
         let cast = ast::CastExpr::cast(ast_utils::peel_parens(e))?;
-        if cast.ty()?.syntax().text() != "usize" {
+        let ty_compact: String = cast
+            .ty()?
+            .syntax()
+            .text()
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        // Form A: `(a as *const T as usize) == (b as *const U as usize)`
+        let candidate = if ty_compact == "usize" {
+            let inner = ast_utils::peel_parens(cast.expr()?.syntax());
+            let ptr_cast = ast::CastExpr::cast(inner)?;
+            let ptr_ty: String = ptr_cast
+                .ty()?
+                .syntax()
+                .text()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if ptr_ty.starts_with("*const") || ptr_ty.starts_with("*mut") {
+                ast_utils::peel_parens(ptr_cast.expr()?.syntax())
+            } else {
+                return None;
+            }
+        } else if matches!(
+            ty_compact.as_str(),
+            "*const()"
+                | "*mut()"
+                | "*constc_void"
+                | "*mutc_void"
+                | "*constcore::ffi::c_void"
+                | "*mutcore::ffi::c_void"
+                | "*conststd::ffi::c_void"
+                | "*mutstd::ffi::c_void"
+                | "*conststd::os::raw::c_void"
+                | "*mutstd::os::raw::c_void"
+        ) {
+            // Form B: `a as *const () == b as *const ()` (or `c_void`)
+            ast_utils::peel_parens(cast.expr()?.syntax())
+        } else {
+            return None;
+        };
+        // Never unwrap integer/bool/char/string literals like `0usize as *const ()`.
+        if candidate.kind() == SyntaxKind::LITERAL {
             return None;
         }
-        let inner = ast_utils::peel_parens(cast.expr()?.syntax());
-        let ptr_cast = ast::CastExpr::cast(inner)?;
-        let ptr_ty = ptr_cast.ty()?.syntax().text().to_string();
-        if ptr_ty.starts_with("*const") || ptr_ty.starts_with("*mut") {
-            Some(ptr_cast.expr()?.syntax().clone())
-        } else {
-            None
-        }
+        Some(candidate)
     };
-    if let (Some(a), Some(b)) = (unwrap_ptr_as_usize(&lhs), unwrap_ptr_as_usize(&rhs)) {
-        let qual = sugg::qualify(ctx, n, "core::ptr::addr_eq", "std::ptr::addr_eq");
+    if let (Some(a), Some(b)) = (unwrap_ptr_cast(&lhs), unwrap_ptr_cast(&rhs)) {
+        let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::ptr::addr_eq", "std::ptr::addr_eq")
+        else {
+            return;
+        };
         let repl = format!("{qual}({}, {})", a.text(), b.text());
         ctx.emit(n.text_range(), Some(repl))
             .verified_by(VerifiedBy::Build)

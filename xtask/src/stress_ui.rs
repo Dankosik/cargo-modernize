@@ -80,10 +80,7 @@ OPTIONS:
     eprintln!("Checked out rust-lang/rust@{sha}");
 
     let rules = Arc::new(build_stress_ruleset()?);
-    eprintln!(
-        "Compiled {} stress rules (9 fragment kinds + 6 detectors)",
-        rules.len()
-    );
+    eprintln!("Compiled {} executable Rust CST rules", rules.len());
 
     // Collect `.rs` files under `tests/ui`, `tests/rustdoc-ui`, and `tests/crashes`.
     let mut candidate_paths = Vec::new();
@@ -496,4 +493,43 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
 fn build_stress_ruleset() -> Result<Vec<CompiledRule>, String> {
     let bundle = CatalogBundle::builtin().map_err(|e| e.to_string())?;
     Ok(bundle.ast_rules.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_pathological_cases_complete_without_panic_across_all_rules() {
+        let rules = Arc::new(build_stress_ruleset().expect("builtin catalog loads"));
+        assert!(
+            rules.len() >= 40,
+            "expected full built-in AST ruleset, got {}",
+            rules.len()
+        );
+        let cases = build_synthetic_pathological_cases();
+        let outcomes = thread::Builder::new()
+            .name("test-stress-synthetic".to_string())
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || {
+                let mut out = Vec::with_capacity(cases.len());
+                for (name, target_kind, edition, src) in cases {
+                    out.push(run_one_buffer(&name, &src, edition, target_kind, &rules)?);
+                }
+                Ok::<Vec<FileOutcome>, String>(out)
+            })
+            .expect("spawn stress thread")
+            .join()
+            .expect("no panic on synthetic pathological inputs")
+            .expect("valid byte ranges and spans on all synthetic inputs");
+        assert_eq!(outcomes.len(), 6);
+        assert!(
+            outcomes.iter().any(|o| o.skipped_deep_subtrees > 0),
+            "deep nesting cases should trigger depth guard"
+        );
+        assert!(
+            outcomes.iter().any(|o| o.findings > 0),
+            "BOM+CRLF build.rs & doctest case should emit findings"
+        );
+    }
 }

@@ -10,3 +10,10 @@ pub fn negative(opt: Option<i32>, flag: bool) -> (Result<i32, &'static str>, Res
     let b = if flag { Ok(1) } else { Err("bad") };
     (a, b)
 }
+
+pub fn negative_escaping_try(flag: bool, make: impl Fn() -> Result<&'static str, &'static str>) -> Result<(), &'static str> {
+    if !flag {
+        return Err(make()?);
+    }
+    Ok(())
+}

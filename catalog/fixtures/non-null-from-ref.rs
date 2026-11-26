@@ -1,9 +1,13 @@
 use core::ptr::NonNull;
 
 pub fn positive(x: &i32, y: &mut i32) -> (NonNull<i32>, NonNull<i32>) {
-    let a = NonNull::from(x);
     let b = NonNull::from(&*x); //~ non-null-from-ref
     let c = NonNull::from(&mut *y); //~ non-null-from-ref
-    let _ = a;
     (b, c)
+}
+
+pub fn negative(x: &i32) -> (NonNull<i32>, *const i32) {
+    let bare_ref = NonNull::from(x);
+    let raw = &raw const *x;
+    (bare_ref, raw)
 }
