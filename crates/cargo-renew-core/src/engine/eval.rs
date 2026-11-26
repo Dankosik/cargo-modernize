@@ -6,7 +6,7 @@ use crate::context::{
     FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
 };
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
-use crate::fragments::is_allowlisted_pure_macro;
+use crate::fragments::is_allowlisted_control_flow_macro;
 use crate::rule::{
     Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
 };
@@ -499,7 +499,7 @@ fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
                         .collect::<String>()
                 })
                 .unwrap_or_default();
-            if !is_allowlisted_pure_macro(&mac_name) {
+            if !is_allowlisted_control_flow_macro(&mac_name) {
                 return true;
             }
             if let Some(tt) = node.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE)

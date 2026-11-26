@@ -1,4 +1,4 @@
-use core::num::{NonZeroI32, NonZeroU8, NonZeroU32, NonZeroUsize};
+use core::num::{NonZeroI32, NonZeroU8, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize};
 
 pub struct Limits;
 impl Limits {
@@ -9,13 +9,26 @@ static RUNTIME_STATIC: u32 = 8;
 
 pub const ALREADY_IN_CONST: NonZeroU32 = NonZeroU32::new(10).expect("non-zero");
 
-pub fn positive() -> Result<(NonZeroU32, NonZeroI32, NonZeroUsize, NonZeroUsize, NonZeroU32), &'static str> {
+pub fn positive() -> Result<
+    (
+        NonZeroU32,
+        NonZeroI32,
+        NonZeroUsize,
+        NonZeroUsize,
+        NonZeroU32,
+        NonZeroU128,
+        NonZeroU64,
+    ),
+    &'static str,
+> {
     let a = const { NonZeroU32::new(16).expect("16 is non-zero") }; //~ nonzero-const-block
     let b = const { NonZeroI32::new(-5).unwrap() }; //~ nonzero-const-block
     let c = const { NonZeroUsize::new(64 * 1024).expect("nz") }; //~ nonzero-const-block
     let d = const { NonZeroUsize::new(Limits::MAX_PERMITS + 1).unwrap() }; //~ nonzero-const-block
     let e = const { NonZeroU32::new(8).unwrap() }; //~ nonzero-const-block
-    Ok((a, b, c, d, e))
+    let f = const { NonZeroU128::new(170_141_183_460_469_231_731_687_303_715_884_105_729).unwrap() }; //~ nonzero-const-block
+    let g = const { NonZeroU64::new(60 << 2_u8).unwrap() }; //~ nonzero-const-block
+    Ok((a, b, c, d, e, f, g))
 }
 
 pub fn negative(
@@ -61,4 +74,27 @@ impl<T> Boxed<T> {
     pub fn negative_self_const() -> NonZeroU32 {
         NonZeroU32::new(Self::CAP).unwrap()
     }
+}
+
+#[allow(non_snake_case)]
+pub fn negative_pattern_bindings_and_min_ok_or(opt: Option<u32>, slice: &[u32]) -> Result<Vec<NonZeroU32>, &'static str> {
+    let mut out = Vec::new();
+    if let Some(MAX_ITEMS) = opt {
+        out.push(NonZeroU32::new(MAX_ITEMS).unwrap());
+    }
+    match opt {
+        Some(MAX_MATCH) => out.push(NonZeroU32::new(MAX_MATCH).unwrap()),
+        None => {}
+    }
+    for &MAX_FOR in slice {
+        out.push(NonZeroU32::new(MAX_FOR).unwrap());
+    }
+    let mut it = slice.iter().copied();
+    while let Some(MAX_WHILE) = it.next() {
+        out.push(NonZeroU32::new(MAX_WHILE).unwrap());
+    }
+    let HOST_LOCAL = 5u32;
+    out.extend(vec![NonZeroU32::new(HOST_LOCAL).unwrap()]);
+    out.push(NonZeroU32::new(1).ok_or("handled by nonzero-min-max")?);
+    Ok(out)
 }

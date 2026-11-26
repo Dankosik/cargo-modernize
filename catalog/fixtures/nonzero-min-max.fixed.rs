@@ -6,28 +6,34 @@ pub const U32_MAX: NonZeroU32 = NonZeroU32::MAX; //~ nonzero-min-max
 pub const I32_MIN: NonZeroI32 = NonZeroI32::MIN; //~ nonzero-min-max
 pub const I32_MAX: NonZeroI32 = NonZeroI32::MAX; //~ nonzero-min-max
 
-pub fn positive() -> (NonZeroUsize, NonZeroU32, NonZeroU8, NonZeroI32) {
+pub fn positive() -> Result<(NonZeroUsize, NonZeroU32, NonZeroU8, NonZeroI32, NonZeroU32), &'static str> {
     let a = NonZeroUsize::MIN; //~ nonzero-min-max
     let b = NonZeroU32::MIN; //~ nonzero-min-max
     let c = NonZeroU8::MAX; //~ nonzero-min-max
     let d = NonZeroI32::MIN; //~ nonzero-min-max
-    (a, b, c, d)
+    let e = NonZeroU32::MIN; //~ nonzero-min-max
+    Ok((a, b, c, d, e))
 }
 
 pub fn negative(
     n: usize,
     msg: &str,
-) -> (
-    Option<NonZeroUsize>,
-    NonZeroU32,
-    NonZeroU32,
-    NonZeroI32,
-    NonZeroU8,
-) {
+) -> Result<
+    (
+        Option<NonZeroUsize>,
+        NonZeroU32,
+        NonZeroU32,
+        NonZeroI32,
+        NonZeroU8,
+        NonZeroU32,
+    ),
+    &'static str,
+> {
     let a = NonZeroUsize::new(n);
     let b = NonZeroU32::new(16).expect("non-zero");
     let c = NonZeroU32::new(1).expect(msg);
     let d = NonZeroI32::new(1).unwrap();
     let e = NonZeroU8::new(!255u8).unwrap();
-    (a, b, c, d, e)
+    let f = NonZeroU32::new(8).ok_or("handled by nonzero-const-block")?;
+    Ok((a, b, c, d, e, f))
 }

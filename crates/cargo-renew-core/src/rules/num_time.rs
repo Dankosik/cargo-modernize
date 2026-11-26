@@ -1,10 +1,10 @@
 //! Numeric (`NonZero*`) and time (`Duration`) modernization rules.
 
-use crate::preds::{Tri, eval_const_int_ast};
+use crate::preds::{ConstIntTy, ConstIntVal, Tri, eval_const_int_typed};
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
-use crate::syntax_adapter::ast::{HasGenericParams, HasName};
+use crate::syntax_adapter::ast::{HasGenericParams, HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, is_noise_kind, parse_int_literal_node,
     parse_string_literal_value, strip_raw_ident,
@@ -35,7 +35,7 @@ const NONZERO_IDENTS: &[&str] = &[
 
 pub(crate) const NONZERO_MIN_MAX: RuleSpec = RuleSpec {
     id: "nonzero-min-max",
-    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::TRY_EXPR],
     filter: DetectorFilter::any_ident(NONZERO_IDENTS),
     check: check_nonzero_min_max,
 };
@@ -50,122 +50,70 @@ pub(crate) const NONZERO_CONST_BLOCK: RuleSpec = RuleSpec {
 #[derive(Debug, Clone, Copy)]
 struct NonZeroSpec {
     nz_name: &'static str,
-    prim_name: &'static str,
+    int_ty: ConstIntTy,
     is_unsigned: bool,
-    min_val: i128,
-    max_val: i128,
-    portable_min: i128,
-    portable_max: i128,
 }
 
 const NONZERO_SPECS: &[NonZeroSpec] = &[
     NonZeroSpec {
         nz_name: "NonZeroU8",
-        prim_name: "u8",
+        int_ty: ConstIntTy::U8,
         is_unsigned: true,
-        min_val: 1,
-        max_val: u8::MAX as i128,
-        portable_min: 1,
-        portable_max: u8::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroU16",
-        prim_name: "u16",
+        int_ty: ConstIntTy::U16,
         is_unsigned: true,
-        min_val: 1,
-        max_val: u16::MAX as i128,
-        portable_min: 1,
-        portable_max: u16::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroU32",
-        prim_name: "u32",
+        int_ty: ConstIntTy::U32,
         is_unsigned: true,
-        min_val: 1,
-        max_val: u32::MAX as i128,
-        portable_min: 1,
-        portable_max: u32::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroU64",
-        prim_name: "u64",
+        int_ty: ConstIntTy::U64,
         is_unsigned: true,
-        min_val: 1,
-        max_val: u64::MAX as i128,
-        portable_min: 1,
-        portable_max: u64::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroU128",
-        prim_name: "u128",
+        int_ty: ConstIntTy::U128,
         is_unsigned: true,
-        min_val: 1,
-        max_val: i128::MAX,
-        portable_min: 1,
-        portable_max: i128::MAX,
     },
     NonZeroSpec {
         nz_name: "NonZeroUsize",
-        prim_name: "usize",
+        int_ty: ConstIntTy::Usize,
         is_unsigned: true,
-        min_val: 1,
-        max_val: u64::MAX as i128,
-        portable_min: 1,
-        portable_max: u32::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroI8",
-        prim_name: "i8",
+        int_ty: ConstIntTy::I8,
         is_unsigned: false,
-        min_val: i8::MIN as i128,
-        max_val: i8::MAX as i128,
-        portable_min: i8::MIN as i128,
-        portable_max: i8::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroI16",
-        prim_name: "i16",
+        int_ty: ConstIntTy::I16,
         is_unsigned: false,
-        min_val: i16::MIN as i128,
-        max_val: i16::MAX as i128,
-        portable_min: i16::MIN as i128,
-        portable_max: i16::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroI32",
-        prim_name: "i32",
+        int_ty: ConstIntTy::I32,
         is_unsigned: false,
-        min_val: i32::MIN as i128,
-        max_val: i32::MAX as i128,
-        portable_min: i32::MIN as i128,
-        portable_max: i32::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroI64",
-        prim_name: "i64",
+        int_ty: ConstIntTy::I64,
         is_unsigned: false,
-        min_val: i64::MIN as i128,
-        max_val: i64::MAX as i128,
-        portable_min: i64::MIN as i128,
-        portable_max: i64::MAX as i128,
     },
     NonZeroSpec {
         nz_name: "NonZeroI128",
-        prim_name: "i128",
+        int_ty: ConstIntTy::I128,
         is_unsigned: false,
-        min_val: i128::MIN,
-        max_val: i128::MAX,
-        portable_min: i128::MIN,
-        portable_max: i128::MAX,
     },
     NonZeroSpec {
         nz_name: "NonZeroIsize",
-        prim_name: "isize",
+        int_ty: ConstIntTy::Isize,
         is_unsigned: false,
-        min_val: i64::MIN as i128,
-        max_val: i64::MAX as i128,
-        portable_min: i32::MIN as i128,
-        portable_max: i32::MAX as i128,
     },
 ];
 
@@ -196,6 +144,20 @@ fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<(ast::Path, NonZeroSpec, 
     Some((qual, spec, c_args.into_iter().next()?))
 }
 
+/// Extracts `(qualifier_path, spec, new_arg)` from `NonZero*::new(arg).ok_or("<lit>")?`.
+fn match_nonzero_ok_or_try(n: &SyntaxNode) -> Option<(ast::Path, NonZeroSpec, SyntaxNode)> {
+    let try_expr = ast::TryExpr::cast(n.clone())?;
+    let inner = try_expr.expr()?;
+    let (recv, m, args) = ast_utils::match_method_call(&ast_utils::peel_parens(inner.syntax()))?;
+    if strip_raw_ident(m.text()) != "ok_or"
+        || args.len() != 1
+        || parse_string_literal_value(&ast_utils::peel_parens(&args[0])).is_none()
+    {
+        return None;
+    }
+    match_nonzero_new_call(&recv)
+}
+
 fn is_unwrap_or_literal_expect(method_name: &str, args: &[SyntaxNode]) -> bool {
     match method_name {
         "unwrap" => args.is_empty(),
@@ -212,8 +174,9 @@ fn is_unwrap_or_literal_expect(method_name: &str, args: &[SyntaxNode]) -> bool {
 fn nonzero_min_max_assoc(spec: NonZeroSpec, arg: &SyntaxNode) -> Option<&'static str> {
     let peeled = ast_utils::peel_parens(arg);
     if spec.is_unsigned
-        && let Some((1, suffix)) = eval_const_int_ast(&peeled)
-        && suffix.as_deref().is_none_or(|s| s == spec.prim_name)
+        && let Some(eval) = eval_const_int_typed(&peeled, spec.int_ty)
+        && eval.portable_ptr_width
+        && eval.value == ConstIntVal::Unsigned(1)
     {
         return Some("MIN");
     }
@@ -231,7 +194,7 @@ fn nonzero_min_max_assoc(spec: NonZeroSpec, arg: &SyntaxNode) -> Option<&'static
             _ => None,
         };
         if let Some((prim, assoc)) = prim_and_assoc
-            && prim == spec.prim_name
+            && prim == spec.int_ty.prim_name()
         {
             if assoc == "MAX" {
                 return Some("MAX");
@@ -245,6 +208,34 @@ fn nonzero_min_max_assoc(spec: NonZeroSpec, arg: &SyntaxNode) -> Option<&'static
 }
 
 fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if n.kind() == SyntaxKind::TRY_EXPR {
+        let Some((qual, spec, arg)) = match_nonzero_ok_or_try(n) else {
+            return;
+        };
+        let Some(assoc) = nonzero_min_max_assoc(spec, &arg) else {
+            return;
+        };
+        let res = ctx.resolves_to(
+            qual.syntax(),
+            &["core::num::NonZero*", "std::num::NonZero*"],
+        );
+        if res == Tri::No {
+            return;
+        }
+        let repl = format!("{}::{assoc}", qual.syntax().text());
+        let note = if res == Tri::Yes {
+            "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
+        } else {
+            "verify `NonZero*` resolves to `core::num::NonZero*` and removing `.ok_or(...)?` still compiles"
+        };
+        let _ = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
+            .const_ok(true)
+            .downgrade_to_check(note)
+            .verified_by(VerifiedBy::Build);
+        return;
+    }
+
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
@@ -308,60 +299,92 @@ fn collect_generic_param_names(
     }
 }
 
-fn collect_non_const_path_idents(anchor: &SyntaxNode) -> FxHashSet<String> {
-    let mut disallowed = FxHashSet::default();
+fn collect_pat_name_tokens(pat_root: &SyntaxNode, disallowed: &mut FxHashSet<String>) {
+    for name in pat_root
+        .descendants()
+        .filter(|d| d.kind() == SyntaxKind::NAME)
+    {
+        disallowed.insert(strip_raw_ident(&name.text().to_string()).to_string());
+    }
+}
 
+fn collect_non_const_path_idents_from_tree(
+    anchor: &SyntaxNode,
+    disallowed: &mut FxHashSet<String>,
+) {
     let mut root = anchor.clone();
+    let mut prev: Option<SyntaxNode> = None;
     for anc in anchor.ancestors() {
         root = anc.clone();
         if let Some(f) = ast::Fn::cast(anc.clone()) {
-            collect_generic_param_names(f.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(f.generic_param_list(), disallowed);
             if let Some(pl) = f.param_list() {
-                for name in pl
-                    .syntax()
-                    .descendants()
-                    .filter(|d| d.kind() == SyntaxKind::NAME)
-                {
-                    disallowed.insert(strip_raw_ident(&name.text().to_string()).to_string());
-                }
+                collect_pat_name_tokens(pl.syntax(), disallowed);
             }
         } else if let Some(im) = ast::Impl::cast(anc.clone()) {
-            collect_generic_param_names(im.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(im.generic_param_list(), disallowed);
         } else if let Some(tr) = ast::Trait::cast(anc.clone()) {
-            collect_generic_param_names(tr.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(tr.generic_param_list(), disallowed);
         } else if let Some(st) = ast::Struct::cast(anc.clone()) {
-            collect_generic_param_names(st.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(st.generic_param_list(), disallowed);
         } else if let Some(en) = ast::Enum::cast(anc.clone()) {
-            collect_generic_param_names(en.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(en.generic_param_list(), disallowed);
         } else if let Some(un) = ast::Union::cast(anc.clone()) {
-            collect_generic_param_names(un.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(un.generic_param_list(), disallowed);
         } else if let Some(ta) = ast::TypeAlias::cast(anc.clone()) {
-            collect_generic_param_names(ta.generic_param_list(), &mut disallowed);
+            collect_generic_param_names(ta.generic_param_list(), disallowed);
         } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
             if let Some(pl) = cl.param_list() {
-                for name in pl
-                    .syntax()
-                    .descendants()
-                    .filter(|d| d.kind() == SyntaxKind::NAME)
-                {
-                    disallowed.insert(strip_raw_ident(&name.text().to_string()).to_string());
+                collect_pat_name_tokens(pl.syntax(), disallowed);
+            }
+        } else if let Some(ie) = ast::IfExpr::cast(anc.clone()) {
+            let in_else = prev
+                .as_ref()
+                .zip(ie.else_branch())
+                .is_some_and(|(p, eb)| match eb {
+                    ast::ElseBranch::Block(b) => b.syntax() == p,
+                    ast::ElseBranch::IfExpr(i) => i.syntax() == p,
+                });
+            if !in_else && let Some(cond) = ie.condition() {
+                for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
+                    if let Some(pat) = le.pat() {
+                        collect_pat_name_tokens(pat.syntax(), disallowed);
+                    }
                 }
+            }
+        } else if let Some(we) = ast::WhileExpr::cast(anc.clone()) {
+            if let Some(cond) = we.condition() {
+                for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
+                    if let Some(pat) = le.pat() {
+                        collect_pat_name_tokens(pat.syntax(), disallowed);
+                    }
+                }
+            }
+        } else if let Some(fe) = ast::ForExpr::cast(anc.clone()) {
+            if prev
+                .as_ref()
+                .zip(fe.loop_body())
+                .is_some_and(|(p, b)| b.syntax() == p)
+                && let Some(pat) = fe.pat()
+            {
+                collect_pat_name_tokens(pat.syntax(), disallowed);
+            }
+        } else if let Some(arm) = ast::MatchArm::cast(anc.clone()) {
+            if let Some(pat) = arm.pat()
+                && prev.as_ref() != Some(pat.syntax())
+            {
+                collect_pat_name_tokens(pat.syntax(), disallowed);
             }
         } else if anc.kind() == SyntaxKind::STMT_LIST {
             for stmt in anc.children() {
                 if let Some(ls) = ast::LetStmt::cast(stmt)
                     && let Some(pat) = ls.pat()
                 {
-                    for name in pat
-                        .syntax()
-                        .descendants()
-                        .filter(|d| d.kind() == SyntaxKind::NAME)
-                    {
-                        disallowed.insert(strip_raw_ident(&name.text().to_string()).to_string());
-                    }
+                    collect_pat_name_tokens(pat.syntax(), disallowed);
                 }
             }
         }
+        prev = Some(anc);
     }
 
     // Reject any `static` item declared in the same file/fragment (`static` cannot be read in `const`).
@@ -370,7 +393,15 @@ fn collect_non_const_path_idents(anchor: &SyntaxNode) -> FxHashSet<String> {
             disallowed.insert(strip_raw_ident(name.text()).to_string());
         }
     }
+}
 
+fn collect_non_const_path_idents(node: &SyntaxNode, ctx: &RuleCtx<'_>) -> FxHashSet<String> {
+    let mut disallowed = FxHashSet::default();
+    collect_non_const_path_idents_from_tree(node, &mut disallowed);
+    let host_anchor = ctx.scope_anchor_for(node);
+    if host_anchor != node {
+        collect_non_const_path_idents_from_tree(host_anchor, &mut disallowed);
+    }
     disallowed
 }
 
@@ -480,7 +511,11 @@ fn inspect_const_path_expr(node: &SyntaxNode, disallowed: &FxHashSet<String>) ->
 }
 
 fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) != Some(false) {
+    let in_const = ctx.in_const(n);
+    if in_const != Some(false) {
+        if in_const == Some(true) {
+            ctx.reject(n, "expression is already inside a `const` context");
+        }
         return;
     }
     // Defense in depth: avoid double-wrapping if already inside an inline `const { ... }`.
@@ -490,39 +525,27 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 .any(|e| e.kind() == SyntaxKind::CONST_KW)
     });
     if inside_const_block {
+        ctx.reject(
+            n,
+            "expression is already wrapped in a `const { ... }` block",
+        );
         return;
     }
 
     // Form C: `NonZero*::new(<proven_nonzero_lit>).ok_or("<lit>")?` -> `const { NonZero*::new(<arg>).unwrap() }`
     if n.kind() == SyntaxKind::TRY_EXPR {
-        let Some(try_expr) = ast::TryExpr::cast(n.clone()) else {
+        let Some((qual, spec, arg)) = match_nonzero_ok_or_try(n) else {
             return;
         };
-        let Some(inner) = try_expr.expr() else {
-            return;
-        };
-        let Some((recv, m, args)) =
-            ast_utils::match_method_call(&ast_utils::peel_parens(inner.syntax()))
-        else {
-            return;
-        };
-        if strip_raw_ident(m.text()) != "ok_or"
-            || args.len() != 1
-            || parse_string_literal_value(&ast_utils::peel_parens(&args[0])).is_none()
-        {
+        // Defer boundary forms (`1` -> `::MIN`, `<prim>::MAX` -> `::MAX`, `<signed>::MIN` -> `::MIN`)
+        // to `nonzero-min-max` (Rust 1.70).
+        if nonzero_min_max_assoc(spec, &arg).is_some() {
             return;
         }
-        let Some((qual, spec, arg)) = match_nonzero_new_call(&recv) else {
+        let Some(eval) = eval_const_int_typed(&arg, spec.int_ty) else {
             return;
         };
-        let Some((val, suffix)) = eval_const_int_ast(&arg) else {
-            return;
-        };
-        if val == 0
-            || val < spec.min_val
-            || val > spec.max_val
-            || suffix.as_deref().is_some_and(|s| s != spec.prim_name)
-        {
+        if eval.value.is_zero() {
             return;
         }
         let res = ctx.resolves_to(
@@ -532,15 +555,11 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if res == Tri::No {
             return;
         }
-        let repl = if let Some(assoc) = nonzero_min_max_assoc(spec, &arg) {
-            format!("{}::{assoc}", qual.syntax().text())
-        } else {
-            format!(
-                "const {{ {}::new({}).unwrap() }}",
-                qual.syntax().text(),
-                arg.text()
-            )
-        };
+        let repl = format!(
+            "const {{ {}::new({}).unwrap() }}",
+            qual.syntax().text(),
+            arg.text()
+        );
         let note = if res == Tri::Yes {
             "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
         } else {
@@ -580,13 +599,9 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let range = ast_utils::non_attr_range(n);
     let expr_text = &ctx.tree_text[usize::from(range.start())..usize::from(range.end())];
 
-    // Form A: proven non-zero integer literal / pure literal arithmetic -> MachineApplicable.
-    if let Some((val, suffix)) = eval_const_int_ast(&arg) {
-        if val == 0
-            || val < spec.min_val
-            || val > spec.max_val
-            || suffix.as_deref().is_some_and(|s| s != spec.prim_name)
-        {
+    // Form A: proven non-zero integer literal / exact target-width literal arithmetic -> MachineApplicable.
+    if let Some(eval) = eval_const_int_typed(&arg, spec.int_ty) {
+        if eval.value.is_zero() {
             return;
         }
         let repl = format!("const {{ {expr_text} }}");
@@ -595,7 +610,7 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             eb = eb
                 .downgrade_to_check("verify `NonZero*` resolves to `core::num::NonZero*`")
                 .verified_by(VerifiedBy::Build);
-        } else if val < spec.portable_min || val > spec.portable_max {
+        } else if !eval.portable_ptr_width {
             eb = eb
                 .downgrade_to_check("verify constant fits target pointer width")
                 .verified_by(VerifiedBy::Build);
@@ -605,7 +620,7 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 
     // Form B: pure const-path expression (e.g. `Semaphore::MAX_PERMITS + 1`) -> MaybeIncorrect (build-verified).
-    let disallowed = collect_non_const_path_idents(n);
+    let disallowed = collect_non_const_path_idents(n, ctx);
     let (all_valid, has_const_path) = inspect_const_path_expr(&arg, &disallowed);
     if all_valid && has_const_path {
         let repl = format!("const {{ {expr_text} }}");
@@ -668,18 +683,22 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let arg = ast_utils::peel_parens(&args[0]);
-    let Some((secs, suffix)) = eval_const_int_ast(&arg) else {
+    let Some(eval) = eval_const_int_typed(&arg, ConstIntTy::U64) else {
         ctx.reject(
             n,
-            "argument to `Duration::from_secs` is not a constant integer expression",
+            "argument to `Duration::from_secs` is not a valid `u64` constant integer expression",
         );
+        return;
+    };
+    let Some(secs) = eval.value.as_u128() else {
+        ctx.reject(n, "duration seconds must be non-negative");
         return;
     };
     if secs < 60 {
         ctx.reject(n, "duration is smaller than 60 seconds");
         return;
     }
-    let suf = suffix.as_deref().unwrap_or("");
+    let suf = eval.suffix.as_deref().unwrap_or("");
     let (method, rendered_arg) = if secs % 3600 == 0 {
         ("from_hours", format!("{}{suf}", secs / 3600))
     } else if secs % 60 == 0 {

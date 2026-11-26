@@ -11,7 +11,10 @@ pub(crate) use eval::{WhyEvalCtx, run_rule_on_node_for_why, subtree_has_escaping
 use eval::{TreeScanEnv, scan_syntax_tree};
 
 use crate::conflicts::resolve_file_conflicts;
-use crate::context::{FileContext, SemverPosition, TargetKind};
+use crate::context::{
+    FileContext, InheritedModContext, SemverPosition, TargetKind, apply_compact_attr_to_mod_ctx,
+    check_in_const, compact_attr_tokens,
+};
 use crate::docs::{DocScanStats, extract_doc_blocks};
 use crate::fragments::{
     ExtractedFragment, FragmentSourceKind, FragmentStats, MAX_FRAGMENT_DEPTH,
@@ -398,6 +401,9 @@ pub(crate) fn scan_file_dual(
                 body_offset: frag.body_offset,
                 host_main_node: frag.host_node.clone(),
                 origin,
+                inherited_in_const: frag.inherited_in_const,
+                inherited_clippy_expects: &frag.inherited_clippy_expects,
+                inherited_rustdoc_expect: frag.inherited_rustdoc_expect,
             };
             let frag_src = bom.body.get(frag.body_offset..).unwrap_or("");
             let env = TreeScanEnv {
@@ -447,6 +453,7 @@ pub(crate) fn scan_file_dual(
             doc_block,
             extra_tree_offset: 0,
             frag_host_in_doc: None,
+            inherited_in_const: None,
         };
         let env = TreeScanEnv {
             raw_text,
@@ -484,6 +491,7 @@ pub(crate) fn scan_file_dual(
                     doc_block,
                     extra_tree_offset: dfrag.body_offset,
                     frag_host_in_doc: Some(dfrag.host_node.clone()),
+                    inherited_in_const: dfrag.inherited_in_const,
                 };
                 let frag_src = doc_block.parse_src.get(dfrag.body_offset..).unwrap_or("");
                 let frag_env = TreeScanEnv {
@@ -557,13 +565,92 @@ pub(crate) fn extract_all_nested_fragments(
             stats.attr_fragments_parsed += nested_stats.attr_fragments_parsed;
             stats.budget_skipped_macros += nested_stats.budget_skipped_macros;
             for mut nf in nested {
-                nf.host_node = queue[idx].0.host_node.clone();
+                let parent = &queue[idx].0;
+                let inner_is_pure_std_macro = matches!(
+                    nf.source_kind,
+                    FragmentSourceKind::MacroArg {
+                        allowlisted_pure_macro: true,
+                        ..
+                    }
+                );
+                let local_ic = check_in_const(&nf.host_node);
+                nf.inherited_in_const =
+                    if local_ic == Some(true) || parent.inherited_in_const == Some(true) {
+                        Some(true)
+                    } else if inner_is_pure_std_macro {
+                        local_ic.or(parent.inherited_in_const)
+                    } else {
+                        None
+                    };
+
+                if !parent.inherited_clippy_expects.is_empty() {
+                    nf.inherited_clippy_expects = parent.inherited_clippy_expects.clone();
+                }
+                nf.inherited_rustdoc_expect = parent.inherited_rustdoc_expect;
+                if nf
+                    .host_node
+                    .ancestors()
+                    .any(|anc| anc.children().any(|c| c.kind() == SyntaxKind::ATTR))
+                {
+                    let mut local_expects = InheritedModContext::default();
+                    let host_ancs: Vec<SyntaxNode> = nf.host_node.ancestors().collect();
+                    for anc in host_ancs.into_iter().rev() {
+                        for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                            apply_compact_attr_to_mod_ctx(
+                                &compact_attr_tokens(&attr),
+                                None,
+                                &mut local_expects,
+                            );
+                        }
+                    }
+                    nf.inherited_clippy_expects
+                        .extend(local_expects.enclosing_clippy_expects);
+                    nf.inherited_rustdoc_expect |= local_expects.enclosing_rustdoc_expect;
+                }
+
+                nf.source_kind = propagate_nested_source_kind(&parent.source_kind, &nf.source_kind);
+                nf.host_node = parent.host_node.clone();
                 queue.push((nf, depth + 1));
             }
         }
         idx += 1;
     }
     queue.into_iter().map(|(f, _)| f).collect()
+}
+
+fn is_dbg_macro_name(name: &str) -> bool {
+    name == "dbg" || name.ends_with("::dbg")
+}
+
+/// Conservatively merges an outer fragment's provenance into a nested fragment so `dbg!(...)`,
+/// non-allowlisted custom macros, and attribute arguments can never be upgraded to
+/// `allowlisted_pure_macro: true` by an inner standard macro (`dbg!(vec![...])`, `proptest! { assert_eq!(...) }`).
+fn propagate_nested_source_kind(
+    parent: &FragmentSourceKind,
+    inner: &FragmentSourceKind,
+) -> FragmentSourceKind {
+    match parent {
+        FragmentSourceKind::AttrArg { .. } => parent.clone(),
+        FragmentSourceKind::MacroArg {
+            macro_name,
+            allowlisted_pure_macro: false,
+        } => {
+            if is_dbg_macro_name(macro_name) {
+                return parent.clone();
+            }
+            match inner {
+                FragmentSourceKind::MacroArg {
+                    allowlisted_pure_macro: true,
+                    ..
+                } => parent.clone(),
+                _ => inner.clone(),
+            }
+        }
+        FragmentSourceKind::MacroArg {
+            allowlisted_pure_macro: true,
+            ..
+        } => inner.clone(),
+    }
 }
 
 fn count_skipped_deep_subtrees(root: &SyntaxNode) -> usize {
@@ -1285,6 +1372,134 @@ pub fn related_expect() -> NonZeroU32 {
                 .is_some_and(|n| n.contains("clippy::unwrap_used")),
             "check_condition: {:?}",
             by_line(27).check_condition
+        );
+    }
+
+    #[test]
+    fn nested_macro_provenance_and_const_context_are_preserved() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let dur = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.meta.id == "duration-units")
+            .unwrap()
+            .clone();
+        let nz_min = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.meta.id == "nonzero-min-max")
+            .unwrap()
+            .clone();
+        let nz_blk = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.meta.id == "nonzero-const-block")
+            .unwrap()
+            .clone();
+        let rules = vec![dur, nz_min, nz_blk];
+
+        let src = r#"
+use core::num::NonZeroU32;
+use std::time::Duration;
+
+pub fn demo(v: Vec<Duration>, x: NonZeroU32) -> Result<NonZeroU32, &'static str> {
+    let _a = dbg!(vec![Duration::from_secs(60)]);
+    let _b = my_macro!(vec![Duration::from_secs(60)]);
+    tracing::info!(timeout = ?Duration::from_secs(60));
+    assert_eq!(vec![Duration::from_secs(60)], v);
+    let _c = vec![NonZeroU32::new(16).unwrap()];
+    assert_eq!(x, NonZeroU32::new(16).unwrap());
+    let one = NonZeroU32::new(1).ok_or("bad")?;
+    Ok(one)
+}
+
+pub const fn in_const_fn() {
+    assert!(NonZeroU32::new(16).unwrap().get() > 0);
+}
+
+proptest! {
+    const fn inside_macro_const() {
+        assert!(NonZeroU32::new(16).unwrap().get() > 0);
+    }
+}
+"#;
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let out = scan_file_default(src, &fc, &rules);
+        let by_line = |line: usize| {
+            out.findings
+                .iter()
+                .find(|f| f.start.line == line)
+                .unwrap_or_else(|| panic!("missing finding on line {line}: {:?}", out.findings))
+        };
+
+        // Line 6: `dbg!(vec![Duration::from_secs(60)])` must stay MaybeIncorrect with `dbg!` note.
+        assert_eq!(
+            by_line(6).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(
+            by_line(6)
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("dbg!")),
+            "expected dbg! note on line 6: {:?}",
+            by_line(6).check_condition
+        );
+
+        // Line 7: `my_macro!(vec![Duration::from_secs(60)])` must stay MaybeIncorrect naming `my_macro!`.
+        assert_eq!(
+            by_line(7).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(
+            by_line(7)
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("my_macro!")),
+            "expected my_macro! note on line 7: {:?}",
+            by_line(7).check_condition
+        );
+
+        // Line 8: `tracing::info!` is a third-party macro, NOT a std pure macro -> MaybeIncorrect.
+        assert_eq!(
+            by_line(8).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // Line 9: nested std pure macros `assert_eq!(vec![...], v)` remain MachineApplicable.
+        assert_eq!(
+            by_line(9).applicability,
+            Some(Applicability::MachineApplicable)
+        );
+
+        // Lines 10 & 11: `vec![NonZeroU32::new(16).unwrap()]` and `assert_eq!(x, NonZeroU32::new(16).unwrap())`
+        // in runtime `fn` match `nonzero-const-block` as MachineApplicable.
+        assert_eq!(by_line(10).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(10).applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(by_line(11).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(11).applicability,
+            Some(Applicability::MachineApplicable)
+        );
+
+        // Line 12: `NonZeroU32::new(1).ok_or("bad")?` belongs to `nonzero-min-max` (Rust 1.70).
+        assert_eq!(by_line(12).rule_id, "nonzero-min-max");
+        assert_eq!(
+            by_line(12).suggested_replacement.as_deref(),
+            Some("NonZeroU32::MIN")
+        );
+
+        // Lines 17 & 22: `assert!` inside `const fn` (direct and nested inside `proptest!`) must NOT fire `nonzero-const-block`.
+        assert!(
+            out.findings
+                .iter()
+                .all(|f| f.start.line != 17 && f.start.line != 22),
+            "const fn macro args must not emit nonzero-const-block: {:?}",
+            out.findings
         );
     }
 }

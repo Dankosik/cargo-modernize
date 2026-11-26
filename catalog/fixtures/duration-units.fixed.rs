@@ -1,15 +1,17 @@
 use std::time::Duration;
 
-pub fn positive() -> (Duration, Duration, Duration) {
+pub fn positive() -> (Duration, Duration, Duration, Duration) {
     let a = Duration::from_mins(5); //~ duration-units
     let b = Duration::from_hours(1); //~ duration-units
     let c = std::time::Duration::from_mins(2u64); //~ duration-units
-    (a, b, c)
+    let d = Duration::from_mins(4); //~ duration-units
+    (a, b, c, d)
 }
 
-pub fn negative(n: u64) -> (Duration, Duration, Duration) {
+pub fn negative(n: u64) -> (Duration, Duration, Duration, Duration) {
     let small = Duration::from_secs(45);
     let non_multiple = Duration::from_secs(90);
     let dynamic = Duration::from_secs(n * 60);
-    (small, non_multiple, dynamic)
+    let wrapped_zero = Duration::from_secs(3600 << 60);
+    (small, non_multiple, dynamic, wrapped_zero)
 }

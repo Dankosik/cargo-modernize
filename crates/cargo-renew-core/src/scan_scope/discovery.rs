@@ -264,9 +264,14 @@ pub(super) fn plan_workspace_files(
             if cand_file.extension().and_then(|s| s.to_str()) != Some("rs") {
                 continue;
             }
+            if is_vendored_or_ws_excluded_file(ws, active_packages, cand_file) {
+                continue;
+            }
             let Some((pkg_idx, pkg)) = find_owning_active_package(active_packages, cand_file)
             else {
-                record_outside_module_tree(&ws.workspace_root, cand_file, stats);
+                if !config.is_path_excluded(cand_file, None) {
+                    record_outside_module_tree(&ws.workspace_root, cand_file, stats);
+                }
                 continue;
             };
             if config.is_path_excluded(cand_file, Some(&pkg.pkg_dir)) {
@@ -447,6 +452,9 @@ pub(super) fn plan_workspace_files(
         }
     } else {
         for cand_file in &explicit_candidates {
+            if is_vendored_or_ws_excluded_file(ws, active_packages, cand_file) {
+                continue;
+            }
             let owning = find_owning_any_package(&ws.packages, cand_file);
             let pkg_dir = owning.map(|p| p.pkg_dir.as_path());
             if config.is_path_excluded(cand_file, pkg_dir) {
@@ -1003,6 +1011,47 @@ fn collect_explicit_candidate_files(
         }
     }
     out.into_iter().collect()
+}
+
+/// Returns `true` when `path` lies inside a Cargo vendored-dependency directory (`vendor/`)
+/// or a `[workspace].exclude` directory without belonging to any active workspace package inside it.
+fn is_vendored_or_ws_excluded_file(
+    ws: &WorkspaceModel,
+    active_packages: &[&PackageModel],
+    path: &Path,
+) -> bool {
+    let Ok(rel) = path.strip_prefix(&ws.workspace_root) else {
+        return false;
+    };
+    let is_nested_active_pkg = |p: &Path| {
+        active_packages
+            .iter()
+            .any(|ap| ap.pkg_dir != ws.workspace_root && p.starts_with(&ap.pkg_dir))
+    };
+    let rel_unix = rel.to_string_lossy().replace('\\', "/");
+    if ws.exclude_matcher.is_excluded_rel_unix(&rel_unix) && !is_nested_active_pkg(path) {
+        return true;
+    }
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if !dir.starts_with(&ws.workspace_root) || dir == ws.workspace_root {
+            break;
+        }
+        if dir.file_name().and_then(|n| n.to_str()) == Some("vendor")
+            && !active_packages.iter().any(|ap| ap.pkg_dir.starts_with(dir))
+            && is_cargo_vendor_dir(dir, &ws.workspace_root)
+        {
+            return true;
+        }
+        if let Ok(drel) = dir.strip_prefix(&ws.workspace_root) {
+            let drel_unix = drel.to_string_lossy().replace('\\', "/");
+            if ws.exclude_matcher.is_excluded_rel_unix(&drel_unix) && !is_nested_active_pkg(path) {
+                return true;
+            }
+        }
+        cur = dir.parent();
+    }
+    false
 }
 
 /// Returns `true` when a directory named `vendor` contains Cargo vendored dependency crates

@@ -1648,4 +1648,69 @@ fn vendor_pruning_handles_nested_test_fixtures_non_cargo_root_vendor_and_many_fi
         hits2, 0,
         "Cargo vendor/ with >16 sibling files before a vendored crate must still be pruned"
     );
+
+    // 3. Under `--diff HEAD~1` (restricted-mode `changed_disk_paths`), edits inside Cargo `vendor/`
+    //    MUST also be pruned without inflating `outside_module_tree_files` or firing on vendored text/manifests.
+    let run_git = |args: &[&str]| {
+        let st = Command::new("git")
+            .current_dir(ws2)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-q"]);
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "init"]);
+    write_file_all(
+        &ws2.join("vendor/zzz-dep/src/lib.rs"),
+        "pub fn vendored() {}\n",
+    );
+    write_file_all(
+        &ws2.join("vendor/zzz-dep/Makefile"),
+        "test:\n\tcargo test -- --nocapture\n# touched\n",
+    );
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "touch vendor"]);
+
+    let out3 = Command::new(cargo_renew_bin())
+        .current_dir(ws2)
+        .args([
+            "--diff",
+            "HEAD~1",
+            "--format",
+            "json",
+            "--ignore-clippy-conf-dir",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out3.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    let stdout3 = String::from_utf8(out3.stdout).unwrap();
+    let hits3: usize = stdout3
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-message")
+        .count();
+    let outside3: u64 = stdout3
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["reason"] == "renew-summary")
+        .and_then(|v| v["stats"]["outside_module_tree_files"].as_u64())
+        .unwrap_or(999);
+    assert_eq!(
+        hits3, 0,
+        "vendored Makefile touched in --diff must not fire"
+    );
+    assert_eq!(
+        outside3, 0,
+        "vendored .rs touched in --diff must not inflate outside_module_tree_files"
+    );
 }

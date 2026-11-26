@@ -470,11 +470,405 @@ fn pat_binds_ident(pat: &SyntaxNode, var_ident: &str) -> bool {
         })
 }
 
-/// Evaluates a constant integer AST expression (`100`, `60 * 5`, `1 << 10`, etc.) using checked `i128` arithmetic.
-pub(crate) fn eval_const_int_ast(node: &SyntaxNode) -> Option<(i128, Option<String>)> {
+/// Target primitive integer type for exact Rust checked constant-expression evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConstIntTy {
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    Usize,
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    Isize,
+}
+
+impl ConstIntTy {
+    pub(crate) const fn prim_name(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::U128 => "u128",
+            Self::Usize => "usize",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::I128 => "i128",
+            Self::Isize => "isize",
+        }
+    }
+
+    pub(crate) fn from_suffix(s: &str) -> Option<Self> {
+        match s {
+            "u8" => Some(Self::U8),
+            "u16" => Some(Self::U16),
+            "u32" => Some(Self::U32),
+            "u64" => Some(Self::U64),
+            "u128" => Some(Self::U128),
+            "usize" => Some(Self::Usize),
+            "i8" => Some(Self::I8),
+            "i16" => Some(Self::I16),
+            "i32" => Some(Self::I32),
+            "i64" => Some(Self::I64),
+            "i128" => Some(Self::I128),
+            "isize" => Some(Self::Isize),
+            _ => None,
+        }
+    }
+}
+
+/// Evaluated constant integer value at a specific Rust primitive width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConstIntVal {
+    Unsigned(u128),
+    Signed(i128),
+}
+
+impl ConstIntVal {
+    pub(crate) const fn is_zero(self) -> bool {
+        match self {
+            Self::Unsigned(v) => v == 0,
+            Self::Signed(v) => v == 0,
+        }
+    }
+
+    pub(crate) const fn as_u128(self) -> Option<u128> {
+        match self {
+            Self::Unsigned(v) => Some(v),
+            Self::Signed(v) if v >= 0 => Some(v as u128),
+            Self::Signed(_) => None,
+        }
+    }
+}
+
+/// Result of target-typed constant integer evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypedConstInt {
+    pub value: ConstIntVal,
+    pub suffix: Option<String>,
+    /// True when `usize`/`isize` expressions evaluate identically on both 32-bit and 64-bit targets
+    /// (always `true` for fixed-width primitive types).
+    pub portable_ptr_width: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixedIntWidth {
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+}
+
+impl FixedIntWidth {
+    const fn is_unsigned(self) -> bool {
+        matches!(
+            self,
+            Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::U128
+        )
+    }
+
+    fn fit_unsigned(self, v: u128) -> Option<ConstIntVal> {
+        match self {
+            Self::U8 => u8::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Unsigned(x as u128)),
+            Self::U16 => u16::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Unsigned(x as u128)),
+            Self::U32 => u32::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Unsigned(x as u128)),
+            Self::U64 => u64::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Unsigned(x as u128)),
+            Self::U128 => Some(ConstIntVal::Unsigned(v)),
+            _ => None,
+        }
+    }
+
+    fn fit_signed(self, v: i128) -> Option<ConstIntVal> {
+        match self {
+            Self::I8 => i8::try_from(v).ok().map(|x| ConstIntVal::Signed(x as i128)),
+            Self::I16 => i16::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Signed(x as i128)),
+            Self::I32 => i32::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Signed(x as i128)),
+            Self::I64 => i64::try_from(v)
+                .ok()
+                .map(|x| ConstIntVal::Signed(x as i128)),
+            Self::I128 => Some(ConstIntVal::Signed(v)),
+            _ => None,
+        }
+    }
+
+    fn checked_neg(self, v: ConstIntVal) -> Option<ConstIntVal> {
+        let ConstIntVal::Signed(x) = v else {
+            return None;
+        };
+        match self {
+            Self::I8 => (x as i8)
+                .checked_neg()
+                .map(|r| ConstIntVal::Signed(r as i128)),
+            Self::I16 => (x as i16)
+                .checked_neg()
+                .map(|r| ConstIntVal::Signed(r as i128)),
+            Self::I32 => (x as i32)
+                .checked_neg()
+                .map(|r| ConstIntVal::Signed(r as i128)),
+            Self::I64 => (x as i64)
+                .checked_neg()
+                .map(|r| ConstIntVal::Signed(r as i128)),
+            Self::I128 => x.checked_neg().map(ConstIntVal::Signed),
+            _ => None,
+        }
+    }
+
+    fn eval_bin(self, op: SyntaxKind, l: ConstIntVal, r: ConstIntVal) -> Option<ConstIntVal> {
+        macro_rules! eval_u {
+            ($ty:ty, $l:expr, $r:expr) => {{
+                let a = $l as $ty;
+                let b = $r as $ty;
+                let res: $ty = match op {
+                    SyntaxKind::PLUS => a.checked_add(b)?,
+                    SyntaxKind::MINUS => a.checked_sub(b)?,
+                    SyntaxKind::STAR => a.checked_mul(b)?,
+                    SyntaxKind::SLASH => a.checked_div(b)?,
+                    SyntaxKind::PERCENT => a.checked_rem(b)?,
+                    SyntaxKind::AMP => a & b,
+                    SyntaxKind::PIPE => a | b,
+                    SyntaxKind::CARET => a ^ b,
+                    _ => return None,
+                };
+                Some(ConstIntVal::Unsigned(res as u128))
+            }};
+        }
+        macro_rules! eval_i {
+            ($ty:ty, $l:expr, $r:expr) => {{
+                let a = $l as $ty;
+                let b = $r as $ty;
+                let res: $ty = match op {
+                    SyntaxKind::PLUS => a.checked_add(b)?,
+                    SyntaxKind::MINUS => a.checked_sub(b)?,
+                    SyntaxKind::STAR => a.checked_mul(b)?,
+                    SyntaxKind::SLASH => a.checked_div(b)?,
+                    SyntaxKind::PERCENT => a.checked_rem(b)?,
+                    SyntaxKind::AMP => a & b,
+                    SyntaxKind::PIPE => a | b,
+                    SyntaxKind::CARET => a ^ b,
+                    _ => return None,
+                };
+                Some(ConstIntVal::Signed(res as i128))
+            }};
+        }
+        match (self, l, r) {
+            (Self::U8, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u8, a, b),
+            (Self::U16, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u16, a, b),
+            (Self::U32, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u32, a, b),
+            (Self::U64, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u64, a, b),
+            (Self::U128, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u128, a, b),
+            (Self::I8, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i8, a, b),
+            (Self::I16, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i16, a, b),
+            (Self::I32, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i32, a, b),
+            (Self::I64, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i64, a, b),
+            (Self::I128, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i128, a, b),
+            _ => None,
+        }
+    }
+
+    fn eval_shift(self, op: SyntaxKind, l: ConstIntVal, shift: u32) -> Option<ConstIntVal> {
+        macro_rules! shift_u {
+            ($ty:ty, $l:expr) => {{
+                let a = $l as $ty;
+                let res: $ty = match op {
+                    SyntaxKind::SHL => a.checked_shl(shift)?,
+                    SyntaxKind::SHR => a.checked_shr(shift)?,
+                    _ => return None,
+                };
+                Some(ConstIntVal::Unsigned(res as u128))
+            }};
+        }
+        macro_rules! shift_i {
+            ($ty:ty, $l:expr) => {{
+                let a = $l as $ty;
+                let res: $ty = match op {
+                    SyntaxKind::SHL => a.checked_shl(shift)?,
+                    SyntaxKind::SHR => a.checked_shr(shift)?,
+                    _ => return None,
+                };
+                Some(ConstIntVal::Signed(res as i128))
+            }};
+        }
+        match (self, l) {
+            (Self::U8, ConstIntVal::Unsigned(a)) => shift_u!(u8, a),
+            (Self::U16, ConstIntVal::Unsigned(a)) => shift_u!(u16, a),
+            (Self::U32, ConstIntVal::Unsigned(a)) => shift_u!(u32, a),
+            (Self::U64, ConstIntVal::Unsigned(a)) => shift_u!(u64, a),
+            (Self::U128, ConstIntVal::Unsigned(a)) => shift_u!(u128, a),
+            (Self::I8, ConstIntVal::Signed(a)) => shift_i!(i8, a),
+            (Self::I16, ConstIntVal::Signed(a)) => shift_i!(i16, a),
+            (Self::I32, ConstIntVal::Signed(a)) => shift_i!(i32, a),
+            (Self::I64, ConstIntVal::Signed(a)) => shift_i!(i64, a),
+            (Self::I128, ConstIntVal::Signed(a)) => shift_i!(i128, a),
+            _ => None,
+        }
+    }
+}
+
+/// Evaluates a constant integer AST expression (`100`, `60 * 5`, `1 << 4_u8`, etc.) using exact
+/// checked Rust arithmetic for `ty`, rejecting any intermediate overflow/underflow/shift-overflow
+/// or mismatched integer suffixes.
+pub(crate) fn eval_const_int_typed(node: &SyntaxNode, ty: ConstIntTy) -> Option<TypedConstInt> {
+    let expected_suffix = ty.prim_name();
+    match ty {
+        ConstIntTy::U8 => {
+            eval_fixed_width(node, FixedIntWidth::U8, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::U16 => {
+            eval_fixed_width(node, FixedIntWidth::U16, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::U32 => {
+            eval_fixed_width(node, FixedIntWidth::U32, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::U64 => {
+            eval_fixed_width(node, FixedIntWidth::U64, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::U128 => {
+            eval_fixed_width(node, FixedIntWidth::U128, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::I8 => {
+            eval_fixed_width(node, FixedIntWidth::I8, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::I16 => {
+            eval_fixed_width(node, FixedIntWidth::I16, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::I32 => {
+            eval_fixed_width(node, FixedIntWidth::I32, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::I64 => {
+            eval_fixed_width(node, FixedIntWidth::I64, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::I128 => {
+            eval_fixed_width(node, FixedIntWidth::I128, expected_suffix).map(|(value, suffix)| {
+                TypedConstInt {
+                    value,
+                    suffix,
+                    portable_ptr_width: true,
+                }
+            })
+        }
+        ConstIntTy::Usize => {
+            let (v64, suffix) = eval_fixed_width(node, FixedIntWidth::U64, expected_suffix)?;
+            let portable = eval_fixed_width(node, FixedIntWidth::U32, expected_suffix)
+                .is_some_and(|(v32, _)| v32 == v64);
+            Some(TypedConstInt {
+                value: v64,
+                suffix,
+                portable_ptr_width: portable,
+            })
+        }
+        ConstIntTy::Isize => {
+            let (v64, suffix) = eval_fixed_width(node, FixedIntWidth::I64, expected_suffix)?;
+            let portable = eval_fixed_width(node, FixedIntWidth::I32, expected_suffix)
+                .is_some_and(|(v32, _)| v32 == v64);
+            Some(TypedConstInt {
+                value: v64,
+                suffix,
+                portable_ptr_width: portable,
+            })
+        }
+    }
+}
+
+fn eval_fixed_width(
+    node: &SyntaxNode,
+    width: FixedIntWidth,
+    expected_suffix: &str,
+) -> Option<(ConstIntVal, Option<String>)> {
     let n = strip_plain_parens(node);
     if let Some(p) = parse_int_literal_node(&n) {
-        return Some((p.signed?, p.suffix));
+        if let Some(ref suf) = p.suffix
+            && suf != expected_suffix
+        {
+            return None;
+        }
+        let val = if width.is_unsigned() {
+            if p.is_negative {
+                return None;
+            }
+            width.fit_unsigned(p.unsigned?)?
+        } else {
+            width.fit_signed(p.signed?)?
+        };
+        return Some((val, p.suffix));
     }
     match n.kind() {
         SyntaxKind::PREFIX_EXPR => {
@@ -482,52 +876,99 @@ pub(crate) fn eval_const_int_ast(node: &SyntaxNode) -> Option<(i128, Option<Stri
                 .children_with_tokens()
                 .filter_map(|e| e.into_token())
                 .find(|t| !is_noise_kind(t.kind()))?;
-            let (v, s) = eval_const_int_ast(&n.last_child()?)?;
-            match op.kind() {
-                SyntaxKind::MINUS => Some((v.checked_neg()?, s)),
-                // Do not evaluate bitwise `!` in 128-bit signed arithmetic: `!255u8` is `0`, not `-256`.
-                _ => None,
+            if op.kind() != SyntaxKind::MINUS || width.is_unsigned() {
+                return None;
             }
+            let (v, s) = eval_fixed_width(&n.last_child()?, width, expected_suffix)?;
+            Some((width.checked_neg(v)?, s))
         }
         SyntaxKind::BIN_EXPR => {
             let mut kids = n.children().filter(|c| ast::Expr::can_cast(c.kind()));
-            let (l, ls) = eval_const_int_ast(&kids.next()?)?;
-            let (r, rs) = eval_const_int_ast(&kids.next()?)?;
+            let lhs = kids.next()?;
+            let rhs = kids.next()?;
+            if kids.next().is_some() {
+                return None;
+            }
             let op = n
                 .children_with_tokens()
                 .filter_map(|e| e.into_token())
                 .find(|t| !is_noise_kind(t.kind()))?;
-            let suffix = merge_int_suffix(ls, rs);
-            let val = match op.kind() {
-                SyntaxKind::PLUS => l.checked_add(r)?,
-                SyntaxKind::MINUS => l.checked_sub(r)?,
-                SyntaxKind::STAR => l.checked_mul(r)?,
-                SyntaxKind::SLASH if r != 0 => l.checked_div(r)?,
-                SyntaxKind::PERCENT if r != 0 => l.checked_rem(r)?,
-                SyntaxKind::SHL => {
-                    let shift = u32::try_from(r).ok()?;
-                    l.checked_shl(shift)?
-                }
-                SyntaxKind::SHR => {
-                    let shift = u32::try_from(r).ok()?;
-                    l.checked_shr(shift)?
-                }
-                SyntaxKind::AMP => l & r,
-                SyntaxKind::PIPE => l | r,
-                SyntaxKind::CARET => l ^ r,
-                _ => return None,
-            };
-            Some((val, suffix))
+            if matches!(op.kind(), SyntaxKind::SHL | SyntaxKind::SHR) {
+                let (l, ls) = eval_fixed_width(&lhs, width, expected_suffix)?;
+                let shift = eval_shift_rhs(&rhs)?;
+                // Shift result inherits ONLY the LHS type/suffix; RHS has an independent integer type.
+                return Some((width.eval_shift(op.kind(), l, shift)?, ls));
+            }
+            let (l, ls) = eval_fixed_width(&lhs, width, expected_suffix)?;
+            let (r, rs) = eval_fixed_width(&rhs, width, expected_suffix)?;
+            let suffix = merge_int_suffix(ls, rs)?;
+            Some((width.eval_bin(op.kind(), l, r)?, suffix))
         }
         _ => None,
     }
 }
 
-fn merge_int_suffix(a: Option<String>, b: Option<String>) -> Option<String> {
+/// Evaluates the RHS shift amount of `<<` / `>>` using its own inferred integer type (defaulting
+/// to `i32` when unsuffixed, matching Rust's integer literal fallback).
+fn eval_shift_rhs(rhs: &SyntaxNode) -> Option<u32> {
+    let mut inferred: Option<ConstIntTy> = None;
+    collect_expr_int_suffix(rhs, &mut inferred).ok()?;
+    let rhs_ty = inferred.unwrap_or(ConstIntTy::I32);
+    let eval = eval_const_int_typed(rhs, rhs_ty)?;
+    if !eval.portable_ptr_width {
+        return None;
+    }
+    u32::try_from(eval.value.as_u128()?).ok()
+}
+
+fn collect_expr_int_suffix(node: &SyntaxNode, acc: &mut Option<ConstIntTy>) -> Result<(), ()> {
+    let n = strip_plain_parens(node);
+    if let Some(p) = parse_int_literal_node(&n) {
+        if let Some(ref suf) = p.suffix {
+            let ty = ConstIntTy::from_suffix(suf).ok_or(())?;
+            if let Some(prev) = *acc {
+                if prev != ty {
+                    return Err(());
+                }
+            } else {
+                *acc = Some(ty);
+            }
+        }
+        return Ok(());
+    }
+    match n.kind() {
+        SyntaxKind::PREFIX_EXPR => {
+            if let Some(inner) = n.last_child() {
+                collect_expr_int_suffix(&inner, acc)?;
+            }
+            Ok(())
+        }
+        SyntaxKind::BIN_EXPR => {
+            let mut kids = n.children().filter(|c| ast::Expr::can_cast(c.kind()));
+            let lhs = kids.next().ok_or(())?;
+            let rhs = kids.next().ok_or(())?;
+            let op = n
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| !is_noise_kind(t.kind()))
+                .ok_or(())?;
+            collect_expr_int_suffix(&lhs, acc)?;
+            if !matches!(op.kind(), SyntaxKind::SHL | SyntaxKind::SHR) {
+                collect_expr_int_suffix(&rhs, acc)?;
+            }
+            Ok(())
+        }
+        _ => Err(()),
+    }
+}
+
+/// Merges two optional suffixes for non-shift binary ops, returning `None` if both exist and disagree.
+fn merge_int_suffix(a: Option<String>, b: Option<String>) -> Option<Option<String>> {
     match (a, b) {
-        (Some(x), Some(y)) if x == y => Some(x),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        _ => None,
+        (Some(x), Some(y)) if x == y => Some(Some(x)),
+        (Some(_), Some(_)) => None,
+        (Some(x), None) | (None, Some(x)) => Some(Some(x)),
+        (None, None) => Some(None),
     }
 }
 
@@ -539,17 +980,108 @@ mod tests {
     };
 
     #[test]
-    fn eval_const_int_checked_arithmetic() {
+    fn eval_const_int_typed_checked_arithmetic_and_shift_semantics() {
         let ed = RustEdition::Edition2024;
         let e1 = parse_snippet("60 * 5", FragmentEntryPoint::Expr, ed).unwrap();
-        assert_eq!(eval_const_int_ast(&e1), Some((300, None)));
+        assert_eq!(
+            eval_const_int_typed(&e1, ConstIntTy::U64),
+            Some(TypedConstInt {
+                value: ConstIntVal::Unsigned(300),
+                suffix: None,
+                portable_ptr_width: true,
+            })
+        );
         let e2 = parse_snippet("3600_u64 * 2", FragmentEntryPoint::Expr, ed).unwrap();
         assert_eq!(
-            eval_const_int_ast(&e2),
-            Some((7200, Some("u64".to_string())))
+            eval_const_int_typed(&e2, ConstIntTy::U64),
+            Some(TypedConstInt {
+                value: ConstIntVal::Unsigned(7200),
+                suffix: Some("u64".to_string()),
+                portable_ptr_width: true,
+            })
         );
         let div0 = parse_snippet("10 / 0", FragmentEntryPoint::Expr, ed).unwrap();
-        assert_eq!(eval_const_int_ast(&div0), None);
+        assert_eq!(eval_const_int_typed(&div0, ConstIntTy::U64), None);
+
+        // Intermediate overflow / underflow / shift overflow MUST return `None`.
+        for (src, ty) in [
+            ("200_u8 + 100_u8 - 250_u8", ConstIntTy::U8),
+            ("1 - 2 + 5", ConstIntTy::U32),
+            ("(1 << 8) - 255", ConstIntTy::U8),
+            ("10 - 20 + 70", ConstIntTy::U64),
+            ("-(-128_i8)", ConstIntTy::I8),
+            ("-128_i8 / -1_i8", ConstIntTy::I8),
+            ("-0", ConstIntTy::U32),
+            ("1_u8 + 1_u16", ConstIntTy::U8),
+            ("-(128_i8)", ConstIntTy::I8),
+            ("1 << ((1_usize << 32) >> 31)", ConstIntTy::U32),
+        ] {
+            let expr = parse_snippet(src, FragmentEntryPoint::Expr, ed).unwrap();
+            assert_eq!(
+                eval_const_int_typed(&expr, ty),
+                None,
+                "expected overflow/invalid rejection for `{src}` as {ty:?}"
+            );
+        }
+
+        // Valid signed boundary negation `(-128_i8)` and parenthesized non-overflow `-(10_i8)`.
+        let min_i8 = parse_snippet("(-128_i8)", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(
+            eval_const_int_typed(&min_i8, ConstIntTy::I8).map(|r| r.value),
+            Some(ConstIntVal::Signed(-128))
+        );
+        let neg_paren_i8 = parse_snippet("-(10_i8)", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(
+            eval_const_int_typed(&neg_paren_i8, ConstIntTy::I8).map(|r| r.value),
+            Some(ConstIntVal::Signed(-10))
+        );
+
+        // Shift RHS has an independent integer type and MUST NOT leak its suffix onto the result.
+        let shift_u8 = parse_snippet("60 << 2_u8", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(
+            eval_const_int_typed(&shift_u8, ConstIntTy::U64),
+            Some(TypedConstInt {
+                value: ConstIntVal::Unsigned(240),
+                suffix: None,
+                portable_ptr_width: true,
+            })
+        );
+
+        // Wrapping bit shift at target width matches exact Rust semantics (`3600u64 << 60 == 0`, `2u8 << 7 == 0`).
+        let shl_wrap_u64 = parse_snippet("3600 << 60", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(
+            eval_const_int_typed(&shl_wrap_u64, ConstIntTy::U64).map(|r| r.value),
+            Some(ConstIntVal::Unsigned(0))
+        );
+        let shl_wrap_u8 = parse_snippet("2_u8 << 7", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(
+            eval_const_int_typed(&shl_wrap_u8, ConstIntTy::U8).map(|r| r.value),
+            Some(ConstIntVal::Unsigned(0))
+        );
+
+        // `usize` portability distinguishes values fitting 32-bit vs 64-bit-only.
+        let wide_usize = parse_snippet("1 << 32", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(
+            eval_const_int_typed(&wide_usize, ConstIntTy::Usize),
+            Some(TypedConstInt {
+                value: ConstIntVal::Unsigned(1u128 << 32),
+                suffix: None,
+                portable_ptr_width: false,
+            })
+        );
+        // Full `u128` range > `i128::MAX` works.
+        let big_u128 = parse_snippet(
+            "170141183460469231731687303715884105729",
+            FragmentEntryPoint::Expr,
+            ed,
+        )
+        .unwrap();
+        assert_eq!(
+            eval_const_int_typed(&big_u128, ConstIntTy::U128).map(|r| r.value),
+            Some(ConstIntVal::Unsigned(
+                170_141_183_460_469_231_731_687_303_715_884_105_729
+            ))
+        );
     }
 
     #[test]

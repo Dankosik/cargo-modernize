@@ -606,7 +606,7 @@ pub(crate) fn parse_int_literal_node(node: &SyntaxNode) -> Option<ParsedIntLiter
         if !has_minus {
             return None;
         }
-        let inner = strip_plain_parens(&stripped.last_child()?);
+        let inner = stripped.last_child()?;
         (true, inner)
     } else {
         (false, stripped)

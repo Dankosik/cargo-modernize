@@ -21,12 +21,16 @@ pub(crate) enum CoordMapper<'a> {
         body_offset: usize,
         host_main_node: SyntaxNode,
         origin: FindingOrigin,
+        inherited_in_const: Option<bool>,
+        inherited_clippy_expects: &'a BTreeSet<String>,
+        inherited_rustdoc_expect: bool,
     },
     Doc {
         bom: Utf8BomText<'a>,
         doc_block: &'a ExtractedDocBlock,
         extra_tree_offset: usize,
         frag_host_in_doc: Option<SyntaxNode>,
+        inherited_in_const: Option<bool>,
     },
 }
 
@@ -154,6 +158,16 @@ impl CoordMapper<'_> {
             nctx.enclosing_clippy_expects
                 .extend(local_mod_ctx.enclosing_clippy_expects);
             nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
+            if let Self::Fragment {
+                inherited_clippy_expects,
+                inherited_rustdoc_expect,
+                ..
+            } = self
+            {
+                nctx.enclosing_clippy_expects
+                    .extend(inherited_clippy_expects.iter().cloned());
+                nctx.enclosing_rustdoc_expect |= *inherited_rustdoc_expect;
+            }
         }
         if let Self::Doc { doc_block, .. } = self {
             let (doc_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
@@ -178,17 +192,33 @@ impl CoordMapper<'_> {
                         allowlisted_pure_macro,
                         ..
                     },
+                inherited_in_const,
                 ..
             } => {
                 if let Some(local) = check_in_const(node) {
                     return Some(local);
                 }
-                if *allowlisted_pure_macro && check_in_const(host_main_node) == Some(true) {
-                    return Some(true);
+                if let Some(inherited) = *inherited_in_const {
+                    return Some(inherited);
+                }
+                if *allowlisted_pure_macro {
+                    return check_in_const(host_main_node);
                 }
                 None
             }
-            Self::Fragment { .. } | Self::Doc { .. } => check_in_const(node),
+            Self::Fragment {
+                inherited_in_const, ..
+            } => check_in_const(node).or(*inherited_in_const),
+            Self::Doc {
+                frag_host_in_doc,
+                inherited_in_const,
+                ..
+            } => check_in_const(node).or(*inherited_in_const).or_else(|| {
+                frag_host_in_doc
+                    .as_ref()
+                    .and_then(check_in_const)
+                    .filter(|&ic| ic)
+            }),
         }
     }
 

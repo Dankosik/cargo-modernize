@@ -14,29 +14,26 @@ use crate::syntax_adapter::{
     WalkEvent, ast, strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// Maximum bracket nesting depth explored inside macro/attribute `TOKEN_TREE`s.
 pub(crate) const MAX_FRAGMENT_DEPTH: usize = 16;
 
-/// Allowlist of standard / pure-expression macros where parsed expression arguments keep normal Rust
-/// expression evaluation semantics.
+/// Allowlist of standard library (`std`/`core`/`alloc`) pure-expression macros where parsed
+/// expression arguments keep normal Rust expression evaluation semantics (never `dbg!` and never
+/// third-party macros).
 pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
     let norm = macro_path
+        .strip_prefix("::")
+        .unwrap_or(macro_path)
         .split("::")
         .map(strip_raw_ident)
         .collect::<Vec<_>>();
     let Some(&leaf) = norm.last() else {
         return false;
     };
-    let prefix_ok = matches!(
-        norm.as_slice(),
-        [_] | ["std" | "core" | "alloc" | "tracing" | "log", _] | ["std" | "core", "prelude", _, _]
-    );
-    if !prefix_ok {
-        return false;
-    }
-    matches!(
+    let is_core_or_std_macro = matches!(
         leaf,
         "assert"
             | "assert_eq"
@@ -44,7 +41,6 @@ pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
             | "debug_assert"
             | "debug_assert_eq"
             | "debug_assert_ne"
-            | "format"
             | "format_args"
             | "print"
             | "println"
@@ -56,13 +52,45 @@ pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
             | "unreachable"
             | "todo"
             | "unimplemented"
-            | "vec"
             | "matches"
-            | "trace"
-            | "debug"
-            | "info"
-            | "warn"
-            | "error"
+    );
+    if is_core_or_std_macro {
+        return matches!(
+            norm.as_slice(),
+            [_] | ["std" | "core", _] | ["std" | "core", "prelude", _, _]
+        );
+    }
+    if matches!(leaf, "format" | "vec") {
+        return matches!(
+            norm.as_slice(),
+            [_] | ["std" | "alloc", _] | ["std" | "alloc", "prelude", _, _]
+        );
+    }
+    false
+}
+
+/// Allowlist of pure-expression and logging macros guaranteed not to hide escaping control flow
+/// (`return`, `break`, `continue`, `?`, `.await`).
+pub(crate) fn is_allowlisted_control_flow_macro(macro_path: &str) -> bool {
+    if is_allowlisted_pure_macro(macro_path) {
+        return true;
+    }
+    let norm = macro_path
+        .strip_prefix("::")
+        .unwrap_or(macro_path)
+        .split("::")
+        .map(strip_raw_ident)
+        .collect::<Vec<_>>();
+    matches!(
+        norm.as_slice(),
+        ["dbg"]
+            | ["std", "dbg"]
+            | ["std", "prelude", _, "dbg"]
+            | ["trace" | "debug" | "info" | "warn" | "error"]
+            | [
+                "tracing" | "log",
+                "trace" | "debug" | "info" | "warn" | "error"
+            ]
     )
 }
 
@@ -86,6 +114,12 @@ pub(crate) struct ExtractedFragment {
     /// Enclosing AST node in the parent syntax tree (`MACRO_CALL` or `ATTR`) for scope/`cfg`/`const` queries.
     pub host_node: SyntaxNode,
     pub source_kind: FragmentSourceKind,
+    /// Const-context hint inherited from intermediate parent fragments (e.g. `const fn` inside `proptest!`).
+    pub inherited_in_const: Option<bool>,
+    /// `#[expect(clippy::...)]` lints inherited from intermediate parent fragments.
+    pub inherited_clippy_expects: BTreeSet<String>,
+    /// `#[expect(rustdoc::...)]` inherited from intermediate parent fragments.
+    pub inherited_rustdoc_expect: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -484,7 +518,7 @@ fn extract_range_recursive(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth:
     };
 
     // 1. Try whole range with O(1) lookahead entry point.
-    if try_parse_lookahead(ctx, lo..hi) {
+    if try_parse_lookahead(ctx, lo..hi, depth) {
         return;
     }
     if ctx.over_budget() {
@@ -523,7 +557,7 @@ fn extract_segment(
         return;
     };
 
-    if !already_tried_lookahead && try_parse_lookahead(ctx, lo..hi) {
+    if !already_tried_lookahead && try_parse_lookahead(ctx, lo..hi, depth) {
         return;
     }
     // Support `tracing` / `slog` Debug/Display sigils (`?expr`, `%expr`) on macro arguments!
@@ -533,7 +567,7 @@ fn extract_segment(
             ctx.lexed.kind(lo),
             SyntaxKind::QUESTION | SyntaxKind::PERCENT
         )
-        && try_parse_lookahead(ctx, (lo + 1)..hi)
+        && try_parse_lookahead(ctx, (lo + 1)..hi, depth)
     {
         return;
     }
@@ -558,7 +592,7 @@ fn extract_segment(
                 continue;
             };
             // After `:`, try both `Expr` and (only when syntactically plausible) `Type`.
-            if try_parse_lookahead(ctx, slo..shi) {
+            if try_parse_lookahead(ctx, slo..shi, depth) {
                 continue;
             }
             if !ctx.is_attr_mode
@@ -568,7 +602,7 @@ fn extract_segment(
                     ctx.lexed.kind(slo),
                     SyntaxKind::QUESTION | SyntaxKind::PERCENT
                 )
-                && try_parse_lookahead(ctx, (slo + 1)..shi)
+                && try_parse_lookahead(ctx, (slo + 1)..shi, depth)
             {
                 continue;
             }
@@ -724,7 +758,7 @@ fn skip_leading_inner_attrs(
 }
 
 /// O(1) first-token / second-token / last-token lookahead entry-point selector.
-fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>) -> bool {
+fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth: usize) -> bool {
     let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
         return false;
     };
@@ -758,7 +792,7 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>) -> bool {
                 ctx.covered_tok[idx] = true;
             }
             for br in inner_bracks {
-                extract_range_recursive(ctx, br, 1);
+                extract_range_recursive(ctx, br, depth + 1);
             }
             return true;
         }
@@ -856,6 +890,9 @@ fn try_parse_and_record(
         body_offset: ctx.inner_body_base + rel_byte_start,
         host_node: ctx.host_node.clone(),
         source_kind: ctx.source_kind.clone(),
+        inherited_in_const: None,
+        inherited_clippy_expects: BTreeSet::new(),
+        inherited_rustdoc_expect: false,
     });
     true
 }
