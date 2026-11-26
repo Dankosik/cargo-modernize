@@ -15,7 +15,7 @@ pub const CONFIG_FILE_NAME: &str = ".cargo-renew.toml";
 /// Verdict on a `keep` suppression entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum KeepVerdict {
+pub(crate) enum KeepVerdict {
     #[default]
     Keep,
     NotApplicable,
@@ -25,8 +25,8 @@ pub enum KeepVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct KeepMapDetailed {
-    #[serde(default)]
-    pub verdict: KeepVerdict,
+    #[serde(default, rename = "verdict")]
+    pub _verdict: KeepVerdict,
     #[serde(default)]
     pub fingerprint: Option<String>,
     #[serde(default)]
@@ -54,14 +54,14 @@ pub(crate) struct KeepTableEntry {
     pub contains: Option<String>,
     #[serde(default)]
     pub fingerprint: Option<String>,
-    #[serde(default)]
-    pub verdict: KeepVerdict,
+    #[serde(default, rename = "verdict")]
+    pub _verdict: KeepVerdict,
     pub reason: String,
 }
 
 /// Normalized suppression rule resolved relative to a config root (`workspace_root` or `pkg_dir`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedKeepRule {
+pub(crate) struct ResolvedKeepRule {
     pub config_file: PathBuf,
     pub base_dir: PathBuf,
     pub rel_path_pattern: String,
@@ -69,18 +69,16 @@ pub struct ResolvedKeepRule {
     pub scope_selector: Option<String>,
     pub contains: Option<String>,
     pub fingerprint: Option<String>,
-    pub verdict: KeepVerdict,
-    pub reason: String,
 }
 
 impl ResolvedKeepRule {
     /// True if `rel_path_pattern` contains glob metacharacters (`*`, `?`, `[`, `{`).
-    pub fn is_glob(&self) -> bool {
+    pub(crate) fn is_glob(&self) -> bool {
         self.rel_path_pattern.contains(['*', '?', '[', '{'])
     }
 
     /// Checks whether `disk_path` matches `self.base_dir` + `self.rel_path_pattern`.
-    pub fn matches_disk_path(&self, disk_path: &Path) -> bool {
+    pub(crate) fn matches_disk_path(&self, disk_path: &Path) -> bool {
         let Ok(rel) = disk_path.strip_prefix(&self.base_dir) else {
             return false;
         };
@@ -95,7 +93,7 @@ impl ResolvedKeepRule {
     }
 
     /// When `!self.is_glob()`, resolves the exact workspace-relative `/` path for this `keep` entry.
-    pub fn exact_workspace_rel_path(&self, workspace_root: &Path) -> Option<String> {
+    pub(crate) fn exact_workspace_rel_path(&self, workspace_root: &Path) -> Option<String> {
         if self.is_glob() {
             return None;
         }
@@ -136,20 +134,21 @@ pub(crate) struct RawRenewConfig {
 
 /// Loaded and validated config layer for a single directory (`workspace_root` or `pkg_dir`).
 #[derive(Debug, Clone)]
-pub struct ConfigLayer {
+pub(crate) struct ConfigLayer {
     pub file_path: PathBuf,
     pub base_dir: PathBuf,
-    pub required_version: Option<String>,
     pub enable: BTreeSet<String>,
     pub disable: BTreeSet<String>,
     pub preview: Option<bool>,
-    pub exclude_patterns: Vec<String>,
     exclude_set: GlobSet,
     pub keep_rules: Vec<ResolvedKeepRule>,
 }
 
 impl ConfigLayer {
-    pub fn load_if_exists(dir: &Path, current_tool_version: &str) -> Result<Option<Self>, String> {
+    pub(crate) fn load_if_exists(
+        dir: &Path,
+        current_tool_version: &str,
+    ) -> Result<Option<Self>, String> {
         let cfg_path = dir.join(CONFIG_FILE_NAME);
         if !cfg_path.is_file() {
             return Ok(None);
@@ -159,7 +158,7 @@ impl ConfigLayer {
         Self::from_toml_str(&raw_str, &cfg_path, dir, current_tool_version).map(Some)
     }
 
-    pub fn from_toml_str(
+    pub(crate) fn from_toml_str(
         raw_str: &str,
         cfg_path: &Path,
         base_dir: &Path,
@@ -236,9 +235,9 @@ impl ConfigLayer {
                         cfg_path.display()
                     ));
                 }
-                let (verdict, fingerprint, contains, reason) = match val {
-                    KeepMapValue::Reason(r) => (KeepVerdict::Keep, None, None, r),
-                    KeepMapValue::Detailed(d) => (d.verdict, d.fingerprint, d.contains, d.reason),
+                let (fingerprint, contains, reason) = match val {
+                    KeepMapValue::Reason(r) => (None, None, r),
+                    KeepMapValue::Detailed(d) => (d.fingerprint, d.contains, d.reason),
                 };
                 if reason.trim().is_empty() {
                     return Err(format!(
@@ -257,8 +256,6 @@ impl ConfigLayer {
                     scope_selector,
                     contains,
                     fingerprint,
-                    verdict,
-                    reason,
                 });
             }
         }
@@ -269,18 +266,16 @@ impl ConfigLayer {
         Ok(Self {
             file_path: cfg_path.to_path_buf(),
             base_dir: base_dir.to_path_buf(),
-            required_version: raw.required_version,
             enable: raw.enable.into_iter().collect(),
             disable: raw.disable.into_iter().collect(),
             preview: raw.preview,
-            exclude_patterns: raw.exclude,
             exclude_set,
             keep_rules,
         })
     }
 
     /// Checks whether an absolute (or workspace-resolved) `path` is excluded by this layer's `exclude` globs.
-    pub fn is_excluded(&self, path: &Path) -> bool {
+    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
         let Ok(rel) = path.strip_prefix(&self.base_dir) else {
             return false;
         };
@@ -335,8 +330,6 @@ fn push_keep_table_entry(
             .filter(|s| !s.is_empty()),
         contains: entry.contains,
         fingerprint: entry.fingerprint,
-        verdict: entry.verdict,
-        reason: entry.reason,
     });
     Ok(())
 }
@@ -370,12 +363,12 @@ fn version_matches_requirement(actual: &str, req: &str) -> bool {
 /// combining workspace `.cargo-renew.toml`, package `.cargo-renew.toml`, and CLI flags (`--enable`, `--disable`, `--preview`, `--rule`).
 #[derive(Debug, Clone)]
 pub struct EffectiveConfig {
-    pub workspace_layer: Option<ConfigLayer>,
-    pub package_layers: BTreeMap<PathBuf, ConfigLayer>,
-    pub cli_enable: BTreeSet<String>,
-    pub cli_disable: BTreeSet<String>,
-    pub cli_only_rules: BTreeSet<String>,
-    pub cli_preview: bool,
+    pub(crate) workspace_layer: Option<ConfigLayer>,
+    pub(crate) package_layers: BTreeMap<PathBuf, ConfigLayer>,
+    pub(crate) cli_enable: BTreeSet<String>,
+    pub(crate) cli_disable: BTreeSet<String>,
+    pub(crate) cli_only_rules: BTreeSet<String>,
+    pub(crate) cli_preview: bool,
 }
 
 impl EffectiveConfig {
@@ -489,7 +482,7 @@ impl EffectiveConfig {
         (true, false)
     }
 
-    pub fn all_keep_rules(&self) -> Vec<&ResolvedKeepRule> {
+    pub(crate) fn all_keep_rules(&self) -> Vec<&ResolvedKeepRule> {
         let mut out = Vec::new();
         if let Some(ref ws) = self.workspace_layer {
             out.extend(ws.keep_rules.iter());
@@ -692,13 +685,8 @@ mod tests {
 
     #[test]
     fn write_keep_entries_deduplicates_leading_dot_slash_paths() {
-        let dir = std::env::temp_dir().join(format!(
-            "cargo_renew_write_keep_norm_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        let cfg = dir.join(CONFIG_FILE_NAME);
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let cfg = dir.path().join(CONFIG_FILE_NAME);
         fs::write(
             &cfg,
             "[[keep-entry]]\nrule = \"bool-ok-or\"\npath = \"./src/lib.rs\"\nfingerprint = \"0123456789abcdef\"\nreason = \"existing\"\n",
@@ -716,6 +704,5 @@ mod tests {
         )
         .expect("write_keep_entries_to_config");
         assert_eq!(added, 0, "existing `./src/lib.rs` must match `src/lib.rs`");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

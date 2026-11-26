@@ -2,7 +2,7 @@
 //! 1. Deduplicates identical `(rule_id, byte_range)`.
 //! 2. Suppresses `inner` when `inner.byte_range ⊂ outer.byte_range` and `inner` crosses `outer`'s
 //!    fixed skeleton, while **preserving** `inner` when `inner.byte_range` lies completely inside
-//!    one of `outer`'s preserved `$hole` byte ranges!
+//!    one of `outer`'s preserved expression-hole byte ranges.
 //! 3. Resolves equal or partially overlapping spans deterministically by:
 //!    `supersedes` -> `specificity` -> `confidence` (`Exact > Check`) -> `since` -> `rule_id`.
 

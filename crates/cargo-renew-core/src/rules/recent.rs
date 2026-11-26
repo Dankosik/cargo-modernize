@@ -49,7 +49,6 @@ pub(crate) const DURATION_UNITS: RuleSpec = RuleSpec {
     id: "duration-units",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_secs"]),
-    scans_macro_defs: false,
     check: check_duration_units,
 };
 
@@ -127,7 +126,6 @@ pub(crate) const STRIP_CIRCUMFIX: RuleSpec = RuleSpec {
     id: "strip-circumfix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix", "starts_with"]),
-    scans_macro_defs: false,
     check: check_strip_circumfix,
 };
 
@@ -282,7 +280,6 @@ pub(crate) const BOOL_OK_OR: RuleSpec = RuleSpec {
         SyntaxKind::STMT_LIST,
     ],
     filter: DetectorFilter::any_ident(&["Ok", "Err", "then_some"]),
-    scans_macro_defs: false,
     check: check_bool_ok_or,
 };
 
@@ -531,7 +528,6 @@ pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
     id: "assert-matches",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["assert", "debug_assert"]),
-    scans_macro_defs: false,
     check: check_assert_matches,
 };
 
@@ -734,7 +730,6 @@ pub(crate) const ARRAY_WINDOWS: RuleSpec = RuleSpec {
     id: "array-windows",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["windows"]),
-    scans_macro_defs: false,
     check: check_array_windows,
 };
 
@@ -779,7 +774,6 @@ pub(crate) const RESULT_FLATTEN: RuleSpec = RuleSpec {
     id: "result-flatten",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::any_ident(&["and_then", "Err"]),
-    scans_macro_defs: false,
     check: check_result_flatten,
 };
 
@@ -900,7 +894,6 @@ pub(crate) const CELL_UPDATE: RuleSpec = RuleSpec {
     id: "cell-update",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["set", "get"]),
-    scans_macro_defs: false,
     check: check_cell_update,
 };
 
@@ -975,7 +968,6 @@ pub(crate) const IF_LET_GUARD: RuleSpec = RuleSpec {
     id: "if-let-guard",
     root_kinds: &[SyntaxKind::MATCH_ARM],
     filter: DetectorFilter::tokens(&[SyntaxKind::MATCH_KW, SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
-    scans_macro_defs: false,
     check: check_if_let_guard,
 };
 
@@ -1077,7 +1069,6 @@ pub(crate) const TRIM_AFFIX: RuleSpec = RuleSpec {
     id: "trim-affix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix"]),
-    scans_macro_defs: false,
     check: check_trim_affix,
 };
 
@@ -1262,7 +1253,6 @@ pub(crate) const BOOL_TOGGLE: RuleSpec = RuleSpec {
     id: "bool-toggle",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::EQ, SyntaxKind::BANG]),
-    scans_macro_defs: false,
     check: check_bool_toggle,
 };
 
@@ -1301,7 +1291,6 @@ pub(crate) const FROM_UTF8_LOSSY_OWNED: RuleSpec = RuleSpec {
     id: "from-utf8-lossy-owned",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_utf8_lossy"]),
-    scans_macro_defs: false,
     check: check_from_utf8_lossy_owned,
 };
 
@@ -1406,7 +1395,6 @@ pub(crate) const CHAR_MAX_LEN: RuleSpec = RuleSpec {
     id: "char-max-len",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["encode_utf8", "encode_utf16"]),
-    scans_macro_defs: false,
     check: check_char_max_len,
 };
 
@@ -1459,7 +1447,6 @@ pub(crate) const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
     id: "cfg-boolean-literals",
     root_kinds: &[SyntaxKind::ATTR],
     filter: DetectorFilter::any_ident(&["cfg", "cfg_attr"]),
-    scans_macro_defs: false,
     check: check_cfg_boolean_literals,
 };
 
@@ -1487,7 +1474,6 @@ pub(crate) const SLICE_AS_ARRAY: RuleSpec = RuleSpec {
     id: "slice-as-array",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_from", "ok"]),
-    scans_macro_defs: false,
     check: check_slice_as_array,
 };
 
@@ -1550,7 +1536,6 @@ pub(crate) const BOX_INTO_NON_NULL: RuleSpec = RuleSpec {
     id: "box-into-non-null",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["into_raw", "from_raw"]),
-    scans_macro_defs: false,
     check: check_box_into_non_null,
 };
 
@@ -1683,7 +1668,6 @@ pub(crate) const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
     id: "map-or-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["unwrap_or_default", "map_or_else"]),
-    scans_macro_defs: false,
     check: check_map_or_default,
 };
 
@@ -1763,7 +1747,6 @@ pub(crate) const VEC_FROM_FN: RuleSpec = RuleSpec {
     id: "vec-from-fn",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["map", "collect"]),
-    scans_macro_defs: false,
     check: check_vec_from_fn,
 };
 
@@ -1879,7 +1862,6 @@ pub(crate) const NON_NULL_FROM_REF: RuleSpec = RuleSpec {
     id: "non-null-from-ref",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["NonNull", "from"]),
-    scans_macro_defs: false,
     check: check_non_null_from_ref,
 };
 
@@ -1939,7 +1921,6 @@ pub(crate) const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
     id: "floor-char-boundary",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_char_boundary"]),
-    scans_macro_defs: false,
     check: check_floor_char_boundary,
 };
 
@@ -2105,7 +2086,6 @@ pub(crate) const PATH_IS_EMPTY: RuleSpec = RuleSpec {
     id: "path-is-empty",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["as_os_str", "is_empty"]),
-    scans_macro_defs: false,
     check: check_path_is_empty,
 };
 
@@ -2136,7 +2116,6 @@ pub(crate) const CFG_SELECT: RuleSpec = RuleSpec {
     id: "cfg-select",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["cfg_if"]),
-    scans_macro_defs: false,
     check: check_cfg_select,
 };
 
@@ -2161,7 +2140,6 @@ pub(crate) const LOCAL_KEY_CELL_UPDATE: RuleSpec = RuleSpec {
     id: "local-key-cell-update",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["with", "set", "get"]),
-    scans_macro_defs: false,
     check: check_local_key_cell_update,
 };
 

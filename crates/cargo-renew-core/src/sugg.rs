@@ -20,12 +20,10 @@ use std::ops::Range;
 
 /// Kind of syntactic fragment expected when post-validating a rendered replacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplacementKind {
+pub(crate) enum ReplacementKind {
     Expr,
-    Item,
     Stmts,
     Path,
-    Type,
     Attr,
     RawTokens,
 }
@@ -363,18 +361,12 @@ pub(crate) fn validate_replacement(
         ReplacementKind::Expr => {
             parse_snippet(replacement, FragmentEntryPoint::Expr, edition).is_ok()
         }
-        ReplacementKind::Item => {
-            parse_snippet(replacement, FragmentEntryPoint::MacroItems, edition).is_ok()
-        }
         ReplacementKind::Stmts => {
             parse_snippet(replacement, FragmentEntryPoint::MacroStmts, edition).is_ok()
         }
         ReplacementKind::Path => {
             let wrapped = format!("use {replacement};");
             parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).is_ok()
-        }
-        ReplacementKind::Type => {
-            parse_snippet(replacement, FragmentEntryPoint::Type, edition).is_ok()
         }
         ReplacementKind::Attr => {
             let wrapped = format!("{replacement}\nfn __renew_attr_check() {{}}");

@@ -717,7 +717,6 @@ fn split_top_level(
     let mut segs = Vec::new();
     let mut seg_start = range.start;
     let mut i = range.start;
-    let mut angle_depth = 0usize;
 
     while i < range.end {
         if let Some(close_idx) = matching_close[i]
@@ -728,10 +727,8 @@ fn split_top_level(
         }
 
         let k = lexed.kind(i);
-        // Track `<...>` generic angle brackets conservatively when splitting on `,` in `ColonAndAssign`?
-        // Note: in `a < b, c > d`, `,` can split comparison args in `assert!(a < b, "msg")`!
-        // So do NOT suppress `,` on `<`, ONLY suppress `:` / `=` if adjacent to another punctuation!
-        let _ = &mut angle_depth;
+        // Do not suppress `,` on `<` (`assert!(a < b, "msg")` splits comparison args on `,`);
+        // only guard standalone `:` / `=` against adjacent punctuation.
 
         let is_sep = match mode {
             SplitMode::CommaOnly => k == SyntaxKind::COMMA,

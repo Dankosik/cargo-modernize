@@ -110,7 +110,7 @@ impl CompiledTextRule {
 
     pub fn matches_rel_path(&self, rel_path_unix: &str) -> bool {
         let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
-        if is_hard_excluded_from_text_rules(rel_path_unix, file_name) {
+        if is_hard_excluded_from_text_rules(file_name) {
             return false;
         }
         if self.exclude_globs.is_match(rel_path_unix) || self.exclude_globs.is_match(file_name) {
@@ -119,13 +119,9 @@ impl CompiledTextRule {
         self.include_globs.is_match(rel_path_unix) || self.include_globs.is_match(file_name)
     }
 
-    pub fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
+    pub(crate) fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
         let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
         self.exclude_globs.is_match(rel_path_unix) || self.exclude_globs.is_match(file_name)
-    }
-
-    pub fn regex(&self) -> &Regex {
-        &self.regex
     }
 }
 
@@ -144,7 +140,7 @@ fn build_file_globset(patterns: &[String], rule_id: &str) -> Result<GlobSet, Str
 /// - `Cargo.toml` / `Cargo.lock`
 /// - `trybuild` / `ui_test` / `insta` snapshot & reference outputs:
 ///   `*.stderr`, `*.stdout`, `*.snap`, `*.snap.new`, `*.expect`
-pub(crate) fn is_hard_excluded_from_text_rules(_rel_path_unix: &str, file_name: &str) -> bool {
+pub(crate) fn is_hard_excluded_from_text_rules(file_name: &str) -> bool {
     if matches!(file_name, "Cargo.toml" | "Cargo.lock") {
         return true;
     }
@@ -184,15 +180,16 @@ pub(crate) fn scan_text_file(
     effective_msrv: RustMinorVersion,
     effective_edition: Option<RustEdition>,
     msrv_reliable: bool,
-    rules: &[CompiledTextRule],
+    rules: &[&CompiledTextRule],
 ) -> Vec<TextFinding> {
     let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
-    if is_hard_excluded_from_text_rules(rel_path_unix, file_name) {
+    if is_hard_excluded_from_text_rules(file_name) {
         return Vec::new();
     }
 
     let eligible: Vec<&CompiledTextRule> = rules
         .iter()
+        .copied()
         .filter(|r| {
             effective_msrv >= r.spec.since
                 && r.spec
@@ -267,23 +264,11 @@ mod tests {
 
     #[test]
     fn excludes_snapshots_stderr_and_cargo_toml() {
-        assert!(is_hard_excluded_from_text_rules(
-            "tests/ui/foo.stderr",
-            "foo.stderr"
-        ));
-        assert!(is_hard_excluded_from_text_rules(
-            "src/snapshots/a.snap",
-            "a.snap"
-        ));
-        assert!(is_hard_excluded_from_text_rules(
-            "src/snapshots/a.snap.new",
-            "a.snap.new"
-        ));
-        assert!(is_hard_excluded_from_text_rules(
-            "tests/a.expect",
-            "a.expect"
-        ));
-        assert!(is_hard_excluded_from_text_rules("Cargo.toml", "Cargo.toml"));
-        assert!(!is_hard_excluded_from_text_rules("Makefile", "Makefile"));
+        assert!(is_hard_excluded_from_text_rules("foo.stderr"));
+        assert!(is_hard_excluded_from_text_rules("a.snap"));
+        assert!(is_hard_excluded_from_text_rules("a.snap.new"));
+        assert!(is_hard_excluded_from_text_rules("a.expect"));
+        assert!(is_hard_excluded_from_text_rules("Cargo.toml"));
+        assert!(!is_hard_excluded_from_text_rules("Makefile"));
     }
 }

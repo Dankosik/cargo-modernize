@@ -27,21 +27,52 @@ use std::path::Path;
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineTriviaKind {
+pub(crate) enum LineTriviaKind {
     Blank,
     CommentOrAttr,
     Code,
 }
 
 #[derive(Debug, Clone)]
-pub struct InlineKeepEntry {
+pub(crate) struct InlineKeepEntry {
     pub line_no: usize,
     pub rule_selectors: Vec<String>,
+    #[cfg(test)]
     pub reason: String,
 }
 
+impl InlineKeepEntry {
+    fn matches_site(
+        &self,
+        fk: &FileInlineKeeps,
+        rule_id: &str,
+        rule_aliases: &[String],
+        start_line: usize,
+        end_line: usize,
+        enclosing_anchor_lines: &[usize],
+    ) -> bool {
+        let rule_ok = self
+            .rule_selectors
+            .iter()
+            .any(|sel| rule_name_matches(sel, rule_id, rule_aliases));
+        if !rule_ok {
+            return false;
+        }
+        // 1. Same-line comment on `start_line..=end_line`.
+        if self.line_no >= start_line && self.line_no <= end_line {
+            return true;
+        }
+        // 2. Immediately preceding comment (allowing contiguous comments/attributes, no blank/code lines)
+        //    before `start_line` or any enclosing statement / `MACRO_CALL` / `ATTR` anchor line.
+        fk.has_only_comments_or_attrs_between(self.line_no, start_line)
+            || enclosing_anchor_lines.iter().any(|&anchor_line| {
+                fk.has_only_comments_or_attrs_between(self.line_no, anchor_line)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct FileInlineKeeps {
+pub(crate) struct FileInlineKeeps {
     pub entries: Vec<InlineKeepEntry>,
     /// 1-based line classification (`line_kinds[line_no - 1]`) for checking contiguous comment/attr adjacency.
     pub line_kinds: Vec<LineTriviaKind>,
@@ -50,11 +81,11 @@ pub struct FileInlineKeeps {
 }
 
 impl FileInlineKeeps {
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.warnings.is_empty()
     }
 
-    pub fn suppresses_finding(
+    pub(crate) fn suppresses_finding(
         &self,
         rule_id: &str,
         rule_aliases: &[String],
@@ -63,22 +94,14 @@ impl FileInlineKeeps {
         enclosing_anchor_lines: &[usize],
     ) -> bool {
         self.entries.iter().any(|entry| {
-            let rule_ok = entry
-                .rule_selectors
-                .iter()
-                .any(|sel| rule_name_matches(sel, rule_id, rule_aliases));
-            if !rule_ok {
-                return false;
-            }
-            if entry.line_no >= start_line && entry.line_no <= end_line {
-                return true;
-            }
-            if self.has_only_comments_or_attrs_between(entry.line_no, start_line) {
-                return true;
-            }
-            enclosing_anchor_lines.iter().any(|&anchor_line| {
-                self.has_only_comments_or_attrs_between(entry.line_no, anchor_line)
-            })
+            entry.matches_site(
+                self,
+                rule_id,
+                rule_aliases,
+                start_line,
+                end_line,
+                enclosing_anchor_lines,
+            )
         })
     }
 
@@ -174,6 +197,7 @@ pub(crate) fn extract_file_inline_keeps_excluding(
                     entries.push(InlineKeepEntry {
                         line_no,
                         rule_selectors: selectors,
+                        #[cfg(test)]
                         reason: reason.to_string(),
                     });
                 }
@@ -314,7 +338,8 @@ impl ClippyMessagesIndex {
         )
     }
 
-    pub fn from_json_str(
+    #[cfg(test)]
+    pub(crate) fn from_json_str(
         raw: &str,
         ws_root: &Path,
         cwd: &Path,
@@ -592,7 +617,7 @@ pub fn apply_post_scan_filters(
     for f in after_clippy {
         let mut suppressed = false;
 
-        // 2a. Check `.cargo-renew.toml` `[keep."<path>"]` and `[[keep]]` entries.
+        // 2a. Check `.cargo-renew.toml` `[keep."<path>"]` and `[[keep-entry]]` entries.
         for (k_idx, k) in all_keep_rules.iter().enumerate() {
             if config_keep_matches_finding(k, &f, true) {
                 config_keep_hit_counts[k_idx] += 1;
@@ -603,7 +628,14 @@ pub fn apply_post_scan_filters(
         // 2b. Check inline `// cargo-renew: keep <id> — <reason>` comments in the scanned file.
         if let Some(fk) = report.inline_keeps_by_file.get(&f.rel_path) {
             for (e_idx, entry) in fk.entries.iter().enumerate() {
-                if inline_keep_matches_finding(fk, entry, &f) {
+                if entry.matches_site(
+                    fk,
+                    &f.rule_id,
+                    &f.rule_aliases,
+                    f.start.line,
+                    f.end.line,
+                    &f.enclosing_anchor_lines,
+                ) {
                     inline_keep_hit_flags.insert((f.rel_path.clone(), e_idx), true);
                     suppressed = true;
                 }
@@ -643,7 +675,7 @@ pub fn apply_post_scan_filters(
             continue;
         }
         let Some(canonical_rule_id) = canonical_rule_map.get(k.rule_id.as_str()) else {
-            // Unknown rule ID in current catalog (e.g. narrowed custom `--rules` dir); cannot audit as scanned.
+            // Unknown rule ID in current catalog; cannot audit as scanned.
             continue;
         };
 
@@ -808,38 +840,6 @@ fn config_keep_matches_finding(
         return f.fingerprint.matches_prefix(fp);
     }
     true
-}
-
-fn inline_keep_matches_finding(
-    fk: &FileInlineKeeps,
-    entry: &InlineKeepEntry,
-    f: &WorkspaceFinding,
-) -> bool {
-    let rule_ok = entry
-        .rule_selectors
-        .iter()
-        .any(|sel| rule_name_matches(sel, &f.rule_id, &f.rule_aliases));
-    if !rule_ok {
-        return false;
-    }
-
-    // 1. Same-line comment on `start.line..=end.line`.
-    if entry.line_no >= f.start.line && entry.line_no <= f.end.line {
-        return true;
-    }
-
-    // 2. Immediately preceding comment (allowing contiguous comments/attributes in between, NO blank or code lines!)
-    //    before `f.start.line` OR before any enclosing statement / `MACRO_CALL` / `ATTR` anchor line!
-    if fk.has_only_comments_or_attrs_between(entry.line_no, f.start.line) {
-        return true;
-    }
-    for &anchor_line in &f.enclosing_anchor_lines {
-        if fk.has_only_comments_or_attrs_between(entry.line_no, anchor_line) {
-            return true;
-        }
-    }
-
-    false
 }
 
 fn rule_name_matches(selector: &str, rule_id: &str, aliases: &[String]) -> bool {

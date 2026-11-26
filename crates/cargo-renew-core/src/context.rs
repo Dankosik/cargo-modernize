@@ -1,5 +1,5 @@
 //! Target environment (`FileContext`, `EnvTier`, `TargetKind`) and AST context stacks
-//! (`#[cfg]`, `#[rustversion::before]`, `const`, `unsafe`, SemVer surface).
+//! (`#[cfg]`, `#[rustversion::before]`, `const`, SemVer surface).
 
 use crate::inventory::{CrateTier, RustMinorVersion};
 use crate::syntax_adapter::{
@@ -172,7 +172,7 @@ pub struct InheritedModContext {
 
 impl InheritedModContext {
     /// Intersects two inherited module contexts when a single file is included by multiple
-    /// module paths or Cargo targets (`scan_scope.rs` deduplication invariant).
+    /// module paths or Cargo targets (`scan_scope/` deduplication invariant).
     pub fn intersect(&self, other: &Self) -> Self {
         let rustversion_ceiling = match (self.rustversion_ceiling, other.rustversion_ceiling) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -291,7 +291,7 @@ impl FileContext {
 /// Effective per-node context computed from `FileContext::inherited` and ancestor attributes
 /// (`#[cfg]`, `#[cfg_attr]`, `#[rustversion::...]`, `#[clippy::msrv]`, `#[expect]`, proc-macros).
 #[derive(Debug, Clone)]
-pub struct NodeEffectiveContext {
+pub(crate) struct NodeEffectiveContext {
     pub cfg_guarded: bool,
     pub under_cfg_test: bool,
     pub effective_msrv: RustMinorVersion,
@@ -454,7 +454,7 @@ pub(crate) fn top_level_cfg_conjuncts(pred: &str) -> Vec<&str> {
 }
 
 /// Applies a single compact attribute (`#[...]` or `#![...]`) to an `InheritedModContext`.
-/// Shared between module-edge discovery (`scan_scope.rs`) and intra-file AST evaluation (`compute_node_effective_context`).
+/// Shared between module-edge discovery (`scan_scope/`) and intra-file AST evaluation (`compute_node_effective_context`).
 pub(crate) fn apply_compact_attr_to_mod_ctx(
     compact: &str,
     expected_std_cfg: Option<&str>,

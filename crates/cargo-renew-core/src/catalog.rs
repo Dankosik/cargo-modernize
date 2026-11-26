@@ -3,7 +3,6 @@
 
 use crate::error::RenewError;
 use crate::manifest_rules::{ManifestRuleSpec, ManifestRulesFile};
-use crate::reexports::ReexportsTable;
 use crate::rule::{CompiledRule, InventoryIndex, RuleMeta, RuleTrackKind, validate_rule_metas};
 use crate::rules::{TEST_PANIC_RULE_ID, TEST_PANIC_RULE_SPEC, find_rule_spec};
 use crate::text_rules::{CompiledTextRule, TextRulesFile};
@@ -14,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 /// Reference to a resolved catalog rule across all knowledge and execution tracks.
 #[derive(Debug, Clone, Copy)]
-pub enum CatalogRuleRef<'a> {
+pub(crate) enum CatalogRuleRef<'a> {
     Ast(&'a CompiledRule),
     Guideline(&'a RuleMeta),
     Manifest(&'a ManifestRuleSpec),
@@ -23,7 +22,7 @@ pub enum CatalogRuleRef<'a> {
 
 /// Result of resolving a rule ID or legacy alias in `CatalogBundle`.
 #[derive(Debug, Clone, Copy)]
-pub struct ResolvedCatalogRule<'a> {
+pub(crate) struct ResolvedCatalogRule<'a> {
     pub canonical_id: &'a str,
     pub matched_via_alias: Option<&'a str>,
     pub rule: CatalogRuleRef<'a>,
@@ -33,7 +32,6 @@ pub struct ResolvedCatalogRule<'a> {
 #[derive(Debug, Clone)]
 pub struct CatalogBundle {
     pub inventory: Arc<InventoryIndex>,
-    pub reexports: Arc<ReexportsTable>,
     pub triage: TriageFile,
     /// All declarative rule passports (`C1 + C3 + C4`) loaded from `catalog/entries/**/*.toml`.
     pub entries: Vec<RuleMeta>,
@@ -42,11 +40,9 @@ pub struct CatalogBundle {
     pub manifest_rules: Vec<ManifestRuleSpec>,
     pub text_rules: Vec<CompiledTextRule>,
     /// Zero-copy static fixtures for the built-in catalog.
-    pub embedded_fixtures: &'static [(&'static str, &'static str)],
+    pub(crate) embedded_fixtures: &'static [(&'static str, &'static str)],
 }
 
-static BUILTIN_INVENTORY: OnceLock<Arc<InventoryIndex>> = OnceLock::new();
-static BUILTIN_REEXPORTS: OnceLock<Arc<ReexportsTable>> = OnceLock::new();
 static BUILTIN_BUNDLE: OnceLock<Result<CatalogBundle, String>> = OnceLock::new();
 
 impl CatalogBundle {
@@ -55,25 +51,10 @@ impl CatalogBundle {
         self.embedded_fixtures.iter().copied()
     }
 
-    /// Shared built-in `InventoryIndex` (`1.56..=1.100`, `edition-2021`, `edition-2024`).
-    pub fn builtin_inventory() -> Result<Arc<InventoryIndex>, RenewError> {
-        Ok(Arc::clone(BUILTIN_INVENTORY.get_or_init(|| {
-            Arc::new(InventoryIndex::builtin().clone())
-        })))
-    }
-
-    /// Shared built-in `ReexportsTable` (`catalog/reexports.toml`).
-    pub fn builtin_reexports() -> Result<Arc<ReexportsTable>, RenewError> {
-        Ok(Arc::clone(BUILTIN_REEXPORTS.get_or_init(|| {
-            Arc::new(ReexportsTable::builtin().clone())
-        })))
-    }
-
     /// Loads and validates the built-in embedded catalog once (`&'static`, zero startup TOML parsing for inventory & entries).
     pub fn builtin() -> Result<&'static Self, RenewError> {
         match BUILTIN_BUNDLE.get_or_init(|| {
-            let inventory = Self::builtin_inventory().map_err(|e| e.to_string())?;
-            let reexports = Self::builtin_reexports().map_err(|e| e.to_string())?;
+            let inventory = Arc::new(InventoryIndex::builtin().clone());
             let triage = TriageFile::parse_toml(embedded::EMBEDDED_TRIAGE_TOML)?;
             let manifest_file =
                 ManifestRulesFile::parse_toml(embedded::EMBEDDED_MANIFEST_RULES_TOML)?;
@@ -105,7 +86,6 @@ impl CatalogBundle {
 
             Ok(Self {
                 inventory,
-                reexports,
                 triage,
                 entries,
                 ast_rules,
@@ -167,9 +147,14 @@ impl CatalogBundle {
         cloned
     }
 
+    /// Returns `true` when `query` matches a canonical rule ID or legacy alias in this catalog.
+    pub fn has_rule(&self, query: &str) -> bool {
+        self.find_rule(query).is_some()
+    }
+
     /// Resolves `query` by canonical rule ID or legacy alias across AST, guideline-only (`C4`),
     /// `Cargo.toml` manifest, and text rule tracks.
-    pub fn find_rule<'a>(&'a self, query: &str) -> Option<ResolvedCatalogRule<'a>> {
+    pub(crate) fn find_rule<'a>(&'a self, query: &str) -> Option<ResolvedCatalogRule<'a>> {
         for r in &self.ast_rules {
             if r.meta.id == query {
                 return Some(ResolvedCatalogRule {

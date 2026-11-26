@@ -466,8 +466,7 @@ pub(super) fn plan_workspace_files(
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or_default();
-                let rel_unix = to_ws_rel_unix(&ws.workspace_root, &file_path);
-                if is_hard_excluded_from_text_rules(&rel_unix, fname) {
+                if is_hard_excluded_from_text_rules(fname) {
                     continue;
                 }
                 text_files.push(make_text_task(ws, &file_path, owning));
@@ -493,8 +492,7 @@ pub(super) fn plan_workspace_files(
             if cand_file.extension().and_then(|s| s.to_str()) == Some("rs") {
                 continue;
             }
-            let rel_unix = to_ws_rel_unix(&ws.workspace_root, cand_file);
-            if is_hard_excluded_from_text_rules(&rel_unix, fname) {
+            if is_hard_excluded_from_text_rules(fname) {
                 continue;
             }
             text_files.push(make_text_task(ws, cand_file, owning));

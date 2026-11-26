@@ -16,7 +16,7 @@ use toml_edit::{Document, InlineTable, Item, Table, TableLike, Value};
 /// Built-in structural `Cargo.toml` detectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ManifestDetector {
+pub(crate) enum ManifestDetector {
     /// Removes redundant `resolver = "2"` only when `[package]` exists and `edition == 2021`
     /// (never in virtual workspaces without `[package]`, where Cargo falls back to `resolver = "1"`,
     /// and never on `edition == 2024`, where Cargo defaults to `resolver = "3"`).
@@ -59,7 +59,7 @@ pub struct ManifestRuleSpec {
     pub behavior: BehaviorSpec,
     #[serde(default)]
     pub semver: SemverImpact,
-    pub detector: ManifestDetector,
+    pub(crate) detector: ManifestDetector,
     pub summary: String,
     #[serde(default)]
     pub explanation: Option<String>,
@@ -105,7 +105,7 @@ impl ManifestRulesFile {
 
 /// Summary of `[workspace.dependencies.<name>]` in the workspace root `Cargo.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceDepEntry {
+pub(crate) struct WorkspaceDepEntry {
     pub version: Option<String>,
     pub package_rename: Option<String>,
     pub default_features: bool,
@@ -114,16 +114,14 @@ pub struct WorkspaceDepEntry {
 
 /// Workspace-wide context passed to structural `Cargo.toml` detectors.
 #[derive(Debug, Clone)]
-pub struct WorkspaceManifestContext {
+pub(crate) struct WorkspaceManifestContext {
     pub has_workspace_table: bool,
-    pub is_virtual_workspace: bool,
     pub min_workspace_msrv: RustMinorVersion,
     pub all_msrv_reliable: bool,
     /// Normalized string representation of `[workspace.package]` keys (`edition`, `license`, `rust-version`, ...).
     pub workspace_package_values: BTreeMap<String, String>,
     /// `[workspace.dependencies]` entries keyed by dependency table key.
     pub workspace_dependencies: BTreeMap<String, WorkspaceDepEntry>,
-    pub has_workspace_lints: bool,
 }
 
 /// Context for a single `Cargo.toml` being scanned (`root`, `member`, or standalone nested crate).
@@ -285,7 +283,7 @@ pub(crate) fn scan_manifest_toml(
     raw_manifest: &str,
     target: &TargetManifestInput<'_>,
     ws_ctx: &WorkspaceManifestContext,
-    rules: &[ManifestRuleSpec],
+    rules: &[&ManifestRuleSpec],
 ) -> Vec<ManifestFinding> {
     if rules.is_empty() {
         return Vec::new();
@@ -309,7 +307,7 @@ pub(crate) fn scan_manifest_toml(
     };
 
     let mut out = Vec::new();
-    for rule in rules {
+    for &rule in rules {
         if effective_msrv < rule.since {
             continue;
         }
@@ -815,12 +813,10 @@ resolver = "2"
 "#;
         let ws_ctx = WorkspaceManifestContext {
             has_workspace_table: true,
-            is_virtual_workspace: true,
             min_workspace_msrv: RustMinorVersion::new(1, 85),
             all_msrv_reliable: true,
             workspace_package_values: BTreeMap::new(),
             workspace_dependencies: BTreeMap::new(),
-            has_workspace_lints: false,
         };
         let target_virtual = TargetManifestInput {
             is_workspace_root: true,
@@ -830,7 +826,8 @@ resolver = "2"
             effective_edition: Some(RustEdition::Edition2021),
             unconditional_crate_root_lints: &[],
         };
-        let hits = scan_manifest_toml(virtual_ws, &target_virtual, &ws_ctx, &[resolver_rule()]);
+        let rule = resolver_rule();
+        let hits = scan_manifest_toml(virtual_ws, &target_virtual, &ws_ctx, &[&rule]);
         assert!(
             hits.is_empty(),
             "virtual workspace must keep resolver = \"2\""
@@ -850,13 +847,13 @@ resolver = "2"
             effective_edition: Some(RustEdition::Edition2021),
             unconditional_crate_root_lints: &[],
         };
-        let hits_2021 = scan_manifest_toml(pkg_2021, &target_2021, &ws_ctx, &[resolver_rule()]);
+        let hits_2021 = scan_manifest_toml(pkg_2021, &target_2021, &ws_ctx, &[&rule]);
         assert_eq!(hits_2021.len(), 1);
 
         // Edition 2024 must not remove `resolver = "2"` (it would switch to resolver v3).
         let mut target_2024 = target_2021.clone();
         target_2024.effective_edition = Some(RustEdition::Edition2024);
-        let hits_2024 = scan_manifest_toml(pkg_2021, &target_2024, &ws_ctx, &[resolver_rule()]);
+        let hits_2024 = scan_manifest_toml(pkg_2021, &target_2024, &ws_ctx, &[&rule]);
         assert!(hits_2024.is_empty());
     }
 
@@ -874,12 +871,10 @@ resolver = "2"
         );
         let ws_ctx = WorkspaceManifestContext {
             has_workspace_table: true,
-            is_virtual_workspace: true,
             min_workspace_msrv: RustMinorVersion::new(1, 99),
             all_msrv_reliable: true,
             workspace_package_values: BTreeMap::new(),
             workspace_dependencies: ws_deps,
-            has_workspace_lints: false,
         };
         let dep_rule = ManifestRuleSpec {
             id: "cargo-ws-dep".to_string(),
@@ -944,7 +939,7 @@ serde = { version = "1.0", default_features = false }
             member_toml,
             &non_member,
             &ws_ctx,
-            &[dep_rule.clone(), underscore_rule.clone()],
+            &[&dep_rule, &underscore_rule],
         );
         assert!(non_mem_hits.iter().all(|h| h.rule_id != "cargo-ws-dep"));
         assert_eq!(non_mem_hits.len(), 3); // `[project]`, `proc_macro`, `default_features`
@@ -953,23 +948,13 @@ serde = { version = "1.0", default_features = false }
         let mut mem_198 = non_member.clone();
         mem_198.is_workspace_member = true;
         mem_198.effective_msrv = RustMinorVersion::new(1, 98);
-        let hits_198 = scan_manifest_toml(
-            member_toml,
-            &mem_198,
-            &ws_ctx,
-            std::slice::from_ref(&dep_rule),
-        );
+        let hits_198 = scan_manifest_toml(member_toml, &mem_198, &ws_ctx, &[&dep_rule]);
         assert!(hits_198.is_empty());
 
         // Workspace member at 1.99 + Edition 2024 can inherit `{ workspace = true, default-features = false }`.
         let mut mem_199 = mem_198;
         mem_199.effective_msrv = RustMinorVersion::new(1, 99);
-        let hits_199 = scan_manifest_toml(
-            member_toml,
-            &mem_199,
-            &ws_ctx,
-            std::slice::from_ref(&dep_rule),
-        );
+        let hits_199 = scan_manifest_toml(member_toml, &mem_199, &ws_ctx, &[&dep_rule]);
         assert_eq!(hits_199.len(), 1);
         assert_eq!(
             hits_199[0].suggested_replacement.as_deref(),
@@ -986,7 +971,7 @@ serde = { version = "1.0", default_features = false }
             .features
             .insert("std".to_string());
         let hits_extra_ws_feat =
-            scan_manifest_toml(member_toml, &mem_199, &ws_ctx_with_std, &[dep_rule]);
+            scan_manifest_toml(member_toml, &mem_199, &ws_ctx_with_std, &[&dep_rule]);
         assert!(
             hits_extra_ws_feat.is_empty(),
             "must NOT suggest `.workspace = true` when workspace dependency enables extra `std` feature"

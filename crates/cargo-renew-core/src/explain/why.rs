@@ -265,7 +265,6 @@ pub fn explain_why_not_matched(
                 &canon_file,
                 raw_text,
                 &loc,
-                ws_opt.as_ref(),
                 Some(&config),
                 attachment_opt,
                 opts,
@@ -375,12 +374,7 @@ fn trace_manifest_rule_why(
         effective_edition: *effective_edition,
         unconditional_crate_root_lints: unconditional_root_lints,
     };
-    let hits = scan_manifest_toml(
-        raw_text,
-        &target_input,
-        &ws.manifest_ctx,
-        std::slice::from_ref(rule),
-    );
+    let hits = scan_manifest_toml(raw_text, &target_input, &ws.manifest_ctx, &[rule]);
     if let Some(hit) = hits
         .iter()
         .find(|h| h.start.line <= line && line <= h.end.line)
@@ -514,7 +508,7 @@ fn trace_text_rule_why(
         ),
     };
 
-    if is_hard_excluded_from_text_rules(&rel_path, fname) {
+    if is_hard_excluded_from_text_rules(fname) {
         let _ = writeln!(
             out,
             "Result: rejected by file safety gate — `{rel_path}` is hard-excluded from text rules (`Cargo.toml`, `Cargo.lock`, and `.stderr`/`.snap` snapshots are never rewritten by regex).",
@@ -564,7 +558,7 @@ fn trace_text_rule_why(
         effective_msrv,
         effective_edition,
         msrv_reliable,
-        std::slice::from_ref(rule),
+        &[rule],
     );
     let line_hits: Vec<_> = hits
         .iter()
@@ -623,7 +617,6 @@ fn trace_ast_rule_why(
     canon_file: &Path,
     raw_text: &str,
     loc: &WhyLocation,
-    ws_opt: Option<&WorkspaceModel>,
     config_opt: Option<&EffectiveConfig>,
     attachment_opt: Option<SingleFileAttachment>,
     opts: &WhyOptions,
@@ -972,7 +965,6 @@ fn trace_ast_rule_why(
             loc.line
         );
     }
-    let _ = ws_opt;
 }
 
 #[cfg(test)]

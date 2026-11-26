@@ -51,7 +51,7 @@ pub struct VersionBasis {
 
 /// Discovered Cargo target (`lib`, `proc-macro`, `bin`, `test`, `example`, `bench`, `custom-build`).
 #[derive(Debug, Clone)]
-pub struct TargetModel {
+pub(crate) struct TargetModel {
     pub name: String,
     pub kind: TargetKind,
     pub src_path: PathBuf,
@@ -63,30 +63,29 @@ pub struct TargetModel {
 /// Discovered workspace member or standalone nested package with resolved MSRV, edition, dependencies, `[lints]`, and targets.
 #[derive(Debug, Clone)]
 pub struct PackageModel {
-    pub id: String,
+    pub(crate) id: String,
     pub name: String,
-    pub version: String,
     pub manifest_path: PathBuf,
     pub pkg_dir: PathBuf,
     /// True when part of the enclosing `[workspace].members`; false for standalone nested crates/sub-workspaces.
-    pub is_workspace_member: bool,
+    pub(crate) is_workspace_member: bool,
     pub edition: RustEdition,
     pub basis: VersionBasis,
-    pub publish_is_false: bool,
-    pub has_links: bool,
-    pub prefer_core_prefix: bool,
-    pub manifest_allowed_clippy_lints: BTreeSet<String>,
-    pub normal_dep_renames: BTreeMap<String, String>,
-    pub dev_dep_renames: BTreeMap<String, String>,
-    pub build_dep_renames: BTreeMap<String, String>,
-    pub normal_known_deps: BTreeSet<String>,
-    pub dev_known_deps: BTreeSet<String>,
-    pub build_known_deps: BTreeSet<String>,
-    pub targets: Vec<TargetModel>,
+    pub(crate) publish_is_false: bool,
+    pub(crate) has_links: bool,
+    pub(crate) prefer_core_prefix: bool,
+    pub(crate) manifest_allowed_clippy_lints: BTreeSet<String>,
+    pub(crate) normal_dep_renames: BTreeMap<String, String>,
+    pub(crate) dev_dep_renames: BTreeMap<String, String>,
+    pub(crate) build_dep_renames: BTreeMap<String, String>,
+    pub(crate) normal_known_deps: BTreeSet<String>,
+    pub(crate) dev_known_deps: BTreeSet<String>,
+    pub(crate) build_known_deps: BTreeSet<String>,
+    pub(crate) targets: Vec<TargetModel>,
 }
 
 impl PackageModel {
-    pub fn dep_renames_for(&self, kind: TargetKind) -> &BTreeMap<String, String> {
+    pub(crate) fn dep_renames_for(&self, kind: TargetKind) -> &BTreeMap<String, String> {
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_dep_renames,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_dep_renames,
@@ -94,7 +93,7 @@ impl PackageModel {
         }
     }
 
-    pub fn known_deps_for(&self, kind: TargetKind) -> &BTreeSet<String> {
+    pub(crate) fn known_deps_for(&self, kind: TargetKind) -> &BTreeSet<String> {
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_known_deps,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_known_deps,
@@ -105,13 +104,13 @@ impl PackageModel {
 
 /// Compiled `[workspace].exclude` matcher supporting both literal prefixes and globs (`examples/*`).
 #[derive(Debug, Clone, Default)]
-pub struct WorkspaceExcludeMatcher {
+pub(crate) struct WorkspaceExcludeMatcher {
     globs: GlobSet,
     prefixes: Vec<String>,
 }
 
 impl WorkspaceExcludeMatcher {
-    pub fn from_root_doc(root_doc: Option<&DocumentMut>) -> Self {
+    pub(crate) fn from_root_doc(root_doc: Option<&DocumentMut>) -> Self {
         let ws_tbl = root_doc
             .and_then(|d| d.get("workspace"))
             .and_then(Item::as_table_like);
@@ -148,7 +147,7 @@ impl WorkspaceExcludeMatcher {
         }
     }
 
-    pub fn is_excluded_rel_unix(&self, rel_unix: &str) -> bool {
+    pub(crate) fn is_excluded_rel_unix(&self, rel_unix: &str) -> bool {
         if rel_unix.is_empty() {
             return false;
         }
@@ -166,9 +165,9 @@ pub struct WorkspaceModel {
     pub root_manifest_path: PathBuf,
     pub vcs_root: Option<PathBuf>,
     pub used_static_manifest: bool,
-    pub exclude_matcher: WorkspaceExcludeMatcher,
+    pub(crate) exclude_matcher: WorkspaceExcludeMatcher,
     pub packages: Vec<PackageModel>,
-    pub manifest_ctx: WorkspaceManifestContext,
+    pub(crate) manifest_ctx: WorkspaceManifestContext,
     pub warnings: Vec<String>,
 }
 
@@ -466,7 +465,6 @@ fn build_from_cargo_metadata(
         packages.push(PackageModel {
             id: pkg.id.repr,
             name: pkg.name,
-            version: pkg.version.to_string(),
             manifest_path,
             pkg_dir,
             is_workspace_member: true,
@@ -640,18 +638,15 @@ fn build_workspace_manifest_ctx(
     let Some(doc) = root_doc else {
         return WorkspaceManifestContext {
             has_workspace_table: false,
-            is_virtual_workspace: false,
             min_workspace_msrv,
             all_msrv_reliable,
             workspace_package_values: BTreeMap::new(),
             workspace_dependencies: BTreeMap::new(),
-            has_workspace_lints: false,
         };
     };
 
     let ws_tbl = doc.get("workspace").and_then(Item::as_table_like);
     let has_workspace_table = ws_tbl.is_some();
-    let is_virtual_workspace = has_workspace_table && doc.get("package").is_none();
 
     let mut workspace_package_values = BTreeMap::new();
     if let Some(wp) = ws_tbl
@@ -669,16 +664,13 @@ fn build_workspace_manifest_ctx(
             .and_then(|w| w.get("dependencies"))
             .and_then(Item::as_table_like),
     );
-    let has_workspace_lints = ws_tbl.and_then(|w| w.get("lints")).is_some();
 
     WorkspaceManifestContext {
         has_workspace_table,
-        is_virtual_workspace,
         min_workspace_msrv,
         all_msrv_reliable,
         workspace_package_values,
         workspace_dependencies,
-        has_workspace_lints,
     }
 }
 

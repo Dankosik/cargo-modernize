@@ -124,7 +124,7 @@ pub struct FileScanStats {
 pub struct ScanFileOptions {
     /// When `true` (default in `scan_file` / `stress-ui`), always runs fragment & doc extraction
     /// to populate full `FileScanStats` even when no rules match the file's tokens.
-    /// When `false` (`scan_scope.rs` workspace scans), extracts fragments/doctests lazily.
+    /// When `false` (`scan_scope/` workspace scans), extracts fragments/doctests lazily.
     pub eager_stats: bool,
 }
 
@@ -706,7 +706,6 @@ struct DispatchEntry<'a> {
 
 struct DispatchTable<'a> {
     by_kind: FxHashMap<SyntaxKind, Vec<DispatchEntry<'a>>>,
-    macro_def_rules: Vec<DispatchEntry<'a>>,
     total_entries: usize,
 }
 
@@ -719,7 +718,6 @@ impl<'a> DispatchTable<'a> {
         summary: &FileTokenSummary,
     ) -> Self {
         let mut by_kind: FxHashMap<SyntaxKind, Vec<DispatchEntry<'a>>> = FxHashMap::default();
-        let mut macro_def_rules = Vec::new();
         let mut total_entries = 0usize;
 
         let mut add = |rule: &'a CompiledRule, is_off_probe: bool| {
@@ -732,9 +730,6 @@ impl<'a> DispatchTable<'a> {
                 return;
             }
             let entry = DispatchEntry { rule, is_off_probe };
-            if rule.spec.scans_macro_defs {
-                macro_def_rules.push(entry);
-            }
             for &rk in rule.spec.root_kinds {
                 by_kind.entry(rk).or_default().push(entry);
                 total_entries += 1;
@@ -750,14 +745,13 @@ impl<'a> DispatchTable<'a> {
 
         Self {
             by_kind,
-            macro_def_rules,
             total_entries,
         }
     }
 
     #[inline]
     fn is_empty(&self) -> bool {
-        self.total_entries == 0 && self.macro_def_rules.is_empty()
+        self.total_entries == 0
     }
 }
 
@@ -1086,9 +1080,6 @@ fn scan_syntax_tree(
 
                 let kind = node.kind();
                 if matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
-                    for entry in &env.dispatch.macro_def_rules {
-                        run_rule_on_node(entry, &node, env, active_out, off_out);
-                    }
                     preorder.skip_subtree();
                     depth -= 1;
                     continue;
@@ -1129,7 +1120,9 @@ fn run_rule_on_node(
     };
     (entry.rule.spec.check)(node, &mut rctx);
     for em in rctx.emissions {
-        if let Some(finding) = evaluate_emission(entry.rule, node, em, env, !entry.is_off_probe) {
+        if let Some(finding) =
+            evaluate_emission(entry.rule, node, em, env, !entry.is_off_probe, None)
+        {
             if entry.is_off_probe {
                 off_out.push(finding);
             } else {
@@ -1173,7 +1166,6 @@ pub(crate) fn run_rule_on_node_for_why(
 
     let dummy_dispatch = DispatchTable {
         by_kind: FxHashMap::default(),
-        macro_def_rules: Vec::new(),
         total_entries: 0,
     };
     let hidden = std::cell::Cell::new(0usize);
@@ -1192,67 +1184,7 @@ pub(crate) fn run_rule_on_node_for_why(
 
     let mut findings = Vec::new();
     for em in rctx.emissions {
-        if let Some(min_ed) = rule.meta.edition
-            && wctx.edition < min_ed
-        {
-            rejects.push(WhyReject {
-                tree_range: em.tree_range,
-                reason: format!(
-                    "edition {} < rule minimum edition {}",
-                    wctx.edition.as_str(),
-                    min_ed.as_str()
-                ),
-            });
-            continue;
-        }
-        let nctx = wctx.coord.compute_effective_context(node, wctx.file_ctx);
-        if nctx.effective_msrv < rule.meta.since {
-            rejects.push(WhyReject {
-                tree_range: em.tree_range,
-                reason: format!(
-                    "effective MSRV {} < rule minimum Rust {}",
-                    nctx.effective_msrv, rule.meta.since
-                ),
-            });
-            continue;
-        }
-        if !nctx
-            .effective_env_tier
-            .supports(rule.meta.crate_tier, wctx.file_ctx.target_kind)
-        {
-            rejects.push(WhyReject {
-                tree_range: em.tree_range,
-                reason: format!(
-                    "crate tier `{}` is unavailable under `{:?}` environment",
-                    rule.meta.crate_tier, nctx.effective_env_tier
-                ),
-            });
-            continue;
-        }
-        if let Some(in_c) = wctx.coord.compute_in_const(node)
-            && in_c
-        {
-            if !em.const_allowed_override.unwrap_or(rule.meta.const_allowed) {
-                rejects.push(WhyReject {
-                    tree_range: em.tree_range,
-                    reason: "rule replacement is not allowed in `const` context".to_string(),
-                });
-                continue;
-            }
-            if let Some(cs) = rule.meta.const_since
-                && nctx.effective_msrv < cs
-            {
-                rejects.push(WhyReject {
-                    tree_range: em.tree_range,
-                    reason: format!(
-                        "effective MSRV {} < rule const-stabilization Rust {cs}",
-                        nctx.effective_msrv
-                    ),
-                });
-                continue;
-            }
-        }
-        if let Some(f) = evaluate_emission(rule, node, em, &env, false) {
+        if let Some(f) = evaluate_emission(rule, node, em, &env, false, Some(&mut rejects)) {
             findings.push(f);
         }
     }
@@ -1265,19 +1197,40 @@ fn evaluate_emission(
     em: RawEmission,
     env: &TreeScanEnv<'_>,
     count_hidden: bool,
+    why_rejects: Option<&mut Vec<WhyReject>>,
 ) -> Option<Finding> {
-    let nctx = env.coord.compute_effective_context(node, env.file_ctx);
     let meta = &rule.meta;
 
     // 1. Edition gate
     if let Some(min_ed) = meta.edition
         && env.edition < min_ed
     {
+        if let Some(rej) = why_rejects {
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "edition {} < rule minimum edition {}",
+                    env.edition.as_str(),
+                    min_ed.as_str()
+                ),
+            });
+        }
         return None;
     }
 
+    let nctx = env.coord.compute_effective_context(node, env.file_ctx);
+
     // 2. Effective MSRV gate (`#[rustversion::since]` / `#[clippy::msrv]`)
     if nctx.effective_msrv < meta.since {
+        if let Some(rej) = why_rejects {
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "effective MSRV {} < rule minimum Rust {}",
+                    nctx.effective_msrv, meta.since
+                ),
+            });
+        }
         return None;
     }
 
@@ -1289,6 +1242,15 @@ fn evaluate_emission(
         if count_hidden {
             env.hidden_by_env_tier.set(env.hidden_by_env_tier.get() + 1);
         }
+        if let Some(rej) = why_rejects {
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "crate tier `{}` is unavailable under `{:?}` environment",
+                    meta.crate_tier, nctx.effective_env_tier
+                ),
+            });
+        }
         return None;
     }
 
@@ -1297,11 +1259,26 @@ fn evaluate_emission(
     let const_allowed = em.const_allowed_override.unwrap_or(meta.const_allowed);
     if in_const == Some(true) {
         if !const_allowed {
+            if let Some(rej) = why_rejects {
+                rej.push(WhyReject {
+                    tree_range: em.tree_range,
+                    reason: "rule replacement is not allowed in `const` context".to_string(),
+                });
+            }
             return None;
         }
         if let Some(cs) = meta.const_since
             && nctx.effective_msrv < cs
         {
+            if let Some(rej) = why_rejects {
+                rej.push(WhyReject {
+                    tree_range: em.tree_range,
+                    reason: format!(
+                        "effective MSRV {} < rule const-stabilization Rust {cs}",
+                        nctx.effective_msrv
+                    ),
+                });
+            }
             return None;
         }
     }

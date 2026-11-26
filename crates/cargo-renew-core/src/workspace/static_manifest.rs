@@ -365,7 +365,6 @@ fn build_static_package_model(
     Ok(Some(PackageModel {
         id: format!("path+file://{}#{name}@{version}", pkg_dir.display()),
         name,
-        version,
         manifest_path,
         pkg_dir,
         is_workspace_member,

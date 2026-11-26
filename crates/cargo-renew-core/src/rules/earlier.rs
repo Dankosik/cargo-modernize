@@ -56,7 +56,6 @@ pub(crate) const LET_ELSE: RuleSpec = RuleSpec {
     id: "let-else",
     root_kinds: &[SyntaxKind::LET_STMT],
     filter: DetectorFilter::tokens(&[SyntaxKind::LET_KW, SyntaxKind::MATCH_KW]),
-    scans_macro_defs: false,
     check: check_let_else,
 };
 
@@ -291,7 +290,6 @@ pub(crate) const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
     id: "build-script-cargo-directives",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::custom_build(&["println", "writeln"]),
-    scans_macro_defs: false,
     check: check_cargo_directives,
 };
 
@@ -407,7 +405,6 @@ pub(crate) const CORE_FFI_C_TYPES: RuleSpec = RuleSpec {
     id: "core-ffi-c-types",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
     filter: DetectorFilter::all_idents(&["std", "os", "raw"]),
-    scans_macro_defs: false,
     check: check_core_ffi_c_types,
 };
 
@@ -513,7 +510,6 @@ pub(crate) const CONST_OPTION_UNWRAP: RuleSpec = RuleSpec {
     id: "const-option-unwrap",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Some", "None", "panic"]),
-    scans_macro_defs: false,
     check: check_const_option_unwrap,
 };
 
@@ -600,7 +596,6 @@ pub(crate) const UNSAFE_EXTERN: RuleSpec = RuleSpec {
     id: "unsafe-extern",
     root_kinds: &[SyntaxKind::EXTERN_BLOCK],
     filter: DetectorFilter::tokens(&[SyntaxKind::EXTERN_KW]),
-    scans_macro_defs: false,
     check: check_unsafe_extern,
 };
 
@@ -626,7 +621,6 @@ pub(crate) const OPTION_IS_SOME_AND: RuleSpec = RuleSpec {
     id: "option-is-some-and",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map_or", "unwrap_or"]),
-    scans_macro_defs: false,
     check: check_option_is_some_and,
 };
 
@@ -667,7 +661,6 @@ pub(crate) const OPTION_IS_NONE_OR: RuleSpec = RuleSpec {
     id: "option-is-none-or",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map_or", "unwrap_or"]),
-    scans_macro_defs: false,
     check: check_option_is_none_or,
 };
 
@@ -711,7 +704,6 @@ pub(crate) const STD_LAZY_LOCK: RuleSpec = RuleSpec {
     id: "std-lazy-lock",
     root_kinds: &[SyntaxKind::STATIC],
     filter: DetectorFilter::any_ident(&["Lazy", "OnceLock"]),
-    scans_macro_defs: false,
     check: check_std_lazy_lock,
 };
 
@@ -1442,7 +1434,6 @@ pub(crate) const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     id: "std-is-terminal",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["atty"]),
-    scans_macro_defs: false,
     check: check_std_is_terminal,
 };
 
@@ -1480,7 +1471,6 @@ pub(crate) const ARC_UNWRAP_OR_CLONE: RuleSpec = RuleSpec {
     id: "arc-unwrap-or-clone",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_unwrap", "unwrap_or_else", "clone"]),
-    scans_macro_defs: false,
     check: check_arc_unwrap_or_clone,
 };
 
@@ -1567,7 +1557,6 @@ pub(crate) const IO_READ_TO_STRING: RuleSpec = RuleSpec {
     id: "io-read-to-string",
     root_kinds: &[SyntaxKind::STMT_LIST],
     filter: DetectorFilter::all_idents(&["String", "new", "read_to_string"]),
-    scans_macro_defs: false,
     check: check_io_read_to_string,
 };
 
@@ -1716,7 +1705,6 @@ pub(crate) const BYTE_SLICE_TRIM_ASCII: RuleSpec = RuleSpec {
     id: "byte-slice-trim-ascii",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_ascii_whitespace"]),
-    scans_macro_defs: false,
     check: check_byte_slice_trim_ascii,
 };
 
@@ -1873,7 +1861,6 @@ pub(crate) const VEC_POP_IF: RuleSpec = RuleSpec {
     id: "vec-pop-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::all_idents(&["last", "pop"]),
-    scans_macro_defs: false,
     check: check_vec_pop_if,
 };
 
@@ -1997,7 +1984,6 @@ pub(crate) const NONZERO_CONST_MIN: RuleSpec = RuleSpec {
         "NonZeroI128",
         "NonZeroIsize",
     ]),
-    scans_macro_defs: false,
     check: check_nonzero_const_min,
 };
 
@@ -2112,7 +2098,6 @@ pub(crate) const TASK_READY: RuleSpec = RuleSpec {
     id: "task-ready",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Ready", "Pending"]),
-    scans_macro_defs: false,
     check: check_task_ready,
 };
 
@@ -2294,7 +2279,6 @@ pub(crate) const ITER_REPEAT_N: RuleSpec = RuleSpec {
     id: "iter-repeat-n",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["take", "map"]),
-    scans_macro_defs: false,
     check: check_iter_repeat_n,
 };
 
@@ -2644,7 +2628,6 @@ pub(crate) const OPTION_GET_OR_INSERT_DEFAULT: RuleSpec = RuleSpec {
     id: "option-get-or-insert-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["get_or_insert_with", "default"]),
-    scans_macro_defs: false,
     check: check_option_get_or_insert_default,
 };
 
@@ -2676,7 +2659,6 @@ pub(crate) const OPTION_TAKE_IF: RuleSpec = RuleSpec {
     id: "option-take-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::all_idents(&["as_ref", "is_some_and", "take"]),
-    scans_macro_defs: false,
     check: check_option_take_if,
 };
 
@@ -2750,7 +2732,6 @@ pub(crate) const C_STR_LITERALS: RuleSpec = RuleSpec {
     id: "c-str-literals",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_bytes_with_nul"]),
-    scans_macro_defs: false,
     check: check_c_str_literals,
 };
 
@@ -2865,7 +2846,6 @@ pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
     id: "pin-macro",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
-    scans_macro_defs: false,
     check: check_pin_macro,
 };
 
@@ -2892,7 +2872,6 @@ pub(crate) const FS_EXISTS: RuleSpec = RuleSpec {
     id: "fs-exists",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["Path", "new", "try_exists"]),
-    scans_macro_defs: false,
     check: check_fs_exists,
 };
 
@@ -2949,7 +2928,6 @@ pub(crate) const PTR_ADDR_EQ: RuleSpec = RuleSpec {
     id: "ptr-addr-eq",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::EQ2]),
-    scans_macro_defs: false,
     check: check_ptr_addr_eq,
 };
 
@@ -3028,7 +3006,6 @@ pub(crate) const STRING_LEAK: RuleSpec = RuleSpec {
     id: "string-leak",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["Box", "leak", "into_boxed_str"]),
-    scans_macro_defs: false,
     check: check_string_leak,
 };
 
@@ -3075,7 +3052,6 @@ pub(crate) const SIZE_OF_PRELUDE: RuleSpec = RuleSpec {
     id: "size-of-prelude",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["size_of", "size_of_val", "align_of", "align_of_val"]),
-    scans_macro_defs: false,
     check: check_size_of_prelude,
 };
 

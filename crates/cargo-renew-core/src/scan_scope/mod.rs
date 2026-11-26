@@ -242,12 +242,10 @@ pub struct WorkspaceScanReport {
     pub warnings: Vec<String>,
     pub findings: Vec<WorkspaceFinding>,
     pub stats: WorkspaceScanStats,
-    /// Set of workspace-relative `/` paths actually scanned in this run (used for unused-`keep` auditing).
-    pub scanned_rel_paths: BTreeSet<String>,
     /// Set of `(rel_path, canonical_rule_id)` pairs actually scanned in this run.
-    pub scanned_file_rules: BTreeSet<(String, String)>,
+    pub(crate) scanned_file_rules: BTreeSet<(String, String)>,
     /// Extracted inline `// cargo-renew: keep` directives per scanned file.
-    pub inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
+    pub(crate) inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
 }
 
 // ============================================================================
@@ -317,7 +315,6 @@ pub fn scan_workspace(
             warnings,
             findings: Vec::new(),
             stats,
-            scanned_rel_paths: BTreeSet::new(),
             scanned_file_rules: BTreeSet::new(),
             inline_keeps_by_file: BTreeMap::new(),
         });
@@ -346,7 +343,6 @@ pub fn scan_workspace(
 
     let mut acc = ScanAccumulator {
         stats,
-        scanned_rel_paths: BTreeSet::new(),
         scanned_file_rules: BTreeSet::new(),
         inline_keeps_by_file: BTreeMap::new(),
         findings: Vec::new(),
@@ -371,7 +367,6 @@ pub fn scan_workspace(
             }
             RustTaskResult::Scanned(done) => {
                 acc.stats.rust_files_scanned += 1;
-                acc.scanned_rel_paths.insert(done.planned.rel_path.clone());
                 for rid in done.scanned_rules {
                     acc.scanned_file_rules
                         .insert((done.planned.rel_path.clone(), rid));
@@ -474,7 +469,6 @@ pub fn scan_workspace(
         warnings,
         findings: acc.findings,
         stats: acc.stats,
-        scanned_rel_paths: acc.scanned_rel_paths,
         scanned_file_rules: acc.scanned_file_rules,
         inline_keeps_by_file: acc.inline_keeps_by_file,
     })

@@ -322,7 +322,6 @@ fn has_generated_marker_in_first_30_lines(raw_text: &str) -> bool {
 
 pub(super) struct ScanAccumulator {
     pub(super) stats: WorkspaceScanStats,
-    pub(super) scanned_rel_paths: BTreeSet<String>,
     pub(super) scanned_file_rules: BTreeSet<(String, String)>,
     pub(super) inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
     pub(super) findings: Vec<WorkspaceFinding>,
@@ -383,15 +382,14 @@ pub(super) fn run_manifest_file_scan(
     };
 
     acc.stats.manifest_files_scanned += 1;
-    acc.scanned_rel_paths.insert(task.rel_path.clone());
     let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Manifest);
     if !inline_keeps.is_empty() {
         acc.inline_keeps_by_file
             .insert(task.rel_path.clone(), inline_keeps);
     }
 
-    let mut active = Vec::new();
-    let mut off_rules = Vec::new();
+    let mut active: Vec<&ManifestRuleSpec> = Vec::new();
+    let mut off_rules: Vec<&ManifestRuleSpec> = Vec::new();
     for r in all_manifest_rules {
         let (en, only_off) =
             config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&task.pkg_dir));
@@ -403,9 +401,9 @@ pub(super) fn run_manifest_file_scan(
                 acc.scanned_file_rules
                     .insert((task.rel_path.clone(), r.id.clone()));
             }
-            active.push(r.clone());
+            active.push(r);
         } else if only_off {
-            off_rules.push(r.clone());
+            off_rules.push(r);
         }
     }
 
@@ -534,7 +532,6 @@ pub(super) fn run_text_file_scan(
     }
 
     acc.stats.text_files_scanned += 1;
-    acc.scanned_rel_paths.insert(task.rel_path.clone());
     let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Text);
     if !inline_keeps.is_empty() {
         acc.inline_keeps_by_file
@@ -567,8 +564,8 @@ pub(super) fn evaluate_text_rules_on_source(
     config: &EffectiveConfig,
     acc: &mut ScanAccumulator,
 ) {
-    let mut active = Vec::new();
-    let mut off_rules = Vec::new();
+    let mut active: Vec<&CompiledTextRule> = Vec::new();
+    let mut off_rules: Vec<&CompiledTextRule> = Vec::new();
     for r in all_text_rules
         .iter()
         .filter(|r| r.matches_rel_path(meta.rel_path))
@@ -589,9 +586,9 @@ pub(super) fn evaluate_text_rules_on_source(
                 acc.scanned_file_rules
                     .insert((meta.rel_path.to_string(), r.spec.id.clone()));
             }
-            active.push(r.clone());
+            active.push(r);
         } else if only_off {
-            off_rules.push(r.clone());
+            off_rules.push(r);
         }
     }
 

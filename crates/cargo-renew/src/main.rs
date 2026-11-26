@@ -415,7 +415,7 @@ fn detect_workspace_guidelines_bounds(
 
 fn validate_known_rules(requested: &[String], catalog: &CatalogBundle) -> Result<(), RenewError> {
     for req in requested {
-        if catalog.find_rule(req).is_none() {
+        if !catalog.has_rule(req) {
             return Err(RenewError::Usage(format!(
                 "unknown rule `{req}` in active catalog"
             )));

@@ -30,7 +30,7 @@ pub(crate) struct PathRewriteEntry {
 
 /// Compiled lookup structure for canonicalizing paths and evaluating `resolves_to(...)`.
 #[derive(Debug, Clone)]
-pub struct ReexportsTable {
+pub(crate) struct ReexportsTable {
     exceptions: BTreeSet<String>,
     std_to_core_modules: BTreeSet<String>,
     alloc_to_core_modules: BTreeSet<String>,
@@ -40,7 +40,7 @@ pub struct ReexportsTable {
 }
 
 impl ReexportsTable {
-    pub fn builtin() -> &'static Self {
+    pub(crate) fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<ReexportsTable> = OnceLock::new();
         INSTANCE.get_or_init(|| {
             Self::from_toml_str(cargo_renew_catalog::EMBEDDED_REEXPORTS_TOML)
@@ -48,7 +48,7 @@ impl ReexportsTable {
         })
     }
 
-    pub fn from_toml_str(src: &str) -> Result<Self, String> {
+    pub(crate) fn from_toml_str(src: &str) -> Result<Self, String> {
         let parsed: ReexportsFile =
             toml::from_str(src).map_err(|e| format!("invalid reexports.toml: {e}"))?;
         if parsed.schema_version != 1 {
@@ -86,7 +86,7 @@ impl ReexportsTable {
     /// Maps a concrete item path (`std::time::Duration`, `tokio::time::Duration`, etc.)
     /// one-way to its canonical definition path (`core::time::Duration`).
     /// Never maps `core::` upward to `std::`, and respects `exceptions` (`std::panic::PanicInfo`).
-    pub fn canonicalize_path(&self, raw_path: &str) -> String {
+    pub(crate) fn canonicalize_path(&self, raw_path: &str) -> String {
         let norm = normalize_path_segments(raw_path);
         let segs: Vec<&str> = norm.split("::").filter(|s| !s.is_empty()).collect();
         if segs.is_empty() {
@@ -160,7 +160,7 @@ impl ReexportsTable {
 
     /// Evaluates whether resolved path `found` matches `target_pattern` (which may end with `*`
     /// on its final segment, e.g. `core::num::NonZero*` or `std::num::NonZero*`).
-    pub fn matches_target(&self, found: &str, target_pattern: &str) -> bool {
+    pub(crate) fn matches_target(&self, found: &str, target_pattern: &str) -> bool {
         let canon_found = self.canonicalize_path(found);
         if let Some(raw_prefix) = target_pattern.trim().strip_suffix('*') {
             let canon_prefix = self.canonicalize_path(raw_prefix);

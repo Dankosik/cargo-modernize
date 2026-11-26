@@ -100,7 +100,7 @@ OPTIONS:
         ));
     }
 
-    // Build synthetic pathological cases (1000-deep nesting, huge DSL macro, $$$ DP trap, BOM+CRLF).
+    // Build synthetic pathological cases (1000-deep nesting, huge macro, wide arg list, BOM+CRLF).
     let synthetic_cases = build_synthetic_pathological_cases();
     let synthetic_count = synthetic_cases.len();
 
@@ -468,14 +468,14 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
         dsl,
     ));
 
-    // 5. Pathological `$$$` sequence DP input (`200` args against `f($$$a, 999, $$$b, 999)`).
+    // 5. Wide argument list (`200` args) to guard against quadratic CST rule traversal.
     let args_200 = std::iter::repeat_n("1", 200).collect::<Vec<_>>().join(", ");
-    let dp_trap = format!("fn dp_trap() {{ stress_seq({args_200}); }}\n");
+    let wide_args = format!("fn wide_args() {{ stress_seq({args_200}); }}\n");
     cases.push((
-        "synthetic://seq_dp_memoization_200_args.rs".to_string(),
+        "synthetic://wide_arg_list_200_args.rs".to_string(),
         TargetKind::Lib,
         RustEdition::Edition2024,
-        dp_trap,
+        wide_args,
     ));
 
     // 6. BOM + CRLF + multi-byte UTF-8 + build.rs `cargo:` directives + doctest.

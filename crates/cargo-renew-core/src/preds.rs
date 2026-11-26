@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// Three-valued logic outcome for lexical path resolution and context checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tri {
+pub(crate) enum Tri {
     Yes,
     No,
     Unknown,
@@ -22,35 +22,8 @@ pub enum Tri {
 
 impl Tri {
     #[inline]
-    pub const fn from_bool(v: bool) -> Self {
+    pub(crate) const fn from_bool(v: bool) -> Self {
         if v { Self::Yes } else { Self::No }
-    }
-
-    #[inline]
-    pub const fn negate(self) -> Self {
-        match self {
-            Self::Yes => Self::No,
-            Self::No => Self::Yes,
-            Self::Unknown => Self::Unknown,
-        }
-    }
-
-    #[inline]
-    pub const fn and(self, rhs: Self) -> Self {
-        match (self, rhs) {
-            (Self::No, _) | (_, Self::No) => Self::No,
-            (Self::Yes, Self::Yes) => Self::Yes,
-            _ => Self::Unknown,
-        }
-    }
-
-    #[inline]
-    pub const fn or(self, rhs: Self) -> Self {
-        match (self, rhs) {
-            (Self::Yes, _) | (_, Self::Yes) => Self::Yes,
-            (Self::No, Self::No) => Self::No,
-            _ => Self::Unknown,
-        }
     }
 }
 
@@ -69,7 +42,6 @@ pub(crate) fn eval_resolves_to_node(
     node: &SyntaxNode,
     targets: &[&str],
     ctx: &PredEvalContext<'_>,
-    check_notes: &mut Vec<String>,
 ) -> Tri {
     let stripped = strip_plain_parens(node);
     let Some((leading_cc, segs)) = extract_path_segments(&stripped) else {
@@ -94,7 +66,7 @@ pub(crate) fn eval_resolves_to_node(
         Res::Local => Tri::No,
         Res::Unknown => {
             let last = segs.last().map(String::as_str).unwrap_or_default();
-            let matching_target = targets.iter().find(|t| {
+            let matching_target = targets.iter().any(|t| {
                 let tail = t.rsplit("::").next().unwrap_or_default();
                 tail.strip_suffix('*')
                     .map_or(tail == last, |prefix| last.starts_with(prefix))
@@ -104,11 +76,7 @@ pub(crate) fn eval_resolves_to_node(
                     && segs
                         .first()
                         .is_some_and(|h| matches!(h.as_str(), "self" | "super" | "crate")));
-            if let Some(target_example) = matching_target
-                && is_bare_or_local_rel
-            {
-                let disp = segs.join("::");
-                check_notes.push(format!("`{disp}` here resolves to `{target_example}`"));
+            if matching_target && is_bare_or_local_rel {
                 Tri::Unknown
             } else {
                 Tri::No
