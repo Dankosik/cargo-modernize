@@ -5,8 +5,8 @@
 //! in `catalog/entries/` for `guidelines list`, `explain`, and `export-clippy-candidates`, and do
 //! not register a CST `RuleSpec`.
 
-pub mod earlier;
-pub mod recent;
+pub(crate) mod earlier;
+pub(crate) mod recent;
 
 use crate::context::{
     EnvTier, FileContext, InheritedModContext, NodeEffectiveContext, TargetKind,
@@ -403,7 +403,7 @@ pub fn find_rule_spec(id: &str) -> Option<&'static RuleSpec> {
 /// Internal test-only panicking rule spec used by integration tests to verify `catch_unwind` isolation.
 pub const TEST_PANIC_RULE_ID: &str = "internal-test-panic";
 
-pub const TEST_PANIC_RULE_SPEC: RuleSpec = RuleSpec {
+pub(crate) const TEST_PANIC_RULE_SPEC: RuleSpec = RuleSpec {
     id: TEST_PANIC_RULE_ID,
     root_kinds: &[SyntaxKind::FN],
     filter: DetectorFilter::UNFILTERED,

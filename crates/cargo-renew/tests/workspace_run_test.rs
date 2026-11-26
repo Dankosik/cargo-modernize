@@ -20,9 +20,9 @@ use cargo_metadata::Message;
 use cargo_metadata::diagnostic::DiagnosticLevel;
 use cargo_renew_core::inventory::RustMinorVersion;
 use cargo_renew_core::rule::{BehaviorSpec, Confidence, RuleDefault, RuleStatus, VerifiedBy};
-use cargo_renew_core::text_rules::{CompiledTextRule, TextRuleSpec};
 use cargo_renew_core::{
-    CatalogBundle, DiscoveryOptions, EffectiveConfig, ScanScope, WorkspaceModel, scan_workspace,
+    CatalogBundle, CompiledTextRule, DiscoveryOptions, EffectiveConfig, ScanScope,
+    TEST_PANIC_RULE_ID, TextRuleSpec, WorkspaceModel, scan_workspace,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -785,7 +785,7 @@ pub const ONLY_CONST: usize = 1;
         })
         .unwrap();
         let mut enabled = BTreeSet::new();
-        enabled.insert(cargo_renew_core::rules::TEST_PANIC_RULE_ID.to_string());
+        enabled.insert(TEST_PANIC_RULE_ID.to_string());
         let cfg = EffectiveConfig::load(
             &ws.workspace_root,
             &[ws.packages[0].pkg_dir.clone()],

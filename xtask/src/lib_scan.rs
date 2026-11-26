@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
-pub struct ExtractedAttrItem {
+pub(crate) struct ExtractedAttrItem {
     pub crate_tier: CrateTier,
     pub stable_feat: Option<(String, RustMinorVersion)>,
     pub const_feat: Option<(String, RustMinorVersion)>,
@@ -42,14 +42,14 @@ pub struct ExtractedAttrItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParamBoundProfile {
+pub(crate) struct ParamBoundProfile {
     pub has_unsized: bool,
     pub has_default: bool,
     pub bounds: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
-pub struct SignatureRecord {
+pub(crate) struct SignatureRecord {
     pub crate_tier: CrateTier,
     pub item_kind: ItemKind,
     pub canonical_path: String,
@@ -61,7 +61,7 @@ pub struct SignatureRecord {
 }
 
 #[derive(Debug, Default)]
-pub struct LibraryScanSnapshot {
+pub(crate) struct LibraryScanSnapshot {
     pub items: Vec<ExtractedAttrItem>,
     pub raw_tt_stable: BTreeMap<(RustMinorVersion, String), Vec<String>>,
     pub raw_tt_const: BTreeMap<(RustMinorVersion, String), Vec<String>>,
@@ -216,7 +216,7 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 }
 
 /// Scans `library/{core,alloc,std,proc_macro}/src` at a single checked-out tree.
-pub fn scan_library_tree(
+pub(crate) fn scan_library_tree(
     lib_root: &Path,
     ref_ver_for_docs: RustMinorVersion,
 ) -> LibraryScanSnapshot {
@@ -1684,7 +1684,7 @@ fn extract_where_predicate_set(wc: Option<ast::WhereClause>, tier: CrateTier) ->
 }
 
 /// Computes `kind = "bound_relaxation"` entries between `prev` (`1.(NN-1).0`) and `curr` (`1.NN.0`).
-pub fn diff_bound_relaxations(
+pub(crate) fn diff_bound_relaxations(
     ver: RustMinorVersion,
     prev: &LibraryScanSnapshot,
     curr: &LibraryScanSnapshot,
@@ -1818,7 +1818,7 @@ fn is_genuine_bound_relaxation(
 
 /// Builds `lib`, `const`, and `deprecated` `InventoryEntry` records for `target_ver` from a snapshot,
 /// enforcing the Zero-Loss Gate against raw `TOKEN_TREE` stability attributes.
-pub fn assemble_library_entries_for_release(
+pub(crate) fn assemble_library_entries_for_release(
     target_ver: RustMinorVersion,
     snapshot: &LibraryScanSnapshot,
     clippy_gates: &[String],
@@ -2656,7 +2656,7 @@ fn normalize_legacy_metavar_exprs(input: &str) -> String {
     out
 }
 
-pub fn extract_kv(text: &str, key: &str) -> Option<String> {
+pub(crate) fn extract_kv(text: &str, key: &str) -> Option<String> {
     let mut rest = text;
     while let Some(pos) = rest.find(key) {
         let before_ok = pos == 0

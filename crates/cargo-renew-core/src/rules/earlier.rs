@@ -17,7 +17,7 @@ use crate::syntax_adapter::{
     parse_string_token_value, strip_raw_ident,
 };
 
-pub const RULES: &[RuleSpec] = &[
+pub(crate) const RULES: &[RuleSpec] = &[
     LET_ELSE,
     BUILD_SCRIPT_CARGO_DIRECTIVES,
     CORE_FFI_C_TYPES,
@@ -48,7 +48,7 @@ pub const RULES: &[RuleSpec] = &[
 // 1. `let-else` (1.65::lang::let_else, C1)
 // ============================================================================
 
-pub const LET_ELSE: RuleSpec = RuleSpec {
+pub(crate) const LET_ELSE: RuleSpec = RuleSpec {
     id: "let-else",
     root_kinds: &[SyntaxKind::LET_STMT],
     filter: DetectorFilter::tokens(&[SyntaxKind::LET_KW, SyntaxKind::MATCH_KW]),
@@ -264,7 +264,7 @@ fn empty_or_discard_pat(pat: &SyntaxNode) -> bool {
 // 2. `build-script-cargo-directives` (1.77::note::cargo::pr12201, C1)
 // ============================================================================
 
-pub const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
+pub(crate) const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "rerun-if-changed",
     "rerun-if-env-changed",
     "rustc-link-arg",
@@ -283,7 +283,7 @@ pub const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "warning",
 ];
 
-pub const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
+pub(crate) const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
     id: "build-script-cargo-directives",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::custom_build(&["println", "writeln"]),
@@ -399,7 +399,7 @@ fn rewrite_cargo_literal_token_text(raw_lit: &str, is_links_metadata: bool) -> O
 // 3. `core-ffi-c-types` (1.64::lib::core_ffi_c, C1)
 // ============================================================================
 
-pub const CORE_FFI_C_TYPES: RuleSpec = RuleSpec {
+pub(crate) const CORE_FFI_C_TYPES: RuleSpec = RuleSpec {
     id: "core-ffi-c-types",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
     filter: DetectorFilter::all_idents(&["std", "os", "raw"]),
@@ -505,7 +505,7 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 4. `const-option-unwrap` (1.83::const::const_option, C1)
 // ============================================================================
 
-pub const CONST_OPTION_UNWRAP: RuleSpec = RuleSpec {
+pub(crate) const CONST_OPTION_UNWRAP: RuleSpec = RuleSpec {
     id: "const-option-unwrap",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Some", "None", "panic"]),
@@ -592,7 +592,7 @@ fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 5. `unsafe-extern` (1.82::lang::unsafe_extern_blocks, C1)
 // ============================================================================
 
-pub const UNSAFE_EXTERN: RuleSpec = RuleSpec {
+pub(crate) const UNSAFE_EXTERN: RuleSpec = RuleSpec {
     id: "unsafe-extern",
     root_kinds: &[SyntaxKind::EXTERN_BLOCK],
     filter: DetectorFilter::tokens(&[SyntaxKind::EXTERN_KW]),
@@ -618,7 +618,7 @@ fn check_unsafe_extern(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 6. `option-is-some-and` (1.70::lib::is_some_and, C3)
 // ============================================================================
 
-pub const OPTION_IS_SOME_AND: RuleSpec = RuleSpec {
+pub(crate) const OPTION_IS_SOME_AND: RuleSpec = RuleSpec {
     id: "option-is-some-and",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map_or", "unwrap_or"]),
@@ -659,7 +659,7 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 7. `option-is-none-or` (1.82::lib::is_none_or, C3)
 // ============================================================================
 
-pub const OPTION_IS_NONE_OR: RuleSpec = RuleSpec {
+pub(crate) const OPTION_IS_NONE_OR: RuleSpec = RuleSpec {
     id: "option-is-none-or",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map_or", "unwrap_or"]),
@@ -703,7 +703,7 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 8. `std-lazy-lock` (1.80::lib::lazy_cell, C1, `std`)
 // ============================================================================
 
-pub const STD_LAZY_LOCK: RuleSpec = RuleSpec {
+pub(crate) const STD_LAZY_LOCK: RuleSpec = RuleSpec {
     id: "std-lazy-lock",
     root_kinds: &[SyntaxKind::STATIC],
     filter: DetectorFilter::all_idents(&["Lazy"]),
@@ -734,7 +734,7 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 9. `std-is-terminal` (1.70::lib::is_terminal, C1, `std`)
 // ============================================================================
 
-pub const STD_IS_TERMINAL: RuleSpec = RuleSpec {
+pub(crate) const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     id: "std-is-terminal",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["atty"]),
@@ -772,7 +772,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 10. `arc-unwrap-or-clone` (1.76::lib::arc_unwrap_or_clone, C1)
 // ============================================================================
 
-pub const ARC_UNWRAP_OR_CLONE: RuleSpec = RuleSpec {
+pub(crate) const ARC_UNWRAP_OR_CLONE: RuleSpec = RuleSpec {
     id: "arc-unwrap-or-clone",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_unwrap", "unwrap_or_else", "clone"]),
@@ -859,7 +859,7 @@ fn check_arc_unwrap_or_clone(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 11. `io-read-to-string` (1.65::lib::io_read_to_string, C3, `std`)
 // ============================================================================
 
-pub const IO_READ_TO_STRING: RuleSpec = RuleSpec {
+pub(crate) const IO_READ_TO_STRING: RuleSpec = RuleSpec {
     id: "io-read-to-string",
     root_kinds: &[SyntaxKind::STMT_LIST],
     filter: DetectorFilter::all_idents(&["String", "new", "read_to_string"]),
@@ -1008,7 +1008,7 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 12. `byte-slice-trim-ascii` (1.80::lib::byte_slice_trim_ascii, C3)
 // ============================================================================
 
-pub const BYTE_SLICE_TRIM_ASCII: RuleSpec = RuleSpec {
+pub(crate) const BYTE_SLICE_TRIM_ASCII: RuleSpec = RuleSpec {
     id: "byte-slice-trim-ascii",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_ascii_whitespace"]),
@@ -1165,7 +1165,7 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 13. `vec-pop-if` (1.86::lib::vec_pop_if, C3)
 // ============================================================================
 
-pub const VEC_POP_IF: RuleSpec = RuleSpec {
+pub(crate) const VEC_POP_IF: RuleSpec = RuleSpec {
     id: "vec-pop-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::all_idents(&["last", "pop"]),
@@ -1276,7 +1276,7 @@ fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 14. `nonzero-const-min` (1.70::lib::nonzero_min_max, C1)
 // ============================================================================
 
-pub const NONZERO_CONST_MIN: RuleSpec = RuleSpec {
+pub(crate) const NONZERO_CONST_MIN: RuleSpec = RuleSpec {
     id: "nonzero-const-min",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["new", "unwrap"]),
@@ -1382,7 +1382,7 @@ fn check_nonzero_const_min(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 15. `task-ready` (1.64::lib::ready_macro, C1)
 // ============================================================================
 
-pub const TASK_READY: RuleSpec = RuleSpec {
+pub(crate) const TASK_READY: RuleSpec = RuleSpec {
     id: "task-ready",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Ready", "Pending"]),
@@ -1470,7 +1470,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 16. `iter-repeat-n` (1.82::lib::iter_repeat_n, C1)
 // ============================================================================
 
-pub const ITER_REPEAT_N: RuleSpec = RuleSpec {
+pub(crate) const ITER_REPEAT_N: RuleSpec = RuleSpec {
     id: "iter-repeat-n",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["repeat", "take"]),
@@ -1527,7 +1527,7 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 17. `option-get-or-insert-default` (1.83::lib::option_get_or_insert_default, C3)
 // ============================================================================
 
-pub const OPTION_GET_OR_INSERT_DEFAULT: RuleSpec = RuleSpec {
+pub(crate) const OPTION_GET_OR_INSERT_DEFAULT: RuleSpec = RuleSpec {
     id: "option-get-or-insert-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["get_or_insert_with", "default"]),
@@ -1559,7 +1559,7 @@ fn check_option_get_or_insert_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 18. `option-take-if` (1.80::lib::option_take_if, C3)
 // ============================================================================
 
-pub const OPTION_TAKE_IF: RuleSpec = RuleSpec {
+pub(crate) const OPTION_TAKE_IF: RuleSpec = RuleSpec {
     id: "option-take-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::all_idents(&["as_ref", "is_some_and", "take"]),
@@ -1633,7 +1633,7 @@ fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 19. `c-str-literals` (1.77::lang::c_str_literals, C1)
 // ============================================================================
 
-pub const C_STR_LITERALS: RuleSpec = RuleSpec {
+pub(crate) const C_STR_LITERALS: RuleSpec = RuleSpec {
     id: "c-str-literals",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_bytes_with_nul"]),
@@ -1748,7 +1748,7 @@ fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
 // 20. `pin-macro` (1.68::lib::pin_macro, C1)
 // ============================================================================
 
-pub const PIN_MACRO: RuleSpec = RuleSpec {
+pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
     id: "pin-macro",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
@@ -1775,7 +1775,7 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 21. `fs-exists` (1.81::lib::fs_try_exists, C1, `std`)
 // ============================================================================
 
-pub const FS_EXISTS: RuleSpec = RuleSpec {
+pub(crate) const FS_EXISTS: RuleSpec = RuleSpec {
     id: "fs-exists",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["Path", "new", "try_exists"]),
@@ -1832,7 +1832,7 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 22. `ptr-addr-eq` (1.76::lib::ptr_addr_eq, C3)
 // ============================================================================
 
-pub const PTR_ADDR_EQ: RuleSpec = RuleSpec {
+pub(crate) const PTR_ADDR_EQ: RuleSpec = RuleSpec {
     id: "ptr-addr-eq",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::EQ2]),
@@ -1911,7 +1911,7 @@ fn check_ptr_addr_eq(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 23. `string-leak` (1.72::lib::string_leak, C3)
 // ============================================================================
 
-pub const STRING_LEAK: RuleSpec = RuleSpec {
+pub(crate) const STRING_LEAK: RuleSpec = RuleSpec {
     id: "string-leak",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["Box", "leak", "into_boxed_str"]),
@@ -1958,7 +1958,7 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 24. `size-of-prelude` (1.80::lib::size_of_prelude, C1, `default = "off"`)
 // ============================================================================
 
-pub const SIZE_OF_PRELUDE: RuleSpec = RuleSpec {
+pub(crate) const SIZE_OF_PRELUDE: RuleSpec = RuleSpec {
     id: "size-of-prelude",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["size_of", "size_of_val", "align_of", "align_of_val"]),

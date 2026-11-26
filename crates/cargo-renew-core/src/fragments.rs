@@ -17,11 +17,11 @@ use rustc_hash::FxHashSet;
 use std::ops::Range;
 
 /// Maximum bracket nesting depth explored inside macro/attribute `TOKEN_TREE`s (`design.md §4.6`).
-pub const MAX_FRAGMENT_DEPTH: usize = 16;
+pub(crate) const MAX_FRAGMENT_DEPTH: usize = 16;
 
 /// Allowlist of standard / pure-expression macros where parsed expression arguments keep normal Rust
 /// expression evaluation semantics (`design.md §4.4`).
-pub fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
+pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
     let norm = macro_path
         .split("::")
         .map(strip_raw_ident)
@@ -67,7 +67,7 @@ pub fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub enum FragmentSourceKind {
+pub(crate) enum FragmentSourceKind {
     MacroArg {
         macro_name: String,
         allowlisted_pure_macro: bool,
@@ -79,7 +79,7 @@ pub enum FragmentSourceKind {
 
 /// Successfully parsed AST fragment inside a macro or attribute `TOKEN_TREE`.
 #[derive(Debug, Clone)]
-pub struct ExtractedFragment {
+pub(crate) struct ExtractedFragment {
     pub root: SyntaxNode,
     /// Offset in `body` (0-based after BOM strip) of byte `0` of `root`.
     pub body_offset: usize,
@@ -89,7 +89,7 @@ pub struct ExtractedFragment {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct FragmentStats {
+pub(crate) struct FragmentStats {
     pub skipped_macro_defs: usize,
     pub budget_skipped_macros: usize,
     pub macro_calls_seen: usize,
@@ -101,7 +101,7 @@ pub struct FragmentStats {
 
 /// Extracts AST fragments from all `MACRO_CALL` and `ATTR` nodes in `tree_root` (`body` is the
 /// exact source string from which `tree_root` was parsed, at `tree_body_base` inside the file's `body`).
-pub fn extract_fragments_from_tree(
+pub(crate) fn extract_fragments_from_tree(
     tree_root: &SyntaxNode,
     tree_src: &str,
     tree_body_base: usize,
@@ -169,7 +169,7 @@ pub fn extract_fragments_from_tree(
 }
 
 /// Real inner byte range of a `TOKEN_TREE` strictly between its opening and closing delimiter tokens.
-pub fn token_tree_inner_range(tt: &SyntaxNode) -> Option<Range<usize>> {
+pub(crate) fn token_tree_inner_range(tt: &SyntaxNode) -> Option<Range<usize>> {
     let first = tt.first_token()?;
     let last = tt.last_token()?;
     let matching_delim = matches!(

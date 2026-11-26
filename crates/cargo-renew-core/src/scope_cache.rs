@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 /// Parent attachment of an out-of-line module file `child.rs` (`mod child;` inside `parent_display_path`
 /// at `inline_module_chain`, e.g. `["inner"]` for `mod inner { mod child; }`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ParentAttachment {
+pub(crate) struct ParentAttachment {
     pub parent_display_path: String,
     pub inline_module_chain: Vec<String>,
     /// Rust identifier of the `mod <name>;` declaration in the parent scope (`Р3-3`).
@@ -20,7 +20,7 @@ pub struct ParentAttachment {
 }
 
 impl ParentAttachment {
-    pub fn parent_scope_key(&self) -> String {
+    pub(crate) fn parent_scope_key(&self) -> String {
         if self.inline_module_chain.is_empty() {
             self.parent_display_path.clone()
         } else {
@@ -42,7 +42,7 @@ struct CachedFileEntry {
 }
 
 /// Workspace-wide lazy, lock-free (`OnceLock` per file) cache of `Arc<ModuleScopeSummary>`.
-pub struct WorkspaceScopeCache {
+pub(crate) struct WorkspaceScopeCache {
     /// Keyed by `display_path` (workspace-relative `/` path).
     files: HashMap<String, CachedFileEntry>,
     /// Keyed by child `display_path` -> parent attachments (empty/absent for crate roots;
@@ -53,7 +53,7 @@ pub struct WorkspaceScopeCache {
 }
 
 impl WorkspaceScopeCache {
-    pub fn with_multi_parents_and_buffers(
+    pub(crate) fn with_multi_parents_and_buffers(
         file_entries: impl IntoIterator<Item = (String, PathBuf, RustEdition, Option<Arc<str>>)>,
         parents: HashMap<String, Vec<ParentAttachment>>,
     ) -> Self {
@@ -95,14 +95,17 @@ impl WorkspaceScopeCache {
     }
 
     /// Seeds `display_path`'s root scope summary when a worker has already built it (`Р5 §3.2`).
-    pub fn seed_file_root_scope(&self, display_path: &str, scope: Arc<ModuleScopeSummary>) {
+    pub(crate) fn seed_file_root_scope(&self, display_path: &str, scope: Arc<ModuleScopeSummary>) {
         if let Some(entry) = self.files.get(display_path) {
             let _ = entry.cell.set(Some(scope));
         }
     }
 
     /// Gets or lazily parses and summarizes `display_path` at most once across all worker threads.
-    pub fn get_file_root_scope(&self, display_path: &str) -> Option<Arc<ModuleScopeSummary>> {
+    pub(crate) fn get_file_root_scope(
+        &self,
+        display_path: &str,
+    ) -> Option<Arc<ModuleScopeSummary>> {
         let entry = self.files.get(display_path)?;
         entry
             .cell

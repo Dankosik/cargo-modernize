@@ -2,7 +2,7 @@ use cargo_renew_core::inventory::RustMinorVersion;
 use std::collections::BTreeMap;
 
 /// Parses `msrv_aliases! { 1,99,0 { BOX_INTO_NON_NULL } ... }` from `clippy_utils/src/msrvs.rs`.
-pub fn parse_clippy_msrvs(src: &str) -> BTreeMap<RustMinorVersion, Vec<String>> {
+pub(crate) fn parse_clippy_msrvs(src: &str) -> BTreeMap<RustMinorVersion, Vec<String>> {
     let mut map: BTreeMap<RustMinorVersion, Vec<String>> = BTreeMap::new();
     let Some(macro_idx) = src.find("msrv_aliases!") else {
         return map;
@@ -78,7 +78,7 @@ pub fn parse_clippy_msrvs(src: &str) -> BTreeMap<RustMinorVersion, Vec<String>> 
 }
 
 /// Matches Clippy MSRV gate constants from `ver` to a feature name or canonical item paths.
-pub fn match_msrvs_for_entry(
+pub(crate) fn match_msrvs_for_entry(
     gates_in_release: &[String],
     feature: Option<&str>,
     paths: &[String],

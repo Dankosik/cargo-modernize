@@ -3,23 +3,21 @@
 //! `catalog/text-rules.toml`, 1-to-1 correspondence with compiled `RuleSpec`s, paired `<id>.rs` /
 //! `<id>.fixed.rs` fixtures (`//~ <id>` positive & negative twins), and optional `rustc` compilation.
 
-use cargo_renew_core::context::{EnvTier, FileContext, TargetKind};
-use cargo_renew_core::engine::scan_file_default;
 use cargo_renew_core::inventory::RustMinorVersion;
-use cargo_renew_core::manifest_rules::ManifestRulesFile;
 use cargo_renew_core::rule::{
     CompiledRule, InventoryIndex, RawRuleEntryFile, RuleMeta, RuleTrackKind, validate_rule_metas,
 };
-use cargo_renew_core::rules::{all_rule_specs, find_rule_spec};
-use cargo_renew_core::syntax_adapter::RustEdition;
-use cargo_renew_core::text_rules::TextRulesFile;
 use cargo_renew_core::triage::TriageFile;
+use cargo_renew_core::{
+    EnvTier, FileContext, ManifestRulesFile, RustEdition, TargetKind, TextRulesFile,
+    all_rule_specs, find_rule_spec, scan_file_default,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub fn cmd_check_catalog(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
+pub(crate) fn cmd_check_catalog(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut filter_rule: Option<String> = None;
     let mut compile_fixtures = true;
     let mut strict_triage = true;

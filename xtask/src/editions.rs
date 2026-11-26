@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// Parses `src/SUMMARY.md` and the corresponding markdown chapters for `rust-2021` or `rust-2024`
 /// from an `edition-guide` tree (`<edition_guide_root>/src`).
-pub fn extract_edition_inventory(
+pub(crate) fn extract_edition_inventory(
     edition_guide_src: &Path,
     edition: &str,
     rust_version: RustMinorVersion,

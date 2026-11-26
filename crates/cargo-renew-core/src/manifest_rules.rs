@@ -128,12 +128,11 @@ pub struct WorkspaceManifestContext {
 
 /// Context for a single `Cargo.toml` being scanned (`root`, `member`, or standalone nested crate).
 #[derive(Debug, Clone)]
-pub struct TargetManifestInput<'a> {
+pub(crate) struct TargetManifestInput<'a> {
     pub is_workspace_root: bool,
     /// False for standalone nested crates/sub-workspaces (`fuzz/`, excluded `examples/<app>/`)
     /// where `.workspace = true` inheritance is rejected by Cargo.
     pub is_workspace_member: bool,
-    pub package_name: &'a str,
     pub effective_msrv: RustMinorVersion,
     pub msrv_reliable: bool,
     pub effective_edition: Option<RustEdition>,
@@ -144,7 +143,7 @@ pub struct TargetManifestInput<'a> {
 
 /// Structural finding produced on a `Cargo.toml` file.
 #[derive(Debug, Clone)]
-pub struct ManifestFinding {
+pub(crate) struct ManifestFinding {
     pub rule_id: String,
     pub rule_aliases: Vec<String>,
     pub since: RustMinorVersion,
@@ -282,7 +281,7 @@ impl EmitCtx<'_> {
 }
 
 /// Evaluates active `ManifestRuleSpec`s against `raw_manifest` (`Cargo.toml`).
-pub fn scan_manifest_toml(
+pub(crate) fn scan_manifest_toml(
     raw_manifest: &str,
     target: &TargetManifestInput<'_>,
     ws_ctx: &WorkspaceManifestContext,
@@ -776,7 +775,7 @@ fn full_line_entry_disk_range(
     Some(disk)
 }
 
-pub fn normalize_toml_value(val: &Value) -> String {
+pub(crate) fn normalize_toml_value(val: &Value) -> String {
     let mut cloned = val.clone();
     cloned.decor_mut().clear();
     cloned.to_string().trim().to_string()
@@ -826,7 +825,6 @@ resolver = "2"
         let target_virtual = TargetManifestInput {
             is_workspace_root: true,
             is_workspace_member: true,
-            package_name: "workspace",
             effective_msrv: RustMinorVersion::new(1, 85),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2021),
@@ -847,7 +845,6 @@ resolver = "2"
         let target_2021 = TargetManifestInput {
             is_workspace_root: true,
             is_workspace_member: true,
-            package_name: "demo",
             effective_msrv: RustMinorVersion::new(1, 85),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2021),
@@ -938,7 +935,6 @@ serde = { version = "1.0", default_features = false }
         let non_member = TargetManifestInput {
             is_workspace_root: false,
             is_workspace_member: false,
-            package_name: "sub",
             effective_msrv: RustMinorVersion::new(1, 99),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2024),

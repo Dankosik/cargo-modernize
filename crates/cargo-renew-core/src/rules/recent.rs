@@ -16,7 +16,7 @@ use crate::syntax_adapter::{
     strip_raw_ident,
 };
 
-pub const RULES: &[RuleSpec] = &[
+pub(crate) const RULES: &[RuleSpec] = &[
     DURATION_UNITS,
     STRIP_CIRCUMFIX,
     BOOL_OK_OR,
@@ -45,7 +45,7 @@ pub const RULES: &[RuleSpec] = &[
 // 1. `duration-units` (1.91::lib::duration_constructors_lite, C1)
 // ============================================================================
 
-pub const DURATION_UNITS: RuleSpec = RuleSpec {
+pub(crate) const DURATION_UNITS: RuleSpec = RuleSpec {
     id: "duration-units",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_secs"]),
@@ -123,7 +123,7 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 2. `strip-circumfix` (1.98::lib::strip_circumfix, C3)
 // ============================================================================
 
-pub const STRIP_CIRCUMFIX: RuleSpec = RuleSpec {
+pub(crate) const STRIP_CIRCUMFIX: RuleSpec = RuleSpec {
     id: "strip-circumfix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix", "starts_with"]),
@@ -252,7 +252,7 @@ fn patterns_cannot_overlap(p: &SyntaxNode, q: &SyntaxNode) -> bool {
 // 3. `bool-ok-or` (1.98::lib::bool_to_result, C1/C3)
 // ============================================================================
 
-pub const BOOL_OK_OR: RuleSpec = RuleSpec {
+pub(crate) const BOOL_OK_OR: RuleSpec = RuleSpec {
     id: "bool-ok-or",
     root_kinds: &[
         SyntaxKind::IF_EXPR,
@@ -391,7 +391,7 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 4. `assert-matches` (1.96::lib::assert_matches, C3)
 // ============================================================================
 
-pub const ASSERT_MATCHES: RuleSpec = RuleSpec {
+pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
     id: "assert-matches",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["assert", "debug_assert"]),
@@ -475,7 +475,7 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 5. `array-windows` (1.94::lib::array_windows, C3)
 // ============================================================================
 
-pub const ARRAY_WINDOWS: RuleSpec = RuleSpec {
+pub(crate) const ARRAY_WINDOWS: RuleSpec = RuleSpec {
     id: "array-windows",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["windows"]),
@@ -520,7 +520,7 @@ fn check_array_windows(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 6. `result-flatten` (1.89::lib::result_flattening, C3)
 // ============================================================================
 
-pub const RESULT_FLATTEN: RuleSpec = RuleSpec {
+pub(crate) const RESULT_FLATTEN: RuleSpec = RuleSpec {
     id: "result-flatten",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["and_then"]),
@@ -558,7 +558,7 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 7. `cell-update` (1.88::lib::cell_update, C3)
 // ============================================================================
 
-pub const CELL_UPDATE: RuleSpec = RuleSpec {
+pub(crate) const CELL_UPDATE: RuleSpec = RuleSpec {
     id: "cell-update",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["set", "get"]),
@@ -633,7 +633,7 @@ fn check_cell_update(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 8. `if-let-guard` (1.95::lang::if_let_guard, C3 with fallthrough safety gate)
 // ============================================================================
 
-pub const IF_LET_GUARD: RuleSpec = RuleSpec {
+pub(crate) const IF_LET_GUARD: RuleSpec = RuleSpec {
     id: "if-let-guard",
     root_kinds: &[SyntaxKind::MATCH_ARM],
     filter: DetectorFilter::tokens(&[SyntaxKind::MATCH_KW, SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
@@ -735,7 +735,7 @@ fn check_if_let_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 9. `trim-affix` (1.100::lib::trim_prefix_suffix, C3 — strictly `strip_*.unwrap_or`)
 // ============================================================================
 
-pub const TRIM_AFFIX: RuleSpec = RuleSpec {
+pub(crate) const TRIM_AFFIX: RuleSpec = RuleSpec {
     id: "trim-affix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix"]),
@@ -782,7 +782,7 @@ fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 10. `bool-toggle` (1.100::lib::bool_toggle, C3)
 // ============================================================================
 
-pub const BOOL_TOGGLE: RuleSpec = RuleSpec {
+pub(crate) const BOOL_TOGGLE: RuleSpec = RuleSpec {
     id: "bool-toggle",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::EQ, SyntaxKind::BANG]),
@@ -821,7 +821,7 @@ fn check_bool_toggle(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 11. `from-utf8-lossy-owned` (1.99::lib::string_from_utf8_lossy_owned, C1)
 // ============================================================================
 
-pub const FROM_UTF8_LOSSY_OWNED: RuleSpec = RuleSpec {
+pub(crate) const FROM_UTF8_LOSSY_OWNED: RuleSpec = RuleSpec {
     id: "from-utf8-lossy-owned",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_utf8_lossy"]),
@@ -926,7 +926,7 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 12. `char-max-len` (1.93::lib::char_max_len_assoc, C1)
 // ============================================================================
 
-pub const CHAR_MAX_LEN: RuleSpec = RuleSpec {
+pub(crate) const CHAR_MAX_LEN: RuleSpec = RuleSpec {
     id: "char-max-len",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["encode_utf8", "encode_utf16"]),
@@ -979,7 +979,7 @@ fn check_char_max_len(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 13. `cfg-boolean-literals` (1.88::lang::cfg_boolean_literals, C1)
 // ============================================================================
 
-pub const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
+pub(crate) const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
     id: "cfg-boolean-literals",
     root_kinds: &[SyntaxKind::ATTR],
     filter: DetectorFilter::any_ident(&["cfg", "cfg_attr"]),
@@ -1007,7 +1007,7 @@ fn check_cfg_boolean_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 14. `slice-as-array` (1.93::lib::core_slice_as_array, C3)
 // ============================================================================
 
-pub const SLICE_AS_ARRAY: RuleSpec = RuleSpec {
+pub(crate) const SLICE_AS_ARRAY: RuleSpec = RuleSpec {
     id: "slice-as-array",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_from", "ok"]),
@@ -1070,7 +1070,7 @@ fn check_slice_as_array(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 15. `box-into-non-null` (1.99::lib::box_vec_non_null, C1)
 // ============================================================================
 
-pub const BOX_INTO_NON_NULL: RuleSpec = RuleSpec {
+pub(crate) const BOX_INTO_NON_NULL: RuleSpec = RuleSpec {
     id: "box-into-non-null",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["into_raw", "from_raw"]),
@@ -1203,7 +1203,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 16. `map-or-default` (1.98::lib::result_option_map_or_default, C3)
 // ============================================================================
 
-pub const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
+pub(crate) const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
     id: "map-or-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["map", "unwrap_or_default"]),
@@ -1241,7 +1241,7 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 17. `vec-from-fn` (1.100::lib::vec_from_fn, C1)
 // ============================================================================
 
-pub const VEC_FROM_FN: RuleSpec = RuleSpec {
+pub(crate) const VEC_FROM_FN: RuleSpec = RuleSpec {
     id: "vec-from-fn",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["map", "collect"]),
@@ -1357,7 +1357,7 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 18. `non-null-from-ref` (1.89::lib::non_null_from_ref, C1)
 // ============================================================================
 
-pub const NON_NULL_FROM_REF: RuleSpec = RuleSpec {
+pub(crate) const NON_NULL_FROM_REF: RuleSpec = RuleSpec {
     id: "non-null-from-ref",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["NonNull", "from"]),
@@ -1417,7 +1417,7 @@ fn check_non_null_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 19. `floor-char-boundary` (1.91::lib::round_char_boundary, C3)
 // ============================================================================
 
-pub const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
+pub(crate) const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
     id: "floor-char-boundary",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_char_boundary"]),
@@ -1555,7 +1555,7 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 20. `path-is-empty` (1.98::lib::path_is_empty, C1)
 // ============================================================================
 
-pub const PATH_IS_EMPTY: RuleSpec = RuleSpec {
+pub(crate) const PATH_IS_EMPTY: RuleSpec = RuleSpec {
     id: "path-is-empty",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["as_os_str", "is_empty"]),
@@ -1586,7 +1586,7 @@ fn check_path_is_empty(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 21. `cfg-select` (1.95::lang::cfg_select, C1)
 // ============================================================================
 
-pub const CFG_SELECT: RuleSpec = RuleSpec {
+pub(crate) const CFG_SELECT: RuleSpec = RuleSpec {
     id: "cfg-select",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["cfg_if"]),
@@ -1611,7 +1611,7 @@ fn check_cfg_select(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 // 22. `local-key-cell-update` (1.99::lib::local_key_cell_update, C3)
 // ============================================================================
 
-pub const LOCAL_KEY_CELL_UPDATE: RuleSpec = RuleSpec {
+pub(crate) const LOCAL_KEY_CELL_UPDATE: RuleSpec = RuleSpec {
     id: "local-key-cell-update",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["with", "set", "get"]),

@@ -311,7 +311,10 @@ pub struct NodeEffectiveContext {
 
 /// Inspects crate-root inner attributes (`#![no_std]`, `#![cfg_attr(..., no_std)]`) and top-level
 /// `extern crate alloc;` / `extern crate std;` in a crate root `SyntaxNode` to refine `EnvTier`.
-pub fn detect_crate_root_env_tier(root: &SyntaxNode, target_kind: TargetKind) -> (EnvTier, bool) {
+pub(crate) fn detect_crate_root_env_tier(
+    root: &SyntaxNode,
+    target_kind: TargetKind,
+) -> (EnvTier, bool) {
     if matches!(
         target_kind,
         TargetKind::CustomBuild | TargetKind::ProcMacro | TargetKind::Test
@@ -452,7 +455,7 @@ pub(crate) fn top_level_cfg_conjuncts(pred: &str) -> Vec<&str> {
 
 /// Applies a single compact attribute (`#[...]` or `#![...]`) to an `InheritedModContext`.
 /// Shared between module-edge discovery (`scan_scope.rs`) and intra-file AST evaluation (`compute_node_effective_context`).
-pub fn apply_compact_attr_to_mod_ctx(
+pub(crate) fn apply_compact_attr_to_mod_ctx(
     compact: &str,
     expected_std_cfg: Option<&str>,
     ctx: &mut InheritedModContext,
@@ -555,7 +558,7 @@ fn record_expect_tool_namespaces(compact: &str, ctx: &mut InheritedModContext) {
 }
 
 /// Computes `NodeEffectiveContext` at `main_node` inside the main file's syntax tree.
-pub fn compute_node_effective_context(
+pub(crate) fn compute_node_effective_context(
     main_node: &SyntaxNode,
     file_ctx: &FileContext,
 ) -> NodeEffectiveContext {
@@ -767,7 +770,7 @@ fn parse_rustversion_since(compact_attr: &str) -> Option<RustMinorVersion> {
 }
 
 /// Parses `#[clippy::msrv = "1.NN"]`, `#![clippy::msrv = "1.NN"]`, or `#[cfg_attr(clippy, clippy::msrv = "1.NN")]`.
-pub fn parse_clippy_msrv_attr(compact_attr: &str) -> Option<RustMinorVersion> {
+pub(crate) fn parse_clippy_msrv_attr(compact_attr: &str) -> Option<RustMinorVersion> {
     let body = compact_attr
         .strip_prefix("#![")
         .or_else(|| compact_attr.strip_prefix("#["))?
@@ -797,7 +800,7 @@ fn parse_clippy_msrv_meta_item(item: &str) -> Option<RustMinorVersion> {
 }
 
 /// Classifies `main_node` into `Body`, `InternalItem`, or `PublicSurface` (`design.md §4.6`, `Р2-4`).
-pub fn classify_semver_position(
+pub(crate) fn classify_semver_position(
     main_node: &SyntaxNode,
     is_published_api_target: bool,
     under_cfg_test: bool,
@@ -900,7 +903,7 @@ fn has_unrestricted_pub_or_trait_impl(item: &SyntaxNode) -> bool {
 }
 
 /// Unrestricted `pub` (excludes `pub(crate)`, `pub(super)`, `pub(in ...)`).
-pub fn is_unrestricted_pub(node: &SyntaxNode) -> bool {
+pub(crate) fn is_unrestricted_pub(node: &SyntaxNode) -> bool {
     let Some(vis) = node.children().find(|c| c.kind() == SyntaxKind::VISIBILITY) else {
         return false;
     };
@@ -925,7 +928,7 @@ fn is_trait_impl(impl_node: &SyntaxNode) -> bool {
 /// const pattern, enum discriminant (`VARIANT`), `CONST_ARG`, or `CONST_PARAM` default.
 /// Returns `None` (`Unknown`) when the tree ends before `SOURCE_FILE` (e.g. inside a macro fragment)
 /// without hitting a decisive ancestor.
-pub fn check_in_const(node: &SyntaxNode) -> Option<bool> {
+pub(crate) fn check_in_const(node: &SyntaxNode) -> Option<bool> {
     let mut prev: Option<SyntaxNode> = None;
     for anc in node.ancestors() {
         let has_tok = |k: SyntaxKind| anc.children_with_tokens().any(|e| e.kind() == k);
@@ -978,23 +981,6 @@ pub fn check_in_const(node: &SyntaxNode) -> Option<bool> {
     None
 }
 
-/// Checks whether `node` is inside an `unsafe { ... }` block or `unsafe fn`.
-pub fn check_in_unsafe(node: &SyntaxNode) -> Option<bool> {
-    for anc in node.ancestors() {
-        let has_unsafe = anc
-            .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::UNSAFE_KW);
-        match anc.kind() {
-            SyntaxKind::BLOCK_EXPR if has_unsafe => return Some(true),
-            SyntaxKind::FN => return Some(has_unsafe),
-            SyntaxKind::CLOSURE_EXPR => return Some(false),
-            SyntaxKind::SOURCE_FILE => return Some(false),
-            _ => {}
-        }
-    }
-    None
-}
-
 pub(crate) fn compact_attr_tokens(node: &SyntaxNode) -> String {
     let mut out = String::new();
     for tok in node
@@ -1022,7 +1008,7 @@ fn split_top_level_comma_once(s: &str) -> Option<(&str, &str)> {
 
 /// Normalizes a Clippy lint identifier (`"manual-is-variant-and"` or `"clippy::manual_is_variant_and"`)
 /// into canonical `"clippy::<snake_case>"`.
-pub fn normalize_clippy_lint_name(raw: &str) -> String {
+pub(crate) fn normalize_clippy_lint_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let bare = trimmed.strip_prefix("clippy::").unwrap_or(trimmed);
     format!("clippy::{}", bare.replace('-', "_"))
@@ -1030,7 +1016,7 @@ pub fn normalize_clippy_lint_name(raw: &str) -> String {
 
 /// Updates `allowed` according to an outer/inner Rust lint attribute (`#[allow(...)]`, `#![expect(...)]`,
 /// `#[warn(...)]`, `#[deny(...)]`, `#[forbid(...)]`), ignoring `reason = "..."` arguments.
-pub fn apply_lint_attr_to_allowed_clippy(
+pub(crate) fn apply_lint_attr_to_allowed_clippy(
     compact_attr: &str,
     allowed: &mut std::collections::BTreeSet<String>,
 ) {

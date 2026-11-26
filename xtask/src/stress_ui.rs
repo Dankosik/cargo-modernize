@@ -1,10 +1,10 @@
 use crate::git_repo;
-use cargo_renew_core::catalog::CatalogBundle;
-use cargo_renew_core::context::{EnvTier, FileContext, InheritedModContext, TargetKind};
-use cargo_renew_core::engine::{ScanFileOptions, scan_file_with_options};
 use cargo_renew_core::inventory::RustMinorVersion;
 use cargo_renew_core::rule::CompiledRule;
-use cargo_renew_core::syntax_adapter::RustEdition;
+use cargo_renew_core::{
+    CatalogBundle, EnvTier, FileContext, InheritedModContext, RustEdition, ScanFileOptions,
+    TargetKind, scan_file_with_options,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::time::Instant;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB (`T02-engine.md`)
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024; // 16 MiB (`design.md §4.6`)
 
-pub fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
+pub(crate) fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut rust_repo: Option<PathBuf> = None;
     let mut git_ref = String::from("1.100.0");
     let mut max_ms: f64 = 200.0;

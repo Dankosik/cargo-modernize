@@ -1,9 +1,6 @@
-use cargo_renew_core::catalog::CatalogBundle;
-use cargo_renew_core::context::FileContext;
-use cargo_renew_core::engine::scan_file_default;
 use cargo_renew_core::inventory::RustMinorVersion;
 use cargo_renew_core::rule::{Applicability, CompiledRule};
-use cargo_renew_core::syntax_adapter::RustEdition;
+use cargo_renew_core::{CatalogBundle, FileContext, RustEdition, scan_file_default};
 use proptest::prelude::*;
 
 fn builtin_rules_subset(ids: &[&str]) -> Vec<CompiledRule> {

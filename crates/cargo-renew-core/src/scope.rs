@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 /// Resolution outcome for a path expression/type at a specific AST location.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Res {
+pub(crate) enum Res {
     /// Resolved to an external/canonical crate path (e.g. `std::time::Duration`, `tokio::time::Duration`).
     Path(String),
     /// Defined locally in the current module/crate (`struct`, `fn`, `use crate::...`, `Self`, etc.).
@@ -94,7 +94,7 @@ impl ParentScopeLoader for () {
 /// Extracts segment names of a path-like AST node (`NAME_REF`, `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`),
 /// normalizing raw identifiers (`r#Duration` -> `Duration`) and dropping generic argument lists.
 /// Returns `None` for type-anchored paths (`<T as Trait>::Assoc`).
-pub fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<String>)> {
+pub(crate) fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<String>)> {
     match node.kind() {
         SyntaxKind::NAME_REF => {
             let tok = node.first_token()?;
@@ -141,7 +141,7 @@ pub fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<String>)> {
 
 /// Builds a `ModuleScopeSummary` tree for a `SOURCE_FILE` (or standalone `ITEM_LIST`),
 /// recursively summarizing inline `mod name { ... }` children with `inline_parent` links.
-pub fn summarize_source_file_scopes(
+pub(crate) fn summarize_source_file_scopes(
     root: &SyntaxNode,
     file_scope_key: &str,
     external_parent_key: Option<String>,
@@ -510,7 +510,7 @@ struct ResolveCtx<'a> {
 /// `file_scope` (the file's pre-built `ModuleScopeSummary`), `effective_env_tier`,
 /// `effective_msrv`, `file_ctx`, and lazy `parent_loader`.
 #[allow(clippy::too_many_arguments)]
-pub fn resolve_path_at(
+pub(crate) fn resolve_path_at(
     leading_coloncolon: bool,
     segs: &[String],
     at_main_node: &SyntaxNode,
@@ -1213,7 +1213,7 @@ fn is_shadowed_by_type_param(node: &SyntaxNode, ident: &str) -> bool {
 
 /// Rust standard/core prelude table parameterized by `(edition, env_tier, msrv)`
 /// (derived from `library/core/src/prelude/` and `library/std/src/prelude/v1.rs`).
-pub fn lookup_prelude_item(
+pub(crate) fn lookup_prelude_item(
     ident: &str,
     edition: RustEdition,
     env_tier: &EnvTier,

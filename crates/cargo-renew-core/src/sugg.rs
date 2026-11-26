@@ -34,7 +34,7 @@ pub enum ReplacementKind {
 ///
 /// Peels redundant outer parentheses, then wraps in `(...)` if operator precedence or
 /// lexical tokenization (`1.` float literal) would alter parsing.
-pub fn recv(expr: &SyntaxNode) -> String {
+pub(crate) fn recv(expr: &SyntaxNode) -> String {
     let inner = strip_plain_parens(expr);
     let text = inner.text().to_string();
     let trimmed = text.trim();
@@ -100,7 +100,7 @@ fn needs_receiver_parens(node: &SyntaxNode, text: &str) -> bool {
 /// - `!c` -> `c`
 /// - `a == b` <-> `a != b`
 /// - Does NOT flip `<`/`>`/`<=`/`>=` because `!(NaN < x) != (NaN >= x)` on `f32`/`f64`!
-pub fn negate(expr: &SyntaxNode) -> String {
+pub(crate) fn negate(expr: &SyntaxNode) -> String {
     let stripped = strip_plain_parens(expr);
     if stripped.kind() == SyntaxKind::LITERAL {
         if stripped.text() == "true" {
@@ -158,7 +158,7 @@ pub fn negate(expr: &SyntaxNode) -> String {
 }
 
 /// Negates `expr` (`NaN`-safe) and parenthesizes it so it can act as a `.method(...)` receiver.
-pub fn negate_recv(expr: &SyntaxNode) -> String {
+pub(crate) fn negate_recv(expr: &SyntaxNode) -> String {
     let neg = negate(expr);
     let stripped = strip_plain_parens(expr);
     // Only `!x` / `a != b` / `!(...)` need wrapping before `.method()`, whereas an unwrapped
@@ -179,7 +179,12 @@ pub fn negate_recv(expr: &SyntaxNode) -> String {
 
 /// Selects `std_path` when `std` is unconditionally active at `at`, or `core_path` in `#![no_std]` /
 /// conditional-std environments (respecting `#[cfg(feature = "std")]` blocks).
-pub fn qualify(ctx: &RuleCtx<'_>, at: &SyntaxNode, core_path: &str, std_path: &str) -> String {
+pub(crate) fn qualify(
+    ctx: &RuleCtx<'_>,
+    at: &SyntaxNode,
+    core_path: &str,
+    std_path: &str,
+) -> String {
     if ctx.supports_std(at) {
         std_path.to_string()
     } else {
@@ -189,7 +194,7 @@ pub fn qualify(ctx: &RuleCtx<'_>, at: &SyntaxNode, core_path: &str, std_path: &s
 
 /// Safely qualifies a root crate module path (`core::ffi` vs `std::ffi`), guarding against local
 /// shadowing (`mod core {}` -> `::core::ffi`) and Edition 2015 without `extern crate core;`.
-pub fn qualify_root_mod(
+pub(crate) fn qualify_root_mod(
     ctx: &RuleCtx<'_>,
     at: &SyntaxNode,
     core_mod: &str,
@@ -279,7 +284,7 @@ fn is_root_crate_shadowed(
 ///   and is not already parenthesized.
 /// - Reuses a plain `{ ... }` block as `else { ... };`, while wrapping `unsafe { ... }` / labeled
 ///   blocks and non-block diverging expressions in `else { ... };`.
-pub fn format_let_else(
+pub(crate) fn format_let_else(
     pat: &SyntaxNode,
     scrut: &SyntaxNode,
     diverge: &SyntaxNode,
@@ -343,7 +348,7 @@ fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
 /// 1. Parses `replacement` as `kind` under `edition` (must produce zero syntax errors).
 /// 2. If the edit sits inside an enclosing `MACRO_CALL`, splices the edit into the enclosing
 ///    `MACRO_CALL` source slice and verifies the whole `MACRO_CALL` still parses cleanly!
-pub fn validate_replacement(
+pub(crate) fn validate_replacement(
     raw_file: &str,
     disk_range: Range<usize>,
     replacement: &str,

@@ -2,7 +2,7 @@ use cargo_renew_core::inventory::RustMinorVersion;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LangFeatureRecord {
+pub(crate) struct LangFeatureRecord {
     pub feature: String,
     pub since: RustMinorVersion,
     pub issue: Option<u32>,
@@ -11,7 +11,7 @@ pub struct LangFeatureRecord {
 
 /// Parses `compiler/rustc_feature/src/accepted.rs` strictly inside the
 /// `accepted features` group (excluding the `for testing purposes` group).
-pub fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<LangFeatureRecord>> {
+pub(crate) fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<LangFeatureRecord>> {
     let mut by_version: BTreeMap<RustMinorVersion, Vec<LangFeatureRecord>> = BTreeMap::new();
     let mut in_accepted_group = false;
     let mut doc_lines: Vec<String> = Vec::new();

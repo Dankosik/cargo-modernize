@@ -13,7 +13,7 @@ const SPARSE_CONE_DIRS: &[&str] = &[
     "src/doc/edition-guide",
 ];
 
-pub fn ensure_sparse_rust_repo(
+pub(crate) fn ensure_sparse_rust_repo(
     cache_dir: &Path,
     required_tags: &[RustMinorVersion],
     need_beta: bool,
@@ -86,7 +86,7 @@ pub fn ensure_sparse_rust_repo(
     Ok(())
 }
 
-pub fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<String, String> {
+pub(crate) fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<String, String> {
     run_git(repo_dir.into(), &["checkout", "-f", "-q", git_ref])?;
     let sha = git_stdout(repo_dir, &["rev-parse", "--short=12", "HEAD"])?;
     Ok(sha.trim().to_string())
@@ -94,7 +94,7 @@ pub fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<String, String> {
 
 /// Ensures `tests/ui`, `tests/rustdoc-ui`, and `tests/crashes` are added to the sparse-checkout
 /// cone of `cache_dir` and checks out `git_ref` (e.g. `"1.100.0"`).
-pub fn ensure_sparse_ui_suite(cache_dir: &Path, git_ref: &str) -> Result<String, String> {
+pub(crate) fn ensure_sparse_ui_suite(cache_dir: &Path, git_ref: &str) -> Result<String, String> {
     if !cache_dir.join(".git").exists() {
         ensure_sparse_rust_repo(cache_dir, &[RustMinorVersion::new(1, 100)], false)?;
     }
@@ -166,7 +166,7 @@ pub fn ensure_sparse_ui_suite(cache_dir: &Path, git_ref: &str) -> Result<String,
 /// In `rust-lang/rust`, `src/doc/edition-guide` is a git submodule, so if it is not populated
 /// inside `rust_repo`, we clone `https://github.com/rust-lang/edition-guide.git` (`--depth 1`)
 /// into `edition_cache_dir`.
-pub fn ensure_edition_guide_src(
+pub(crate) fn ensure_edition_guide_src(
     rust_repo: &Path,
     edition_cache_dir: &Path,
 ) -> Result<(PathBuf, String), String> {

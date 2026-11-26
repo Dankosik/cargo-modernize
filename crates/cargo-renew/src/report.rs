@@ -10,11 +10,11 @@ use cargo_renew_core::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const TEXT_REPORT_FORMAT_VERSION: u32 = 1;
-pub const TABLE_COLLAPSE_THRESHOLD: usize = 50;
+pub(crate) const TEXT_REPORT_FORMAT_VERSION: u32 = 1;
+pub(crate) const TABLE_COLLAPSE_THRESHOLD: usize = 50;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ReportRenderOptions {
+pub(crate) struct ReportRenderOptions {
     pub summary_only: bool,
     pub is_narrowed: bool,
     pub is_check_mode: bool,
@@ -56,7 +56,7 @@ impl ApplicabilityBucket {
     }
 }
 
-pub fn render_text_report(
+pub(crate) fn render_text_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     opts: ReportRenderOptions,
@@ -135,7 +135,7 @@ pub fn render_text_report(
 
 /// Renders one non-collapsing line per site (`path:line:col: rule-id [since 1.NN, Applicability, fp8] old -> new`)
 /// plus `warning:` lines and the `summary:` footer (`--format compact`, `design.md §4.7`, `Р3-6`).
-pub fn render_compact_report(
+pub(crate) fn render_compact_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     opts: ReportRenderOptions,
@@ -193,7 +193,7 @@ pub fn render_compact_report(
 }
 
 /// Renders non-collapsing native GitHub Actions workflow commands (`--format github`, `Р5 §5.3`).
-pub fn render_github_report(
+pub(crate) fn render_github_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     opts: ReportRenderOptions,
@@ -710,7 +710,7 @@ struct JsonBasisEntry<'a> {
     static_manifest: bool,
 }
 
-pub fn render_json_report(
+pub(crate) fn render_json_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     catalog: &CatalogBundle,

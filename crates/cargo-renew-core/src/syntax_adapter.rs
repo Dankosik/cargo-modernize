@@ -5,39 +5,19 @@
 //! fragment entry points, and typed AST literal extractors are exposed through this module.
 
 use ra_ap_parser::{Input, LexedStr, Output, Step, TopEntryPoint};
-pub use ra_ap_syntax::ast::AstToken;
+pub(crate) use ra_ap_syntax::ast::AstToken;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
 
-pub use ra_ap_syntax::{
-    AstNode, Direction, GreenNode, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode,
-    SyntaxToken, TextRange, TextSize, TokenAtOffset, WalkEvent, ast,
+pub(crate) use ra_ap_syntax::{
+    AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, WalkEvent,
+    ast,
 };
 
-/// Thread-safe (`Send + Sync`) handle to an immutable syntax subtree backed by `GreenNode`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SharedSyntaxNode {
-    green: GreenNode,
-}
-
-impl SharedSyntaxNode {
-    #[inline]
-    pub fn from_node(node: &SyntaxNode) -> Self {
-        Self {
-            green: node.green().to_owned(),
-        }
-    }
-
-    #[inline]
-    pub fn to_node(&self) -> SyntaxNode {
-        SyntaxNode::new_root(self.green.clone())
-    }
-}
-
-/// Default maximum AST nesting depth before subtrees are skipped (`design.md §4.6`).
-pub const MAX_AST_DEPTH: usize = 500;
+/// Default maximum AST nesting depth before subtrees are skipped.
+pub(crate) const MAX_AST_DEPTH: usize = 500;
 
 /// Rust language edition supported for target analysis (`2015`..=`2024`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -101,18 +81,13 @@ impl FromStr for RustEdition {
 
 /// Normalizes a Rust raw identifier (`r#ident` -> `ident`).
 #[inline]
-pub fn strip_raw_ident(text: &str) -> &str {
+pub(crate) fn strip_raw_ident(text: &str) -> &str {
     text.strip_prefix("r#").unwrap_or(text)
-}
-
-#[inline]
-pub fn ident_eq(a: &str, b: &str) -> bool {
-    strip_raw_ident(a) == strip_raw_ident(b)
 }
 
 /// Returns true if `kind` is whitespace, a regular comment, or a doc-comment node/token.
 #[inline]
-pub fn is_noise_kind(kind: SyntaxKind) -> bool {
+pub(crate) fn is_noise_kind(kind: SyntaxKind) -> bool {
     kind.is_trivia()
         || matches!(
             kind,
@@ -122,7 +97,7 @@ pub fn is_noise_kind(kind: SyntaxKind) -> bool {
 
 /// Returns true if `kind` is any comment token (`//`, `/*`, `///`, `//!`, `/**`, `/*!`).
 #[inline]
-pub fn is_comment_token_kind(kind: SyntaxKind) -> bool {
+pub(crate) fn is_comment_token_kind(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::COMMENT | SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT
@@ -131,46 +106,30 @@ pub fn is_comment_token_kind(kind: SyntaxKind) -> bool {
 
 /// Returns true if `kind` is an identifier or any Rust contextual keyword (`cfg`, `raw`, `default`, `union`, `macro_rules`, etc.).
 #[inline]
-pub fn is_ident_like(kind: SyntaxKind) -> bool {
+pub(crate) fn is_ident_like(kind: SyntaxKind) -> bool {
     kind == SyntaxKind::IDENT
         || kind.is_contextual_keyword(RustEdition::Edition2024.to_ra())
         || kind.is_contextual_keyword(RustEdition::Edition2015.to_ra())
 }
 
-/// Returns true if `kind` is a string, byte-string, C-string, char, or byte literal token.
-#[inline]
-pub fn is_string_or_char_token_kind(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::STRING
-            | SyntaxKind::BYTE_STRING
-            | SyntaxKind::C_STRING
-            | SyntaxKind::CHAR
-            | SyntaxKind::BYTE
-    )
-}
-
 /// View over raw file text that strips an optional leading 3-byte UTF-8 BOM (`\xEF\xBB\xBF`)
 /// without ever normalizing `\r\n` to `\n`, preserving exact disk byte offsets via `bom_len`.
 #[derive(Debug, Clone, Copy)]
-pub struct Utf8BomText<'a> {
-    pub raw: &'a str,
+pub(crate) struct Utf8BomText<'a> {
     pub body: &'a str,
     pub bom_len: usize,
 }
 
 impl<'a> Utf8BomText<'a> {
-    pub fn new(raw: &'a str) -> Self {
+    pub(crate) fn new(raw: &'a str) -> Self {
         if let Some(stripped) = raw.strip_prefix('\u{FEFF}') {
             debug_assert_eq!(raw.len() - stripped.len(), 3);
             Self {
-                raw,
                 body: stripped,
                 bom_len: 3,
             }
         } else {
             Self {
-                raw,
                 body: raw,
                 bom_len: 0,
             }
@@ -178,12 +137,7 @@ impl<'a> Utf8BomText<'a> {
     }
 
     #[inline]
-    pub const fn to_disk_offset(&self, body_offset: usize) -> usize {
-        self.bom_len + body_offset
-    }
-
-    #[inline]
-    pub fn to_disk_range(&self, body_range: Range<usize>) -> Range<usize> {
+    pub(crate) fn to_disk_range(self, body_range: Range<usize>) -> Range<usize> {
         (self.bom_len + body_range.start)..(self.bom_len + body_range.end)
     }
 }
@@ -286,13 +240,13 @@ impl LineIndex {
 
 /// Parsed source file with syntax node and error count.
 #[derive(Debug, Clone)]
-pub struct ParsedSource {
+pub(crate) struct ParsedSource {
     pub root: SyntaxNode,
     pub error_count: usize,
 }
 
 /// Parses a complete Rust source text (after stripping UTF-8 BOM if any) using `edition`.
-pub fn parse_source_file(body: &str, edition: RustEdition) -> ParsedSource {
+pub(crate) fn parse_source_file(body: &str, edition: RustEdition) -> ParsedSource {
     let parse = SourceFile::parse(body, edition.to_ra());
     let errors = parse.errors();
     ParsedSource {
@@ -301,10 +255,9 @@ pub fn parse_source_file(body: &str, edition: RustEdition) -> ParsedSource {
     }
 }
 
-/// Entry points used for fragment parsing (`design.md §4.6`, `T02`).
+/// Entry points used for fragment parsing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FragmentEntryPoint {
-    SourceFile,
+pub(crate) enum FragmentEntryPoint {
     Expr,
     MacroStmts,
     MacroItems,
@@ -316,7 +269,6 @@ pub enum FragmentEntryPoint {
 impl FragmentEntryPoint {
     const fn to_ra(self) -> TopEntryPoint {
         match self {
-            Self::SourceFile => TopEntryPoint::SourceFile,
             Self::Expr => TopEntryPoint::Expr,
             Self::MacroStmts => TopEntryPoint::MacroStmts,
             Self::MacroItems => TopEntryPoint::MacroItems,
@@ -329,7 +281,7 @@ impl FragmentEntryPoint {
 
 /// Parses a standalone snippet string at `entry` with `edition` without `catch_unwind`.
 /// Returns `Ok(SyntaxNode)` iff there are zero lexing and grammar errors.
-pub fn parse_snippet(
+pub(crate) fn parse_snippet(
     text: &str,
     entry: FragmentEntryPoint,
     edition: RustEdition,
@@ -347,14 +299,14 @@ pub fn parse_snippet(
 
 /// Single-lex token buffer over a `&str` (`LexedStr`), supporting $O(1)$-sliced fragment parsing
 /// that checks `Output` errors BEFORE allocating `SyntaxTreeBuilder`.
-pub struct LexedBuffer<'a> {
+pub(crate) struct LexedBuffer<'a> {
     raw: &'a str,
     lexed: LexedStr<'a>,
     edition: RustEdition,
 }
 
 impl<'a> LexedBuffer<'a> {
-    pub fn new(text: &'a str, edition: RustEdition) -> Self {
+    pub(crate) fn new(text: &'a str, edition: RustEdition) -> Self {
         Self {
             raw: text,
             lexed: LexedStr::new(edition.to_ra(), text),
@@ -363,50 +315,35 @@ impl<'a> LexedBuffer<'a> {
     }
 
     #[inline]
-    pub fn as_str(&self) -> &'a str {
-        self.raw
-    }
-
-    #[inline]
-    pub fn edition(&self) -> RustEdition {
-        self.edition
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.lexed.len()
     }
 
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.lexed.is_empty()
     }
 
     #[inline]
-    pub fn kind(&self, idx: usize) -> SyntaxKind {
+    pub(crate) fn kind(&self, idx: usize) -> SyntaxKind {
         self.lexed.kind(idx)
     }
 
     #[inline]
-    pub fn text(&self, idx: usize) -> &'a str {
+    pub(crate) fn text(&self, idx: usize) -> &'a str {
         &self.raw[self.lexed.text_range(idx)]
     }
 
     #[inline]
-    pub fn text_range(&self, idx: usize) -> Range<usize> {
+    pub(crate) fn text_range(&self, idx: usize) -> Range<usize> {
         self.lexed.text_range(idx)
-    }
-
-    #[inline]
-    pub fn error(&self, idx: usize) -> Option<&str> {
-        self.lexed.error(idx)
     }
 
     /// Parses a token subrange `tok_range` (`tok_lo..tok_hi`) using `entry`.
     /// Increments `budget_counter` by the number of tokens inspected (`tok_hi - tok_lo`).
     /// Returns `Some((root_node, byte_start_in_buffer))` iff zero lex errors and zero parser
     /// errors occurred, without allocating `SyntaxTreeBuilder` on failed candidates.
-    pub fn parse_slice(
+    pub(crate) fn parse_slice(
         &self,
         mut tok_range: Range<usize>,
         entry: FragmentEntryPoint,
@@ -631,38 +568,8 @@ fn build_slice_syntax_node(
     Some(root)
 }
 
-/// Iteratively walks `root` in preorder using `rowan`'s heap-free cursor, skipping any subtree
-/// whose depth exceeds `max_depth`. Returns the count of skipped subtrees.
-pub fn walk_bounded_preorder(
-    root: &SyntaxNode,
-    max_depth: usize,
-    mut on_enter: impl FnMut(&SyntaxNode, usize),
-) -> usize {
-    let mut preorder = root.preorder();
-    let mut depth = 0usize;
-    let mut skipped_subtrees = 0usize;
-
-    while let Some(event) = preorder.next() {
-        match event {
-            WalkEvent::Enter(node) => {
-                if depth > max_depth {
-                    skipped_subtrees += 1;
-                    preorder.skip_subtree();
-                    continue;
-                }
-                on_enter(&node, depth);
-                depth += 1;
-            }
-            WalkEvent::Leave(_) => {
-                depth = depth.saturating_sub(1);
-            }
-        }
-    }
-    skipped_subtrees
-}
-
 /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
-pub fn strip_plain_parens(node: &SyntaxNode) -> SyntaxNode {
+pub(crate) fn strip_plain_parens(node: &SyntaxNode) -> SyntaxNode {
     let mut curr = node.clone();
     while curr.kind() == SyntaxKind::PAREN_EXPR {
         let has_attr_or_comment = curr
@@ -682,7 +589,7 @@ pub fn strip_plain_parens(node: &SyntaxNode) -> SyntaxNode {
 
 /// Parsed integer literal (supporting `0x`/`0b`/`0o`, underscores, type suffixes, and unary `-`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedIntLiteral {
+pub(crate) struct ParsedIntLiteral {
     pub signed: Option<i128>,
     pub unsigned: Option<u128>,
     pub is_negative: bool,
@@ -692,7 +599,7 @@ pub struct ParsedIntLiteral {
 
 /// Extracts a typed integer literal from `LITERAL(INT_NUMBER)` or `PREFIX_EXPR(MINUS, LITERAL(INT_NUMBER))`
 /// via `ra_ap_syntax::ast::IntNumber`.
-pub fn parse_int_literal_node(node: &SyntaxNode) -> Option<ParsedIntLiteral> {
+pub(crate) fn parse_int_literal_node(node: &SyntaxNode) -> Option<ParsedIntLiteral> {
     let stripped = strip_plain_parens(node);
     let (is_neg, lit_node) = if stripped.kind() == SyntaxKind::PREFIX_EXPR {
         let has_minus = stripped
@@ -751,7 +658,7 @@ pub fn parse_int_literal_node(node: &SyntaxNode) -> Option<ParsedIntLiteral> {
 }
 
 /// Checks if `node` is a floating-point literal (`LITERAL(FLOAT_NUMBER)` or `-FLOAT_NUMBER`).
-pub fn is_float_literal_node(node: &SyntaxNode) -> bool {
+pub(crate) fn is_float_literal_node(node: &SyntaxNode) -> bool {
     let stripped = strip_plain_parens(node);
     let lit_node = if stripped.kind() == SyntaxKind::PREFIX_EXPR
         && stripped
@@ -773,13 +680,13 @@ pub fn is_float_literal_node(node: &SyntaxNode) -> bool {
 }
 
 /// Extracts the unescaped UTF-8 string value of an `ast::String` literal token.
-pub fn parse_string_token_value(tok: &SyntaxToken) -> Option<String> {
+pub(crate) fn parse_string_token_value(tok: &SyntaxToken) -> Option<String> {
     let str_tok = ast::String::cast(tok.clone())?;
     str_tok.value().ok().map(|cow| cow.into_owned())
 }
 
 /// Extracts the unescaped UTF-8 string value of an `ast::String` literal node.
-pub fn parse_string_literal_value(node: &SyntaxNode) -> Option<String> {
+pub(crate) fn parse_string_literal_value(node: &SyntaxNode) -> Option<String> {
     let stripped = strip_plain_parens(node);
     if stripped.kind() != SyntaxKind::LITERAL {
         return None;
@@ -788,52 +695,8 @@ pub fn parse_string_literal_value(node: &SyntaxNode) -> Option<String> {
     parse_string_token_value(&tok)
 }
 
-/// Exact Unicode scalar (`char`) count of a string or char literal after unescaping (`char_count($x)`).
-pub fn literal_char_count(node: &SyntaxNode) -> Option<usize> {
-    let stripped = strip_plain_parens(node);
-    if stripped.kind() != SyntaxKind::LITERAL {
-        return None;
-    }
-    let tok = stripped.first_token()?;
-    if let Some(s) = ast::String::cast(tok.clone()) {
-        return Some(s.value().ok()?.chars().count());
-    }
-    if let Some(c) = ast::Char::cast(tok) {
-        let _ = c.value().ok()?;
-        return Some(1);
-    }
-    None
-}
-
-/// Exact byte length of a string, byte-string, C-string (excluding trailing NUL), char, or byte literal
-/// after unescaping (`byte_len($x)`).
-pub fn literal_byte_len(node: &SyntaxNode) -> Option<usize> {
-    let stripped = strip_plain_parens(node);
-    if stripped.kind() != SyntaxKind::LITERAL {
-        return None;
-    }
-    let tok = stripped.first_token()?;
-    if let Some(s) = ast::String::cast(tok.clone()) {
-        return Some(s.value().ok()?.len());
-    }
-    if let Some(bs) = ast::ByteString::cast(tok.clone()) {
-        return Some(bs.value().ok()?.len());
-    }
-    if let Some(cs) = ast::CString::cast(tok.clone()) {
-        return Some(cs.value().ok()?.len());
-    }
-    if let Some(c) = ast::Char::cast(tok.clone()) {
-        return Some(c.value().ok()?.len_utf8());
-    }
-    if let Some(b) = ast::Byte::cast(tok) {
-        let _ = b.value().ok()?;
-        return Some(1);
-    }
-    None
-}
-
 /// Decodes a string, char, byte-string, or byte literal into its exact UTF-8 / raw byte sequence.
-pub fn literal_pattern_bytes(node: &SyntaxNode) -> Option<Vec<u8>> {
+pub(crate) fn literal_pattern_bytes(node: &SyntaxNode) -> Option<Vec<u8>> {
     let stripped = strip_plain_parens(node);
     if stripped.kind() != SyntaxKind::LITERAL {
         return None;
@@ -855,30 +718,8 @@ pub fn literal_pattern_bytes(node: &SyntaxNode) -> Option<Vec<u8>> {
     None
 }
 
-/// Checks if `node` is a literal of a specific `SyntaxKind` (`STRING`, `BYTE_STRING`, `C_STRING`, `CHAR`, `BYTE`).
-pub fn is_token_literal_kind(node: &SyntaxNode, expected: SyntaxKind) -> bool {
-    let stripped = strip_plain_parens(node);
-    if stripped.kind() != SyntaxKind::LITERAL {
-        return false;
-    }
-    let Some(tok) = stripped.first_token() else {
-        return false;
-    };
-    if tok.kind() != expected {
-        return false;
-    }
-    match expected {
-        SyntaxKind::STRING => ast::String::cast(tok).is_some_and(|s| s.value().is_ok()),
-        SyntaxKind::BYTE_STRING => ast::ByteString::cast(tok).is_some_and(|s| s.value().is_ok()),
-        SyntaxKind::C_STRING => ast::CString::cast(tok).is_some_and(|s| s.value().is_ok()),
-        SyntaxKind::CHAR => ast::Char::cast(tok).is_some_and(|c| c.value().is_ok()),
-        SyntaxKind::BYTE => ast::Byte::cast(tok).is_some_and(|b| b.value().is_ok()),
-        _ => true,
-    }
-}
-
 /// Checks if `node` is any Rust literal (`int`, `float`, `string`, `byte_string`, `c_string`, `char`, `byte`, `bool`).
-pub fn is_any_literal_node(node: &SyntaxNode) -> bool {
+pub(crate) fn is_any_literal_node(node: &SyntaxNode) -> bool {
     let stripped = strip_plain_parens(node);
     if stripped.kind() == SyntaxKind::LITERAL {
         return true;
@@ -902,7 +743,7 @@ pub struct SkeletonFlags {
 }
 
 /// Iterates over all non-whitespace, non-comment tokens in `node`.
-pub fn non_noise_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> + use<> {
+pub(crate) fn non_noise_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> + use<> {
     node.descendants_with_tokens()
         .filter_map(|e| e.into_token())
         .filter(|t| !is_noise_kind(t.kind()))
@@ -910,7 +751,7 @@ pub fn non_noise_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> 
 
 /// Plain single-expression block `{ expr }` with no attributes, comments, labels, or
 /// `unsafe`/`async`/`const`/`try`/`gen` modifiers.
-pub fn plain_single_tail_expr(block: &SyntaxNode) -> Option<SyntaxNode> {
+pub(crate) fn plain_single_tail_expr(block: &SyntaxNode) -> Option<SyntaxNode> {
     if block.kind() != SyntaxKind::BLOCK_EXPR {
         return None;
     }
@@ -950,7 +791,7 @@ pub fn plain_single_tail_expr(block: &SyntaxNode) -> Option<SyntaxNode> {
 }
 
 /// Returns `true` if `node` (peeling outer parentheses) sits directly beneath `&expr` or `&mut expr`.
-pub fn is_directly_under_ref_expr(node: &SyntaxNode) -> bool {
+pub(crate) fn is_directly_under_ref_expr(node: &SyntaxNode) -> bool {
     let mut curr = node.parent();
     while let Some(p) = curr {
         if p.kind() == SyntaxKind::PAREN_EXPR {
@@ -964,7 +805,7 @@ pub fn is_directly_under_ref_expr(node: &SyntaxNode) -> bool {
 
 /// Scans non-hole tokens and `ATTR` nodes inside `matched_range` of `container` to detect
 /// inner `#[cfg]`, `#[expect]`, other attributes, and comments that rewriting the skeleton would lose.
-pub fn scan_skeleton_flags(
+pub(crate) fn scan_skeleton_flags(
     container: &SyntaxNode,
     matched_range: TextRange,
     hole_ranges: &[TextRange],
@@ -1029,7 +870,7 @@ pub fn scan_skeleton_flags(
 }
 
 /// Zero-allocation structural AST navigation and control-flow helpers for Rust rules.
-pub mod ast_utils {
+pub(crate) mod ast_utils {
     use super::{
         AstNode, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, SyntaxToken,
         TextRange, ast, is_noise_kind, non_noise_tokens, strip_plain_parens, strip_raw_ident,
@@ -1037,7 +878,7 @@ pub mod ast_utils {
     use ast::HasName;
 
     /// Computes `node.text_range()` excluding leading outer attributes, doc comments, and trivia.
-    pub fn non_attr_range(node: &SyntaxNode) -> TextRange {
+    pub(crate) fn non_attr_range(node: &SyntaxNode) -> TextRange {
         let mut start = node.text_range().start();
         for el in node.children_with_tokens() {
             match el {
@@ -1058,13 +899,13 @@ pub mod ast_utils {
 
     /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
     #[inline]
-    pub fn peel_parens(node: &SyntaxNode) -> SyntaxNode {
+    pub(crate) fn peel_parens(node: &SyntaxNode) -> SyntaxNode {
         strip_plain_parens(node)
     }
 
     /// Unwraps plain `(expr)` and modifier-free, attr-free, single-tail `{ expr }` blocks.
     /// Comments inside the block are still tracked by `scan_skeleton_flags` to cap `Applicability`.
-    pub fn peel_blocks_and_parens(node: &SyntaxNode) -> SyntaxNode {
+    pub(crate) fn peel_blocks_and_parens(node: &SyntaxNode) -> SyntaxNode {
         let mut curr = strip_plain_parens(node);
         while curr.kind() == SyntaxKind::BLOCK_EXPR {
             let plain_block = curr.children_with_tokens().all(|el| match el {
@@ -1099,7 +940,7 @@ pub mod ast_utils {
 
     /// Compares a `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`, or `NAME_REF` against `expected`
     /// segment names (`&["std", "io", "stdout"]` or `&["Ok"]`) with zero heap allocation.
-    pub fn path_eq_segments(node: &SyntaxNode, expected: &[&str]) -> bool {
+    pub(crate) fn path_eq_segments(node: &SyntaxNode, expected: &[&str]) -> bool {
         if expected.is_empty() {
             return false;
         }
@@ -1131,7 +972,7 @@ pub mod ast_utils {
     }
 
     /// Extracts `(callee_expr, args)` from a `CALL_EXPR` node (peeling outer plain parens).
-    pub fn match_call(node: &SyntaxNode) -> Option<(SyntaxNode, Vec<SyntaxNode>)> {
+    pub(crate) fn match_call(node: &SyntaxNode) -> Option<(SyntaxNode, Vec<SyntaxNode>)> {
         let stripped = strip_plain_parens(node);
         if stripped.kind() != SyntaxKind::CALL_EXPR {
             return None;
@@ -1148,7 +989,7 @@ pub mod ast_utils {
     }
 
     /// Extracts `(receiver_expr, method_ident_token, args)` from a `METHOD_CALL_EXPR` node.
-    pub fn match_method_call(
+    pub(crate) fn match_method_call(
         node: &SyntaxNode,
     ) -> Option<(SyntaxNode, SyntaxToken, Vec<SyntaxNode>)> {
         use ra_ap_syntax::ast::HasArgList;
@@ -1162,7 +1003,9 @@ pub mod ast_utils {
 
     /// Extracts `(pat, body_expr)` pairs for every arm of a `MATCH_EXPR`, returning `None` if any
     /// arm carries an outer attribute (`#[cfg]`) or a `MATCH_GUARD` (`if cond`).
-    pub fn unguarded_match_arms(match_expr: &SyntaxNode) -> Option<Vec<(SyntaxNode, SyntaxNode)>> {
+    pub(crate) fn unguarded_match_arms(
+        match_expr: &SyntaxNode,
+    ) -> Option<Vec<(SyntaxNode, SyntaxNode)>> {
         let arm_list = match_expr
             .children()
             .find(|c| c.kind() == SyntaxKind::MATCH_ARM_LIST)?;
@@ -1187,7 +1030,7 @@ pub mod ast_utils {
     /// Returns `true` when evaluating `expr` unconditionally diverges from the enclosing block/function
     /// (`return`, `become`, unscoped `break`/`continue`, or standard diverging panic macro), while
     /// treating nested `CLOSURE_EXPR`, `FN`, and `async`/`try`/`const`/`gen` `BLOCK_EXPR`s as boundaries (`Р5 §2.2`).
-    pub fn expr_diverges(expr: &SyntaxNode) -> bool {
+    pub(crate) fn expr_diverges(expr: &SyntaxNode) -> bool {
         let stripped = strip_plain_parens(expr);
         if is_callable_or_isolated_block(&stripped) {
             return false;
@@ -1285,7 +1128,7 @@ pub mod ast_utils {
     }
 
     /// Checks whether two AST nodes have identical non-noise token sequences (normalizing `r#ident`).
-    pub fn same_tokens(a: &SyntaxNode, b: &SyntaxNode) -> bool {
+    pub(crate) fn same_tokens(a: &SyntaxNode, b: &SyntaxNode) -> bool {
         let pa = strip_plain_parens(a);
         let pb = strip_plain_parens(b);
         let mut ta = non_noise_tokens(&pa);
@@ -1317,7 +1160,7 @@ pub mod ast_utils {
     }
 
     /// Checks whether `node` mentions variable identifier `ident` (skipping `.field` / `.method()` names).
-    pub fn mentions_ident(node: &SyntaxNode, ident: &str) -> bool {
+    pub(crate) fn mentions_ident(node: &SyntaxNode, ident: &str) -> bool {
         for el in node.descendants_with_tokens() {
             let Some(tok) = el.into_token() else {
                 continue;
@@ -1346,7 +1189,10 @@ pub mod ast_utils {
     }
 
     /// Matches binary expression `lhs <op> rhs` (peeling outer parens).
-    pub fn match_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Option<(SyntaxNode, SyntaxNode)> {
+    pub(crate) fn match_bin_op(
+        expr: &SyntaxNode,
+        op: SyntaxKind,
+    ) -> Option<(SyntaxNode, SyntaxNode)> {
         let stripped = strip_plain_parens(expr);
         if stripped.kind() != SyntaxKind::BIN_EXPR {
             return None;
@@ -1367,7 +1213,7 @@ pub mod ast_utils {
     }
 
     /// Flattens a left- or right-associative binary operator chain (`a && b && c`) into its operands.
-    pub fn flatten_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Vec<SyntaxNode> {
+    pub(crate) fn flatten_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Vec<SyntaxNode> {
         let mut out = Vec::new();
         fn rec(node: &SyntaxNode, op: SyntaxKind, out: &mut Vec<SyntaxNode>) {
             let stripped = strip_plain_parens(node);
@@ -1384,7 +1230,7 @@ pub mod ast_utils {
 
     /// Matches a single-parameter non-`async`, non-`const` closure `|x| body` (without type annotations
     /// or `move` restriction mismatches), returning `(param_ident, body_expr)`.
-    pub fn match_closure_1(expr: &SyntaxNode) -> Option<(String, SyntaxNode)> {
+    pub(crate) fn match_closure_1(expr: &SyntaxNode) -> Option<(String, SyntaxNode)> {
         let stripped = strip_plain_parens(expr);
         let closure = ast::ClosureExpr::cast(stripped)?;
         if closure.async_token().is_some() || closure.const_token().is_some() {
@@ -1416,7 +1262,7 @@ pub mod ast_utils {
     }
 
     /// Matches a 1-argument call `callee(arg)` where `callee` matches `path_segs` (peeling parens).
-    pub fn extract_call_1(expr: &SyntaxNode, path_segs: &[&str]) -> Option<SyntaxNode> {
+    pub(crate) fn extract_call_1(expr: &SyntaxNode, path_segs: &[&str]) -> Option<SyntaxNode> {
         let (callee, args) = match_call(expr)?;
         if args.len() != 1 {
             return None;
@@ -1430,7 +1276,7 @@ pub mod ast_utils {
 
     /// Matches a 1-element tuple-struct or tuple-variant pattern `Variant(inner_pat)`
     /// (also accepting `core::...::Variant` / `std::...::Variant` when last segment matches `variant`).
-    pub fn extract_tuple_pat_1(pat: &SyntaxNode, variant: &str) -> Option<SyntaxNode> {
+    pub(crate) fn extract_tuple_pat_1(pat: &SyntaxNode, variant: &str) -> Option<SyntaxNode> {
         let stripped = strip_plain_parens(pat);
         let tp = ast::TupleStructPat::cast(stripped)?;
         let path = tp.path()?;
@@ -1449,7 +1295,7 @@ pub mod ast_utils {
     /// Matches either a method call `recv.method(args...)` or a UFCS call `Type::method(recv, args...)`
     /// where the final path segment equals `method_name`.
     /// Returns `(receiver, remaining_args, via_ufcs, optional_qualifier_path)`.
-    pub fn match_method_or_ufcs(
+    pub(crate) fn match_method_or_ufcs(
         node: &SyntaxNode,
         method_name: &str,
     ) -> Option<(SyntaxNode, Vec<SyntaxNode>, bool, Option<SyntaxNode>)> {
@@ -1489,7 +1335,7 @@ pub mod ast_utils {
 
     /// Splits a raw macro token-tree argument slice at the first top-level comma (respecting
     /// nested `(...)`, `[...]`, `{...}`, strings, comments, and Rust edition lexing).
-    pub fn split_first_top_comma(src: &str, edition: RustEdition) -> (&str, Option<&str>) {
+    pub(crate) fn split_first_top_comma(src: &str, edition: RustEdition) -> (&str, Option<&str>) {
         let lexed = LexedBuffer::new(src, edition);
         let mut depth: i32 = 0;
         for i in 0..lexed.len() {
@@ -1514,7 +1360,7 @@ pub mod ast_utils {
     /// Matches an early-return statement followed by a tail expression in a `STMT_LIST`:
     /// `if cond { return early_val; } tail_val` (no `else` branch).
     /// Returns `(cond, early_val, tail_val, span_range)` for the pair ending at `tail_expr`.
-    pub fn match_if_return_pair(
+    pub(crate) fn match_if_return_pair(
         stmt_list: &SyntaxNode,
     ) -> Option<(SyntaxNode, SyntaxNode, SyntaxNode, TextRange)> {
         let stmts: Vec<SyntaxNode> = stmt_list
@@ -1614,8 +1460,7 @@ mod tests {
             RustEdition::Edition2024,
         )
         .unwrap();
-        assert_eq!(literal_char_count(&s), Some(3));
-        assert_eq!(literal_byte_len(&s), Some(4));
+        assert_eq!(literal_pattern_bytes(&s), Some("\naЯ".as_bytes().to_vec()));
 
         let raw_s = parse_snippet(
             r##"r#"a"b"#"##,
@@ -1623,8 +1468,7 @@ mod tests {
             RustEdition::Edition2024,
         )
         .unwrap();
-        assert_eq!(literal_char_count(&raw_s), Some(3));
-        assert_eq!(literal_byte_len(&raw_s), Some(3));
+        assert_eq!(literal_pattern_bytes(&raw_s), Some(b"a\"b".to_vec()));
     }
 
     #[test]

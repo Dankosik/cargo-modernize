@@ -4,11 +4,11 @@ use ra_ap_syntax::{
     ast::{self, HasGenericParams, HasName, HasVisibility},
 };
 
-pub const UINT_PRIMS: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
-pub const INT_PRIMS: [&str; 6] = ["i8", "i16", "i32", "i64", "i128", "isize"];
-pub const FLOAT_PRIMS: [&str; 2] = ["f32", "f64"];
+pub(crate) const UINT_PRIMS: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
+pub(crate) const INT_PRIMS: [&str; 6] = ["i8", "i16", "i32", "i64", "i128", "isize"];
+pub(crate) const FLOAT_PRIMS: [&str; 2] = ["f32", "f64"];
 
-pub fn is_primitive_name(ty: &str) -> Option<&'static str> {
+pub(crate) fn is_primitive_name(ty: &str) -> Option<&'static str> {
     let t = ty.trim();
     match t {
         "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128"
@@ -48,7 +48,7 @@ pub fn is_primitive_name(ty: &str) -> Option<&'static str> {
 /// - strips internal `Destruct` / `core::marker::Destruct` bounds
 /// - rewrites `PointeeSized` / `MetaSized` -> `?Sized`
 /// - rewrites `crate::` -> `<tier>::` and `alloc_crate::` -> `alloc::`
-pub fn normalize_type_or_bounds(raw: &str, crate_tier: CrateTier) -> String {
+pub(crate) fn normalize_type_or_bounds(raw: &str, crate_tier: CrateTier) -> String {
     let collapsed = collapse_ws_outside_strings(raw);
     let mut s = collapsed
         .replace("crate::", &format!("{}::", crate_tier.as_str()))
@@ -100,7 +100,7 @@ fn strip_destruct_bounds(input: &str) -> String {
     s
 }
 
-pub fn normalize_generic_param_list(
+pub(crate) fn normalize_generic_param_list(
     gp_list: Option<ast::GenericParamList>,
     crate_tier: CrateTier,
 ) -> String {
@@ -128,7 +128,7 @@ pub fn normalize_generic_param_list(
     }
 }
 
-pub fn normalize_where_clause(
+pub(crate) fn normalize_where_clause(
     wc: Option<ast::WhereClause>,
     crate_tier: CrateTier,
 ) -> Option<String> {
@@ -150,7 +150,7 @@ pub fn normalize_where_clause(
     }
 }
 
-pub fn format_fn_signature(
+pub(crate) fn format_fn_signature(
     func: &ast::Fn,
     is_const_stable: bool,
     force_pub: bool,
@@ -210,7 +210,7 @@ pub fn format_fn_signature(
     tidy_rust_spacing(&head)
 }
 
-pub fn format_trait_impl_signature(
+pub(crate) fn format_trait_impl_signature(
     imp: &ast::Impl,
     is_const_stable: bool,
     crate_tier: CrateTier,
@@ -252,7 +252,7 @@ pub fn format_trait_impl_signature(
 
 /// Extracts a concise single-line function body (stripping outer/inner comments & attributes)
 /// when the body has at most 15 non-comment lines and <= 500 chars.
-pub fn extract_concise_fn_body(func: &ast::Fn) -> Option<(String, bool)> {
+pub(crate) fn extract_concise_fn_body(func: &ast::Fn) -> Option<(String, bool)> {
     let body = func.body()?;
     let raw = body.syntax().text().to_string();
     let non_comment_lines = raw
@@ -310,7 +310,7 @@ fn push_token_spaced(out: &mut String, text: &str) {
     out.push_str(text);
 }
 
-pub fn strip_outer_attrs_from_node(node: &ra_ap_syntax::SyntaxNode) -> String {
+pub(crate) fn strip_outer_attrs_from_node(node: &ra_ap_syntax::SyntaxNode) -> String {
     let mut out = String::new();
     let mut skip_until: Option<ra_ap_syntax::TextSize> = None;
     for el in node.descendants_with_tokens() {
@@ -338,7 +338,7 @@ pub fn strip_outer_attrs_from_node(node: &ra_ap_syntax::SyntaxNode) -> String {
     out
 }
 
-pub fn collapse_ws_outside_strings(s: &str) -> String {
+pub(crate) fn collapse_ws_outside_strings(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_str = false;
     let mut in_char = false;
@@ -378,7 +378,7 @@ pub fn collapse_ws_outside_strings(s: &str) -> String {
     out.trim().to_string()
 }
 
-pub fn tidy_rust_spacing(s: &str) -> String {
+pub(crate) fn tidy_rust_spacing(s: &str) -> String {
     let mut out = s.trim().to_string();
     for (bad, good) in [
         (" <", "<"),
@@ -418,7 +418,7 @@ pub fn tidy_rust_spacing(s: &str) -> String {
 }
 
 /// Builds a deterministic `https://doc.rust-lang.org/<ver>/...` URL for an item.
-pub fn build_docs_url(
+pub(crate) fn build_docs_url(
     ver: RustMinorVersion,
     crate_tier: CrateTier,
     item_kind: ItemKind,

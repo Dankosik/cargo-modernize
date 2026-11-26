@@ -9,22 +9,20 @@ use std::ops::Range;
 
 /// One line inside an extracted doc code block with exact disk byte coordinates.
 #[derive(Debug, Clone)]
-pub struct DocCodeLine {
+pub(crate) struct DocCodeLine {
     /// Byte range inside `assembled_code` (excluding `\n`).
     pub example_range: Range<usize>,
     /// Exact byte range inside `body` (0-based after BOM strip, excluding `\r` and `\n`).
     pub body_code_range: Range<usize>,
-    /// Exact prefix on disk before `body_code_range.start` on this line (e.g. `"    /// "` or `"    /// # "`).
-    pub line_prefix: String,
     /// True when this line began with rustdoc's hidden `# ` / `#` prefix.
     pub is_hidden: bool,
-    /// True if `##` unescaping occurred on this line (shiftsintra-line byte alignment by 1).
+    /// True if `##` unescaping occurred on this line (shifts intra-line byte alignment by 1).
     pub unescaped_double_hash: bool,
 }
 
 /// Parsed Rust doctest block ready for AST & fragment scanning.
 #[derive(Debug, Clone)]
-pub struct ExtractedDocBlock {
+pub(crate) struct ExtractedDocBlock {
     pub root: SyntaxNode,
     /// Full source passed to `parse_source_file` (either `assembled_code` directly or wrapped in `fn __renew_doctest() {\n...\n}`).
     pub parse_src: String,
@@ -39,7 +37,7 @@ pub struct ExtractedDocBlock {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct DocScanStats {
+pub(crate) struct DocScanStats {
     pub doc_blocks_seen: usize,
     pub doc_blocks_parsed: usize,
     pub doc_blocks_skipped_compile_fail: usize,
@@ -49,7 +47,7 @@ impl ExtractedDocBlock {
     /// Maps a `TextRange` inside `self.root` (`0..self.parse_src.len()`) back to exact bytes in the
     /// outer file `body` (0-based after BOM strip), and reports whether the span crosses both visible
     /// and hidden (`# `) lines (`design.md §4.4`).
-    pub fn map_range_to_body(&self, tree_range: TextRange) -> Option<(Range<usize>, bool)> {
+    pub(crate) fn map_range_to_body(&self, tree_range: TextRange) -> Option<(Range<usize>, bool)> {
         let raw_start = usize::from(tree_range.start());
         let raw_end = usize::from(tree_range.end());
         if raw_start < self.wrapper_prefix_len || raw_end < raw_start {
@@ -117,29 +115,26 @@ impl ExtractedDocBlock {
 }
 
 /// Extracts and parses all fenced Rust doc-example blocks from `file_root`.
-pub fn extract_doc_blocks(
+pub(crate) fn extract_doc_blocks(
     file_root: &SyntaxNode,
-    body: &str,
     target_edition: RustEdition,
     stats: &mut DocScanStats,
 ) -> Vec<ExtractedDocBlock> {
-    let groups = collect_adjacent_doc_groups(file_root, body);
+    let groups = collect_adjacent_doc_groups(file_root);
     let mut out = Vec::new();
 
     for group in groups {
-        extract_fenced_blocks_from_group(&group, body, target_edition, stats, &mut out);
+        extract_fenced_blocks_from_group(&group, target_edition, stats, &mut out);
     }
 
     out
 }
 
 struct RawDocLine {
-    /// Content after stripping `///` / `//!` (and at most 1 leading space) AND `.strip_suffix('\r')`!
+    /// Content after stripping `///` / `//!` (and at most 1 leading space) and `.strip_suffix('\r')`.
     stripped_text: String,
     /// Offset in `body` where `stripped_text` begins.
     body_content_start: usize,
-    /// Offset in `body` where this physical line begins (for recording `line_prefix`).
-    body_line_start: usize,
 }
 
 struct DocGroup {
@@ -147,7 +142,7 @@ struct DocGroup {
     lines: Vec<RawDocLine>,
 }
 
-fn collect_adjacent_doc_groups(file_root: &SyntaxNode, body: &str) -> Vec<DocGroup> {
+fn collect_adjacent_doc_groups(file_root: &SyntaxNode) -> Vec<DocGroup> {
     let mut groups: Vec<DocGroup> = Vec::new();
     let mut current_tokens: Vec<SyntaxToken> = Vec::new();
     let mut current_host: Option<SyntaxNode> = None;
@@ -157,7 +152,7 @@ fn collect_adjacent_doc_groups(file_root: &SyntaxNode, body: &str) -> Vec<DocGro
             if tokens.is_empty() {
                 return;
             }
-            // Fast pre-check (`Р3-5`): skip allocating `RawDocLine`s for doc groups without any fence delimiter!
+            // Skip allocating `RawDocLine`s for doc groups without any fence delimiter.
             let has_fence_chars = tokens
                 .iter()
                 .any(|t| t.text().contains("```") || t.text().contains("~~~"));
@@ -168,7 +163,7 @@ fn collect_adjacent_doc_groups(file_root: &SyntaxNode, body: &str) -> Vec<DocGro
             }
             let mut raw_lines = Vec::new();
             for tok in tokens.iter() {
-                append_token_doc_lines(tok, body, &mut raw_lines);
+                append_token_doc_lines(tok, &mut raw_lines);
             }
             if !raw_lines.is_empty()
                 && let Some(h) = host.take()
@@ -229,7 +224,7 @@ fn enclosing_non_doc_owner(tok: &SyntaxToken, file_root: &SyntaxNode) -> SyntaxN
     file_root.clone()
 }
 
-fn append_token_doc_lines(tok: &SyntaxToken, body: &str, out: &mut Vec<RawDocLine>) {
+fn append_token_doc_lines(tok: &SyntaxToken, out: &mut Vec<RawDocLine>) {
     let tok_start = usize::from(tok.text_range().start());
     let raw = tok.text();
 
@@ -240,11 +235,9 @@ fn append_token_doc_lines(tok: &SyntaxToken, body: &str, out: &mut Vec<RawDocLin
         let space_skip = usize::from(no_cr.starts_with(' '));
         let stripped = &no_cr[space_skip..];
         let content_start = tok_start + marker_len + space_skip;
-        let line_start = find_physical_line_start(body, tok_start);
         out.push(RawDocLine {
             stripped_text: stripped.to_string(),
             body_content_start: content_start,
-            body_line_start: line_start,
         });
         return;
     }
@@ -261,7 +254,6 @@ fn append_token_doc_lines(tok: &SyntaxToken, body: &str, out: &mut Vec<RawDocLin
             let seg_len = seg.len();
             let no_cr = seg.strip_suffix('\r').unwrap_or(seg);
             let line_body_pos = inner_base + cursor;
-            let phys_start = find_physical_line_start(body, line_body_pos);
             // Strip optional leading ` * ` convention on block doc lines if present.
             let trimmed_ws = no_cr.trim_start_matches(' ');
             let ws_len = no_cr.len() - trimmed_ws.len();
@@ -277,7 +269,6 @@ fn append_token_doc_lines(tok: &SyntaxToken, body: &str, out: &mut Vec<RawDocLin
             out.push(RawDocLine {
                 stripped_text: stripped.to_string(),
                 body_content_start: line_body_pos + delta,
-                body_line_start: phys_start,
             });
             cursor += seg_len + 1;
         }
@@ -288,16 +279,10 @@ fn line_doc_marker_len(raw: &str) -> Option<usize> {
     if raw.starts_with("//!") {
         return Some(3);
     }
-    // Note: `////` (4+ slashes) in Rust is a regular `COMMENT`, NOT an `OUTER_DOC_COMMENT`,
-    // which the lexer already enforces, so `///` here has length 3.
     if raw.starts_with("///") && !raw.starts_with("////") {
         return Some(3);
     }
     None
-}
-
-fn find_physical_line_start(body: &str, pos: usize) -> usize {
-    body[..pos].rfind('\n').map_or(0, |idx| idx + 1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +356,6 @@ fn is_closing_fence(line: &str, fence_char: char, min_len: usize) -> bool {
 
 fn extract_fenced_blocks_from_group(
     group: &DocGroup,
-    body: &str,
     target_edition: RustEdition,
     stats: &mut DocScanStats,
     out: &mut Vec<ExtractedDocBlock>,
@@ -410,7 +394,6 @@ fn extract_fenced_blocks_from_group(
                 if let Some(block) = build_doc_block(
                     &group.host_node,
                     &group.lines[content_start_idx..end_idx],
-                    body,
                     fence_edition.unwrap_or(target_edition),
                     fence_edition,
                 ) {
@@ -425,7 +408,6 @@ fn extract_fenced_blocks_from_group(
 fn build_doc_block(
     host_node: &SyntaxNode,
     raw_lines: &[RawDocLine],
-    body: &str,
     effective_edition: RustEdition,
     fence_edition: Option<RustEdition>,
 ) -> Option<ExtractedDocBlock> {
@@ -454,15 +436,10 @@ fn build_doc_block(
             } else {
                 code_slice.len()
             });
-        let line_prefix = body
-            .get(rl.body_line_start..body_code_start)
-            .unwrap_or_default()
-            .to_string();
 
         doc_lines.push(DocCodeLine {
             example_range: ex_start..ex_end,
             body_code_range: body_code_start..body_code_end,
-            line_prefix,
             is_hidden,
             unescaped_double_hash,
         });
@@ -559,8 +536,7 @@ mod tests {
 
         let parsed = parse_source_file(crlf_src, RustEdition::Edition2024);
         let mut stats = DocScanStats::default();
-        let blocks =
-            extract_doc_blocks(&parsed.root, crlf_src, RustEdition::Edition2024, &mut stats);
+        let blocks = extract_doc_blocks(&parsed.root, RustEdition::Edition2024, &mut stats);
 
         assert_eq!(stats.doc_blocks_seen, 2);
         assert_eq!(stats.doc_blocks_skipped_compile_fail, 1);

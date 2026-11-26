@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReleaseNoteBullet {
+pub(crate) struct ReleaseNoteBullet {
     pub section: String,
     pub section_slug: String,
     pub text: String,
@@ -13,7 +13,7 @@ pub struct ReleaseNoteBullet {
 }
 
 impl ReleaseNoteBullet {
-    pub fn deterministic_id(&self, ver: RustMinorVersion) -> String {
+    pub(crate) fn deterministic_id(&self, ver: RustMinorVersion) -> String {
         let suffix = if let Some(pr) = self.pr_number {
             format!("pr{pr}")
         } else {
@@ -36,14 +36,14 @@ impl ReleaseNoteBullet {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ReleaseNotesSectionData {
+pub(crate) struct ReleaseNotesSectionData {
     pub status: Option<ReleasesMdStatus>,
     pub notes: Vec<ReleaseNoteBullet>,
     pub stabilized_api_bullets: Vec<ReleaseNoteBullet>,
 }
 
 /// Parses all `Version 1.NN.P (...)` blocks in `RELEASES.md`, folding `.0` notes per minor release.
-pub fn parse_releases_md(src: &str) -> BTreeMap<RustMinorVersion, ReleaseNotesSectionData> {
+pub(crate) fn parse_releases_md(src: &str) -> BTreeMap<RustMinorVersion, ReleaseNotesSectionData> {
     let lines: Vec<&str> = src.lines().collect();
     let mut blocks: Vec<(RustMinorVersion, u32, usize, usize)> = Vec::new();
 

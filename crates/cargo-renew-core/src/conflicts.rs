@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Resolves conflicts across all candidate `findings` in a single file and sorts survivors
 /// deterministically by `(byte_range.start, Reverse(byte_range.end), rule_id)`.
-pub fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding> {
+pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding> {
     if findings.len() <= 1 {
         return findings;
     }

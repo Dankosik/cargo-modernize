@@ -333,7 +333,7 @@ fn parse_unified_diff(diff_text: &str) -> Vec<ParsedFileDiff> {
 ///
 /// - When `,d` is omitted (`+15`), count is `1` (`15..=15`).
 /// - When `,0` is specified (`+15,0`, pure deletion), count is `0` (empty range).
-pub fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
+pub(crate) fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
     let rest = line.strip_prefix("@@ ")?;
     let end_at = rest.find(" @@")?;
     let coords = rest[..end_at].trim();

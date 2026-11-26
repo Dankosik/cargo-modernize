@@ -83,14 +83,14 @@ impl fmt::Display for FingerprintV1 {
 }
 
 /// Normalizes a package-relative path to strictly `/` separators without leading `./`.
-pub fn normalize_pkg_rel_path_unix(rel_path: &str) -> String {
+pub(crate) fn normalize_pkg_rel_path_unix(rel_path: &str) -> String {
     let unified = rel_path.replace('\\', "/");
     let stripped = unified.strip_prefix("./").unwrap_or(&unified);
     stripped.trim_start_matches('/').to_string()
 }
 
 /// Extracts the enclosing named item chain (`mod:a::impl:Foo::fn:bar`) around `main_node`.
-pub fn compute_scope_chain(main_node: &SyntaxNode, in_doc_example: bool) -> String {
+pub(crate) fn compute_scope_chain(main_node: &SyntaxNode, in_doc_example: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let ancestors: Vec<SyntaxNode> = main_node.ancestors().collect();
     for anc in ancestors.into_iter().rev() {
@@ -144,7 +144,7 @@ pub fn compute_scope_chain(main_node: &SyntaxNode, in_doc_example: bool) -> Stri
 
 /// Checks whether `scope_chain` matches a `.cargo-renew.toml` `@scope` selector
 /// (either with explicit `fn:`/`impl:` tags or clean human suffixes like `JobRunner::complete` or `complete`).
-pub fn scope_chain_matches_selector(scope_chain: &str, selector: &str) -> bool {
+pub(crate) fn scope_chain_matches_selector(scope_chain: &str, selector: &str) -> bool {
     let sel = selector.trim();
     if sel.is_empty() {
         return true;
@@ -224,7 +224,7 @@ fn extract_type_head_name(ty_node: &SyntaxNode) -> String {
 /// - Inside compound `BLOCK_EXPR` branches, keeps only the terminal/exiting expression, ignoring logs and debug `let`s.
 /// - Replaces local variables with De Bruijn indices (`v0`, `v1`, ...) while preserving numbers, keywords,
 ///   types/variants, and method/function names.
-pub fn compute_structural_sketch(cand_node: &SyntaxNode) -> String {
+pub(crate) fn compute_structural_sketch(cand_node: &SyntaxNode) -> String {
     let mut state = SketchState {
         alpha: BTreeMap::new(),
         out: Vec::new(),

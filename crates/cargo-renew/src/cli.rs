@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 /// Output format for `cargo renew`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum OutputFormat {
+pub(crate) enum OutputFormat {
     #[default]
     Text,
     Compact,
@@ -18,7 +18,7 @@ pub enum OutputFormat {
 
 /// Output format for `cargo renew guidelines list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum GuidelinesFormat {
+pub(crate) enum GuidelinesFormat {
     #[default]
     Text,
     Json,
@@ -26,7 +26,7 @@ pub enum GuidelinesFormat {
 
 /// Subcommands under `cargo renew guidelines`.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
-pub enum GuidelinesSubcommand {
+pub(crate) enum GuidelinesSubcommand {
     /// Print a compact, version-filtered index of modern Rust guidelines (`100% C1 + C3 + C4`).
     List {
         /// Maximum Rust version (`1.NN`) to include (defaults to detected workspace MSRV when omitted inside a workspace, or all releases).
@@ -52,7 +52,7 @@ pub enum GuidelinesSubcommand {
 
 /// Optional subcommands (`guidelines`, `explain`, and `why`).
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
-pub enum RenewSubcommand {
+pub(crate) enum RenewSubcommand {
     /// Browse version-filtered Rust modernization guidelines (`C1 + C3 + C4`) for humans and AI agents.
     Guidelines {
         #[command(subcommand)]
@@ -83,7 +83,7 @@ pub enum RenewSubcommand {
     version,
     about = "Scan a Rust workspace and query version-filtered modern Rust guidelines"
 )]
-pub struct CliArgs {
+pub(crate) struct CliArgs {
     #[command(subcommand)]
     pub command: Option<RenewSubcommand>,
 
@@ -168,11 +168,11 @@ pub struct CliArgs {
 impl CliArgs {
     /// Parses CLI arguments, transparently stripping Cargo's leading `"renew"` subcommand token
     /// when invoked as `cargo renew ...`.
-    pub fn parse_from_env() -> Self {
+    pub(crate) fn parse_from_env() -> Self {
         Self::parse_from_iter(std::env::args_os())
     }
 
-    pub fn parse_from_iter<I, T>(iter: I) -> Self
+    pub(crate) fn parse_from_iter<I, T>(iter: I) -> Self
     where
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
@@ -186,7 +186,7 @@ impl CliArgs {
 
     /// Whether the user explicitly narrowed the report (`--diff`, `--since`, `--rule`, `<paths>`, `-p`, or `--limit`),
     /// disabling the automatic `> 50` sites table collapse.
-    pub fn is_narrowed(&self) -> bool {
+    pub(crate) fn is_narrowed(&self) -> bool {
         self.diff.is_some()
             || self.since.is_some()
             || !self.paths.is_empty()

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReexportsFile {
+pub(crate) struct ReexportsFile {
     pub schema_version: u32,
     #[serde(default)]
     pub exceptions: Vec<String>,
@@ -23,7 +23,7 @@ pub struct ReexportsFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PathRewriteEntry {
+pub(crate) struct PathRewriteEntry {
     pub from: String,
     pub to: String,
 }
@@ -177,7 +177,7 @@ impl ReexportsTable {
 }
 
 /// Normalizes leading `::` and raw identifiers (`r#ident` -> `ident`) across `::`-separated segments.
-pub fn normalize_path_segments(path: &str) -> String {
+pub(crate) fn normalize_path_segments(path: &str) -> String {
     let trimmed = path.trim().trim_start_matches("::");
     trimmed
         .split("::")

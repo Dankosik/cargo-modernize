@@ -55,7 +55,7 @@ impl Tri {
 }
 
 /// Read-only lexical scope context for path/pattern resolution queries.
-pub struct PredEvalContext<'a> {
+pub(crate) struct PredEvalContext<'a> {
     pub file_scope: &'a Arc<ModuleScopeSummary>,
     pub effective_env_tier: &'a EnvTier,
     pub effective_msrv: RustMinorVersion,
@@ -65,7 +65,7 @@ pub struct PredEvalContext<'a> {
 }
 
 /// Resolves `node` against canonical target paths (`&["core::time::Duration", "std::time::Duration"]`).
-pub fn eval_resolves_to_node(
+pub(crate) fn eval_resolves_to_node(
     node: &SyntaxNode,
     targets: &[&str],
     ctx: &PredEvalContext<'_>,
@@ -120,7 +120,7 @@ pub fn eval_resolves_to_node(
 /// Pure value expression: guaranteed side-effect-free, panic-free, and non-`Drop`-calling
 /// (literals, paths, references to pure values, tuples/arrays/struct literals of pure values,
 /// pure tuple-struct / enum-variant constructors, and zero-argument value `Type::new()` / `Type::default()`).
-pub fn is_pure_value_expr(node: &SyntaxNode) -> bool {
+pub(crate) fn is_pure_value_expr(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     match n.kind() {
         SyntaxKind::LITERAL | SyntaxKind::PATH_EXPR | SyntaxKind::PATH => true,
@@ -226,7 +226,7 @@ fn is_pure_value_call_expr(call: &SyntaxNode) -> bool {
 }
 
 /// Pure memory place expression (`x`, `x.field`, `x.0`, `*x` where inner is place) safe for multiplicity changes.
-pub fn is_place_expr(node: &SyntaxNode) -> bool {
+pub(crate) fn is_place_expr(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     match n.kind() {
         SyntaxKind::PATH_EXPR | SyntaxKind::NAME_REF => true,
@@ -241,12 +241,12 @@ pub fn is_place_expr(node: &SyntaxNode) -> bool {
 }
 
 /// Returns `true` when `a` and `b` have identical non-noise tokens AND are pure/place expressions.
-pub fn same_pure_expr(a: &SyntaxNode, b: &SyntaxNode) -> bool {
+pub(crate) fn same_pure_expr(a: &SyntaxNode, b: &SyntaxNode) -> bool {
     (is_pure_value_expr(a) || is_place_expr(a)) && ast_utils::same_tokens(a, b)
 }
 
 /// `let pat = expr` or `&&` conjunction containing a `LET_EXPR` outside nested blocks/closures.
-pub fn is_let_condition(node: &SyntaxNode) -> bool {
+pub(crate) fn is_let_condition(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     if n.kind() == SyntaxKind::LET_EXPR {
         return true;
@@ -265,7 +265,7 @@ pub fn is_let_condition(node: &SyntaxNode) -> bool {
 
 /// Extracts bare variable name from `IDENT_PAT` (`x` or `mut x` -> `Some("x")`) or single-segment
 /// variable `PATH_EXPR` / `PATH` (`x` -> `Some("x")`), failing on `ref`, `@`, `_`, or paths with `::`/generics.
-pub fn extract_binding_ident_str(node: &SyntaxNode) -> Option<String> {
+pub(crate) fn extract_binding_ident_str(node: &SyntaxNode) -> Option<String> {
     let node = strip_plain_parens(node);
     if node.kind() == SyntaxKind::NAME || node.kind() == SyntaxKind::NAME_REF {
         let tok = node.first_token()?;
@@ -303,7 +303,7 @@ pub fn extract_binding_ident_str(node: &SyntaxNode) -> Option<String> {
 }
 
 /// Checks whether `expr` sits in the tail return value position of its enclosing `fn`, closure, or `async` block.
-pub fn expr_is_tail_of_callable(expr: &SyntaxNode) -> bool {
+pub(crate) fn expr_is_tail_of_callable(expr: &SyntaxNode) -> bool {
     let Some(par) = expr.parent() else {
         return false;
     };
@@ -325,7 +325,7 @@ pub fn expr_is_tail_of_callable(expr: &SyntaxNode) -> bool {
     }
 }
 
-pub fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
+pub(crate) fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
     if block.kind() != SyntaxKind::BLOCK_EXPR {
         return false;
     }
@@ -352,7 +352,7 @@ pub fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
 
 /// Checks that `var_ident` is NOT read or mutated in any statement following `last_matched_stmt`
 /// within the same `STMT_LIST` (accounting for shadowing `let var_ident = init;` after checking `init`).
-pub fn is_unused_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
+pub(crate) fn is_unused_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
     let Some(stmt) = climb_to_stmt_in_list(last_matched_stmt) else {
         return false;
     };
@@ -380,7 +380,7 @@ pub fn is_unused_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNod
 
 /// Conservatively checks whether `var_ident` may be mutated (or passed to a macro / `&mut` /
 /// assignment / method call) in any statement following `last_matched_stmt` within the same `STMT_LIST`.
-pub fn is_mutated_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
+pub(crate) fn is_mutated_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
     let Some(stmt) = climb_to_stmt_in_list(last_matched_stmt) else {
         return true;
     };
@@ -503,7 +503,7 @@ fn pat_binds_ident(pat: &SyntaxNode, var_ident: &str) -> bool {
 }
 
 /// Evaluates a constant integer AST expression (`100`, `60 * 5`, `1 << 10`, etc.) using checked `i128` arithmetic.
-pub fn eval_const_int_ast(node: &SyntaxNode) -> Option<(i128, Option<String>)> {
+pub(crate) fn eval_const_int_ast(node: &SyntaxNode) -> Option<(i128, Option<String>)> {
     let n = strip_plain_parens(node);
     if let Some(p) = parse_int_literal_node(&n) {
         return Some((p.signed?, p.suffix));

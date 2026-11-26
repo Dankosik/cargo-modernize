@@ -144,7 +144,7 @@ fn build_file_globset(patterns: &[String], rule_id: &str) -> Result<GlobSet, Str
 /// - `Cargo.toml` / `Cargo.lock`
 /// - `trybuild` / `ui_test` / `insta` snapshot & reference outputs:
 ///   `*.stderr`, `*.stdout`, `*.snap`, `*.snap.new`, `*.expect`
-pub fn is_hard_excluded_from_text_rules(_rel_path_unix: &str, file_name: &str) -> bool {
+pub(crate) fn is_hard_excluded_from_text_rules(_rel_path_unix: &str, file_name: &str) -> bool {
     if matches!(file_name, "Cargo.toml" | "Cargo.lock") {
         return true;
     }
@@ -157,7 +157,7 @@ pub fn is_hard_excluded_from_text_rules(_rel_path_unix: &str, file_name: &str) -
 
 /// Finding emitted by a `text-rules.toml` rule.
 #[derive(Debug, Clone)]
-pub struct TextFinding {
+pub(crate) struct TextFinding {
     pub rule_id: String,
     pub rule_aliases: Vec<String>,
     pub since: RustMinorVersion,
@@ -178,7 +178,7 @@ pub struct TextFinding {
     pub structural_sketch: String,
 }
 
-pub fn scan_text_file(
+pub(crate) fn scan_text_file(
     raw_text: &str,
     rel_path_unix: &str,
     effective_msrv: RustMinorVersion,

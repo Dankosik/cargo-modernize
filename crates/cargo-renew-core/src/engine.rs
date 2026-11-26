@@ -144,7 +144,7 @@ pub struct ScanFileOutput {
 
 /// Single-pass output when evaluating both active rules and `default = "off"` probe rules.
 #[derive(Debug, Clone)]
-pub struct DualScanFileOutput {
+pub(crate) struct DualScanFileOutput {
     pub active_findings: Vec<Finding>,
     pub off_by_default_hits: FxHashMap<String, usize>,
     pub stats: FileScanStats,
@@ -165,7 +165,7 @@ pub fn scan_file_default(
 }
 
 /// Primary thread-safe single-file scanning entry point.
-pub fn scan_file(
+pub(crate) fn scan_file(
     raw_text: &str,
     file_ctx: &FileContext,
     rules: &[CompiledRule],
@@ -199,7 +199,7 @@ pub fn scan_file_with_options(
 
 /// Single-pass dual-slice entry point evaluating `active_rules` and `off_by_default_rules`
 /// over one AST parse, one `FileTokenSummary`, and one AST/fragment/doctest traversal.
-pub fn scan_file_dual(
+pub(crate) fn scan_file_dual(
     raw_text: &str,
     file_ctx: &FileContext,
     active_rules: &[&CompiledRule],
@@ -284,7 +284,7 @@ pub fn scan_file_dual(
             && (!eligible_active.is_empty() || !eligible_off.is_empty()));
     let doc_blocks = if should_extract_docs {
         let mut doc_stats = DocScanStats::default();
-        let blocks = extract_doc_blocks(&parsed.root, bom.body, file_ctx.edition, &mut doc_stats);
+        let blocks = extract_doc_blocks(&parsed.root, file_ctx.edition, &mut doc_stats);
         stats.doc_blocks_seen = doc_stats.doc_blocks_seen;
         stats.doc_blocks_parsed = doc_stats.doc_blocks_parsed;
         stats.doc_blocks_skipped_compile_fail = doc_stats.doc_blocks_skipped_compile_fail;
@@ -1444,7 +1444,7 @@ fn evaluate_emission(
 
 /// Checks if `node` contains control-flow constructs (`?`, `.await`, `return`, `break`, `continue`,
 /// `yield`, `yeet`, `become`, or non-pure macro calls) outside nested closures or loops.
-pub fn subtree_has_escaping_control_flow(node: &SyntaxNode) -> bool {
+pub(crate) fn subtree_has_escaping_control_flow(node: &SyntaxNode) -> bool {
     check_control_flow_rec(node, false)
 }
 

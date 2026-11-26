@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn cmd_export_clippy_candidates(
+pub(crate) fn cmd_export_clippy_candidates(
     raw_args: &[String],
     workspace_root: &Path,
 ) -> Result<(), String> {

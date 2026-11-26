@@ -100,7 +100,7 @@ impl FileInlineKeeps {
 
 /// Scans `raw_text` for `cargo-renew: keep <rule> — <reason>` inline directives.
 /// Uses an $O(N)$ substring prefilter so files without `"cargo-renew:"` allocate nothing.
-pub fn extract_file_inline_keeps(
+pub(crate) fn extract_file_inline_keeps(
     raw_text: &str,
     rel_path: &str,
     track: RuleTrack,
@@ -110,7 +110,7 @@ pub fn extract_file_inline_keeps(
 
 /// Scans `raw_text` for inline `cargo-renew: keep` directives, ignoring any occurrence whose byte
 /// offset lies inside `excluded_ranges` (e.g., Rust string literals in source/test files).
-pub fn extract_file_inline_keeps_excluding(
+pub(crate) fn extract_file_inline_keeps_excluding(
     raw_text: &str,
     rel_path: &str,
     track: RuleTrack,
