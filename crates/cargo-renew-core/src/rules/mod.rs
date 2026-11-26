@@ -655,4 +655,133 @@ pub fn read_fallible() -> Result<&'static String, ()> {
             "OnceLock -> LazyLock must remain diagnostic-only"
         );
     }
+
+    #[test]
+    fn std_lazy_lock_rejects_shadowing_generics_out_of_line_mod_and_qualified_refs() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "std-lazy-lock")
+            .expect("std-lazy-lock rule exists");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 88), RustEdition::Edition2024);
+
+        // Out-of-line child module may access private module static via `super::X`.
+        let out_of_line_src = r#"
+use std::sync::OnceLock;
+mod child;
+static MOD_LOCK: OnceLock<u32> = OnceLock::new();
+pub fn read() -> &'static u32 {
+    MOD_LOCK.get_or_init(|| 1)
+}
+"#;
+        let out1 = scan_file_default(out_of_line_src, &fc, std::slice::from_ref(rule));
+        assert!(
+            out1.findings.is_empty(),
+            "out-of-line child module must prevent module-level OnceLock hit: {:?}",
+            out1.findings
+        );
+
+        // Shadowing, block leaks, qualified `super::X`, nested static shadowing, struct shorthand, and generics.
+        let src = r#"
+use std::sync::OnceLock;
+
+static QUAL_X: OnceLock<u32> = OnceLock::new();
+mod sub {
+    pub fn init() {
+        let _ = super::QUAL_X.set(42);
+    }
+}
+pub fn use_qual() -> &'static u32 {
+    QUAL_X.get_or_init(|| 1)
+}
+
+static OUTER_SHADOWED: OnceLock<u32> = OnceLock::new();
+pub fn inner_shadows_outer() -> &'static u32 {
+    static OUTER_SHADOWED: OnceLock<u32> = OnceLock::new();
+    OUTER_SHADOWED.get_or_init(|| 9)
+}
+
+pub struct Pair { x: u32 }
+
+pub fn bad_captures<T: Default, const N: usize>(x: u32) -> u32 {
+    static SELF_SHADOW: OnceLock<u32> = OnceLock::new();
+    let a = *SELF_SHADOW.get_or_init(|| {
+        let x = x + 1;
+        x
+    });
+    static BLOCK_LEAK: OnceLock<u32> = OnceLock::new();
+    let b = *BLOCK_LEAK.get_or_init(|| {
+        {
+            let x = 1;
+            let _ = x;
+        }
+        x
+    });
+    static SHORTHAND: OnceLock<Pair> = OnceLock::new();
+    let c = SHORTHAND.get_or_init(|| Pair { x }).x;
+    static GEN_TYPE: OnceLock<usize> = OnceLock::new();
+    let d = *GEN_TYPE.get_or_init(|| core::mem::size_of::<T>());
+    static GEN_CONST: OnceLock<usize> = OnceLock::new();
+    let e = *GEN_CONST.get_or_init(|| N + 1);
+    static GEN_FN_PATH: OnceLock<usize> = OnceLock::new();
+    let f = *GEN_FN_PATH.get_or_init(core::mem::size_of::<T>);
+    a + b + c + d as u32 + e as u32 + f as u32
+}
+
+pub struct Gen<T>(core::marker::PhantomData<T>);
+impl<T> Gen<T> {
+    pub fn bad_self_ty() -> usize {
+        static GEN_SELF: OnceLock<usize> = OnceLock::new();
+        *GEN_SELF.get_or_init(|| core::mem::size_of::<Self>())
+    }
+}
+"#;
+        let out2 = scan_file_default(src, &fc, std::slice::from_ref(rule));
+        let lines: Vec<usize> = out2.findings.iter().map(|f| f.start.line).collect();
+        assert_eq!(
+            lines,
+            vec![16],
+            "only the inner `static OUTER_SHADOWED` on line 16 should fire, got: {:?}",
+            out2.findings
+        );
+    }
+
+    #[test]
+    fn outer_attributes_are_preserved_by_trim_affix_result_flatten_and_task_ready() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rules: Vec<_> = cat
+            .ast_rules
+            .iter()
+            .filter(|r| matches!(r.id(), "trim-affix" | "result-flatten" | "task-ready"))
+            .cloned()
+            .collect();
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let src = r#"
+use core::task::Poll;
+
+pub fn f<'a>(s: &'a str, r: Result<Result<i32, &'a str>, &'a str>, p: Poll<i32>) -> Poll<(&'a str, Result<i32, &'a str>, i32)> {
+    let a = #[allow(clippy::manual_strip)]
+    if let Some(rest) = s.strip_prefix("a") { rest } else { s };
+    let b = #[allow(clippy::redundant_pattern_matching)]
+    match r { Ok(inner) => inner, Err(e) => Err(e) };
+    let c = #[allow(clippy::manual_async_fn)]
+    match p { Poll::Ready(v) => v, Poll::Pending => return Poll::Pending };
+    Poll::Ready((a, b, c))
+}
+"#;
+        let out = scan_file_default(src, &fc, &rules);
+        assert_eq!(out.findings.len(), 3, "got: {:?}", out.findings);
+        for f in &out.findings {
+            let matched = &src[f.byte_range.clone()];
+            assert!(
+                !matched.contains("#[allow"),
+                "rule `{}` clobbered outer attribute in span: {matched:?}",
+                f.rule_id
+            );
+        }
+    }
 }

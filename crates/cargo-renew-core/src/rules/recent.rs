@@ -11,9 +11,9 @@ use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils,
-    literal_pattern_bytes, non_noise_tokens, parse_int_literal_node, parse_snippet,
-    strip_raw_ident,
+    AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast,
+    ast_utils, is_noise_kind, literal_pattern_bytes, non_noise_tokens, parse_int_literal_node,
+    parse_snippet, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -372,16 +372,16 @@ fn has_preceding_err_return_guard(stmt_list: &SyntaxNode) -> bool {
             .children()
             .filter(|c| c.kind() != SyntaxKind::ATTR)
             .collect();
-        if inner_stmts.len() != 1 {
+        let Some(last_stmt) = inner_stmts.last() else {
             continue;
-        }
-        let only = if inner_stmts[0].kind() == SyntaxKind::EXPR_STMT {
-            let Some(first) = inner_stmts[0].first_child() else {
+        };
+        let only = if last_stmt.kind() == SyntaxKind::EXPR_STMT {
+            let Some(first) = last_stmt.first_child() else {
                 continue;
             };
             first
         } else {
-            inner_stmts[0].clone()
+            last_stmt.clone()
         };
         if let Some(ret) = ast::ReturnExpr::cast(only)
             && ret
@@ -569,6 +569,7 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let cond_expr = ast_utils::peel_parens(&cond_expr);
 
+    let edition = ctx.edition();
     let extract_matches_args = |e: &SyntaxNode| -> Option<String> {
         let mac = ast::MacroExpr::cast(e.clone()).and_then(|me| me.macro_call())?;
         let mp = mac.path()?;
@@ -579,33 +580,132 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return None;
         }
         let mtt = mac.token_tree()?.syntax().text().to_string();
-        let args = mtt
-            .get(1..mtt.len().saturating_sub(1))?
-            .trim()
-            .trim_end_matches(',')
-            .trim_end();
-        Some(args.to_string())
+        let inner_raw = mtt.get(1..mtt.len().saturating_sub(1))?;
+        Some(strip_trailing_comma_before_comments(inner_raw, edition))
     };
 
-    if let Some(m_args) = extract_matches_args(&cond_expr) {
+    if let Some(m_args_raw) = extract_matches_args(&cond_expr) {
         let Some(qual) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
             return;
         };
-        let msg = rest_msg
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map_or(String::new(), |m| format!(", {m}"));
-        let repl = if sugg::ends_with_line_comment(&m_args) {
-            format!("{qual}!({m_args}\n{msg})")
+        let indent = ctx.line_indent(n);
+        let msg_raw = rest_msg.filter(|m| !m.trim().is_empty());
+        let is_multiline = m_args_raw.contains('\n') || msg_raw.is_some_and(|m| m.contains('\n'));
+        let repl = if is_multiline {
+            let arg_indent = format!("{indent}    ");
+            let args_block = reindent_multiline_block(&m_args_raw, &arg_indent);
+            match msg_raw {
+                Some(m) => {
+                    let msg_block = reindent_multiline_block(m, &arg_indent);
+                    if sugg::ends_with_line_comment(&args_block) {
+                        format!(
+                            "{qual}!(\n{args_block}\n{arg_indent}, {}\n{indent})",
+                            msg_block.trim_start()
+                        )
+                    } else {
+                        format!("{qual}!(\n{args_block},\n{msg_block}\n{indent})")
+                    }
+                }
+                None => format!("{qual}!(\n{args_block}\n{indent})"),
+            }
         } else {
-            format!("{qual}!({m_args}{msg})")
+            let m_args = m_args_raw.trim();
+            match msg_raw.map(str::trim) {
+                Some(m) => {
+                    let tail = if sugg::ends_with_line_comment(m) {
+                        format!("\n{indent})")
+                    } else {
+                        ")".to_string()
+                    };
+                    if sugg::ends_with_line_comment(m_args) {
+                        format!("{qual}!({m_args}\n{indent}    , {m}{tail}")
+                    } else {
+                        format!("{qual}!({m_args}, {m}{tail}")
+                    }
+                }
+                None => {
+                    if sugg::ends_with_line_comment(m_args) {
+                        format!("{qual}!({m_args}\n{indent})")
+                    } else {
+                        format!("{qual}!({m_args})")
+                    }
+                }
+            }
         };
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build);
     } else if count_all_matches_tree(&cond_expr, &extract_matches_args).is_some_and(|c| c >= 2) {
-        ctx.emit(n.text_range(), None)
+        ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
     }
+}
+
+/// Removes a trailing comma before any trailing whitespace/comments inside macro arguments,
+/// preventing double commas when appending a format message to `assert_matches!`.
+fn strip_trailing_comma_before_comments(raw: &str, edition: RustEdition) -> String {
+    let lexed = LexedBuffer::new(raw, edition);
+    for idx in (0..lexed.len()).rev() {
+        let kind = lexed.kind(idx);
+        if is_noise_kind(kind) {
+            continue;
+        }
+        if kind == SyntaxKind::COMMA {
+            let range = lexed.text_range(idx);
+            let mut out = String::with_capacity(raw.len().saturating_sub(range.len()));
+            out.push_str(&raw[..range.start]);
+            out.push_str(&raw[range.end..]);
+            return out;
+        }
+        break;
+    }
+    raw.to_string()
+}
+
+/// Re-indents a multi-line macro argument snippet to `target_indent` while preserving relative
+/// indentation of nested lines.
+fn reindent_multiline_block(raw: &str, target_indent: &str) -> String {
+    let all_lines: Vec<&str> = raw.lines().collect();
+    let start = all_lines
+        .iter()
+        .position(|l| !l.trim().is_empty())
+        .unwrap_or(all_lines.len());
+    let end = all_lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(start, |i| i + 1);
+    let kept = &all_lines[start..end];
+    if kept.is_empty() {
+        return String::new();
+    }
+    let first_has_no_indent = kept.len() > 1
+        && start == 0
+        && !raw.starts_with(['\n', '\r'])
+        && kept[0].bytes().take_while(|&b| b == b' ').count() == 0;
+    let scan_slice = if first_has_no_indent {
+        &kept[1..]
+    } else {
+        kept
+    };
+    let min_indent = scan_slice
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.bytes().take_while(|&b| b == b' ').count())
+        .min()
+        .unwrap_or(0);
+
+    let mut out = Vec::with_capacity(kept.len());
+    for (idx, &line) in kept.iter().enumerate() {
+        if line.trim().is_empty() {
+            out.push(String::new());
+        } else if idx == 0 && first_has_no_indent {
+            out.push(format!("{target_indent}{}", line.trim_end()));
+        } else {
+            let leading = line.bytes().take_while(|&b| b == b' ').count();
+            let stripped = &line[leading.min(min_indent)..];
+            out.push(format!("{target_indent}{}", stripped.trim_end()));
+        }
+    }
+    out.join("\n")
 }
 
 fn count_all_matches_tree(
@@ -761,7 +861,7 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let repl = format!("{}.flatten()", sugg::recv(scrutinee.syntax()));
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![scrutinee.syntax().text_range()]);
         return;
@@ -1011,7 +1111,10 @@ fn trim_affix_matches_receiver(s: &SyntaxNode, fallback: &SyntaxNode, is_prefix:
 fn match_zero_arg_closure(expr: &SyntaxNode) -> Option<SyntaxNode> {
     let stripped = ast_utils::peel_parens(expr);
     let closure = ast::ClosureExpr::cast(stripped)?;
-    if closure.async_token().is_some() || closure.const_token().is_some() {
+    if closure.async_token().is_some()
+        || closure.const_token().is_some()
+        || closure.ret_type().is_some()
+    {
         return None;
     }
     if closure.param_list()?.params().next().is_some() {
@@ -1109,7 +1212,7 @@ fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let repl = format!("{}.{replacement_method}({})", sugg::recv(&s), a1[0].text());
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![s.text_range(), a1[0].text_range()]);
         return;
@@ -1595,6 +1698,9 @@ fn is_default_supplier(arg: &SyntaxNode) -> bool {
         return true;
     }
     if let Some(cl) = ast::ClosureExpr::cast(a)
+        && cl.async_token().is_none()
+        && cl.const_token().is_none()
+        && cl.ret_type().is_none()
         && let Some(pl) = cl.param_list()
         && let Some(body) = cl.body()
     {

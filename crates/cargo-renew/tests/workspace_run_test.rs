@@ -1460,3 +1460,94 @@ pub const FLAG: &str = "--nocapture";
         "expected hits on justfile, mk/test.mk, and attached src/lib.rs literal (line 2), ignoring comment, orphan .rs, .snap, and .stderr"
     );
 }
+
+#[test]
+fn prunes_cargo_vendor_dir_without_dropping_crate_src_or_tests_vendor_dirs() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "vendor-mod-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+"#,
+    );
+    write_file_all(&ws.join("src/lib.rs"), "pub mod vendor;\n");
+    write_file_all(
+        &ws.join("src/vendor/mod.rs"),
+        r#"use std::time::Duration;
+pub fn billing_timeout() -> Duration {
+    Duration::from_secs(120)
+}
+"#,
+    );
+    write_file_all(
+        &ws.join("tests/vendor/Makefile"),
+        "test:\n\tcargo test -- --nocapture\n",
+    );
+    // Real Cargo vendor directory at workspace root: MUST be pruned!
+    write_file_all(
+        &ws.join("vendor/some-dep/Cargo.toml"),
+        r#"[package]
+name = "some-dep"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file_all(
+        &ws.join("vendor/some-dep/src/lib.rs"),
+        "use std::time::Duration;\npub fn d() -> Duration { Duration::from_secs(120) }\n",
+    );
+    write_file_all(
+        &ws.join("vendor/some-dep/Makefile"),
+        "test:\n\tcargo test -- --nocapture\n",
+    );
+
+    let out = Command::new(cargo_renew_bin())
+        .current_dir(ws)
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut hits: Vec<(String, String)> = Vec::new();
+    let mut outside_tree = usize::MAX;
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            let file = v["message"]["spans"][0]["file_name"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let rule = v["renew"]["rule_id"].as_str().unwrap().to_string();
+            hits.push((file, rule));
+        } else if v["reason"] == "renew-summary" {
+            outside_tree = v["stats"]["outside_module_tree_files"].as_u64().unwrap() as usize;
+        }
+    }
+    hits.sort();
+    assert_eq!(
+        hits,
+        vec![
+            (
+                "src/vendor/mod.rs".to_string(),
+                "duration-units".to_string()
+            ),
+            (
+                "tests/vendor/Makefile".to_string(),
+                "libtest-no-capture".to_string()
+            ),
+        ],
+        "must scan crate's own src/vendor/ and tests/vendor/ while pruning workspace vendor/ crates"
+    );
+    assert_eq!(
+        outside_tree, 0,
+        "workspace vendor/some-dep/src/lib.rs must be pruned before outside-module-tree accounting"
+    );
+}

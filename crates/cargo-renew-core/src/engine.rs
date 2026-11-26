@@ -1369,8 +1369,14 @@ fn evaluate_emission(
         notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
     }
     // Explain downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff) rule
-    // is downgraded to `MaybeIncorrect` by enclosing lint expectations, comments, attributes, or `&`.
-    if meta.earned == Some(Applicability::MachineApplicable) && meta.behavior.is_none() {
+    // with a replacement is downgraded by enclosing lint expectations, comments, attributes, or `&`.
+    if suggested_replacement.is_some()
+        && meta.earned == Some(Applicability::MachineApplicable)
+        && meta.behavior.is_none()
+    {
+        if skeleton_flags.has_inner_cfg {
+            notes.push("span contains inner #[cfg(...)] attribute (HasPlaceholders)".to_string());
+        }
         if nctx.enclosing_clippy_expect {
             notes.push(
                 "under enclosing #[expect(clippy::...)]: verify rewriting does not leave an unfulfilled lint expectation"

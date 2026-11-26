@@ -206,9 +206,8 @@ status = "stable"
 default = "on"
 check = "replace `once_cell::sync::Lazy` or `OnceLock::new()` + `get_or_init(|| ...)` with `std::sync::LazyLock::new(|| ...)` (replace `Self` with the concrete type if moved into a `static`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "the `OnceLock` is initialized dynamically via `.set()` / `.get_or_try_init()` / local captures, needs `no_std` (`once_cell::race`), or MSRV < 1.80"
+keep-when = "the `OnceLock` is initialized dynamically via `.set()` / `.get_or_try_init()` / local captures, panicking initialization must be retried, needs `no_std` (`once_cell::race`), or MSRV < 1.80"
 clippy-lint = { name = "clippy::non_std_lazy_statics", relation = "same-fix" }
 before-example = """
 use std::sync::OnceLock;
@@ -220,6 +219,13 @@ use std::sync::LazyLock;
 static RE: LazyLock<String> = LazyLock::new(|| String::from("ok"));
 fn value() -> &'static str { &RE }
 """
+[entry.behavior]
+evaluation = "initializes on first `Deref` using the closure/fn stored in the `LazyLock` static"
+drop-order = "same (static values are never dropped)"
+panic-overflow = "`LazyLock` poisons the static if initialization panics, whereas `OnceLock::get_or_init` retries on subsequent calls"
+evaluation-count = "same on successful initialization (runs once)"
+type-inference = "derefs to `&T` directly rather than requiring `.get_or_init(...)`"
+const-eval = "constructed in `static` (`LazyLock::new` is `const fn`)"
 
 [[entry]]
 id = "std-is-terminal"

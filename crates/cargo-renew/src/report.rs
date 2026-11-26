@@ -365,19 +365,16 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
         out.push('\n');
     }
 
-    // Collect distinct `check_condition` strings across sites in this rule block.
-    let mut checks: Vec<&str> = Vec::new();
-    for s in sites {
-        if let Some(ref cc) = s.check_condition
-            && !checks.contains(&cc.as_str())
-        {
-            checks.push(cc.as_str());
-        }
-    }
+    let checks =
+        collect_distinct_check_clauses(sites.iter().filter_map(|s| s.check_condition.as_deref()));
     if !checks.is_empty() {
-        let check_prefix = match first.verified_by {
-            Some(VerifiedBy::Build) => "  check by build: ",
-            _ => "  check by reading: ",
+        let needs_build = sites
+            .iter()
+            .any(|s| s.verified_by == Some(VerifiedBy::Build));
+        let check_prefix = if needs_build {
+            "  check by build: "
+        } else {
+            "  check by reading: "
         };
         out.push_str(check_prefix);
         out.push_str(&checks.join("; "));
@@ -1038,9 +1035,37 @@ fn applicability_rustc_str(app: Applicability) -> &'static str {
     }
 }
 
+fn collect_distinct_check_clauses<'a>(iter: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut checks = Vec::new();
+    for cc in iter {
+        for clause in cc.split("; ").map(str::trim).filter(|c| !c.is_empty()) {
+            if !checks.contains(&clause) {
+                checks.push(clause);
+            }
+        }
+    }
+    checks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collect_distinct_check_clauses_deduplicates_semicolon_parts() {
+        let out = collect_distinct_check_clauses([
+            "verify `Duration` resolves to `core::time::Duration`",
+            "verify `Duration` resolves to `core::time::Duration`; under enclosing #[expect(clippy::...)]",
+            "under enclosing #[expect(clippy::...)]",
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                "verify `Duration` resolves to `core::time::Duration`",
+                "under enclosing #[expect(clippy::...)]",
+            ]
+        );
+    }
 
     #[test]
     fn collapse_inline_snippet_avoids_spurious_spaces_around_punctuation() {

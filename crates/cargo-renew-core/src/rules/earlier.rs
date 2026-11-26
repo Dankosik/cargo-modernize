@@ -16,8 +16,8 @@ use crate::syntax_adapter::ast::{
 };
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast,
-    ast_utils, is_noise_kind, non_noise_tokens, parse_int_literal_node, parse_snippet,
-    parse_string_literal_value, parse_string_token_value, strip_raw_ident,
+    ast_utils, is_float_literal_node, is_noise_kind, non_noise_tokens, parse_int_literal_node,
+    parse_snippet, parse_string_literal_value, parse_string_token_value, strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
 
@@ -739,6 +739,13 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if st.visibility().is_some() || st.mut_token().is_some() {
         return;
     }
+    if static_has_external_linkage_attr(n) {
+        ctx.reject(
+            n,
+            "static carries external linkage attribute (`no_mangle` / `export_name`)",
+        );
+        return;
+    }
     if ctx.resolves_to(path.syntax(), &["std::sync::OnceLock"]) != Tri::Yes {
         return;
     }
@@ -779,26 +786,38 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
 
-    let static_range = n.text_range();
+    // Out-of-line child modules (`mod sub;`) can access private parent-module statics via `super::X`.
+    let is_mod_scope = matches!(
+        owner_scope.kind(),
+        SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE
+    );
+    if is_mod_scope
+        && owner_scope
+            .descendants()
+            .filter_map(ast::Module::cast)
+            .any(|m| m.syntax() != &owner_scope && m.item_list().is_none())
+    {
+        ctx.reject(
+            n,
+            format!(
+                "`{static_name}` sits in a module with an out-of-line child `mod ...;`; cannot prove single `get_or_init` usage across files"
+            ),
+        );
+        return;
+    }
+
     let mut ref_nodes = Vec::new();
-    for desc in owner_scope.descendants() {
-        let r = desc.text_range();
-        if r.start() >= static_range.start() && r.end() <= static_range.end() {
-            continue;
-        }
-        // Conservatively bail if any macro call in the owner scope mentions the static's identifier.
-        if desc.kind() == SyntaxKind::MACRO_CALL && ast_utils::mentions_ident(&desc, &static_name) {
-            ctx.reject(
-                n,
-                format!("`{static_name}` is referenced inside a macro call; cannot prove single `get_or_init` usage"),
-            );
-            return;
-        }
-        if desc.kind() == SyntaxKind::PATH_EXPR
-            && ast_utils::path_eq_segments(&desc, &[&static_name])
-        {
-            ref_nodes.push(desc);
-        }
+    if let Err(reason) = collect_oncelock_refs(
+        &owner_scope,
+        &owner_scope,
+        n.text_range(),
+        &static_name,
+        is_mod_scope,
+        false,
+        &mut ref_nodes,
+    ) {
+        ctx.reject(n, format!("`{static_name}` {reason}"));
+        return;
     }
     if ref_nodes.len() != 1 {
         ctx.reject(
@@ -838,14 +857,10 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
-    let outer_locals = collect_enclosing_local_bindings(&parent_call);
+    let outer = collect_enclosing_outer_bindings(&parent_call);
     let init_fn = ast_utils::peel_parens(&call_args[0]);
     let can_lift_to_static = if init_fn.kind() == SyntaxKind::PATH_EXPR {
-        if let Some((_lc, segs)) = extract_path_segments(&init_fn) {
-            segs.len() > 1 || !outer_locals.contains(segs[0].as_str())
-        } else {
-            false
-        }
+        !expr_captures_outer(&init_fn, &outer, &FxHashSet::default())
     } else if let Some(cl) = ast::ClosureExpr::cast(init_fn) {
         let zero_params = cl
             .param_list()
@@ -858,7 +873,7 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             && not_async
             && let Some(body) = cl.body()
         {
-            !closure_body_captures_outer(body.syntax(), &outer_locals)
+            !expr_captures_outer(body.syntax(), &outer, &FxHashSet::default())
         } else {
             false
         }
@@ -869,13 +884,173 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !can_lift_to_static {
         ctx.reject(
             n,
-            "`get_or_init` initializer captures local variables, parameters, or `self` and cannot become `static LazyLock::new`",
+            "`get_or_init` initializer captures local variables, parameters, outer generics, or `self` and cannot become `static LazyLock::new`",
         );
         return;
     }
     ctx.emit(ast_utils::non_attr_range(n), None)
         .message("replace single-initializer `static OnceLock` with `std::sync::LazyLock` (stabilized in Rust 1.80)")
         .verified_by(VerifiedBy::Build);
+}
+
+fn static_has_external_linkage_attr(static_node: &SyntaxNode) -> bool {
+    static_node
+        .children()
+        .filter(|c| c.kind() == SyntaxKind::ATTR)
+        .any(|attr| {
+            non_noise_tokens(&attr).any(|t| {
+                t.kind() == SyntaxKind::IDENT
+                    && matches!(strip_raw_ident(t.text()), "no_mangle" | "export_name")
+            })
+        })
+}
+
+fn block_has_shadowing_item(block: &SyntaxNode, name: &str) -> bool {
+    let Some(sl) = ast::BlockExpr::cast(block.clone()).and_then(|b| b.stmt_list()) else {
+        return false;
+    };
+    sl.syntax().children().any(|c| {
+        matches!(
+            c.kind(),
+            SyntaxKind::STATIC | SyntaxKind::CONST | SyntaxKind::FN
+        ) && c
+            .children()
+            .find(|ch| ch.kind() == SyntaxKind::NAME)
+            .and_then(|nm| nm.first_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == name)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_oncelock_refs(
+    node: &SyntaxNode,
+    owner_scope: &SyntaxNode,
+    static_range: TextRange,
+    static_name: &str,
+    is_mod_scope: bool,
+    bare_shadowed: bool,
+    out: &mut Vec<SyntaxNode>,
+) -> Result<(), &'static str> {
+    if node.text_range() == static_range {
+        return Ok(());
+    }
+    match node.kind() {
+        SyntaxKind::MACRO_CALL => {
+            if ast_utils::mentions_ident(node, static_name) {
+                return Err(
+                    "is referenced inside a macro call; cannot prove single `get_or_init` usage",
+                );
+            }
+            return Ok(());
+        }
+        SyntaxKind::USE => {
+            if ast_utils::mentions_ident(node, static_name) {
+                return Err(
+                    "is referenced by a `use` import; cannot prove single `get_or_init` usage",
+                );
+            }
+            return Ok(());
+        }
+        SyntaxKind::PATH_EXPR => {
+            if let Some((leading_cc, segs)) = extract_path_segments(node)
+                && segs.last().map(String::as_str) == Some(static_name)
+            {
+                let is_bare = !leading_cc && segs.len() == 1 && !bare_shadowed;
+                let is_qualified_mod_ref = is_mod_scope
+                    && segs.len() >= 2
+                    && !leading_cc
+                    && matches!(segs[0].as_str(), "self" | "super" | "crate");
+                if is_bare || is_qualified_mod_ref {
+                    out.push(node.clone());
+                }
+            }
+            // Still recurse into any generic args / child expressions if present.
+        }
+        SyntaxKind::MODULE if node != owner_scope => {
+            // Bare `X` inside a nested inline `mod` cannot resolve to parent's `static X` without `use`
+            // (which is caught above); qualified `super::X` / `crate::...::X` is still tracked!
+            for child in node.children() {
+                collect_oncelock_refs(
+                    &child,
+                    owner_scope,
+                    static_range,
+                    static_name,
+                    is_mod_scope,
+                    true,
+                    out,
+                )?;
+            }
+            return Ok(());
+        }
+        SyntaxKind::BLOCK_EXPR if node != owner_scope => {
+            let mut shadowed = bare_shadowed || block_has_shadowing_item(node, static_name);
+            if let Some(sl) = ast::BlockExpr::cast(node.clone()).and_then(|b| b.stmt_list()) {
+                for stmt in sl.syntax().children() {
+                    if let Some(ls) = ast::LetStmt::cast(stmt.clone()) {
+                        if let Some(init) = ls.initializer() {
+                            collect_oncelock_refs(
+                                init.syntax(),
+                                owner_scope,
+                                static_range,
+                                static_name,
+                                is_mod_scope,
+                                shadowed,
+                                out,
+                            )?;
+                        }
+                        if let Some(le) = ls.let_else() {
+                            collect_oncelock_refs(
+                                le.syntax(),
+                                owner_scope,
+                                static_range,
+                                static_name,
+                                is_mod_scope,
+                                shadowed,
+                                out,
+                            )?;
+                        }
+                        if let Some(pat) = ls.pat() {
+                            let mut bound = FxHashSet::default();
+                            collect_pat_bindings(pat.syntax(), &mut bound);
+                            if bound.contains(static_name) {
+                                shadowed = true;
+                            }
+                        }
+                    } else {
+                        collect_oncelock_refs(
+                            &stmt,
+                            owner_scope,
+                            static_range,
+                            static_name,
+                            is_mod_scope,
+                            shadowed,
+                            out,
+                        )?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    for child in node.children() {
+        collect_oncelock_refs(
+            &child,
+            owner_scope,
+            static_range,
+            static_name,
+            is_mod_scope,
+            bare_shadowed,
+            out,
+        )?;
+    }
+    Ok(())
+}
+
+struct EnclosingOuterBindings {
+    locals: FxHashSet<String>,
+    generics: FxHashSet<String>,
+    in_generic_impl: bool,
 }
 
 fn collect_pat_bindings(pat: &SyntaxNode, out: &mut FxHashSet<String>) {
@@ -889,8 +1064,32 @@ fn collect_pat_bindings(pat: &SyntaxNode, out: &mut FxHashSet<String>) {
     }
 }
 
-fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
-    let mut out = FxHashSet::default();
+fn collect_type_and_const_generic_params(
+    gpl: &ast::GenericParamList,
+    out: &mut FxHashSet<String>,
+) -> bool {
+    let mut saw_any = false;
+    for gp in gpl.generic_params() {
+        if matches!(
+            gp,
+            ast::GenericParam::TypeParam(_) | ast::GenericParam::ConstParam(_)
+        ) && let Some(tok) = gp
+            .syntax()
+            .children()
+            .find(|c| c.kind() == SyntaxKind::NAME)
+            .and_then(|nm| nm.first_token())
+        {
+            out.insert(strip_raw_ident(tok.text()).to_string());
+            saw_any = true;
+        }
+    }
+    saw_any
+}
+
+fn collect_enclosing_outer_bindings(at: &SyntaxNode) -> EnclosingOuterBindings {
+    let mut locals = FxHashSet::default();
+    let mut generics = FxHashSet::default();
+    let mut in_generic_impl = false;
     let at_start = at.text_range().start();
     for anc in at.ancestors() {
         match anc.kind() {
@@ -903,7 +1102,7 @@ fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
                             && let Some(ls) = ast::LetStmt::cast(stmt)
                             && let Some(pat) = ls.pat()
                         {
-                            collect_pat_bindings(pat.syntax(), &mut out);
+                            collect_pat_bindings(pat.syntax(), &mut locals);
                         }
                     }
                 }
@@ -914,7 +1113,7 @@ fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
                 {
                     for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
                         if let Some(pat) = le.pat() {
-                            collect_pat_bindings(pat.syntax(), &mut out);
+                            collect_pat_bindings(pat.syntax(), &mut locals);
                         }
                     }
                 }
@@ -925,7 +1124,7 @@ fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
                 {
                     for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
                         if let Some(pat) = le.pat() {
-                            collect_pat_bindings(pat.syntax(), &mut out);
+                            collect_pat_bindings(pat.syntax(), &mut locals);
                         }
                     }
                 }
@@ -934,14 +1133,14 @@ fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
                 if let Some(fe) = ast::ForExpr::cast(anc)
                     && let Some(pat) = fe.pat()
                 {
-                    collect_pat_bindings(pat.syntax(), &mut out);
+                    collect_pat_bindings(pat.syntax(), &mut locals);
                 }
             }
             SyntaxKind::MATCH_ARM => {
                 if let Some(ma) = ast::MatchArm::cast(anc)
                     && let Some(pat) = ma.pat()
                 {
-                    collect_pat_bindings(pat.syntax(), &mut out);
+                    collect_pat_bindings(pat.syntax(), &mut locals);
                 }
             }
             SyntaxKind::CLOSURE_EXPR => {
@@ -950,7 +1149,7 @@ fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
                 {
                     for p in pl.params() {
                         if let Some(pat) = p.pat() {
-                            collect_pat_bindings(pat.syntax(), &mut out);
+                            collect_pat_bindings(pat.syntax(), &mut locals);
                         }
                     }
                 }
@@ -960,109 +1159,279 @@ fn collect_enclosing_local_bindings(at: &SyntaxNode) -> FxHashSet<String> {
                     if let Some(pl) = f.param_list() {
                         for p in pl.params() {
                             if let Some(pat) = p.pat() {
-                                collect_pat_bindings(pat.syntax(), &mut out);
+                                collect_pat_bindings(pat.syntax(), &mut locals);
                             }
                         }
                     }
                     if let Some(gpl) = f.generic_param_list() {
-                        for gp in gpl.generic_params() {
-                            if let Some(tok) = gp
-                                .syntax()
-                                .children()
-                                .find(|c| c.kind() == SyntaxKind::NAME)
-                                .and_then(|nm| nm.first_token())
-                            {
-                                out.insert(strip_raw_ident(tok.text()).to_string());
-                            }
-                        }
+                        collect_type_and_const_generic_params(&gpl, &mut generics);
                     }
                 }
             }
             SyntaxKind::IMPL => {
                 if let Some(im) = ast::Impl::cast(anc)
                     && let Some(gpl) = im.generic_param_list()
+                    && collect_type_and_const_generic_params(&gpl, &mut generics)
                 {
-                    for gp in gpl.generic_params() {
-                        if let Some(tok) = gp
-                            .syntax()
-                            .children()
-                            .find(|c| c.kind() == SyntaxKind::NAME)
-                            .and_then(|nm| nm.first_token())
-                        {
-                            out.insert(strip_raw_ident(tok.text()).to_string());
-                        }
+                    in_generic_impl = true;
+                }
+            }
+            SyntaxKind::TRAIT => {
+                if let Some(tr) = ast::Trait::cast(anc) {
+                    in_generic_impl = true;
+                    if let Some(gpl) = tr.generic_param_list() {
+                        collect_type_and_const_generic_params(&gpl, &mut generics);
                     }
                 }
             }
             _ => {}
         }
     }
-    out
+    EnclosingOuterBindings {
+        locals,
+        generics,
+        in_generic_impl,
+    }
 }
 
-fn closure_body_captures_outer(body: &SyntaxNode, outer_locals: &FxHashSet<String>) -> bool {
-    // Reject any `self` value reference (`self.foo()`, `self`), while allowing module paths `self::...`.
-    for tok in non_noise_tokens(body) {
-        if tok.kind() == SyntaxKind::SELF_KW {
-            let is_mod_path = tok
-                .parent()
-                .and_then(|p| p.parent())
-                .and_then(|p| p.parent())
-                .is_some_and(|p| {
-                    p.kind() == SyntaxKind::PATH
-                        && p.parent().is_some_and(|pp| pp.kind() == SyntaxKind::PATH)
-                });
-            if !is_mod_path {
-                return true;
-            }
+fn token_is_self_mod_path(tok: &SyntaxToken) -> bool {
+    tok.parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .is_some_and(|p| {
+            p.kind() == SyntaxKind::PATH
+                && p.parent().is_some_and(|pp| pp.kind() == SyntaxKind::PATH)
+        })
+}
+
+fn path_uses_outer_self_or_generic(path_node: &SyntaxNode, outer: &EnclosingOuterBindings) -> bool {
+    for tok in non_noise_tokens(path_node) {
+        if tok.kind() == SyntaxKind::SELF_KW && !token_is_self_mod_path(&tok) {
+            return true;
+        }
+        if outer.in_generic_impl && tok.kind() == SyntaxKind::SELF_TYPE_KW {
+            return true;
         }
     }
-    if outer_locals.is_empty() {
-        return false;
+    if let Some((leading_cc, segs)) = extract_path_segments(path_node)
+        && !leading_cc
+        && let Some(first) = segs.first()
+        && outer.generics.contains(first.as_str())
+    {
+        return true;
     }
-    // Check single-segment path expressions and macro token trees against `outer_locals`,
-    // respecting inner bindings introduced earlier inside the closure body.
-    let mut inner_shadowed: FxHashSet<String> = FxHashSet::default();
-    for desc in body.descendants() {
-        if let Some(ip) = ast::IdentPat::cast(desc.clone())
-            && let Some(tok) = ip.name().and_then(|nm| nm.ident_token())
-        {
-            inner_shadowed.insert(strip_raw_ident(tok.text()).to_string());
-            continue;
-        }
-        if desc.kind() == SyntaxKind::PATH_EXPR
-            && let Some((leading_cc, segs)) = extract_path_segments(&desc)
-            && !leading_cc
-            && segs.len() == 1
-        {
-            let name = segs[0].as_str();
-            if outer_locals.contains(name) && !inner_shadowed.contains(name) {
-                return true;
-            }
-        }
-        if desc.kind() == SyntaxKind::MACRO_CALL
-            && let Some(tt) = desc.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
-        {
-            for tok in non_noise_tokens(&tt) {
-                if tok.kind() == SyntaxKind::IDENT {
-                    let name = strip_raw_ident(tok.text());
-                    if outer_locals.contains(name) && !inner_shadowed.contains(name) {
+    false
+}
+
+fn expr_captures_outer(
+    node: &SyntaxNode,
+    outer: &EnclosingOuterBindings,
+    inner_shadowed: &FxHashSet<String>,
+) -> bool {
+    match node.kind() {
+        SyntaxKind::BLOCK_EXPR => {
+            let mut scope = inner_shadowed.clone();
+            if let Some(sl) = ast::BlockExpr::cast(node.clone()).and_then(|b| b.stmt_list()) {
+                for stmt in sl.syntax().children() {
+                    if let Some(ls) = ast::LetStmt::cast(stmt.clone()) {
+                        if let Some(ty) = ls.ty()
+                            && expr_captures_outer(ty.syntax(), outer, &scope)
+                        {
+                            return true;
+                        }
+                        if let Some(init) = ls.initializer()
+                            && expr_captures_outer(init.syntax(), outer, &scope)
+                        {
+                            return true;
+                        }
+                        if let Some(le) = ls.let_else()
+                            && expr_captures_outer(le.syntax(), outer, &scope)
+                        {
+                            return true;
+                        }
+                        if let Some(pat) = ls.pat() {
+                            collect_pat_bindings(pat.syntax(), &mut scope);
+                        }
+                    } else if expr_captures_outer(&stmt, outer, &scope) {
                         return true;
                     }
-                } else if tok.kind() == SyntaxKind::STRING
-                    && let Some(s) = parse_string_token_value(&tok)
-                    && outer_locals.iter().any(|loc| {
-                        !inner_shadowed.contains(loc)
-                            && (s.contains(&format!("{{{loc}}}"))
-                                || s.contains(&format!("{{{loc}:")))
-                    })
-                {
+                }
+            }
+            false
+        }
+        SyntaxKind::IF_EXPR => {
+            let Some(ie) = ast::IfExpr::cast(node.clone()) else {
+                return false;
+            };
+            let mut then_scope = inner_shadowed.clone();
+            if let Some(cond) = ie.condition() {
+                if expr_captures_outer(cond.syntax(), outer, inner_shadowed) {
+                    return true;
+                }
+                for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
+                    if let Some(pat) = le.pat() {
+                        collect_pat_bindings(pat.syntax(), &mut then_scope);
+                    }
+                }
+            }
+            if let Some(tb) = ie.then_branch()
+                && expr_captures_outer(tb.syntax(), outer, &then_scope)
+            {
+                return true;
+            }
+            if let Some(eb) = ie.else_branch()
+                && expr_captures_outer(eb.syntax(), outer, inner_shadowed)
+            {
+                return true;
+            }
+            false
+        }
+        SyntaxKind::WHILE_EXPR => {
+            let Some(we) = ast::WhileExpr::cast(node.clone()) else {
+                return false;
+            };
+            let mut body_scope = inner_shadowed.clone();
+            if let Some(cond) = we.condition() {
+                if expr_captures_outer(cond.syntax(), outer, inner_shadowed) {
+                    return true;
+                }
+                for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
+                    if let Some(pat) = le.pat() {
+                        collect_pat_bindings(pat.syntax(), &mut body_scope);
+                    }
+                }
+            }
+            we.loop_body()
+                .is_some_and(|b| expr_captures_outer(b.syntax(), outer, &body_scope))
+        }
+        SyntaxKind::FOR_EXPR => {
+            let Some(fe) = ast::ForExpr::cast(node.clone()) else {
+                return false;
+            };
+            if let Some(iter) = fe.iterable()
+                && expr_captures_outer(iter.syntax(), outer, inner_shadowed)
+            {
+                return true;
+            }
+            let mut body_scope = inner_shadowed.clone();
+            if let Some(pat) = fe.pat() {
+                collect_pat_bindings(pat.syntax(), &mut body_scope);
+            }
+            fe.loop_body()
+                .is_some_and(|b| expr_captures_outer(b.syntax(), outer, &body_scope))
+        }
+        SyntaxKind::MATCH_EXPR => {
+            let Some(me) = ast::MatchExpr::cast(node.clone()) else {
+                return false;
+            };
+            if let Some(scrut) = me.expr()
+                && expr_captures_outer(scrut.syntax(), outer, inner_shadowed)
+            {
+                return true;
+            }
+            if let Some(arms) = me.match_arm_list() {
+                for arm in arms.arms() {
+                    let mut arm_scope = inner_shadowed.clone();
+                    if let Some(pat) = arm.pat() {
+                        collect_pat_bindings(pat.syntax(), &mut arm_scope);
+                    }
+                    if let Some(g) = arm.guard()
+                        && expr_captures_outer(g.syntax(), outer, &arm_scope)
+                    {
+                        return true;
+                    }
+                    if let Some(e) = arm.expr()
+                        && expr_captures_outer(e.syntax(), outer, &arm_scope)
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        SyntaxKind::CLOSURE_EXPR => {
+            let Some(cl) = ast::ClosureExpr::cast(node.clone()) else {
+                return false;
+            };
+            let mut cl_scope = inner_shadowed.clone();
+            if let Some(pl) = cl.param_list() {
+                for p in pl.params() {
+                    if let Some(ty) = p.ty()
+                        && expr_captures_outer(ty.syntax(), outer, inner_shadowed)
+                    {
+                        return true;
+                    }
+                    if let Some(pat) = p.pat() {
+                        collect_pat_bindings(pat.syntax(), &mut cl_scope);
+                    }
+                }
+            }
+            if let Some(rt) = cl.ret_type()
+                && expr_captures_outer(rt.syntax(), outer, inner_shadowed)
+            {
+                return true;
+            }
+            cl.body()
+                .is_some_and(|b| expr_captures_outer(b.syntax(), outer, &cl_scope))
+        }
+        SyntaxKind::PATH_EXPR => {
+            if path_uses_outer_self_or_generic(node, outer) {
+                return true;
+            }
+            if let Some((leading_cc, segs)) = extract_path_segments(node)
+                && !leading_cc
+                && segs.len() == 1
+            {
+                let name = segs[0].as_str();
+                if outer.locals.contains(name) && !inner_shadowed.contains(name) {
                     return true;
                 }
             }
+            // Recurse into generic argument lists (e.g., `size_of::<T>()` or `foo::<N>()`).
+            node.children()
+                .any(|c| expr_captures_outer(&c, outer, inner_shadowed))
         }
+        SyntaxKind::PATH_TYPE => {
+            if path_uses_outer_self_or_generic(node, outer) {
+                return true;
+            }
+            node.children()
+                .any(|c| expr_captures_outer(&c, outer, inner_shadowed))
+        }
+        SyntaxKind::MACRO_CALL => {
+            if let Some(tt) = node.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE) {
+                for tok in non_noise_tokens(&tt) {
+                    if tok.kind() == SyntaxKind::SELF_KW {
+                        return true;
+                    }
+                    if outer.in_generic_impl && tok.kind() == SyntaxKind::SELF_TYPE_KW {
+                        return true;
+                    }
+                    if tok.kind() == SyntaxKind::IDENT {
+                        let name = strip_raw_ident(tok.text());
+                        if outer.generics.contains(name)
+                            || (outer.locals.contains(name) && !inner_shadowed.contains(name))
+                        {
+                            return true;
+                        }
+                    } else if tok.kind() == SyntaxKind::STRING
+                        && let Some(s) = parse_string_token_value(&tok)
+                        && outer.locals.iter().any(|loc| {
+                            !inner_shadowed.contains(loc)
+                                && (s.contains(&format!("{{{loc}}}"))
+                                    || s.contains(&format!("{{{loc}:")))
+                        })
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => node
+            .children()
+            .any(|c| expr_captures_outer(&c, outer, inner_shadowed)),
     }
-    false
 }
 
 // ============================================================================
@@ -1817,7 +2186,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             };
             let repl = format!("{qual}!({})", scrut.syntax().text());
             let mut eb = ctx
-                .emit(n.text_range(), Some(repl))
+                .emit(ast_utils::non_attr_range(n), Some(repl))
                 .preserved_holes(vec![scrut.syntax().text_range()]);
             if res != Tri::Yes {
                 eb = eb
@@ -1839,7 +2208,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let mut pending_pat: Option<SyntaxNode> = None;
-    let mut ready_arms: Vec<(SyntaxNode, Option<String>, SyntaxNode)> = Vec::new();
+    let mut ready_arms: Vec<(SyntaxNode, Option<SyntaxNode>, SyntaxNode)> = Vec::new();
     for arm in &raw_arms {
         if arm
             .syntax()
@@ -1857,7 +2226,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             }
             pending_pat = Some(pat.syntax().clone());
         } else if let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat.syntax(), "Ready") {
-            let guard = arm.guard().map(|g| g.syntax().text().to_string());
+            let guard = arm.guard().map(|g| g.syntax().clone());
             ready_arms.push((inner_p, guard, expr.syntax().clone()));
         } else {
             return;
@@ -1888,10 +2257,13 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut holes = vec![scrut.syntax().text_range()];
     for (inner_p, guard, body) in &ready_arms {
         holes.push(inner_p.text_range());
+        if let Some(g_node) = guard {
+            holes.push(g_node.text_range());
+        }
         holes.push(body.text_range());
         let g = guard
-            .as_deref()
-            .map_or_else(String::new, |gs| format!(" {gs}"));
+            .as_ref()
+            .map_or_else(String::new, |gn| format!(" {}", gn.text()));
         let body_txt = body.text().to_string();
         let comma = if body.kind() == SyntaxKind::BLOCK_EXPR {
             ""
@@ -1926,15 +2298,27 @@ pub(crate) const ITER_REPEAT_N: RuleSpec = RuleSpec {
     check: check_iter_repeat_n,
 };
 
+/// Pure deterministic stdlib empty constructors (excludes third-party crate types and
+/// `HashMap`/`HashSet`, whose `::new()` seeds a fresh `RandomState` per call whereas
+/// `repeat_n` clones one `RandomState` seed into all `n` copies).
 const KNOWN_PURE_EMPTY_CTOR_TYPES: &[&str] = &[
-    "String", "Vec", "Bytes", "BytesMut", "BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque",
+    "String",
+    "Vec",
+    "BTreeMap",
+    "BTreeSet",
+    "VecDeque",
+    "BinaryHeap",
+    "LinkedList",
+    "OsString",
+    "PathBuf",
 ];
 
 const KNOWN_PURE_WRAPPER_CTORS: &[&str] = &["Some", "Ok", "Err", "Borrowed"];
 
 /// Strict purity check for `(0..n).map(|_| expr)` -> `iter::repeat_n(expr, n)`:
-/// guarantees `expr` has zero side effects and does NOT construct distinct shared-identity objects
-/// (like `CancellationToken::new()`, `Mutex::new()`, `TempDir::new()`, `span()`, `rng.gen()`).
+/// guarantees `expr` has zero side effects, cannot panic on `n == 0` (e.g. unary `-x`),
+/// and does NOT construct distinct shared-identity/randomly-seeded objects
+/// (like `HashMap::new()`, `Mutex::new()`, `TempDir::new()`, `span()`, `rng.gen()`).
 fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
     let n = ast_utils::peel_blocks_and_parens(node);
     match n.kind() {
@@ -1952,9 +2336,10 @@ fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
             .all(|c| is_strictly_repeatable_pure_expr(&c)),
         SyntaxKind::PREFIX_EXPR => {
             parse_int_literal_node(&n).is_some()
+                || is_float_literal_node(&n)
                 || (n
                     .children_with_tokens()
-                    .any(|e| matches!(e.kind(), SyntaxKind::BANG | SyntaxKind::MINUS))
+                    .any(|e| e.kind() == SyntaxKind::BANG)
                     && n.children()
                         .filter(|c| ast::Expr::can_cast(c.kind()))
                         .all(|c| is_strictly_repeatable_pure_expr(&c)))
@@ -1983,6 +2368,85 @@ fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
         }
         _ => false,
     }
+}
+
+/// Returns `true` when `node` references any runtime binding or borrowed value (as opposed to
+/// pure literals and deterministic empty constructors) that could observe mutation or conflict
+/// with borrows if evaluated before the range upper bound `n`.
+fn expr_reads_runtime_binding(node: &SyntaxNode) -> bool {
+    let n = ast_utils::peel_blocks_and_parens(node);
+    match n.kind() {
+        SyntaxKind::LITERAL => false,
+        SyntaxKind::PATH_EXPR | SyntaxKind::PATH | SyntaxKind::REF_EXPR => true,
+        SyntaxKind::CALL_EXPR => ast_utils::match_call(&n)
+            .is_none_or(|(_, args)| args.iter().any(expr_reads_runtime_binding)),
+        SyntaxKind::PREFIX_EXPR
+            if parse_int_literal_node(&n).is_some() || is_float_literal_node(&n) =>
+        {
+            false
+        }
+        _ => n
+            .children()
+            .filter(|c| ast::Expr::can_cast(c.kind()))
+            .any(|c| expr_reads_runtime_binding(&c)),
+    }
+}
+
+/// Conservatively returns `true` when `node` may mutate state or borrow mutably (calls, macros,
+/// `&mut`, assignments, or non-read-only methods).
+fn expr_may_mutate_state(node: &SyntaxNode) -> bool {
+    for desc in node.descendants() {
+        match desc.kind() {
+            SyntaxKind::CALL_EXPR | SyntaxKind::MACRO_CALL => return true,
+            SyntaxKind::REF_EXPR
+                if desc
+                    .children_with_tokens()
+                    .any(|e| e.kind() == SyntaxKind::MUT_KW) =>
+            {
+                return true;
+            }
+            SyntaxKind::BIN_EXPR
+                if desc.children_with_tokens().any(|e| {
+                    matches!(
+                        e.kind(),
+                        SyntaxKind::EQ
+                            | SyntaxKind::PLUSEQ
+                            | SyntaxKind::MINUSEQ
+                            | SyntaxKind::STAREQ
+                            | SyntaxKind::SLASHEQ
+                            | SyntaxKind::PERCENTEQ
+                            | SyntaxKind::AMPEQ
+                            | SyntaxKind::PIPEEQ
+                            | SyntaxKind::CARETEQ
+                            | SyntaxKind::SHLEQ
+                            | SyntaxKind::SHREQ
+                    )
+                }) =>
+            {
+                return true;
+            }
+            SyntaxKind::METHOD_CALL_EXPR => {
+                let is_readonly = ast_utils::match_method_call(&desc).is_some_and(|(_, m, _)| {
+                    matches!(
+                        strip_raw_ident(m.text()),
+                        "len"
+                            | "count"
+                            | "min"
+                            | "max"
+                            | "saturating_add"
+                            | "saturating_sub"
+                            | "wrapping_add"
+                            | "wrapping_sub"
+                    )
+                });
+                if !is_readonly {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -2068,14 +2532,32 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         }
+        if let Some(cast) = ast::CastExpr::cast(ast_utils::peel_parens(end.syntax()))
+            && cast
+                .ty()
+                .is_some_and(|t| !ast_utils::path_eq_segments(t.syntax(), &["usize"]))
+        {
+            ctx.reject(
+                n,
+                "range upper bound is cast to a non-`usize` type for `iter::repeat_n`",
+            );
+            return;
+        }
         let Some(cl) = ast::ClosureExpr::cast(ast_utils::peel_parens(&args[0])) else {
             return;
         };
         if cl
             .syntax()
             .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::ASYNC_KW)
+            .any(|e| matches!(e.kind(), SyntaxKind::ASYNC_KW | SyntaxKind::CONST_KW))
         {
+            return;
+        }
+        if cl.ret_type().is_some() {
+            ctx.reject(
+                n,
+                "closure carries an explicit return type annotation required for type inference",
+            );
             return;
         }
         let Some(pl) = cl.param_list() else { return };
@@ -2084,6 +2566,15 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         };
         if params.next().is_some() {
+            return;
+        }
+        if let Some(p_ty) = only_param.ty()
+            && !ast_utils::path_eq_segments(p_ty.syntax(), &["usize"])
+        {
+            ctx.reject(
+                n,
+                "closure parameter has a non-`usize` type annotation for `iter::repeat_n`",
+            );
             return;
         }
         let Some(pat) = only_param.pat() else { return };
@@ -2111,12 +2602,31 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         }
+        if expr_reads_runtime_binding(&peeled_body) && expr_may_mutate_state(end.syntax()) {
+            ctx.reject(
+                n,
+                "moving repeated value before a potentially mutating upper bound `n` changes evaluation order or borrowing",
+            );
+            return;
+        }
         let Some(qual) =
             sugg::qualify_root_mod(ctx, n, "core::iter::repeat_n", "std::iter::repeat_n")
         else {
             return;
         };
-        let repl = format!("{qual}({}, {})", peeled_body.text(), end.syntax().text());
+        let body_txt = peeled_body.text().to_string();
+        let end_txt = end.syntax().text().to_string();
+        let sep = if sugg::ends_with_line_comment(&body_txt) {
+            "\n, "
+        } else {
+            ", "
+        };
+        let close = if sugg::ends_with_line_comment(&end_txt) {
+            "\n)"
+        } else {
+            ")"
+        };
+        let repl = format!("{qual}({body_txt}{sep}{end_txt}{close}");
         ctx.emit(n.text_range(), Some(repl))
             .downgrade_to_check(
                 "verify upper bound is `usize` and repeated value implements `Clone`",

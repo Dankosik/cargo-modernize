@@ -112,7 +112,23 @@ pub fn explain_why_not_matched(
     let candidate_path = if loc.file.is_absolute() {
         loc.file.clone()
     } else {
-        cwd.join(&loc.file)
+        let from_cwd = cwd.join(&loc.file);
+        if from_cwd.is_file() {
+            from_cwd
+        } else if let Some(ref mp) = opts.manifest_path {
+            let abs_mp = if mp.is_absolute() {
+                mp.clone()
+            } else {
+                cwd.join(mp)
+            };
+            let from_ws = abs_mp
+                .parent()
+                .map(|dir| dir.join(&loc.file))
+                .unwrap_or_else(|| from_cwd.clone());
+            if from_ws.is_file() { from_ws } else { from_cwd }
+        } else {
+            from_cwd
+        }
     };
     if !candidate_path.is_file() {
         return Err(crate::error::RenewError::Usage(format!(
@@ -929,7 +945,19 @@ fn trace_ast_rule_why(
         all_rejects.extend(rejects);
     }
 
-    if let Some(first_rej) = all_rejects.first() {
+    let picked_rej = all_rejects
+        .iter()
+        .find(|rej| {
+            let Some(ref lr) = line_range else {
+                return false;
+            };
+            coord
+                .map_tree_range_to_disk(rej.tree_range, raw_text)
+                .is_some_and(|(dr, _)| dr.start < lr.end && lr.start < dr.end)
+        })
+        .or_else(|| all_rejects.first());
+
+    if let Some(first_rej) = picked_rej {
         let _ = writeln!(
             out,
             "Result: rejected by Rust rule `{}` — {}.",
@@ -945,4 +973,45 @@ fn trace_ast_rule_why(
         );
     }
     let _ = ws_opt;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::RustMinorVersion;
+
+    #[test]
+    fn why_picks_rejection_overlapping_requested_line_in_multi_site_stmt_list() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let file_path = dir.path().join("demo.rs");
+        fs::write(
+            &file_path,
+            "\
+use std::io::Read;
+struct Holder<R> { field: R }
+fn demo<R: Read>(mut r1: R, h: &mut Holder<R>) -> std::io::Result<(String, String)> {
+    let mut a = String::new();
+    r1.read_to_string(&mut a)?;
+    let _ = r1.bytes();
+    let mut b = String::new();
+    h.field.read_to_string(&mut b)?;
+    Ok((a, b))
+}
+",
+        )
+        .expect("write demo.rs");
+
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let opts = WhyOptions {
+            assume_rust_version: Some(RustMinorVersion::new(1, 100)),
+            ..Default::default()
+        };
+        let target = format!("{}:8", file_path.display());
+        let report = explain_why_not_matched(cat, "io-read-to-string", &target, &opts)
+            .expect("why succeeds");
+        assert!(
+            report.contains("field/index reader cannot be moved"),
+            "expected line 8 rejection reason, got:\n{report}"
+        );
+    }
 }

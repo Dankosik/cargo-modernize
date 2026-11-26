@@ -517,7 +517,7 @@ pub(crate) fn eval_const_int_ast(node: &SyntaxNode) -> Option<(i128, Option<Stri
             let (v, s) = eval_const_int_ast(&n.last_child()?)?;
             match op.kind() {
                 SyntaxKind::MINUS => Some((v.checked_neg()?, s)),
-                SyntaxKind::BANG => Some((!v, s)),
+                // Do not evaluate bitwise `!` in 128-bit signed arithmetic: `!255u8` is `0`, not `-256`.
                 _ => None,
             }
         }

@@ -511,4 +511,24 @@ pub fn under_expect() -> Duration {
             && out_exp.contains("under enclosing #[expect(clippy::...)]"),
         "expected MaybeIncorrect and downgrade explanation in `why` output:\n{out_exp}"
     );
+
+    // Invoking `why` from an unrelated CWD with `--manifest-path` must resolve relative `<file:line>` against the manifest workspace.
+    let other_cwd = TempDir::new().unwrap();
+    let manifest_arg = ws.join("Cargo.toml").to_string_lossy().to_string();
+    let (ok_ext, out_ext, err_ext) = run_renew(
+        other_cwd.path(),
+        &[
+            "--manifest-path",
+            &manifest_arg,
+            "why",
+            "duration-units",
+            "src/lib.rs:9",
+        ],
+    );
+    assert!(ok_ext, "stderr: {err_ext}");
+    assert!(
+        out_ext.contains("MATCHED on line 9:5 [MaybeIncorrect]")
+            && out_ext.contains("under enclosing #[expect(clippy::...)]"),
+        "expected `--manifest-path` relative file resolution in `why`:\n{out_ext}"
+    );
 }
