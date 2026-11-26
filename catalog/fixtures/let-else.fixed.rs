@@ -13,6 +13,33 @@ pub fn positive_renamed_no_shadow(res: Result<i32, ()>) -> i32 {
     bytes + b
 }
 
+pub enum State {
+    Empty,
+    Ready { x: i32, y: &'static str },
+}
+
+pub fn positive_struct_shorthand_rename(state: State) -> i32 {
+    let State::Ready { x: y, .. } = state else {
+        return 0;
+    };
+    y + 1
+}
+
+pub fn positive_tuple_destructure(opt: Option<(i32, i32)>) -> i32 {
+    let Some((a, b)) = opt else {
+        return 0;
+    };
+    a + b
+}
+
+pub fn negative_irrefutable_binding_arm(state: State) -> State {
+    let kept = match state {
+        State::Empty => return State::Empty,
+        other => other,
+    };
+    kept
+}
+
 pub fn negative_with_mut(opt: Option<i32>, res: Result<i32, i32>) -> i32 {
     let val = match opt {
         Some(v) => v,

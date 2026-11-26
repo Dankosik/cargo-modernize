@@ -89,7 +89,14 @@ fn check_let_else(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
 
-    if ok.0.kind() == SyntaxKind::WILDCARD_PAT {
+    let peeled_ok_pat = ast_utils::peel_parens(&ok.0);
+    if peeled_ok_pat.kind() == SyntaxKind::WILDCARD_PAT
+        || ast::IdentPat::cast(peeled_ok_pat).is_some_and(|ip| ip.pat().is_none())
+    {
+        ctx.reject(
+            n,
+            "non-diverging match arm pattern is irrefutable and cannot become `let ... else`",
+        );
         return;
     }
     let Some(ok_val_id) = extract_binding_ident_str(&ok.1) else {
@@ -155,18 +162,30 @@ fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
         })
 }
 
-/// If `lhs` is a simple `IdentPat` (optionally `mut x`, without `ref` or `@ subpat`) and `pat`
-/// contains exactly one simple `IdentPat` binding `old_ident` (without `ref`/`mut`/`@`), returns
-/// `pat`'s source text with that binding replaced by `lhs` (e.g. `Ok(b)` + `let bytes` -> `Ok(bytes)`).
+/// Returns `true` when `pat` is a simple irrefutable destructuring pattern (`x`, `mut x`, `_`,
+/// `(a, b)`, `(mut a, _)`) that can be substituted directly into an outer pattern without altering
+/// match refutability or introducing `ref`/`@` conflicts.
+fn is_substitutable_lhs_pat(pat: &ast::Pat) -> bool {
+    match pat {
+        ast::Pat::IdentPat(ip) => ip.ref_token().is_none() && ip.pat().is_none(),
+        ast::Pat::WildcardPat(_) => true,
+        ast::Pat::TuplePat(tp) => tp.fields().all(|f| is_substitutable_lhs_pat(&f)),
+        _ => false,
+    }
+}
+
+/// If `lhs` is a simple irrefutable pattern (`x`, `mut x`, `_`, `(a, b)`) and `pat` contains
+/// exactly one simple `IdentPat` binding `old_ident` (without `ref`/`mut`/`@`), returns `pat`'s
+/// source text with that binding replaced by `lhs`.
+///
+/// Preserves struct-pattern field names when `old_ident` is a shorthand `RecordPatField`
+/// (`Pair { x, .. }` + `let y` -> `Pair { x: y, .. }`, never `Pair { y, .. }`).
 fn try_rename_single_binding_in_pat(
     pat: &SyntaxNode,
     old_ident: &str,
     lhs: &ast::Pat,
 ) -> Option<String> {
-    let ast::Pat::IdentPat(lhs_ip) = lhs else {
-        return None;
-    };
-    if lhs_ip.ref_token().is_some() || lhs_ip.pat().is_some() {
+    if !is_substitutable_lhs_pat(lhs) {
         return None;
     }
     let matches: Vec<ast::IdentPat> = pat
@@ -185,13 +204,35 @@ fn try_rename_single_binding_in_pat(
     if target.ref_token().is_some() || target.pat().is_some() || target.mut_token().is_some() {
         return None;
     }
+    let is_record_shorthand = target
+        .syntax()
+        .parent()
+        .and_then(ast::RecordPatField::cast)
+        .is_some_and(|rpf| rpf.name_ref().is_none());
+    let replacement = if is_record_shorthand {
+        let same_field_ident = match lhs {
+            ast::Pat::IdentPat(ip) => ip
+                .name()
+                .and_then(|nm| nm.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == old_ident),
+            _ => false,
+        };
+        if same_field_ident {
+            lhs.syntax().text().to_string()
+        } else {
+            let field_tok = target.name()?.ident_token()?;
+            format!("{}: {}", field_tok.text(), lhs.syntax().text())
+        }
+    } else {
+        lhs.syntax().text().to_string()
+    };
     let pat_start: usize = pat.text_range().start().into();
     let rel_start: usize = usize::from(target.syntax().text_range().start()) - pat_start;
     let rel_end: usize = usize::from(target.syntax().text_range().end()) - pat_start;
     let raw = pat.text().to_string();
-    let mut out = String::with_capacity(raw.len() + 8);
+    let mut out = String::with_capacity(raw.len() + replacement.len());
     out.push_str(raw.get(..rel_start)?);
-    out.push_str(&lhs.syntax().text().to_string());
+    out.push_str(&replacement);
     out.push_str(raw.get(rel_end..)?);
     Some(out)
 }

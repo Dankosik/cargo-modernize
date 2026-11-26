@@ -545,4 +545,67 @@ pub fn bump() {
             "local-key-cell-update must supersede inner cell-update"
         );
     }
+
+    #[test]
+    fn edition_gates_protect_c_str_literals_and_async_guidelines() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "c-str-literals")
+            .expect("c-str-literals rule exists");
+        let src = r#"
+use core::ffi::CStr;
+pub fn f() -> &'static CStr {
+    CStr::from_bytes_with_nul(b"hello\0").unwrap()
+}
+"#;
+        for (ed, expected_hits) in [
+            (RustEdition::Edition2015, 0usize),
+            (RustEdition::Edition2018, 0usize),
+            (RustEdition::Edition2021, 1usize),
+            (RustEdition::Edition2024, 1usize),
+        ] {
+            let fc = FileContext::default_for_tests(RustMinorVersion::new(1, 100), ed);
+            let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
+            assert_eq!(
+                out.findings.len(),
+                expected_hits,
+                "c-str-literals edition gate mismatch for edition {ed}: {:?}",
+                out.findings
+            );
+        }
+
+        let ed2018_rows = crate::guidelines::list_guidelines(
+            cat,
+            &crate::guidelines::GuidelinesFilter {
+                msrv: Some(RustMinorVersion::new(1, 100)),
+                edition: Some(RustEdition::Edition2018),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !ed2018_rows.iter().any(|r| r.id == "c-str-literals"),
+            "c-str-literals must be excluded for edition 2018 guidelines"
+        );
+        assert!(
+            ed2018_rows.iter().any(|r| r.id == "async-fn-in-trait"),
+            "async-fn-in-trait must be included for edition 2018 guidelines"
+        );
+
+        let ed2015_rows = crate::guidelines::list_guidelines(
+            cat,
+            &crate::guidelines::GuidelinesFilter {
+                msrv: Some(RustMinorVersion::new(1, 100)),
+                edition: Some(RustEdition::Edition2015),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !ed2015_rows
+                .iter()
+                .any(|r| matches!(r.id.as_str(), "async-fn-in-trait" | "async-closure")),
+            "async guidelines must be excluded for edition 2015"
+        );
+    }
 }

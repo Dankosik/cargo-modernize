@@ -13,8 +13,8 @@ use crate::rule::Applicability;
 use crate::rules::RuleCtx;
 use crate::scope::ScopeBinding;
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils,
-    is_noise_kind, parse_snippet, strip_plain_parens,
+    AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils,
+    is_comment_token_kind, is_noise_kind, parse_snippet, strip_plain_parens,
 };
 use std::ops::Range;
 
@@ -54,31 +54,16 @@ fn wrap_parens_safely(trimmed: &str) -> String {
 }
 
 fn ends_with_line_comment(s: &str) -> bool {
-    let last_line = s.rsplit('\n').next().unwrap_or(s);
-    // Conservative check: ignore `//` inside quotes on the same line by scanning outside strings.
-    let bytes = last_line.as_bytes();
-    let mut in_str = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        if in_str {
-            if bytes[i] == b'\\' {
-                i += 2;
-                continue;
+    let lexed = LexedBuffer::new(s, RustEdition::Edition2024);
+    for idx in (0..lexed.len()).rev() {
+        let kind = lexed.kind(idx);
+        if kind == SyntaxKind::WHITESPACE {
+            if lexed.text(idx).contains('\n') {
+                return false;
             }
-            if bytes[i] == b'"' {
-                in_str = false;
-            }
-            i += 1;
-        } else {
-            if bytes[i] == b'"' {
-                in_str = true;
-                i += 1;
-            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                return true;
-            } else {
-                i += 1;
-            }
+            continue;
         }
+        return is_comment_token_kind(kind) && lexed.text(idx).starts_with("//");
     }
     false
 }
@@ -552,6 +537,7 @@ mod tests {
 
     #[test]
     fn negate_recv_and_wrap_parens_safely_handle_trailing_line_comments() {
+        // Real trailing line comments — including tricky Rust literals & block comments containing `"`.
         assert_eq!(
             wrap_parens_safely("a != b // keep comment"),
             "(a != b // keep comment\n)"
@@ -561,9 +547,36 @@ mod tests {
             "(!flag // keep comment\n)"
         );
         assert_eq!(
+            wrap_parens_safely("c != '\"' // quote char literal"),
+            "(c != '\"' // quote char literal\n)"
+        );
+        assert_eq!(
+            wrap_parens_safely("b != b'\"' // quote byte literal"),
+            "(b != b'\"' // quote byte literal\n)"
+        );
+        assert_eq!(
+            wrap_parens_safely(r#"s != r"foo\" // raw string ending in backslash"#),
+            "(s != r\"foo\\\" // raw string ending in backslash\n)"
+        );
+        assert_eq!(
+            wrap_parens_safely("x != /* \" */ y // block comment with quote"),
+            "(x != /* \" */ y // block comment with quote\n)"
+        );
+
+        // Non-line-comment `//` occurrences must NOT insert a bogus newline before `)`.
+        assert_eq!(
             wrap_parens_safely("url != \"https://example.com\""),
             "(url != \"https://example.com\")"
         );
+        assert_eq!(
+            wrap_parens_safely(r##"s != r#"a" // not a comment"#"##),
+            r##"(s != r#"a" // not a comment"#)"##
+        );
+        assert_eq!(
+            wrap_parens_safely("x != y /* // block comment */"),
+            "(x != y /* // block comment */)"
+        );
+        assert!(!ends_with_line_comment("a != b // already terminated\n"));
 
         let ed = RustEdition::Edition2024;
         for src in [
@@ -571,6 +584,10 @@ mod tests {
             "flag",
             "x < 1.0",
             "url == \"https://example.com\"",
+            "c == '\"'",
+            "b == b'\"'",
+            r#"s == r"foo\""#,
+            r##"s == r#"a" // not a comment"#"##,
             "a == (b // comment inside rhs\n)",
         ] {
             let expr = parse_snippet(src, FragmentEntryPoint::Expr, ed).unwrap();
@@ -582,9 +599,9 @@ mod tests {
             );
         }
 
-        // Also test a real `SyntaxNode` from `parse_source_file` whose text ends with a `//` comment:
-        // `negate_recv` must never swallow the closing `)` behind the comment.
-        let parsed_comment_expr = crate::syntax_adapter::parse_source_file("x // trailing", ed);
+        // Verify a real `SyntaxNode` containing a trailing `//` comment stays parseable through `negate_recv`.
+        let parsed_comment_expr =
+            crate::syntax_adapter::parse_source_file("c == '\"' // trailing", ed);
         let rendered_comment = negate_recv(&parsed_comment_expr.root);
         assert!(
             parse_snippet(
