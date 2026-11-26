@@ -322,7 +322,7 @@ pub struct BehaviorClasses {
 }
 
 impl BehaviorClasses {
-    pub fn all_same(&self) -> bool {
+    pub(crate) fn all_same(&self) -> bool {
         [
             &self.evaluation,
             &self.drop_order,
@@ -351,7 +351,7 @@ impl BehaviorSpec {
         }
     }
 
-    pub fn validate(&self, rule_id: &str) -> Result<(), String> {
+    pub(crate) fn validate(&self, rule_id: &str) -> Result<(), String> {
         match self {
             Self::Keyword(s) => {
                 if s.trim() != "none" {
@@ -493,11 +493,6 @@ pub struct RuleMeta {
 }
 
 impl RuleMeta {
-    #[inline]
-    pub fn matches_id_or_alias(&self, query: &str) -> bool {
-        self.id == query || self.aliases.iter().any(|a| a == query)
-    }
-
     pub fn from_raw(raw: RawRuleEntry, inventory: &InventoryIndex) -> Result<Self, String> {
         validate_kebab_id(&raw.id, "rule id")?;
         for al in &raw.aliases {
@@ -581,7 +576,7 @@ impl RuleMeta {
         })
     }
 
-    pub fn from_precomputed(
+    pub(crate) fn from_precomputed(
         pe: &cargo_renew_catalog::PrecomputedRuleEntry,
         inventory: &InventoryIndex,
     ) -> Result<Self, String> {
@@ -656,15 +651,10 @@ impl CompiledRule {
     pub fn id(&self) -> &str {
         &self.meta.id
     }
-
-    #[inline]
-    pub fn matches_id_or_alias(&self, query: &str) -> bool {
-        self.meta.matches_id_or_alias(query)
-    }
 }
 
 /// Validates kebab-case rule IDs / aliases (`[a-z][a-z0-9-]*`, no `--` or trailing `-`).
-pub fn validate_kebab_id(id: &str, label: &str) -> Result<(), String> {
+pub(crate) fn validate_kebab_id(id: &str, label: &str) -> Result<(), String> {
     if id.is_empty()
         || !id.starts_with(|c: char| c.is_ascii_lowercase())
         || id.ends_with('-')
@@ -791,7 +781,7 @@ pub struct InventoryIndex {
 }
 
 impl InventoryIndex {
-    pub fn builtin() -> &'static Self {
+    pub(crate) fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<InventoryIndex> = OnceLock::new();
         INSTANCE.get_or_init(|| {
             let mut idx = Self::empty();
@@ -825,7 +815,7 @@ impl InventoryIndex {
         })
     }
 
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             by_id: BTreeMap::new(),
             by_feature: BTreeMap::new(),
@@ -861,7 +851,7 @@ impl InventoryIndex {
         Ok(idx)
     }
 
-    pub fn ingest_release_file(&mut self, file: InventoryFile) {
+    pub(crate) fn ingest_release_file(&mut self, file: InventoryFile) {
         if file.rust_version > self.max_rust_version {
             self.max_rust_version = file.rust_version;
         }
@@ -870,7 +860,7 @@ impl InventoryIndex {
         }
     }
 
-    pub fn ingest_entry(&mut self, entry: InventoryEntry) {
+    pub(crate) fn ingest_entry(&mut self, entry: InventoryEntry) {
         if entry.since > self.max_rust_version {
             self.max_rust_version = entry.since;
         }
@@ -897,7 +887,7 @@ impl InventoryIndex {
         self.by_id.insert(entry.id.clone(), entry);
     }
 
-    pub fn ingest_edition_file(&mut self, file: EditionInventoryFile) {
+    pub(crate) fn ingest_edition_file(&mut self, file: EditionInventoryFile) {
         let Ok(ed) = file.edition.parse::<RustEdition>() else {
             return;
         };
@@ -907,12 +897,11 @@ impl InventoryIndex {
         }
     }
 
-    pub fn resolve_requirement(&self, key: &str) -> Result<ResolvedReq, String> {
-        if let Some((ed, ver, ed_entry)) = self.edition_by_id.get(key) {
+    pub(crate) fn resolve_requirement(&self, key: &str) -> Result<ResolvedReq, String> {
+        if let Some((ed, ver, _)) = self.edition_by_id.get(key) {
             return Ok(ResolvedReq::Edition {
                 edition: *ed,
                 since: *ver,
-                entry: ed_entry.clone(),
             });
         }
         if let Some(entry) = self.by_id.get(key) {
@@ -1054,12 +1043,11 @@ fn parse_item_kind_str(s: &str) -> ItemKind {
 }
 
 #[derive(Debug, Clone)]
-pub enum ResolvedReq {
+pub(crate) enum ResolvedReq {
     Entries(Vec<InventoryEntry>),
     Edition {
         edition: RustEdition,
         since: RustMinorVersion,
-        entry: EditionChangeEntry,
     },
 }
 
@@ -1104,7 +1092,6 @@ fn derive_metadata_from_requires(
             ResolvedReq::Edition {
                 edition,
                 since: ed_since,
-                ..
             } => {
                 since = since.max(ed_since);
                 min_edition = Some(min_edition.map_or(edition, |prev| prev.max(edition)));

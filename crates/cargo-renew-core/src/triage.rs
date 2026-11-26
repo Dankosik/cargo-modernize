@@ -42,7 +42,7 @@ pub struct TriageFile {
 }
 
 impl TriageFile {
-    pub fn parse_toml(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse_toml(raw: &str) -> Result<Self, String> {
         let parsed: Self =
             toml::from_str(raw).map_err(|e| format!("failed to parse triage.toml: {e}"))?;
         if parsed.covers[0] > parsed.covers[1] {

@@ -1551,3 +1551,101 @@ edition = "2021"
         "workspace vendor/some-dep/src/lib.rs must be pruned before outside-module-tree accounting"
     );
 }
+
+#[test]
+fn vendor_pruning_handles_nested_test_fixtures_non_cargo_root_vendor_and_many_files() {
+    // 1. Nested `tests/fixtures/vendor/` (even containing a fixture `Cargo.toml`) and a non-Cargo
+    //    workspace-root `vendor/scripts/Makefile` MUST NOT be pruned.
+    let tmp_non_cargo = TempDir::new().unwrap();
+    let ws1 = tmp_non_cargo.path();
+    write_file_all(
+        &ws1.join("Cargo.toml"),
+        "[package]\nname = \"non-cargo-vendor\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.95\"\n",
+    );
+    write_file_all(&ws1.join("src/lib.rs"), "pub fn ok() {}\n");
+    write_file_all(
+        &ws1.join("tests/fixtures/vendor/sample/Cargo.toml"),
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    write_file_all(
+        &ws1.join("tests/fixtures/vendor/Makefile"),
+        "test:\n\tcargo test -- --nocapture\n",
+    );
+    write_file_all(
+        &ws1.join("vendor/scripts/Makefile"),
+        "ci:\n\tcargo test -- --nocapture\n",
+    );
+
+    let out1 = Command::new(cargo_renew_bin())
+        .current_dir(ws1)
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let mut files1: Vec<String> = String::from_utf8(out1.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-message")
+        .map(|v| {
+            v["message"]["spans"][0]["file_name"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    files1.sort();
+    assert_eq!(
+        files1,
+        vec![
+            "tests/fixtures/vendor/Makefile".to_string(),
+            "vendor/scripts/Makefile".to_string(),
+        ],
+        "nested tests/fixtures/vendor/ and non-Cargo root vendor/scripts/ must not be pruned"
+    );
+
+    // 2. Cargo `vendor/` with >16 non-dir files before `dep-z/Cargo.toml` MUST still be pruned deterministically.
+    let tmp_cargo = TempDir::new().unwrap();
+    let ws2 = tmp_cargo.path();
+    write_file_all(
+        &ws2.join("Cargo.toml"),
+        "[package]\nname = \"many-files-vendor\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.95\"\n",
+    );
+    write_file_all(&ws2.join("src/lib.rs"), "pub fn ok() {}\n");
+    for i in 0..24 {
+        write_file_all(&ws2.join(format!("vendor/00_note_{i:02}.txt")), "notice\n");
+    }
+    write_file_all(
+        &ws2.join("vendor/zzz-dep/Cargo.toml"),
+        "[package]\nname = \"zzz-dep\"\nversion = \"0.1.0\"\n",
+    );
+    write_file_all(
+        &ws2.join("vendor/zzz-dep/Makefile"),
+        "test:\n\tcargo test -- --nocapture\n",
+    );
+
+    let out2 = Command::new(cargo_renew_bin())
+        .current_dir(ws2)
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let hits2: usize = String::from_utf8(out2.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-message")
+        .count();
+    assert_eq!(
+        hits2, 0,
+        "Cargo vendor/ with >16 sibling files before a vendored crate must still be pruned"
+    );
+}

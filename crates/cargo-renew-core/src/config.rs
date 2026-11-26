@@ -404,7 +404,7 @@ impl EffectiveConfig {
         })
     }
 
-    pub fn is_path_excluded(&self, path: &Path, pkg_dir: Option<&Path>) -> bool {
+    pub(crate) fn is_path_excluded(&self, path: &Path, pkg_dir: Option<&Path>) -> bool {
         if let Some(ref ws) = self.workspace_layer
             && ws.is_excluded(path)
         {
@@ -422,7 +422,7 @@ impl EffectiveConfig {
     /// Evaluates whether a rule (`id`, `aliases`, `status`, `default`) is active for `pkg_dir`.
     /// Also returns `Some(true)` in the second tuple element when the rule was skipped ONLY because `default == Off`
     /// (used for `summary: N rules off by default (M sites)` accounting).
-    pub fn is_rule_enabled(
+    pub(crate) fn is_rule_enabled(
         &self,
         rule_id: &str,
         aliases: &[String],

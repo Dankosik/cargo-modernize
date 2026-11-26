@@ -22,7 +22,7 @@ pub struct FingerprintV1(String);
 
 impl FingerprintV1 {
     /// Computes a `v1` 64-bit fingerprint from its canonical 7-tuple components.
-    pub fn compute(
+    pub(crate) fn compute(
         canonical_rule_id: &str,
         package_name: &str,
         pkg_rel_path_unix: &str,
@@ -66,7 +66,7 @@ impl FingerprintV1 {
     }
 
     /// Matches a user-supplied hex prefix in `.cargo-renew.toml` (requires 8..=16 hex chars).
-    pub fn matches_prefix(&self, candidate: &str) -> bool {
+    pub(crate) fn matches_prefix(&self, candidate: &str) -> bool {
         let trimmed = candidate.trim();
         if !(8..=16).contains(&trimmed.len()) || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;

@@ -369,10 +369,7 @@ pub(super) fn plan_workspace_files(
             let all_pkg_dirs_c = all_pkg_dirs.clone();
             let walked = walk_non_ignored_files_with_dir_filter(&wroot, move |dir, name| {
                 let has_active_inside = active_pkg_dirs_c.iter().any(|ap| ap.starts_with(dir));
-                if name == "vendor"
-                    && !has_active_inside
-                    && is_cargo_vendor_dir(dir, Some(&ws_root_c))
-                {
+                if name == "vendor" && !has_active_inside && is_cargo_vendor_dir(dir, &ws_root_c) {
                     return false;
                 }
                 let is_ws_excluded = dir.strip_prefix(&ws_root_c).ok().is_some_and(|rel| {
@@ -921,10 +918,6 @@ fn standard_parent_candidates(curr: &Path, pkg: &PackageModel) -> Vec<PathBuf> {
         let Some(parent_dir) = dir.parent() else {
             return out;
         };
-        if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) {
-            out.push(parent_dir.with_file_name(format!("{dir_name}.rs")));
-            out.push(parent_dir.join(format!("{dir_name}.rs")));
-        }
         parent_dir
     } else {
         dir
@@ -1001,7 +994,7 @@ fn collect_explicit_candidate_files(
         if ep.is_file() {
             out.insert(ep.clone());
         } else if ep.is_dir() {
-            for f in walk_non_ignored_files(ep) {
+            for f in walk_non_ignored_files(ep, &ws.workspace_root) {
                 let owning = find_owning_any_package(&ws.packages, &f);
                 if !config.is_path_excluded(&f, owning.map(|p| p.pkg_dir.as_path())) {
                     out.insert(f);
@@ -1012,39 +1005,46 @@ fn collect_explicit_candidate_files(
     out.into_iter().collect()
 }
 
-/// Returns `true` when a directory named `vendor` is a Cargo vendored-dependency directory
-/// (never a crate's own `src/vendor/`, `tests/vendor/`, `examples/vendor/`, or `benches/vendor/`).
-fn is_cargo_vendor_dir(dir: &Path, ws_root: Option<&Path>) -> bool {
-    let parent_is_crate_code_dir = dir.parent().is_some_and(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| matches!(n, "src" | "tests" | "examples" | "benches"))
+/// Returns `true` when a directory named `vendor` contains Cargo vendored dependency crates
+/// (`<child>/Cargo.toml` or `<child>/.cargo-checksum.json`), never pruning crate code subtrees
+/// (`src/`, `tests/`, `examples/`, `benches/`) relative to `root_bound`.
+fn is_cargo_vendor_dir(dir: &Path, root_bound: &Path) -> bool {
+    let rel = dir.strip_prefix(root_bound).unwrap_or(dir);
+    let inside_crate_code_dir = rel.parent().is_some_and(|p| {
+        p.components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .is_some_and(|n| matches!(n, "src" | "tests" | "examples" | "benches"))
+        })
     });
-    if parent_is_crate_code_dir {
+    if inside_crate_code_dir {
         return false;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    let mut saw_dir = false;
-    let mut saw_rs_file = false;
-    for entry in entries.flatten().take(16) {
+    let mut subdirs_checked = 0usize;
+    for entry in entries.flatten() {
         let p = entry.path();
-        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            saw_dir = true;
+        if p.is_dir() {
             if p.join("Cargo.toml").is_file() || p.join(".cargo-checksum.json").is_file() {
                 return true;
             }
-        } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-            saw_rs_file = true;
+            subdirs_checked += 1;
+            if subdirs_checked >= 64 {
+                break;
+            }
         }
     }
-    ws_root.is_some_and(|r| dir.parent() == Some(r)) && saw_dir && !saw_rs_file
+    false
 }
 
-fn walk_non_ignored_files(root: &Path) -> Vec<PathBuf> {
-    walk_non_ignored_files_with_dir_filter(root, |dir, name| {
-        name != "vendor" || !is_cargo_vendor_dir(dir, None)
+fn walk_non_ignored_files(root: &Path, root_bound: &Path) -> Vec<PathBuf> {
+    let bound = root_bound
+        .canonicalize()
+        .unwrap_or_else(|_| root_bound.to_path_buf());
+    walk_non_ignored_files_with_dir_filter(root, move |dir, name| {
+        name != "vendor" || !is_cargo_vendor_dir(dir, &bound)
     })
 }
 
@@ -1094,7 +1094,7 @@ where
 }
 
 fn walk_package_rs_files(pkg_dir: &Path) -> Vec<PathBuf> {
-    walk_non_ignored_files(pkg_dir)
+    walk_non_ignored_files(pkg_dir, pkg_dir)
         .into_iter()
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
         .collect()

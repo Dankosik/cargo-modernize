@@ -52,7 +52,7 @@ pub struct TextRulesFile {
 }
 
 impl TextRulesFile {
-    pub fn parse_toml(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse_toml(raw: &str) -> Result<Self, String> {
         toml::from_str(raw).map_err(|e| format!("failed to parse text-rules.toml: {e}"))
     }
 
@@ -108,7 +108,7 @@ impl CompiledTextRule {
         })
     }
 
-    pub fn matches_rel_path(&self, rel_path_unix: &str) -> bool {
+    pub(crate) fn matches_rel_path(&self, rel_path_unix: &str) -> bool {
         let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
         if is_hard_excluded_from_text_rules(file_name) {
             return false;

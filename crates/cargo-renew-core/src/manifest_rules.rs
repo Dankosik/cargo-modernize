@@ -82,7 +82,7 @@ pub struct ManifestRulesFile {
 }
 
 impl ManifestRulesFile {
-    pub fn parse_toml(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse_toml(raw: &str) -> Result<Self, String> {
         let parsed: Self =
             toml::from_str(raw).map_err(|e| format!("failed to parse manifest-rules.toml: {e}"))?;
         for r in &parsed.rules {

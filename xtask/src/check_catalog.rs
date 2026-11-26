@@ -175,6 +175,7 @@ OPTIONS:
     let mut checked_fixtures = 0usize;
     let mut compiled_count = 0usize;
     let rustc_bin = find_best_rustc();
+    let fixture_out_dir = TempOutDir::new("cargo-renew-fixture-check")?;
 
     for rule in &ast_rules {
         if let Some(ref only) = filter_rule
@@ -282,10 +283,22 @@ OPTIONS:
         }
 
         if compile_fixtures && !cfg.no_compile {
-            compile_rust_fixture(&rustc_bin, &before_path, cfg.edition, cfg.target_kind)?;
+            compile_rust_fixture(
+                &rustc_bin,
+                &before_path,
+                cfg.edition,
+                cfg.target_kind,
+                fixture_out_dir.path(),
+            )?;
             compiled_count += 1;
             if fixed_path.is_file() {
-                compile_rust_fixture(&rustc_bin, &fixed_path, cfg.edition, cfg.target_kind)?;
+                compile_rust_fixture(
+                    &rustc_bin,
+                    &fixed_path,
+                    cfg.edition,
+                    cfg.target_kind,
+                    fixture_out_dir.path(),
+                )?;
                 compiled_count += 1;
             }
         }
@@ -412,14 +425,34 @@ fn find_best_rustc() -> String {
     "rustc".to_string()
 }
 
+struct TempOutDir(PathBuf);
+
+impl TempOutDir {
+    fn new(prefix: &str) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create temp dir {}: {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempOutDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn compile_rust_fixture(
     rustc: &str,
     path: &Path,
     edition: RustEdition,
     target_kind: TargetKind,
+    out_dir: &Path,
 ) -> Result<(), String> {
-    let out_dir = std::env::temp_dir().join("cargo-renew-fixture-check");
-    let _ = fs::create_dir_all(&out_dir);
     let crate_type = match target_kind {
         TargetKind::Bin | TargetKind::CustomBuild => "bin",
         _ => "lib",
@@ -435,7 +468,7 @@ fn compile_rust_fixture(
         .arg("-A")
         .arg("warnings")
         .arg("--out-dir")
-        .arg(&out_dir)
+        .arg(out_dir)
         .arg(path)
         .output()
         .map_err(|e| format!("failed to spawn `{rustc}` for {}: {e}", path.display()))?;

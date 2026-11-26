@@ -173,7 +173,7 @@ pub struct WorkspaceModel {
 
 impl WorkspaceModel {
     /// Checks whether `abs_path` falls under a `[workspace].exclude` prefix or glob.
-    pub fn is_excluded_path(&self, abs_path: &Path) -> bool {
+    pub(crate) fn is_excluded_path(&self, abs_path: &Path) -> bool {
         let Ok(rel) = abs_path.strip_prefix(&self.workspace_root) else {
             return false;
         };

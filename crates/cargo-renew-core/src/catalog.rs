@@ -47,7 +47,7 @@ static BUILTIN_BUNDLE: OnceLock<Result<CatalogBundle, String>> = OnceLock::new()
 
 impl CatalogBundle {
     /// Iterates `(rel_path, content)` over embedded paired fixtures with zero heap cloning.
-    pub fn iter_fixtures(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+    pub(crate) fn iter_fixtures(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.embedded_fixtures.iter().copied()
     }
 

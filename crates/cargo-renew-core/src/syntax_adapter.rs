@@ -33,13 +33,6 @@ pub enum RustEdition {
 }
 
 impl RustEdition {
-    pub const ALL: [Self; 4] = [
-        Self::Edition2015,
-        Self::Edition2018,
-        Self::Edition2021,
-        Self::Edition2024,
-    ];
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Edition2015 => "2015",
@@ -49,7 +42,7 @@ impl RustEdition {
         }
     }
 
-    pub const fn to_ra(self) -> ra_ap_syntax::Edition {
+    pub(crate) const fn to_ra(self) -> ra_ap_syntax::Edition {
         match self {
             Self::Edition2015 => ra_ap_syntax::Edition::Edition2015,
             Self::Edition2018 => ra_ap_syntax::Edition::Edition2018,
@@ -182,7 +175,7 @@ impl LineIndex {
     }
 
     /// Computes 1-based `(line, char_column)` on `raw_disk_text` without trailing `\r`.
-    pub fn line_col(&self, raw_disk_text: &str, byte_offset: usize) -> LineCol {
+    pub(crate) fn line_col(&self, raw_disk_text: &str, byte_offset: usize) -> LineCol {
         let clamped = byte_offset.min(raw_disk_text.len());
         let line = self.line(clamped);
         let line_idx = line.saturating_sub(1);
@@ -213,7 +206,11 @@ impl LineIndex {
     }
 
     /// Returns the raw disk byte range (excluding `\r` and `\n`) of 1-based `line`.
-    pub fn line_content_range(&self, raw_disk_text: &str, line: usize) -> Option<Range<usize>> {
+    pub(crate) fn line_content_range(
+        &self,
+        raw_disk_text: &str,
+        line: usize,
+    ) -> Option<Range<usize>> {
         if line == 0 || line > self.line_starts.len() {
             return None;
         }
@@ -233,7 +230,8 @@ impl LineIndex {
         Some(start..end)
     }
 
-    pub fn num_lines(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn num_lines(&self) -> usize {
         self.line_starts.len()
     }
 }

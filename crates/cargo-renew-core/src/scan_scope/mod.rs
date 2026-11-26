@@ -113,7 +113,7 @@ pub struct ScanScope {
 }
 
 impl ScanScope {
-    pub fn is_narrowed(&self) -> bool {
+    pub(crate) fn is_narrowed(&self) -> bool {
         self.paths_are_exhaustive || !self.packages.is_empty() || !self.paths.is_empty()
     }
 }

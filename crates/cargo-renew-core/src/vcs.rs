@@ -12,7 +12,7 @@ use std::process::Command;
 
 /// Line-level change mask for a single file in a diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChangedLines {
+pub(crate) enum ChangedLines {
     /// Entire file is newly added or untracked.
     All,
     /// Sorted, merged 1-based inclusive line ranges (`start..=end`).
@@ -26,14 +26,14 @@ impl Default for ChangedLines {
 }
 
 impl ChangedLines {
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         match self {
             Self::All => false,
             Self::Ranges(ranges) => ranges.is_empty(),
         }
     }
 
-    pub fn intersects(&self, start_line: usize, end_line: usize) -> bool {
+    pub(crate) fn intersects(&self, start_line: usize, end_line: usize) -> bool {
         match self {
             Self::All => true,
             Self::Ranges(ranges) => ranges
@@ -42,7 +42,7 @@ impl ChangedLines {
         }
     }
 
-    pub fn add_range(&mut self, start: usize, end: usize) {
+    pub(crate) fn add_range(&mut self, start: usize, end: usize) {
         if start == 0 || end < start {
             return;
         }
@@ -67,7 +67,7 @@ impl ChangedLines {
         }
     }
 
-    pub fn merge_from(&mut self, other: &Self) {
+    pub(crate) fn merge_from(&mut self, other: &Self) {
         match other {
             Self::All => *self = Self::All,
             Self::Ranges(rs) => {
@@ -102,9 +102,9 @@ pub struct VcsOptions {
 #[derive(Debug, Clone)]
 pub struct ResolvedDiff {
     /// Changed lines keyed by normalized workspace-relative `/` path (`rel_path`).
-    pub changed_lines_by_rel_path: BTreeMap<String, ChangedLines>,
+    pub(crate) changed_lines_by_rel_path: BTreeMap<String, ChangedLines>,
     /// Canonical disk paths of existing workspace files with non-empty `ChangedLines`.
-    pub changed_disk_paths: Vec<PathBuf>,
+    pub(crate) changed_disk_paths: Vec<PathBuf>,
 }
 
 impl ResolvedDiff {
@@ -135,7 +135,12 @@ impl ResolvedDiff {
     }
 
     /// Checks whether a finding at `(rel_path, start_line..=end_line)` intersects the diff.
-    pub fn matches_finding(&self, rel_path: &str, start_line: usize, end_line: usize) -> bool {
+    pub(crate) fn matches_finding(
+        &self,
+        rel_path: &str,
+        start_line: usize,
+        end_line: usize,
+    ) -> bool {
         let norm = normalize_pkg_rel_path_unix(rel_path);
         self.changed_lines_by_rel_path
             .get(&norm)
