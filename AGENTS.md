@@ -1,18 +1,18 @@
 # Development Guidelines (`AGENTS.md`)
 
-`cargo-renew` is a standalone Rust workspace modernization scanner and CLI tool.
+`cargo-renew` is a standalone Rust workspace modernization knowledge catalog, AI agent skill, and fast read-only CLI scanner.
 
 ## Workspace Structure
 
-- `catalog` (`cargo-renew-catalog`) — zero-runtime-dependency data crate packaging build-time pre-digested release inventories (`catalog/inventory/`), triage records, modernization rules, and paired fixtures inside its own manifest root so `cargo package` and `cargo install` are self-contained.
-- `crates/cargo-renew-core` — internal workspace engine crate powering `cargo-renew`: inventory & rule schemas, exclusive lossless AST adapter over `ra_ap_syntax`/`ra_ap_parser`, pattern matcher & first-class Rust detectors, conflict resolver, import scope resolver, workspace/VCS/filter passes, and replacement renderer. Never installs global process hooks (`std::panic::set_hook`) on its own.
-- `crates/cargo-renew` — `cargo renew` standalone CLI subcommand: argument parsing, silent worker panic hook installation, report rendering (`text`, `compact`, `github`, `json`), `--write-keep`, `--verify`, `--fix`, `--check`, and exit code mapping (`0` / `1` / `2`).
-- `xtask` — internal maintainer tooling (`publish = false`): `cargo xtask inventory` (extracting release inventories from `rust-lang/rust` using `ra_ap_mbe`), catalog verification (`check-catalog`), pattern mining (`mine-patterns`), and parser stress tests (`stress-ui`).
+- `catalog` (`cargo-renew-catalog`) — zero-runtime-dependency `#![no_std]` data crate (`rust-version = "1.85"`) packaging build-time pre-digested release inventories (`catalog/inventory/`), declarative `C1`/`C3`/`C4` rule passports (`catalog/entries/`), triage records (`catalog/triage.toml`), manifest/text rules, and paired compilable fixtures (`catalog/fixtures/`) inside its own manifest root so `cargo package` and `cargo install` are self-contained.
+- `crates/cargo-renew-core` — internal workspace engine crate powering `cargo-renew`: inventory & passport schemas, exclusive lossless AST adapter over `ra_ap_syntax`/`ra_ap_parser`, Ruff-model pure Rust CST rules (`rules/recent.rs`, `rules/earlier.rs`), compact suggestion & validation SDK (`sugg.rs`), conflict resolver, import scope resolver, `guidelines` index, `explain`/`why` tracer, and workspace/VCS/filter passes. Never installs global process hooks (`std::panic::set_hook`) on its own.
+- `crates/cargo-renew` — `cargo renew` standalone CLI subcommand: argument parsing, silent worker panic hook installation, `guidelines list`, multi-ID `explain`, `why`, report rendering (`text`, `compact`, `github`, `json`), `--write-keep`, `--check`, and exit code mapping (`0` / `1` / `2`).
+- `xtask` — internal maintainer tooling (`publish = false`): `cargo xtask inventory` (extracting release inventories from `rust-lang/rust` using `ra_ap_mbe`), `check-catalog` (disk verification + `rustc` compilation of paired fixtures), `export-clippy-candidates` (local Markdown export of `C4` rules), and `stress-ui` (parser/engine stress testing).
 
 ## Toolchain & Dependency Constraints
 
-- **Build MSRV & Binary Distribution**: Build MSRV is Rust `1.98` (`edition = "2024"`), tracking pinned `ra_ap_*` parser crates. Note that `cargo-renew` *analyzes* user projects targeting any Rust version (`1.56+`) and any edition (`2015`–`2024`); prebuilt binaries (`cargo-binstall`, GitHub Releases) are the primary distribution channel for users running older Rust toolchains.
-- **Pinned Parser Crates**: `ra_ap_syntax` and `ra_ap_parser` are pinned with exact `=` versions (`=0.0.352`) and accessed exclusively through the thin adapter module in `cargo-renew-core`. Update parser versions only once per Rust release alongside full fixture execution.
+- **Build MSRV & Binary Distribution**: Build MSRV is Rust `1.98` (`edition = "2024"`), tracking pinned `ra_ap_*` parser crates (`catalog` independently keeps `rust-version = "1.85"` with zero runtime dependencies). Note that `cargo-renew` *analyzes* user projects targeting any Rust version (`1.56+`) and any edition (`2015`–`2024`); prebuilt binaries (`cargo-binstall`, GitHub Releases) are the primary distribution channel for users running older Rust toolchains.
+- **Pinned Parser Crates**: `ra_ap_syntax` and `ra_ap_parser` are pinned with exact `=` versions (`=0.0.352`) and accessed exclusively through the thin adapter module (`crates/cargo-renew-core/src/syntax_adapter.rs`). Update parser versions only once per Rust release alongside full fixture execution.
 - **Dependency Boundary**: `ra_ap_mbe`, `ra_ap_syntax-bridge`, `ra_ap_tt`, and `salsa` belong strictly to `xtask` and must never be added to `cargo-renew-catalog`, `cargo-renew-core`, or `cargo-renew`.
 - **Unwind Safety**: Profiles keep `panic = "unwind"` so unexpected parser or detector panics on malformed third-party files can be caught by `catch_unwind` and reported in the run summary without aborting the workspace scan; only the CLI binary (`cargo-renew`) installs a silent panic hook.
 - **Language & License**: All code, diagnostics, documentation, comments, and rule explanations are written in English. Dual-licensed under `MIT OR Apache-2.0`.
@@ -28,16 +28,23 @@ cargo test --workspace
 cargo xtask --help
 ```
 
+For catalog or rule edits, also run:
+
+```sh
+cargo xtask check-catalog
+```
+
 ## Catalog Authoring Principles
 
 - Derive rules strictly from primary upstream sources (`catalog/inventory/*.toml`, `rust-lang/rust` `library/` bodies and dogfooding diffs, `RELEASES.md`, and the Rust Edition Guide) and open-source corpus evidence.
-- Every rule must carry explicit `requires`, `confidence`, `status`, `default`, `behavior`, and `semver` metadata, plus compilable `<id>.rs` and `<id>.fixed.rs` fixtures with both positive (`//~ <id>`) and negative twin cases.
-- Do not commit untracked local scratch directories or ignored paths.
+- Every catalog entry must carry explicit `class` (`c1` / `c3` / `c4`), `impact`, `track`, `requires`, `confidence`, `status`, `default`, `behavior`, and `semver` metadata. Every executable `rust-ast` rule must have a 1-to-1 `RuleSpec` in `crates/cargo-renew-core/src/rules/` plus compilable `<id>.rs` (and `<id>.fixed.rs` when emitting replacements) fixtures with both positive (`//~ <id>`) and negative twin cases.
+- Do not commit untracked local scratch directories or ignored paths (`specs/`, `target/`).
 
 ## Agent Skills
 
-Engineering skills live in `.agents/skills/` (`.claude/skills` is a symlink to it). They are adapted from [`Dankosik/rust-service-template-rest`](https://github.com/Dankosik/rust-service-template-rest/tree/main/.agents/skills) under the MIT license kept in each skill directory. Load the matching skill before the work it covers:
+Engineering skills live in `.agents/skills/` (`.claude/skills` is a symlink to it). They include the user-facing `rust-modern-guidelines` skill plus maintainer skills adapted from [`Dankosik/rust-service-template-rest`](https://github.com/Dankosik/rust-service-template-rest/tree/main/.agents/skills) under the MIT license kept in each skill directory:
 
+- `rust-modern-guidelines` — two-step `cargo renew guidelines list` -> `explain` + `--diff` modernization workflow.
 - `rust-coder` — writing or changing Rust code.
 - `rust-idiomatic` — types, signatures, trait impls, conversions, ownership.
 - `rust-structural-quality` — adding modules, traits, helpers, or deciding placement.
