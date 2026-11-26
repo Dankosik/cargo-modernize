@@ -1,6 +1,6 @@
-//! Pre-digests `catalog/inventory/*.toml` into compact `&'static` Rust tables at build time (`Р5`)
-//! and embeds `catalog/` rules, fixtures, and config TOMLs from inside `CARGO_MANIFEST_DIR`
-//! with recursive subdirectory `cargo::rerun-if-changed` tracking.
+//! Pre-digests `catalog/inventory/*.toml` and `catalog/entries/**/*.toml` into compact `&'static`
+//! Rust tables at build time and embeds `catalog/` fixtures and config TOMLs from inside
+//! `CARGO_MANIFEST_DIR` with recursive subdirectory `cargo::rerun-if-changed` tracking.
 
 use serde::Deserialize;
 use std::env;
@@ -77,6 +77,121 @@ struct RawEditionEntry {
     triage_hint: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRuleEntriesFile {
+    #[serde(rename = "entry", default)]
+    entries: Vec<RawRuleEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawOneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> RawOneOrMany<T> {
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::One(x) => vec![x],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawBehaviorClasses {
+    evaluation: String,
+    drop_order: String,
+    panic_overflow: String,
+    evaluation_count: String,
+    type_inference: String,
+    const_eval: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawBehavior {
+    Keyword(String),
+    Classes(RawBehaviorClasses),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClippyLint {
+    name: String,
+    relation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawRuleEntry {
+    id: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+    class: String,
+    #[serde(default = "default_impact")]
+    impact: String,
+    #[serde(default = "default_track")]
+    track: String,
+    summary: String,
+    message: String,
+    requires: Vec<String>,
+    #[serde(default)]
+    requires_dependency: Option<String>,
+    #[serde(default)]
+    crate_tier: Option<String>,
+    #[serde(default, rename = "const")]
+    const_override: Option<bool>,
+    #[serde(default)]
+    edition: Option<String>,
+    #[serde(default)]
+    targets: Vec<String>,
+    #[serde(default)]
+    supersedes: Vec<String>,
+    #[serde(default = "default_semver")]
+    semver: String,
+    confidence: String,
+    status: String,
+    #[serde(default = "default_rule_default")]
+    default: String,
+    #[serde(default)]
+    earned: Option<String>,
+    #[serde(default)]
+    check: Option<String>,
+    #[serde(default)]
+    verified_by: Option<String>,
+    behavior: RawBehavior,
+    #[serde(default)]
+    keep_when: Option<String>,
+    #[serde(default)]
+    clippy_lint: Option<RawOneOrMany<RawClippyLint>>,
+    #[serde(default)]
+    before_example: Option<String>,
+    #[serde(default)]
+    after_example: Option<String>,
+    #[serde(default)]
+    clippy_candidate_note: Option<String>,
+}
+
+fn default_impact() -> String {
+    "medium".to_string()
+}
+
+fn default_track() -> String {
+    "rust-ast".to_string()
+}
+
+fn default_semver() -> String {
+    "none".to_string()
+}
+
+fn default_rule_default() -> String {
+    "on".to_string()
+}
+
 fn parse_ver_pair(raw: &str) -> (u32, u32) {
     let core = raw.trim().split(['-', '+']).next().unwrap_or("1.56");
     let mut parts = core.split('.');
@@ -137,6 +252,13 @@ fn fmt_opt_str(opt: &Option<String>) -> String {
     }
 }
 
+fn fmt_opt_bool(opt: Option<bool>) -> String {
+    match opt {
+        Some(b) => format!("Some({b})"),
+        None => "None".to_string(),
+    }
+}
+
 fn fmt_opt_ver(opt: &Option<String>) -> String {
     match opt {
         Some(s) => {
@@ -155,14 +277,53 @@ fn fmt_str_slice(list: &[String]) -> String {
     format!("&[{}]", items.join(", "))
 }
 
+fn fmt_behavior(beh: &RawBehavior, id: &str) -> String {
+    match beh {
+        RawBehavior::Keyword(k) => {
+            assert_eq!(
+                k.trim(),
+                "none",
+                "rule `{id}`: behavior keyword must be `none`"
+            );
+            "PrecomputedBehavior::None".to_string()
+        }
+        RawBehavior::Classes(c) => format!(
+            "PrecomputedBehavior::Classes(PrecomputedBehaviorClasses {{ evaluation: {:?}, drop_order: {:?}, panic_overflow: {:?}, evaluation_count: {:?}, type_inference: {:?}, const_eval: {:?} }})",
+            c.evaluation,
+            c.drop_order,
+            c.panic_overflow,
+            c.evaluation_count,
+            c.type_inference,
+            c.const_eval,
+        ),
+    }
+}
+
+fn fmt_clippy_lints(opt: Option<RawOneOrMany<RawClippyLint>>) -> String {
+    let list = opt.map(RawOneOrMany::into_vec).unwrap_or_default();
+    if list.is_empty() {
+        return "&[]".to_string();
+    }
+    let items: Vec<String> = list
+        .into_iter()
+        .map(|cl| {
+            format!(
+                "PrecomputedClippyLint {{ name: {:?}, relation: {:?} }}",
+                cl.name, cl.relation
+            )
+        })
+        .collect();
+    format!("&[{}]", items.join(", "))
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
 
     let mut inv_files = Vec::new();
     collect_toml_files(&manifest_dir.join("inventory"), &mut inv_files);
 
-    let mut rule_files = Vec::new();
-    collect_toml_files(&manifest_dir.join("rules"), &mut rule_files);
+    let mut entry_files = Vec::new();
+    collect_toml_files(&manifest_dir.join("entries"), &mut entry_files);
 
     let mut fixture_files = Vec::new();
     let fixtures_dir = manifest_dir.join("fixtures");
@@ -177,7 +338,6 @@ fn main() {
 
     for p in &inv_files {
         let fname = p.file_name().unwrap().to_string_lossy();
-
         let raw = fs::read_to_string(p).expect("read inventory file");
         if fname.starts_with("edition-") {
             let ef: RawEditionFile = toml::from_str(&raw)
@@ -211,10 +371,6 @@ fn main() {
                 let since = parse_ver_pair(&e.since);
                 let mut items_buf = String::from("&[");
                 for it in &e.items {
-                    let is_prel = match it.is_prelude {
-                        Some(b) => format!("Some({b})"),
-                        None => "None".to_string(),
-                    };
                     let _ = write!(
                         items_buf,
                         "PrecomputedInventoryItem {{ item_kind: {:?}, family: {}, paths: {}, trait_ref: {}, self_types: {}, where_bounds: {}, previously_in: {}, previous_since: {}, reexport_of: {}, is_prelude: {}, signature: {}, before_signature: {}, after_signature: {}, body: {}, methods: {}, docs_url: {} }}, ",
@@ -227,7 +383,7 @@ fn main() {
                         fmt_opt_str(&it.previously_in),
                         fmt_opt_ver(&it.previous_since),
                         fmt_opt_str(&it.reexport_of),
-                        is_prel,
+                        fmt_opt_bool(it.is_prelude),
                         fmt_opt_str(&it.signature),
                         fmt_opt_str(&it.before_signature),
                         fmt_opt_str(&it.after_signature),
@@ -271,15 +427,47 @@ fn main() {
     code.push_str(&edition_entries_code);
     code.push_str("];\n\n");
 
-    code.push_str("pub const EMBEDDED_STD_RETURN_TYPES_TOML: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/inventory/std-return-types.toml\"));\n\n");
-
-    code.push_str("pub const EMBEDDED_AST_RULES: &[(&str, &str)] = &[\n");
-    for p in &rule_files {
-        let rel = to_manifest_rel_unix(&manifest_dir, p);
-        let _ = writeln!(
-            code,
-            "    ({rel:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {rel:?}))),",
-        );
+    // Precompile declarative rule passports (`catalog/entries/**/*.toml`) covering 100% C1+C3+C4.
+    code.push_str("pub const PRECOMPUTED_RULE_ENTRIES: &[PrecomputedRuleEntry] = &[\n");
+    for p in &entry_files {
+        let raw = fs::read_to_string(p).expect("read catalog entries file");
+        let parsed: RawRuleEntriesFile = toml::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid rule entries file {}: {e}", p.display()));
+        for e in parsed.entries {
+            let beh_code = fmt_behavior(&e.behavior, &e.id);
+            let cl_code = fmt_clippy_lints(e.clippy_lint);
+            let _ = writeln!(
+                code,
+                "    PrecomputedRuleEntry {{ id: {:?}, aliases: {}, class: {:?}, impact: {:?}, track: {:?}, summary: {:?}, message: {:?}, requires: {}, requires_dependency: {}, crate_tier: {}, const_override: {}, edition: {}, targets: {}, supersedes: {}, semver: {:?}, confidence: {:?}, status: {:?}, default: {:?}, earned: {}, check: {}, verified_by: {}, behavior: {}, keep_when: {}, clippy_lints: {}, before_example: {}, after_example: {}, clippy_candidate_note: {} }},",
+                e.id,
+                fmt_str_slice(&e.aliases),
+                e.class,
+                e.impact,
+                e.track,
+                e.summary,
+                e.message,
+                fmt_str_slice(&e.requires),
+                fmt_opt_str(&e.requires_dependency),
+                fmt_opt_str(&e.crate_tier),
+                fmt_opt_bool(e.const_override),
+                fmt_opt_str(&e.edition),
+                fmt_str_slice(&e.targets),
+                fmt_str_slice(&e.supersedes),
+                e.semver,
+                e.confidence,
+                e.status,
+                e.default,
+                fmt_opt_str(&e.earned),
+                fmt_opt_str(&e.check),
+                fmt_opt_str(&e.verified_by),
+                beh_code,
+                fmt_opt_str(&e.keep_when),
+                cl_code,
+                fmt_opt_str(&e.before_example),
+                fmt_opt_str(&e.after_example),
+                fmt_opt_str(&e.clippy_candidate_note),
+            );
+        }
     }
     code.push_str("];\n\n");
 

@@ -1,10 +1,13 @@
 [package]
 name = "cargo-renew"
-description = "Rust workspace modernization scanner for std, language, Cargo, and edition changes"
+description = "Rust workspace modernization knowledge catalog, AI guidelines, and fast read-only scanner"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "../../README.md"
+keywords = ["cargo", "rust", "modernize", "linter", "msrv"]
+categories = ["development-tools::cargo-plugins", "command-line-utilities"]
 
 [[bin]]
 name = "cargo-renew"

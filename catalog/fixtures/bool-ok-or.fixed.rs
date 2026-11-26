@@ -1,0 +1,12 @@
+pub fn positive(flag: bool, make_err: impl Fn() -> &'static str) -> (Result<(), &'static str>, Result<(), &'static str>, Result<(), &'static str>) {
+    let a = flag.ok_or("bad"); //~ bool-ok-or
+    let b = flag.ok_or("bad"); //~ bool-ok-or
+    let c = flag.ok_or_else(|| make_err()); //~ bool-ok-or
+    (a, b, c)
+}
+
+pub fn negative(opt: Option<i32>, flag: bool) -> (Result<i32, &'static str>, Result<i32, &'static str>) {
+    let a = if let Some(v) = opt { Ok(v) } else { Err("missing") };
+    let b = if flag { Ok(1) } else { Err("bad") };
+    (a, b)
+}

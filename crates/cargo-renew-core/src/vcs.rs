@@ -1601,15 +1601,22 @@ fn count_newly_unlocked_rules(
     };
 
     for r in &catalog.ast_rules {
-        let (enabled, _) =
-            config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&pkg.pkg_dir));
+        let (enabled, _) = config.is_rule_enabled(
+            &r.meta.id,
+            &r.meta.aliases,
+            r.meta.status,
+            r.meta.default,
+            Some(&pkg.pkg_dir),
+        );
         if !enabled {
             continue;
         }
-        if !r.targets.is_empty() && !pkg.targets.iter().any(|t| r.targets.contains(&t.kind)) {
+        if !r.meta.targets.is_empty()
+            && !pkg.targets.iter().any(|t| r.meta.targets.contains(&t.kind))
+        {
             continue;
         }
-        if unlocked_pair(r.since, r.edition) {
+        if unlocked_pair(r.meta.since, r.meta.edition) {
             count += 1;
         }
     }

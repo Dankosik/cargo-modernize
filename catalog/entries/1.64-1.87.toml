@@ -1,0 +1,1064 @@
+# Open Knowledge Catalog: Rust 1.64..=1.87
+# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `rules/earlier.rs`)
+# and C4 (type-wall) guideline-only passports for `guidelines list`, `explain`,
+# and `xtask export-clippy-candidates`.
+
+# ============================================================================
+# Executable Rust CST Rules (24 rules in `rules/earlier.rs`)
+# ============================================================================
+
+[[entry]]
+id = "let-else"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `let pat = expr else { diverge };` instead of `let x = match expr { pat => x, _ => diverge };`"
+message = "use `let ... else` instead of a two-arm `match` where one arm diverges"
+requires = ["1.65::lang::let_else"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "the diverging arm inspects a bound payload or multiple non-diverging patterns are matched"
+clippy-lint = { name = "clippy::single_match_else", relation = "same-fix" }
+before-example = """
+let val = match opt {
+    Some(val) => val,
+    None => return,
+};
+"""
+after-example = """
+let Some(val) = opt else {
+    return;
+};
+"""
+
+[[entry]]
+id = "build-script-cargo-directives"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `cargo::` syntax instead of legacy `cargo:` directives in `build.rs`"
+message = "use `cargo::` build script directive syntax stabilized in Rust 1.77"
+requires = ["1.77::note::cargo::pr12201"]
+targets = ["custom-build"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.77 in `build.rs` or emitting custom `links` metadata keys"
+before-example = """
+println!("cargo:rerun-if-changed=src/schema.sql");
+println!("cargo:rustc-cfg=has_fast_path");
+"""
+after-example = """
+println!("cargo::rerun-if-changed=src/schema.sql");
+println!("cargo::rustc-cfg=has_fast_path");
+"""
+
+[[entry]]
+id = "core-ffi-c-types"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `core::ffi::c_*` / `std::ffi::c_*` instead of `std::os::raw::c_*`"
+message = "use `core::ffi` / `std::ffi` C primitive types instead of `std::os::raw`"
+requires = ["1.64::lib::core_ffi_c"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.64"
+before-example = """
+use std::os::raw::c_int;
+fn f(_x: std::os::raw::c_void) {}
+"""
+after-example = """
+use core::ffi::c_int;
+fn f(_x: core::ffi::c_void) {}
+"""
+
+[[entry]]
+id = "const-option-unwrap"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Option::unwrap()` / `Option::expect(...)` in `const` contexts instead of `match opt { Some(v) => v, None => panic!(...) }`"
+message = "use `Option::unwrap()` or `Option::expect(...)` directly in `const` contexts (const-stabilized in 1.83)"
+requires = ["1.83::const::const_option"]
+const = true
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the `None` arm uses formatted `panic!(\"x = {x}\")` arguments not accepted by `expect(&str)`"
+before-example = """
+const PORT: u16 = match parse_port() {
+    Some(p) => p,
+    None => panic!("invalid port"),
+};
+"""
+after-example = """
+const PORT: u16 = parse_port().expect("invalid port");
+"""
+
+[[entry]]
+id = "unsafe-extern"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Mark `extern \"C\" { ... }` blocks as `unsafe extern \"C\" { ... }` (required in Edition 2024)"
+message = "mark `extern` block as `unsafe extern` (stabilized in Rust 1.82, required in Edition 2024)"
+requires = ["1.82::lang::unsafe_extern_blocks"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.82"
+before-example = """
+extern "C" {
+    fn abs(x: i32) -> i32;
+}
+"""
+after-example = """
+unsafe extern "C" {
+    fn abs(x: i32) -> i32;
+}
+"""
+
+[[entry]]
+id = "option-is-some-and"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `opt.is_some_and(f)` instead of `opt.map_or(false, f)` or `opt.map(f).unwrap_or(false)`"
+message = "use `Option::is_some_and` instead of `map_or(false, ...)` or `map(...).unwrap_or(false)`"
+requires = ["1.70::lib::is_some_and"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Option<T>` (for `Result<T, E>`, use `is_ok_and`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type or `Result<T, E>` (use `is_ok_and` instead)"
+clippy-lint = { name = "clippy::unnecessary_map_or", relation = "same-fix" }
+before-example = """
+let ok = opt.map_or(false, |v| v > 10);
+"""
+after-example = """
+let ok = opt.is_some_and(|v| v > 10);
+"""
+
+[[entry]]
+id = "option-is-none-or"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `opt.is_none_or(f)` instead of `opt.map_or(true, f)` or `opt.map(f).unwrap_or(true)`"
+message = "use `Option::is_none_or` instead of `map_or(true, ...)` or `map(...).unwrap_or(true)`"
+requires = ["1.82::lib::is_none_or"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Option<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type or `Result<T, E>`"
+clippy-lint = { name = "clippy::unnecessary_map_or", relation = "same-fix" }
+before-example = """
+let ok = opt.map_or(true, |v| v.is_empty());
+"""
+after-example = """
+let ok = opt.is_none_or(|v| v.is_empty());
+"""
+
+[[entry]]
+id = "std-lazy-lock"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Replace `once_cell::sync::Lazy<T>` statics with standard `std::sync::LazyLock<T>`"
+message = "replace `once_cell::sync::Lazy` with `std::sync::LazyLock` (stabilized in Rust 1.80)"
+requires = ["1.80::lib::lazy_cell"]
+requires-dependency = "once_cell"
+crate-tier = "std"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "replace `once_cell::sync::Lazy` imports and static types with `std::sync::LazyLock`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the crate needs `no_std` support (`once_cell::race`) or MSRV < 1.80"
+before-example = """
+use once_cell::sync::Lazy;
+static RE: Lazy<String> = Lazy::new(|| String::from("ok"));
+"""
+after-example = """
+use std::sync::LazyLock;
+static RE: LazyLock<String> = LazyLock::new(|| String::from("ok"));
+"""
+
+[[entry]]
+id = "std-is-terminal"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Replace unmaintained `atty::is(...)` with standard `std::io::IsTerminal`"
+message = "replace unmaintained `atty::is(...)` with `std::io::IsTerminal::is_terminal(...)`"
+requires = ["1.70::lib::is_terminal"]
+requires-dependency = "atty"
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.70"
+before-example = """
+if atty::is(atty::Stream::Stdout) {}
+"""
+after-example = """
+if std::io::IsTerminal::is_terminal(&std::io::stdout()) {}
+"""
+
+[[entry]]
+id = "arc-unwrap-or-clone"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Arc::unwrap_or_clone(x)` / `Rc::unwrap_or_clone(x)` instead of `Arc::try_unwrap(x).unwrap_or_else(|a| (*a).clone())`"
+message = "use `Arc::unwrap_or_clone` / `Rc::unwrap_or_clone` instead of `try_unwrap(...).unwrap_or_else(...)`"
+requires = ["1.76::lib::arc_unwrap_or_clone"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the fallback branch performs extra work beyond cloning the inner value"
+clippy-lint = { name = "clippy::manual_unwrap_or", relation = "risk" }
+before-example = """
+let inner = std::sync::Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone());
+"""
+after-example = """
+let inner = std::sync::Arc::unwrap_or_clone(arc);
+"""
+
+[[entry]]
+id = "io-read-to-string"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `std::io::read_to_string(reader)?` instead of `let mut s = String::new(); reader.read_to_string(&mut s)?;`"
+message = "use `std::io::read_to_string` instead of manually allocating a `String` and calling `read_to_string(&mut s)`"
+requires = ["1.65::lib::io_read_to_string"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the `String` buffer is preallocated with `with_capacity` or reused across multiple reads"
+before-example = """
+let mut buf = String::new();
+reader.read_to_string(&mut buf)?;
+"""
+after-example = """
+let buf = std::io::read_to_string(reader)?;
+"""
+
+[[entry]]
+id = "byte-slice-trim-ascii"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `bytes.trim_ascii()` / `trim_ascii_start()` / `trim_ascii_end()` instead of manual ASCII whitespace loops"
+message = "use `[u8]::trim_ascii` / `trim_ascii_start` / `trim_ascii_end` instead of manual ASCII whitespace stripping"
+requires = ["1.80::lib::byte_slice_trim_ascii"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `&[u8]`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "custom whitespace definitions (e.g. excluding `\\x0C` form feed) are required"
+before-example = """
+while let Some((first, rest)) = bytes.split_first() {
+    if first.is_ascii_whitespace() {
+        bytes = rest;
+    } else {
+        break;
+    }
+}
+"""
+after-example = """
+bytes = bytes.trim_ascii_start();
+"""
+
+[[entry]]
+id = "vec-pop-if"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `vec.pop_if(|x| cond)` instead of `if vec.last().is_some_and(|x| cond) { vec.pop() }`"
+message = "use `Vec::pop_if` instead of checking `vec.last()` before calling `vec.pop()`"
+requires = ["1.86::lib::vec_pop_if"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Vec<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom stack type or `VecDeque` (`pop_back_if` is Rust 1.93)"
+before-example = """
+let top = if stack.last().is_some_and(|v| *v > 0) {
+    stack.pop()
+} else {
+    None
+};
+"""
+after-example = """
+let top = stack.pop_if(|v| *v > 0);
+"""
+
+[[entry]]
+id = "nonzero-const-min"
+class = "c1"
+impact = "low"
+track = "rust-ast"
+summary = "Use `NonZero*::MIN` instead of `NonZero*::new(1).unwrap()`"
+message = "use `NonZero*::MIN` instead of `NonZero*::new(1).unwrap()`"
+requires = ["1.70::lib::nonzero_min_max"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.70"
+before-example = """
+let one = core::num::NonZeroUsize::new(1).unwrap();
+"""
+after-example = """
+let one = core::num::NonZeroUsize::MIN;
+"""
+
+[[entry]]
+id = "task-ready"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `core::task::ready!(expr)` instead of `match expr { Poll::Ready(t) => t, Poll::Pending => return Poll::Pending }`"
+message = "use `core::task::ready!` instead of manually matching `Poll::Ready` / `Poll::Pending`"
+requires = ["1.64::lib::ready_macro"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the `Poll::Pending` arm performs extra bookkeeping before returning"
+before-example = """
+let val = match fut.poll(cx) {
+    core::task::Poll::Ready(t) => t,
+    core::task::Poll::Pending => return core::task::Poll::Pending,
+};
+"""
+after-example = """
+let val = core::task::ready!(fut.poll(cx));
+"""
+
+[[entry]]
+id = "iter-repeat-n"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `core::iter::repeat_n(v, n)` instead of `core::iter::repeat(v).take(n)`"
+message = "use `iter::repeat_n(v, n)` instead of `iter::repeat(v).take(n)` to avoid one redundant clone on the last element"
+requires = ["1.82::lib::iter_repeat_n"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+semver = "none"
+keep-when = "an infinite `Repeat<T>` iterator is passed across API boundaries before calling `.take(n)`"
+clippy-lint = { name = "clippy::manual_repeat_n", relation = "same-fix" }
+before-example = """
+let xs: Vec<_> = std::iter::repeat(item).take(4).collect();
+"""
+after-example = """
+let xs: Vec<_> = std::iter::repeat_n(item, 4).collect();
+"""
+[entry.behavior]
+evaluation = "same"
+drop-order = "moves `v` directly on the final element instead of cloning `v` and dropping the original"
+panic-overflow = "same"
+evaluation-count = "calls `Clone::clone` `n - 1` times instead of `n` times for `n >= 1`"
+type-inference = "produces `RepeatN<T>` instead of `Take<Repeat<T>>`"
+const-eval = "not const-fn; skipped in const contexts"
+
+[[entry]]
+id = "option-get-or-insert-default"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `opt.get_or_insert_default()` instead of `opt.get_or_insert_with(Default::default)`"
+message = "use `Option::get_or_insert_default()` instead of `get_or_insert_with(Default::default)`"
+requires = ["1.83::lib::option_get_or_insert_default"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Option<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type implementing `get_or_insert_with` without `get_or_insert_default`"
+before-example = """
+let list = opt.get_or_insert_with(Default::default);
+"""
+after-example = """
+let list = opt.get_or_insert_default();
+"""
+
+[[entry]]
+id = "option-take-if"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `opt.take_if(|x| cond)` instead of `if opt.as_ref().is_some_and(|x| cond) { opt.take() }`"
+message = "use `Option::take_if` instead of checking `opt` before calling `opt.take()`"
+requires = ["1.80::lib::option_take_if"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Option<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the predicate only inspects a shared reference and a mutable borrow cannot be taken"
+before-example = """
+let taken = if opt.as_ref().is_some_and(|x| *x > 5) {
+    opt.take()
+} else {
+    None
+};
+"""
+after-example = """
+let taken = opt.take_if(|x| *x > 5);
+"""
+
+[[entry]]
+id = "c-str-literals"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `c\"...\"` C-string literals instead of `CStr::from_bytes_with_nul(b\"...\\0\").unwrap()`"
+message = "use `c\"...\"` C-string literal syntax stabilized in Rust 1.77"
+requires = ["1.77::lang::c_str_literals"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.77 or building non-UTF-8 C strings from raw byte escapes"
+clippy-lint = { name = "clippy::manual_c_str_literals", relation = "same-fix" }
+before-example = """
+let name = core::ffi::CStr::from_bytes_with_nul(b"hello\\0").unwrap();
+"""
+after-example = """
+let name = c"hello";
+"""
+
+[[entry]]
+id = "pin-macro"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use standard `core::pin::pin!(x)` instead of `futures::pin_mut!` / `tokio::pin!`"
+message = "use standard `core::pin::pin!` macro (stabilized in Rust 1.68) instead of external pinning macros"
+requires = ["1.68::lib::pin_macro"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "re-pinning multiple identifiers in one `tokio::pin!(a, b)` invocation or supporting MSRV < 1.68"
+before-example = """
+tokio::pin!(fut);
+"""
+after-example = """
+let mut fut = core::pin::pin!(fut);
+"""
+
+[[entry]]
+id = "fs-exists"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `std::fs::exists(path)` instead of `Path::new(path).try_exists()`"
+message = "use `std::fs::exists(path)` instead of `Path::new(path).try_exists()`"
+requires = ["1.81::lib::fs_try_exists"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "method-chaining on an existing `Path` value is preferred"
+before-example = """
+let ok = std::path::Path::new(p).try_exists()?;
+"""
+after-example = """
+let ok = std::fs::exists(p)?;
+"""
+
+[[entry]]
+id = "ptr-addr-eq"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `core::ptr::addr_eq(a, b)` instead of `a as *const () == b as *const ()` or `a as usize == b as usize`"
+message = "use `core::ptr::addr_eq` instead of casting pointers to compare addresses"
+requires = ["1.76::lib::ptr_addr_eq"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "comparing wide-pointer metadata (slice length or vtable) in addition to data address"
+before-example = """
+if p1 as *const () == p2 as *const () {}
+"""
+after-example = """
+if core::ptr::addr_eq(p1, p2) {}
+"""
+
+[[entry]]
+id = "string-leak"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `s.leak()` instead of `Box::leak(s.into_boxed_str())`"
+message = "use `String::leak` instead of `Box::leak(s.into_boxed_str())`"
+requires = ["1.72::lib::string_leak"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `String`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type or shrinking spare capacity before leaking is explicitly desired"
+before-example = """
+let static_s: &'static mut str = Box::leak(s.into_boxed_str());
+"""
+after-example = """
+let static_s: &'static mut str = s.leak();
+"""
+
+[[entry]]
+id = "size-of-prelude"
+class = "c1"
+impact = "low"
+track = "rust-ast"
+summary = "Use prelude `size_of` / `align_of` / `size_of_val` / `align_of_val` instead of `core::mem::*` / `std::mem::*`"
+message = "`size_of`, `align_of`, `size_of_val`, and `align_of_val` are in the Rust prelude since 1.80"
+requires = ["1.80::lib::size_of_prelude"]
+confidence = "exact"
+status = "stable"
+default = "off"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "explicit `std::mem::size_of` qualification is preferred by team style or MSRV < 1.80"
+before-example = """
+let n = std::mem::size_of::<u64>();
+"""
+after-example = """
+let n = size_of::<u64>();
+"""
+
+# ============================================================================
+# C4 Guideline-Only Passports for Rust 1.64..=1.87 (18 entries — type-wall)
+# ============================================================================
+
+[[entry]]
+id = "int-div-ceil"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `a.div_ceil(b)` instead of `(a + b - 1) / b` on unsigned integers"
+message = "use `div_ceil` instead of manual `(a + b - 1) / b` rounding (avoids overflow)"
+requires = ["1.73::lib::int_roundings1"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm unsigned integer operands"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "operands are signed integers or custom numeric types"
+clippy-lint = { name = "clippy::manual_div_ceil", relation = "same-fix" }
+before-example = """
+let blocks = (len + block_size - 1) / block_size;
+"""
+after-example = """
+let blocks = len.div_ceil(block_size);
+"""
+
+[[entry]]
+id = "num-midpoint"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `a.midpoint(b)` instead of `(a + b) / 2` or `a + (b - a) / 2`"
+message = "use `midpoint` to compute the average of two integers without overflow"
+requires = ["1.85::lib::num_midpoint"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm numeric types (signed integers require Rust 1.87)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "rounding upward instead of toward `a` is required"
+clippy-lint = { name = "clippy::manual_midpoint", relation = "same-fix" }
+before-example = """
+let mid = lo + (hi - lo) / 2;
+"""
+after-example = """
+let mid = lo.midpoint(hi);
+"""
+
+[[entry]]
+id = "integer-sign-cast"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `x.cast_signed()` / `x.cast_unsigned()` instead of `x as iN` / `x as uN`"
+message = "use `cast_signed` / `cast_unsigned` to reinterpret integer signedness without changing width"
+requires = ["1.87::lib::integer_sign_cast"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to verify source and target integers have the same bit width"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the `as` cast simultaneously widens or narrows the integer width"
+clippy-candidate-note = "Detect `x as iN` where `x: uN` and `x as uN` where `x: iN` (same bit width, MSRV >= 1.87)."
+before-example = """
+let signed: i32 = raw_u32 as i32;
+"""
+after-example = """
+let signed: i32 = raw_u32.cast_signed();
+"""
+
+[[entry]]
+id = "unsigned-is-multiple-of"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `n.is_multiple_of(k)` instead of `n % k == 0` on unsigned integers"
+message = "use `is_multiple_of` instead of `n % k == 0` on unsigned integers"
+requires = ["1.87::lib::unsigned_is_multiple_of"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm unsigned integer operands (note: `0.is_multiple_of(0)` returns `true` instead of panicking)"
+verified-by = "build"
+semver = "none"
+keep-when = "panicking on `k == 0` is relied upon"
+clippy-lint = { name = "clippy::manual_is_multiple_of", relation = "same-fix" }
+before-example = """
+if len % 8 == 0 {}
+"""
+after-example = """
+if len.is_multiple_of(8) {}
+"""
+[entry.behavior]
+evaluation = "same for `k != 0`"
+drop-order = "same"
+panic-overflow = "does not panic when `k == 0` (`0.is_multiple_of(0) == true`, `n.is_multiple_of(0) == false`)"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same"
+
+[[entry]]
+id = "vec-extract-if"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `vec.extract_if(.., pred)` instead of manual retain-and-collect or index-removal loops"
+message = "use `Vec::extract_if` to remove and yield matching elements in one pass"
+requires = ["1.87::lib::extract_if"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Vec<T>`"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "removed elements are discarded (`retain` is simpler)"
+clippy-candidate-note = "Detect manual `let mut i = 0; while i < v.len() { if pred(&v[i]) { out.push(v.remove(i)); } else { i += 1; } }` loops."
+before-example = """
+let mut removed = Vec::new();
+let mut i = 0;
+while i < items.len() {
+    if items[i].is_done() { removed.push(items.remove(i)); } else { i += 1; }
+}
+"""
+after-example = """
+let removed: Vec<_> = items.extract_if(.., |x| x.is_done()).collect();
+"""
+
+[[entry]]
+id = "float-from-bool"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `f64::from(flag)` / `f32::from(flag)` instead of `if flag { 1.0 } else { 0.0 }`"
+message = "use `f32::from(flag)` / `f64::from(flag)` instead of branching into `1.0` / `0.0`"
+requires = ["1.68::lib::float_from_bool"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm target float type"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "non-unit float weights are returned"
+clippy-candidate-note = "Detect `if b { 1.0 } else { 0.0 }` or `b as u8 as f64`."
+before-example = """
+let weight: f64 = if active { 1.0 } else { 0.0 };
+"""
+after-example = """
+let weight = f64::from(active);
+"""
+
+[[entry]]
+id = "strict-provenance"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use strict-provenance pointer APIs (`ptr.addr()`, `ptr.with_addr()`, `ptr.map_addr()`) instead of `ptr as usize` casts"
+message = "use strict-provenance methods (`addr`, `with_addr`, `map_addr`, `without_provenance`) instead of integer-pointer casts"
+requires = ["1.84::lib::strict_provenance"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` and aliasing review to preserve provenance cleanly under Miri / CHERI"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "interfacing with C APIs that genuinely expose provenance (`expose_provenance` / `with_exposed_provenance`)"
+clippy-candidate-note = "Detect `(ptr as usize)` alignment/tag masking followed by `as *const T` / `as *mut T`."
+before-example = """
+let aligned = ((ptr as usize) & !0x7) as *const u8;
+"""
+after-example = """
+let aligned = ptr.map_addr(|a| a & !0x7);
+"""
+
+[[entry]]
+id = "slice-get-disjoint-mut"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `slice.get_disjoint_mut([i, j])` instead of `split_at_mut` gymnastics or unsafe raw pointers"
+message = "use `slice::get_disjoint_mut` / `HashMap::get_disjoint_mut` to borrow multiple distinct elements mutably"
+requires = ["1.86::lib::get_many_mut"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to verify receiver is `&mut [T]` or `&mut HashMap<K, V>`"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "indices are statically known to partition a slice into two whole sub-slices (`split_at_mut`)"
+clippy-candidate-note = "Advisory pattern for `if i < j { let (a, b) = s.split_at_mut(j); (&mut a[i], &mut b[0]) } else { ... }`."
+before-example = """
+let (left, right) = slice.split_at_mut(j);
+let (a, b) = (&mut left[i], &mut right[0]);
+"""
+after-example = """
+let [a, b] = slice.get_disjoint_mut([i, j]).expect("distinct in-bounds indices");
+"""
+
+[[entry]]
+id = "async-fn-in-trait"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use native `async fn` in traits (or `-> impl Future + Send`) instead of `#[async_trait::async_trait]` when dyn-dispatch is not needed"
+message = "native `async fn` in traits is stable since Rust 1.75 (avoids per-call `Box::pin` allocation for static dispatch)"
+requires = ["1.75::lang::async_fn_in_trait", "1.75::lang::return_position_impl_trait_in_trait"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` and API audit: native AFIT traits are not `dyn`-compatible and do not enforce `Send` unless declared with `-> impl Future + Send`"
+verified-by = "reading"
+behavior = "none"
+semver = "breaking"
+keep-when = "the trait is used as `dyn MyTrait` (trait object) or public API stability requires `Pin<Box<dyn Future>>`"
+before-example = """
+#[async_trait::async_trait]
+trait Store {
+    async fn fetch(&self, id: u64) -> String;
+}
+"""
+after-example = """
+trait Store {
+    fn fetch(&self, id: u64) -> impl core::future::Future<Output = String> + Send;
+}
+"""
+
+[[entry]]
+id = "associated-type-bounds"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use associated type bounds (`T: Iterator<Item: Display>`) instead of extra generic parameters or verbose `where` clauses"
+message = "use concise associated type bounds (`Trait<Assoc: Bound>`) stabilized in Rust 1.79"
+requires = ["1.79::lang::associated_type_bounds"]
+confidence = "exact"
+status = "stable"
+default = "on"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the associated type name itself is referenced multiple times in the signature"
+before-example = """
+fn print_all<I>(iter: I) where I: Iterator, I::Item: core::fmt::Display {}
+"""
+after-example = """
+fn print_all<I: Iterator<Item: core::fmt::Display>>(iter: I) {}
+"""
+
+[[entry]]
+id = "precise-capturing"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `impl Trait + use<'a, T>` precise capturing instead of phantom `Captures` helper traits"
+message = "use `use<...>` precise capturing syntax (Rust 1.82; in traits 1.87) instead of `Captures` trait workarounds"
+requires = ["1.82::lang::precise_capturing"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify exact generic parameter capture list matches callers"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting MSRV < 1.82"
+before-example = """
+fn f<'a, 'b>(x: &'a str, _y: &'b str) -> impl core::fmt::Display + Captures<&'a ()> { x }
+"""
+after-example = """
+fn f<'a, 'b>(x: &'a str, _y: &'b str) -> impl core::fmt::Display + use<'a> { x }
+"""
+
+[[entry]]
+id = "async-closure"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use native `async || { ... }` closures (`AsyncFn` / `AsyncFnMut` / `AsyncFnOnce`) instead of `|| async move { ... }`"
+message = "use native `async ||` closures (Rust 1.85) to borrow captured state across `.await` points cleanly"
+requires = ["1.85::lang::async_closure"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm callers accept `AsyncFn*` or higher-ranked futures"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the consumer expects `Fn() -> Fut` returning a `Send + 'static` future cloned per invocation"
+before-example = """
+let f = move || {
+    let client = client.clone();
+    async move { client.ping().await }
+};
+"""
+after-example = """
+let f = async || client.ping().await;
+"""
+
+[[entry]]
+id = "result-option-inspect"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `.inspect(|v| ...)` / `.inspect_err(|e| ...)` instead of `.map(|v| { log(v); v })`"
+message = "use `Option::inspect` / `Result::inspect` / `Result::inspect_err` for side-effect observation"
+requires = ["1.76::lib::result_option_inspect"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Option<T>` or `Result<T, E>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the closure transforms or consumes the value"
+clippy-lint = { name = "clippy::manual_inspect", relation = "same-fix" }
+before-example = """
+let res = work().map_err(|e| { eprintln!("{e}"); e });
+"""
+after-example = """
+let res = work().inspect_err(|e| eprintln!("{e}"));
+"""
+
+[[entry]]
+id = "option-as-slice"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `opt.as_slice()` / `opt.as_mut_slice()` instead of `match opt { Some(ref x) => core::slice::from_ref(x), None => &[] }`"
+message = "use `Option::as_slice` / `Option::as_mut_slice` instead of matching into `slice::from_ref` / `&[]`"
+requires = ["1.75::lib::option_as_slice"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Option<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "converting an owned value rather than borrowing `&Option<T>`"
+clippy-candidate-note = "Detect `opt.as_ref().map_or(&[][..], core::slice::from_ref)`."
+before-example = """
+let slice = opt.as_ref().map_or(&[][..], core::slice::from_ref);
+"""
+after-example = """
+let slice = opt.as_slice();
+"""
+
+[[entry]]
+id = "pointer-byte-offsets"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `ptr.byte_add(n)` / `byte_sub(n)` / `byte_offset(n)` instead of casting to `*const u8` and back"
+message = "use `byte_add` / `byte_sub` / `byte_offset` instead of `(ptr as *const u8).add(n) as *const T`"
+requires = ["1.75::lib::pointer_byte_offsets"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm pointer pointee types match"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "pointer type intentionally changes to `*const u8` after the offset"
+clippy-candidate-note = "Detect `(p as *const u8).add(n) as *const T` and `mut` / `offset` / `sub` variants."
+before-example = """
+let next = unsafe { (ptr as *const u8).add(stride) as *const Header };
+"""
+after-example = """
+let next = unsafe { ptr.byte_add(stride) };
+"""
+
+[[entry]]
+id = "string-extend-from-within"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `s.extend_from_within(range)` instead of cloning a substring and calling `push_str`"
+message = "use `String::extend_from_within` to append a slice of the same `String` without an intermediate allocation"
+requires = ["1.87::lib::string_extend_from_within"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `String`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the source slice comes from a different `String`"
+clippy-candidate-note = "Detect `let tmp = s[r].to_owned(); s.push_str(&tmp);`."
+before-example = """
+let dup = s[..prefix_len].to_owned();
+s.push_str(&dup);
+"""
+after-example = """
+s.extend_from_within(..prefix_len);
+"""
+
+[[entry]]
+id = "error-in-core"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Implement `core::error::Error` unconditionally instead of gating `std::error::Error` behind `#[cfg(feature = \"std\")]`"
+message = "`core::error::Error` is stable since Rust 1.81, enabling `no_std` error types without feature-gating `std::error::Error`"
+requires = ["1.81::lib::error_in_core"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify crate MSRV >= 1.81 and check whether downstream code relies on `std`-only error conversions"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.81 in a `no_std` crate"
+before-example = """
+#[cfg(feature = "std")]
+impl std::error::Error for MyError {}
+"""
+after-example = """
+impl core::error::Error for MyError {}
+"""
+
+[[entry]]
+id = "slice-as-flattened"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `chunks.as_flattened()` / `as_flattened_mut()` instead of unsafe `slice::from_raw_parts` over `&[[T; N]]`"
+message = "use safe `[[T; N]]::as_flattened` / `as_flattened_mut` (Rust 1.80) instead of unsafe pointer reinterpretation"
+requires = ["1.80::lib::slice_flatten"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `&[[T; N]]` or `&mut [[T; N]]`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "flattening nested `Vec<Vec<T>>` rather than fixed-size arrays `&[[T; N]]`"
+clippy-candidate-note = "Detect `unsafe { slice::from_raw_parts(s.as_ptr().cast::<T>(), s.len() * N) }` on `&[[T; N]]`."
+before-example = """
+let flat: &[u8] = unsafe { core::slice::from_raw_parts(blocks.as_ptr().cast(), blocks.len() * 4) };
+"""
+after-example = """
+let flat: &[u8] = blocks.as_flattened();
+"""

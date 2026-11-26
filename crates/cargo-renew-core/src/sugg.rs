@@ -1,0 +1,481 @@
+//! Compact, lossless replacement formatting and safety-validation SDK (`sugg`) for Rust rules.
+//!
+//! Replaces the multi-thousand-line template renderer (`T04`) with explicit, composable Rust helpers:
+//! - Precedence-aware receiver parenthesization (`recv`, including float literals ending in `.`).
+//! - `NaN`-safe boolean negation (`negate`, `negate_recv` — never flips `<`/`>`/`<=`/`>=`).
+//! - Environment- and scope-aware `core::`/`std::` path qualification (`qualify`, `qualify_root_mod`).
+//! - RFC 3137-safe `let ... else` formatting (`format_let_else`).
+//! - 2-step post-validation (`validate_replacement`, reparsing both the snippet and any enclosing `MACRO_CALL`).
+//! - Nested span disambiguation (`disambiguate_nested_spans` for `rustfix`-compatible Cargo JSON).
+
+use crate::context::EnvTier;
+use crate::rule::Applicability;
+use crate::rules::RuleCtx;
+use crate::syntax_adapter::{
+    AstNode, FragmentEntryPoint, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils,
+    is_noise_kind, parse_snippet, strip_plain_parens,
+};
+use std::ops::Range;
+
+/// Kind of syntactic fragment expected when post-validating a rendered replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplacementKind {
+    Expr,
+    Item,
+    Stmts,
+    Path,
+    Type,
+    Attr,
+    RawTokens,
+}
+
+/// Formats `expr` so it can safely stand as the receiver of `.method(...)`.
+///
+/// Peels redundant outer parentheses, then wraps in `(...)` if operator precedence or
+/// lexical tokenization (`1.` float literal) would alter parsing.
+pub fn recv(expr: &SyntaxNode) -> String {
+    let inner = strip_plain_parens(expr);
+    let text = inner.text().to_string();
+    let trimmed = text.trim();
+    if needs_receiver_parens(&inner, trimmed) {
+        format!("({trimmed})")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn needs_receiver_parens(node: &SyntaxNode, text: &str) -> bool {
+    if node.kind() == SyntaxKind::LITERAL && text.ends_with('.') {
+        // `1..foo()` parses as range `1..`, not `(1.).foo()`.
+        return true;
+    }
+    matches!(
+        node.kind(),
+        SyntaxKind::BIN_EXPR
+            | SyntaxKind::PREFIX_EXPR
+            | SyntaxKind::REF_EXPR
+            | SyntaxKind::CAST_EXPR
+            | SyntaxKind::RANGE_EXPR
+            | SyntaxKind::CLOSURE_EXPR
+            | SyntaxKind::RETURN_EXPR
+            | SyntaxKind::BREAK_EXPR
+            | SyntaxKind::YIELD_EXPR
+            | SyntaxKind::BECOME_EXPR
+            | SyntaxKind::LET_EXPR
+            | SyntaxKind::IF_EXPR
+            | SyntaxKind::MATCH_EXPR
+            | SyntaxKind::WHILE_EXPR
+            | SyntaxKind::FOR_EXPR
+            | SyntaxKind::LOOP_EXPR
+    )
+}
+
+/// Produces clean, `NaN`-safe negated Rust expression text:
+/// - `true` <-> `false`
+/// - `!c` -> `c`
+/// - `a == b` <-> `a != b`
+/// - Does NOT flip `<`/`>`/`<=`/`>=` because `!(NaN < x) != (NaN >= x)` on `f32`/`f64`!
+pub fn negate(expr: &SyntaxNode) -> String {
+    let stripped = strip_plain_parens(expr);
+    if stripped.kind() == SyntaxKind::LITERAL {
+        if stripped.text() == "true" {
+            return "false".to_string();
+        }
+        if stripped.text() == "false" {
+            return "true".to_string();
+        }
+    }
+    if stripped.kind() == SyntaxKind::PREFIX_EXPR
+        && stripped
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+        && let Some(inner) = stripped.last_child()
+    {
+        return strip_plain_parens(&inner).text().to_string();
+    }
+    if stripped.kind() == SyntaxKind::BIN_EXPR {
+        let mut kids = stripped
+            .children()
+            .filter(|c| ast::Expr::can_cast(c.kind()));
+        if let (Some(lhs), Some(rhs)) = (kids.next(), kids.next())
+            && let Some(op) = stripped
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| !is_noise_kind(t.kind()))
+        {
+            let flipped = match op.kind() {
+                SyntaxKind::EQ2 => Some("!="),
+                SyntaxKind::NEQ => Some("=="),
+                _ => None,
+            };
+            if let Some(inv_op) = flipped {
+                return format!("{} {inv_op} {}", lhs.text(), rhs.text());
+            }
+        }
+    }
+    if matches!(
+        stripped.kind(),
+        SyntaxKind::PATH_EXPR
+            | SyntaxKind::CALL_EXPR
+            | SyntaxKind::METHOD_CALL_EXPR
+            | SyntaxKind::FIELD_EXPR
+            | SyntaxKind::INDEX_EXPR
+            | SyntaxKind::MACRO_EXPR
+            | SyntaxKind::LITERAL
+    ) {
+        format!("!{}", stripped.text())
+    } else {
+        format!("!({})", stripped.text())
+    }
+}
+
+/// Negates `expr` (`NaN`-safe) and parenthesizes it so it can act as a `.method(...)` receiver.
+pub fn negate_recv(expr: &SyntaxNode) -> String {
+    let neg = negate(expr);
+    let stripped = strip_plain_parens(expr);
+    // Only `!x` / `a != b` / `!(...)` need wrapping before `.method()`, whereas an unwrapped
+    // `c` from `!c` may still need parens if `c` itself is a binary/prefix expression!
+    if stripped.kind() == SyntaxKind::PREFIX_EXPR
+        && stripped
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+        && let Some(inner) = stripped.last_child()
+    {
+        return recv(&inner);
+    }
+    if neg == "true" || neg == "false" {
+        return neg;
+    }
+    format!("({neg})")
+}
+
+/// Selects `std_path` when `std` is unconditionally active at `at`, or `core_path` in `#![no_std]` /
+/// conditional-std environments (respecting `#[cfg(feature = "std")]` blocks).
+pub fn qualify(ctx: &RuleCtx<'_>, at: &SyntaxNode, core_path: &str, std_path: &str) -> String {
+    if ctx.supports_std(at) {
+        std_path.to_string()
+    } else {
+        core_path.to_string()
+    }
+}
+
+/// Safely qualifies a root crate module path (`core::ffi` vs `std::ffi`), guarding against local
+/// shadowing (`mod core {}` -> `::core::ffi`) and Edition 2015 without `extern crate core;`.
+pub fn qualify_root_mod(
+    ctx: &RuleCtx<'_>,
+    at: &SyntaxNode,
+    core_mod: &str,
+    std_mod: &str,
+) -> Option<String> {
+    let nctx = ctx.node_ctx(at);
+    let anchor = ctx.scope_anchor_for(at);
+    let preferred = match nctx.effective_env_tier {
+        EnvTier::Std => std_mod,
+        EnvTier::NoStd { .. } | EnvTier::ConditionalNoStd { .. } => core_mod,
+    };
+    let root_crate = preferred.split("::").next().unwrap_or("core");
+
+    if ctx.edition() == RustEdition::Edition2015 && root_crate == "core" {
+        if ctx.file_scope.bindings.contains_key("core") {
+            return Some(preferred.to_string());
+        }
+        return (nctx.effective_env_tier == EnvTier::Std && std_mod.starts_with("std"))
+            .then(|| std_mod.to_string());
+    }
+
+    let shadowed = is_root_crate_shadowed(anchor, ctx.file_scope, root_crate);
+    if shadowed {
+        Some(format!("::{preferred}"))
+    } else {
+        Some(preferred.to_string())
+    }
+}
+
+fn is_root_crate_shadowed(
+    anchor: &SyntaxNode,
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    root_crate: &str,
+) -> bool {
+    use crate::syntax_adapter::ast::HasName;
+    let mut chain = Vec::new();
+    for anc in anchor.ancestors() {
+        if let Some(m) = ast::Module::cast(anc)
+            && let Some(nm) = m.name().and_then(|n| n.ident_token())
+        {
+            chain.push(crate::syntax_adapter::strip_raw_ident(nm.text()).to_string());
+        }
+    }
+    chain.reverse();
+    let mut cur = std::sync::Arc::clone(file_scope);
+    if cur.bindings.contains_key(root_crate) {
+        return true;
+    }
+    for seg in &chain {
+        if let Some(child) = cur.inline_children.get(seg) {
+            cur = std::sync::Arc::clone(child);
+            if cur.bindings.contains_key(root_crate) {
+                return true;
+            }
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:
+/// - Wraps `<scrut>` in `(...)` when it ends with `}` (`if`, `match`, struct literal, block).
+/// - Uses single-line `else { <diverge>; }` for short single-line expressions and 3-line formatting
+///   when `<diverge>` spans multiple lines or is a block.
+pub fn format_let_else(
+    pat: &SyntaxNode,
+    scrut: &SyntaxNode,
+    diverge: &SyntaxNode,
+    indent: &str,
+) -> String {
+    let pat_txt = pat.text().to_string();
+    let scrut_raw = scrut.text().to_string();
+    let scrut_trimmed = scrut_raw.trim();
+    let scrut_txt = if scrut_ends_with_brace(scrut, scrut_trimmed) {
+        format!("({scrut_trimmed})")
+    } else {
+        scrut_trimmed.to_string()
+    };
+
+    let div_raw = diverge.text().to_string();
+    let div_trimmed = div_raw.trim();
+    if diverge.kind() == SyntaxKind::BLOCK_EXPR {
+        format!("let {pat_txt} = {scrut_txt} else {div_trimmed};")
+    } else {
+        format!("let {pat_txt} = {scrut_txt} else {{\n{indent}    {div_trimmed};\n{indent}}};")
+    }
+}
+
+fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
+    let inner = ast_utils::peel_parens(scrut);
+    trimmed.ends_with('}')
+        || matches!(
+            inner.kind(),
+            SyntaxKind::IF_EXPR
+                | SyntaxKind::MATCH_EXPR
+                | SyntaxKind::BLOCK_EXPR
+                | SyntaxKind::RECORD_EXPR
+                | SyntaxKind::LOOP_EXPR
+                | SyntaxKind::WHILE_EXPR
+                | SyntaxKind::FOR_EXPR
+        )
+}
+
+/// 2-step syntax post-validation for rendered replacements:
+/// 1. Parses `replacement` as `kind` under `edition` (must produce zero syntax errors).
+/// 2. If the edit sits inside an enclosing `MACRO_CALL`, splices the edit into the enclosing
+///    `MACRO_CALL` source slice and verifies the whole `MACRO_CALL` still parses cleanly!
+pub fn validate_replacement(
+    raw_file: &str,
+    disk_range: Range<usize>,
+    replacement: &str,
+    edition: RustEdition,
+    kind: ReplacementKind,
+    enclosing_macro_range: Option<Range<usize>>,
+) -> bool {
+    if replacement.trim().is_empty() && kind != ReplacementKind::RawTokens {
+        return false;
+    }
+    let step1_ok = match kind {
+        ReplacementKind::Expr => {
+            parse_snippet(replacement, FragmentEntryPoint::Expr, edition).is_ok()
+        }
+        ReplacementKind::Item => {
+            parse_snippet(replacement, FragmentEntryPoint::MacroItems, edition).is_ok()
+        }
+        ReplacementKind::Stmts => {
+            parse_snippet(replacement, FragmentEntryPoint::MacroStmts, edition).is_ok()
+        }
+        ReplacementKind::Path => {
+            let wrapped = format!("use {replacement};");
+            parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).is_ok()
+        }
+        ReplacementKind::Type => {
+            parse_snippet(replacement, FragmentEntryPoint::Type, edition).is_ok()
+        }
+        ReplacementKind::Attr => {
+            let wrapped = format!("{replacement}\nfn __renew_attr_check() {{}}");
+            parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).is_ok()
+        }
+        ReplacementKind::RawTokens => true,
+    };
+    if !step1_ok {
+        return false;
+    }
+    if let Some(mac_range) = enclosing_macro_range
+        && mac_range.start <= disk_range.start
+        && disk_range.end <= mac_range.end
+        && let Some(mac_src) = raw_file.get(mac_range.clone())
+    {
+        let rel_start = disk_range.start - mac_range.start;
+        let rel_end = disk_range.end - mac_range.start;
+        let mut spliced = String::with_capacity(mac_src.len() + replacement.len());
+        spliced.push_str(&mac_src[..rel_start]);
+        spliced.push_str(replacement);
+        spliced.push_str(&mac_src[rel_end..]);
+        if parse_snippet(&spliced, FragmentEntryPoint::Expr, edition).is_err()
+            && parse_snippet(&spliced, FragmentEntryPoint::MacroItems, edition).is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Candidate replacement span used by JSON report rendering to prevent overlapping `rustfix`
+/// `AlreadyReplaced` errors when one finding lies inside a preserved hole of another.
+#[derive(Debug, Clone)]
+pub struct SpanSuggestionSlot {
+    pub index: usize,
+    pub rel_path: String,
+    pub byte_range: Range<usize>,
+    pub applicability: Applicability,
+}
+
+/// Computes the set of finding indices whose JSON replacement should be marked
+/// `"rustfix_deferred": true` so non-overlapping `rustfix` application succeeds in one pass.
+///
+/// Priority when two replacement spans in the same file overlap:
+/// 1. Higher applicability (`MachineApplicable > MaybeIncorrect > HasPlaceholders > Unspecified`).
+/// 2. Leaf-first (shorter span wins when applicability ties so inner edits apply cleanly first).
+/// 3. Earlier start byte, then original index for determinism.
+pub fn compute_rustfix_deferred_indices(slots: &[SpanSuggestionSlot]) -> Vec<bool> {
+    let mut deferred = vec![false; slots.len()];
+    if slots.len() <= 1 {
+        return deferred;
+    }
+
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by(|&a, &b| {
+        let sa = &slots[a];
+        let sb = &slots[b];
+        sa.rel_path
+            .cmp(&sb.rel_path)
+            .then_with(|| sa.applicability.cmp(&sb.applicability))
+            .then_with(|| sa.byte_range.len().cmp(&sb.byte_range.len()))
+            .then_with(|| sa.byte_range.start.cmp(&sb.byte_range.start))
+            .then_with(|| sa.index.cmp(&sb.index))
+    });
+
+    let mut accepted: Vec<&SpanSuggestionSlot> = Vec::new();
+    for pos in order {
+        let cand = &slots[pos];
+        let overlaps = accepted.iter().any(|prev| {
+            prev.rel_path == cand.rel_path
+                && prev.byte_range.start < cand.byte_range.end
+                && cand.byte_range.start < prev.byte_range.end
+        });
+        if overlaps {
+            deferred[pos] = true;
+        } else {
+            accepted.push(cand);
+        }
+    }
+    deferred
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recv_parenthesizes_precedence_and_trailing_dot_float() {
+        let ed = RustEdition::Edition2024;
+        let simple = parse_snippet("foo.bar()", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(recv(&simple), "foo.bar()");
+
+        let parens = parse_snippet("(foo)", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(recv(&parens), "foo");
+
+        let bin = parse_snippet("a + b", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(recv(&bin), "(a + b)");
+
+        let cast = parse_snippet("x as u64", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(recv(&cast), "(x as u64)");
+
+        let float_dot = parse_snippet("1.", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(recv(&float_dot), "(1.)");
+    }
+
+    #[test]
+    fn negate_fixes_nan_comparison_bug() {
+        let ed = RustEdition::Edition2024;
+        let bang = parse_snippet("!flag", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(negate(&bang), "flag");
+        assert_eq!(negate_recv(&bang), "flag");
+
+        let eq = parse_snippet("a == b", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(negate(&eq), "a != b");
+        assert_eq!(negate_recv(&eq), "(a != b)");
+
+        // Must NOT flip `<` into `>=` because `!(f64::NAN < 1.0) == true`, whereas `f64::NAN >= 1.0 == false`!
+        let lt = parse_snippet("x < 1.0", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(negate(&lt), "!(x < 1.0)");
+        let gte = parse_snippet("x >= y", FragmentEntryPoint::Expr, ed).unwrap();
+        assert_eq!(negate(&gte), "!(x >= y)");
+    }
+
+    #[test]
+    fn validate_replacement_reparse_catches_broken_macro_splice() {
+        let src = "assert!(matches!(x, Some(_)))";
+        let ed = RustEdition::Edition2024;
+        assert!(validate_replacement(
+            src,
+            0..src.len(),
+            "std::assert_matches!(x, Some(_))",
+            ed,
+            ReplacementKind::Expr,
+            Some(0..src.len()),
+        ));
+        assert!(!validate_replacement(
+            src,
+            0..src.len(),
+            "std::assert_matches!(x, Some(_",
+            ed,
+            ReplacementKind::Expr,
+            Some(0..src.len()),
+        ));
+    }
+
+    #[test]
+    fn disambiguate_nested_spans_prefers_machine_applicable_then_leaf_first() {
+        let slots = vec![
+            SpanSuggestionSlot {
+                index: 0,
+                rel_path: "src/lib.rs".to_string(),
+                byte_range: 10..50,
+                applicability: Applicability::MaybeIncorrect,
+            },
+            SpanSuggestionSlot {
+                index: 1,
+                rel_path: "src/lib.rs".to_string(),
+                byte_range: 20..30,
+                applicability: Applicability::MaybeIncorrect,
+            },
+            SpanSuggestionSlot {
+                index: 2,
+                rel_path: "src/lib.rs".to_string(),
+                byte_range: 60..90,
+                applicability: Applicability::MachineApplicable,
+            },
+            SpanSuggestionSlot {
+                index: 3,
+                rel_path: "src/lib.rs".to_string(),
+                byte_range: 70..80,
+                applicability: Applicability::MaybeIncorrect,
+            },
+        ];
+        let deferred = compute_rustfix_deferred_indices(&slots);
+        // Same applicability -> leaf (20..30) wins, outer (10..50) deferred.
+        assert!(deferred[0]);
+        assert!(!deferred[1]);
+        // MachineApplicable outer (60..90) beats MaybeIncorrect inner (70..80).
+        assert!(!deferred[2]);
+        assert!(deferred[3]);
+    }
+}

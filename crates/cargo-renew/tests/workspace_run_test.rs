@@ -1,19 +1,26 @@
-//! Comprehensive end-to-end integration tests for `T03`:
+//! Comprehensive end-to-end integration tests for workspace discovery, scanning, reporting,
+//! panic isolation, and read-only safety using the built-in Ruff-model catalog:
 //! - `RUSTUP_AUTO_INSTALL=0` & pure `toml_edit` static manifest fallback (`static-manifest`),
-//! - MSRV collision (`min(rust-version, clippy.msrv)` + `warning:`), `publish = false` numeric `rust-toolchain.toml`,
-//!   unpinned MSRV `MaybeIncorrect` cap, and newer-than-catalog `warning:`,
-//! - `ScanScope` upward $O(\text{depth})$ target attachment (`#[cfg_attr(..., path = "...")]`, `mod` inside macro,
-//!   `use super::*` across file + inline modules, without parsing unrelated sibling `.rs` files),
-//! - shared-module deduplication and strictest `EnvTier` intersection (`lib` `#![no_std]` + `bin` `std`, `tests/common/mod.rs`),
-//! - structural `Cargo.toml` rules (`manifest-rules.toml`),
-//! - orphan `tests/ui/*.rs`, `include!("...")`, `@generated` (after BOM + license), non-UTF-8, `>2 MiB`, and `*.stderr`/`*.snap` exclusions,
+//! - MSRV collision (`min(rust-version, clippy.msrv)` + `warning:`), `publish = false` numeric
+//!   `rust-toolchain.toml`, unpinned MSRV `MaybeIncorrect` cap, and newer-than-catalog `warning:`,
+//! - `ScanScope` upward $O(\text{depth})$ target attachment (`#[cfg_attr(..., path = "...")]`,
+//!   `mod` inside macro, `use super::*` across file + inline modules, without parsing unrelated siblings),
+//! - shared-module deduplication and strictest `EnvTier` intersection (`lib` `#![no_std]` + `bin` `std`,
+//!   `tests/common/mod.rs`),
+//! - structural `Cargo.toml` rules (`cargo-redundant-resolver-v2`, `cargo-workspace-dep-inherit`),
+//! - orphan `tests/ui/*.rs`, `include!("...")`, `@generated` (after BOM + license), non-UTF-8, `>2 MiB`,
+//!   and `*.stderr`/`*.snap` exclusions,
 //! - 64-bit `v1` structural $\alpha$-normalized fingerprint stability,
-//! - silent `catch_unwind` panic isolation (`0` bytes on `stderr`, exit `0`, summary accounting),
-//! - `> 50` sites table collapse vs narrowed detailed view, `cargo_metadata::Message::parse_stream` JSON compatibility,
-//!   hierarchical `.cargo-renew.toml`, and byte-for-byte workspace directory immutability.
+//! - `catch_unwind` worker panic isolation (`CatalogBundle::clone_with_test_panic_rule`),
+//! - `> 50` sites table collapse vs narrowed detailed view, `cargo_metadata::Message::parse_stream` JSON
+//!   compatibility, hierarchical `.cargo-renew.toml`, `--check` exit codes (`0`/`1`/`2`), and
+//!   byte-for-byte workspace directory immutability.
 
 use cargo_metadata::Message;
 use cargo_metadata::diagnostic::DiagnosticLevel;
+use cargo_renew_core::inventory::RustMinorVersion;
+use cargo_renew_core::rule::{BehaviorSpec, Confidence, RuleDefault, RuleStatus, VerifiedBy};
+use cargo_renew_core::text_rules::{CompiledTextRule, TextRuleSpec};
 use cargo_renew_core::{
     CatalogBundle, DiscoveryOptions, EffectiveConfig, ScanScope, WorkspaceModel, scan_workspace,
 };
@@ -57,124 +64,9 @@ fn snapshot_tree_bytes(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     map
 }
 
-/// Creates an external `--rules <dir>` test rule pack exercising AST (`core` + `std` + `default = "off"`),
-/// `manifest-rules.toml`, and `text-rules.toml`.
-fn write_sample_rules_dir(rules_dir: &Path) {
-    // 1. Core rule (`1.70::lib::is_some_and`)
-    write_file_all(
-        &rules_dir.join("rules/option-is-some-and.toml"),
-        r#"id = "option-is-some-and"
-requires = ["1.70::lib::is_some_and"]
-confidence = "exact"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-verified-by = "build"
-message = "`map_or(false, f)` can be written with `is_some_and(f)`."
-keep-when = "comparing side-by-side with `map_or(true, ...)`."
-
-[[form]]
-before = { expr = "$opt.map_or(false, $pred)" }
-after = [{ expr = "$opt.is_some_and($pred)" }]
-"#,
-    );
-
-    // 2. `std`-only rule (`1.80::lib::lazy_cell` with `crate-tier = "std"`) to test `#![no_std]` hiding (`EnvTier::Core`) and MSRV `1.75` vs `1.85`!
-    write_file_all(
-        &rules_dir.join("rules/std-lazylock-marker.toml"),
-        r#"id = "std-lazylock-marker"
-requires = ["1.80::lib::lazy_cell"]
-crate-tier = "std"
-confidence = "check"
-check = "static cell initializes lazily on first access"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-verified-by = "build"
-message = "`std::sync::OnceLock` static init can use `std::sync::LazyLock`."
-
-[[form]]
-before = { expr = "$p::new()" }
-where = { p = "resolves_to(std::sync::OnceLock)" }
-after = [{ expr = "std::sync::LazyLock::new(|| todo!())" }]
-"#,
-    );
-
-    // 3. `default = "off"` rule to verify `1 rule off by default (M sites)` in `summary:`.
-    write_file_all(
-        &rules_dir.join("rules/off-by-default-demo.toml"),
-        r#"id = "off-by-default-demo"
-requires = ["1.70::lib::is_some_and"]
-confidence = "check"
-check = "receiver is Option"
-verified-by = "build"
-status = "stable"
-default = "off"
-behavior = "none"
-semver = "none"
-message = "Style-only rule disabled by default."
-
-[[form]]
-before = { expr = "$x.is_none()" }
-"#,
-    );
-
-    // 4. Structural `Cargo.toml` rules (`manifest-rules.toml`).
-    write_file_all(
-        &rules_dir.join("manifest-rules.toml"),
-        r#"[[rule]]
-id = "cargo-redundant-resolver-v2"
-since = "1.64"
-edition = "2021"
-confidence = "exact"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-detector = "redundant_resolver_v2"
-summary = "`resolver = \"2\"` is already the default for Edition 2021 packages."
-verified-by = "build"
-
-[[rule]]
-id = "cargo-workspace-dep-inheritance"
-since = "1.64"
-confidence = "exact"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-detector = "workspace_dependency_inheritance"
-summary = "Dependency matches `[workspace.dependencies]` and can use `workspace = true`."
-verified-by = "build"
-"#,
-    );
-
-    // 5. Non-Rust `text-rules.toml` (matches any file containing `LEGACY_TOOLCHAIN_TOKEN` unless excluded!).
-    write_file_all(
-        &rules_dir.join("text-rules.toml"),
-        r#"[[rule]]
-id = "ci-legacy-token"
-since = "1.64"
-confidence = "check"
-status = "stable"
-default = "on"
-behavior = "none"
-files = ["*"]
-pattern = "LEGACY_TOOLCHAIN_TOKEN"
-replacement = "MODERN_TOOLCHAIN_TOKEN"
-summary = "Replace legacy CI token."
-"#,
-    );
-}
-
 #[test]
 fn static_manifest_fallback_and_missing_version_source_exit_code() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -225,16 +117,13 @@ edition = "2021"
 
     let before_snap = snapshot_tree_bytes(&ws_dir);
 
-    // Force `cargo metadata` failure (`CARGO_RENEW_CARGO_BIN=/nonexistent/cargo`) AND broken `rustc`
-    // (`CARGO_RENEW_RUSTC_BIN=/nonexistent/rustc`) to prove pure `toml_edit` static fallback works offline!
+    // Force `cargo metadata` failure AND broken `rustc` to prove pure `toml_edit` static fallback works offline!
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
         .env("CARGO_RENEW_CARGO_BIN", "/nonexistent/cargo-binary")
         .env("CARGO_RENEW_RUSTC_BIN", "/nonexistent/rustc-binary")
         .env("CLIPPY_CONF_DIR", "/nonexistent/clippy-dir")
-        .args(["renew", "--rules"])
-        .arg(&rules_dir)
-        .arg("--ignore-clippy-conf-dir")
+        .args(["renew", "--ignore-clippy-conf-dir"])
         .output()
         .expect("spawn cargo-renew");
 
@@ -265,14 +154,28 @@ edition = "2021"
     // Virtual workspace root `resolver = "2"` MUST NOT be flagged, while `alpha`'s `serde = "1.0"` and `map_or` ARE flagged,
     // and `ignored-member` (in `[workspace].exclude`) is untouched!
     assert!(!stdout.contains("cargo-redundant-resolver-v2"));
-    assert!(stdout.contains("cargo-workspace-dep-inheritance"));
+    assert!(stdout.contains("cargo-workspace-dep-inherit"));
     assert!(stdout.contains("option-is-some-and"));
     assert!(!stdout.contains("ignored-member"));
 
     // Tree must be byte-for-byte identical!
     assert_eq!(before_snap, snapshot_tree_bytes(&ws_dir));
 
-    // Now test a project with ZERO version sources and broken `rustc`: must fail with non-zero exit code!
+    // Verify `--check` exits `1` when findings exist and `0` when clean!
+    let check_dirty = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .env("CARGO_RENEW_CARGO_BIN", "/nonexistent/cargo-binary")
+        .env("CARGO_RENEW_RUSTC_BIN", "/nonexistent/rustc-binary")
+        .args(["renew", "--check", "--ignore-clippy-conf-dir"])
+        .output()
+        .expect("spawn cargo-renew --check");
+    assert_eq!(
+        check_dirty.status.code(),
+        Some(1),
+        "`--check` must exit 1 when findings exist"
+    );
+
+    // Now test a project with ZERO version sources and broken `rustc`: must fail with exit code 2!
     let no_ver_dir = tmp.path().join("no_version_ws");
     write_file_all(
         &no_ver_dir.join("Cargo.toml"),
@@ -292,9 +195,10 @@ edition = "2021"
         .output()
         .expect("spawn cargo-renew");
 
-    assert!(
-        !fail_out.status.success(),
-        "expected non-zero exit when Rust version cannot be determined from any source"
+    assert_eq!(
+        fail_out.status.code(),
+        Some(2),
+        "expected exit 2 when Rust version cannot be determined from any source"
     );
     let err_text = String::from_utf8_lossy(&fail_out.stderr);
     assert!(
@@ -306,8 +210,6 @@ edition = "2021"
 #[test]
 fn msrv_collision_publish_false_toolchain_and_newer_than_catalog_warning() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
 
     // Case A: `rust-version = "1.85"` in Cargo.toml vs `msrv = "1.75"` in clippy.toml -> chooses `1.75` + `warning:`!
     let conflict_dir = tmp.path().join("msrv_conflict");
@@ -323,8 +225,9 @@ rust-version = "1.85"
     write_file_all(&conflict_dir.join("clippy.toml"), "msrv = \"1.75.0\"\n");
     write_file_all(
         &conflict_dir.join("src/lib.rs"),
-        r#"pub fn demo(x: Option<i32>) -> bool {
-    let _cell: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+        r#"use std::path::Path;
+pub fn demo(x: Option<i32>, p: &str) -> bool {
+    let _ = Path::new(p).try_exists();
     x.map_or(false, |v| v > 0)
 }
 "#,
@@ -332,8 +235,6 @@ rust-version = "1.85"
 
     let out = Command::new(cargo_renew_bin())
         .current_dir(&conflict_dir)
-        .arg("--rules")
-        .arg(&rules_dir)
         .arg("--ignore-clippy-conf-dir")
         .output()
         .unwrap();
@@ -349,12 +250,11 @@ rust-version = "1.85"
             && stdout.contains("1.75"),
         "expected conflict warning with both values:\n{stdout}"
     );
-    // `option-is-some-and` (1.70) fires; `std-lazylock-marker` (1.80) is suppressed because effective MSRV is 1.75!
+    // `option-is-some-and` (1.70) fires; `fs-exists` (1.81) is suppressed because effective MSRV is 1.75!
     assert!(stdout.contains("option-is-some-and"));
-    assert!(!stdout.contains("std-lazylock-marker"));
+    assert!(!stdout.contains("fs-exists"));
 
-    // Case B: `publish = false` + numeric `rust-toolchain.toml` with target triple -> reliable (`msrv_reliable = true`),
-    // vs `publish` allowed + numeric `rust-toolchain.toml` -> unreliable + `raises minimum supported Rust version`!
+    // Case B: `publish = false` + numeric `rust-toolchain.toml` with target triple -> reliable (`msrv_reliable = true`)
     let app_dir = tmp.path().join("private_app");
     write_file_all(
         &app_dir.join("Cargo.toml"),
@@ -378,8 +278,6 @@ channel = "1.85.0-x86_64-unknown-linux-gnu"
 
     let app_out = Command::new(cargo_renew_bin())
         .current_dir(&app_dir)
-        .arg("--rules")
-        .arg(&rules_dir)
         .arg("--ignore-clippy-conf-dir")
         .output()
         .unwrap();
@@ -388,7 +286,7 @@ channel = "1.85.0-x86_64-unknown-linux-gnu"
     assert!(app_stdout.contains("basis: Rust 1.85") && app_stdout.contains("publish = false"));
     assert!(!app_stdout.contains("raises minimum supported Rust version"));
 
-    // Now make `publish` default (publishable library) without `rust-version` and newer than catalog (`1.105` via `rust-toolchain`):
+    // Publishable library without `rust-version` and newer than catalog (`1.105` via `rust-toolchain`):
     let pub_dir = tmp.path().join("pub_lib");
     write_file_all(
         &pub_dir.join("Cargo.toml"),
@@ -406,8 +304,6 @@ edition = "2024"
 
     let pub_out = Command::new(cargo_renew_bin())
         .current_dir(&pub_dir)
-        .arg("--rules")
-        .arg(&rules_dir)
         .arg("--ignore-clippy-conf-dir")
         .output()
         .unwrap();
@@ -430,9 +326,6 @@ edition = "2024"
 #[test]
 fn scanscope_single_file_path_parses_only_ancestor_chain_and_resolves_super_imports() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("big_ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -447,7 +340,7 @@ rust-version = "1.85"
     // Create 35 unrelated sibling modules (`src/sib_00.rs` .. `src/sib_34.rs`) PLUS a nested chain:
     // `src/lib.rs` -> `#[cfg_attr(all(), path = "nested_custom/mid.rs")] mod mid;`
     // -> inline `mod wrapper { decl_mod!(leaf); }` -> `src/nested_custom/mid/wrapper/leaf.rs`!
-    let mut lib_src = String::from("pub use std::sync::OnceLock;\n");
+    let mut lib_src = String::from("pub use std::path::Path;\n");
     for i in 0..35 {
         let mname = format!("sib_{i:02}");
         lib_src.push_str(&format!("pub mod {mname};\n"));
@@ -478,21 +371,21 @@ pub mod wrapper {
 "#,
     );
 
-    // Note: in `leaf.rs`, `OnceLock::new()` is unqualified and imported via THREE `use super::*` hops
+    // Note: in `leaf.rs`, `Path::new(p).try_exists()` resolves `Path` via THREE `use super::*` hops
     // (`leaf.rs` -> `mid.rs::wrapper` -> `mid.rs` -> `lib.rs`)!
     let leaf_path = ws_dir.join("src/nested_custom/mid/wrapper/leaf.rs");
     write_file_all(
         &leaf_path,
         r#"use super::*;
 
-pub fn target_leaf(opt: Option<usize>) -> bool {
-    let _cell: OnceLock<usize> = OnceLock::new();
+pub fn target_leaf(opt: Option<usize>, p: &str) -> bool {
+    let _ = Path::new(p).try_exists();
     opt.map_or(false, |n| n > 10)
 }
 "#,
     );
 
-    let catalog = CatalogBundle::from_rules_dir(&rules_dir).unwrap();
+    let catalog = CatalogBundle::builtin().unwrap();
     let ws = WorkspaceModel::discover(&DiscoveryOptions {
         cwd: Some(ws_dir.clone()),
         ignore_clippy_conf_dir: true,
@@ -515,7 +408,7 @@ pub fn target_leaf(opt: Option<usize>) -> bool {
         paths: vec![PathBuf::from("src/nested_custom/mid/wrapper/leaf.rs")],
         paths_are_exhaustive: true,
     };
-    let report = scan_workspace(&ws, &catalog, &config, &scope).unwrap();
+    let report = scan_workspace(&ws, catalog, &config, &scope).unwrap();
 
     assert_eq!(report.stats.rust_files_scanned, 1);
     assert!(
@@ -523,24 +416,20 @@ pub fn target_leaf(opt: Option<usize>) -> bool {
         "upward O(depth) attachment must NOT parse the 35 unrelated sibling modules! parsed = {}",
         report.stats.discovery_rs_files_parsed
     );
-    // Both `option-is-some-and` AND `std-lazylock-marker` (via 3-hop `use super::*` resolving `OnceLock` -> `std::sync::OnceLock`!) MUST match!
     let matched_ids: BTreeSet<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
     assert!(
         matched_ids.contains("option-is-some-and"),
         "expected option-is-some-and in {matched_ids:?}"
     );
     assert!(
-        matched_ids.contains("std-lazylock-marker"),
-        "expected 3-hop `use super::*` resolution of `OnceLock::new()` in {matched_ids:?}"
+        matched_ids.contains("fs-exists"),
+        "expected 3-hop `use super::*` resolution of `Path::new(p).try_exists()` in {matched_ids:?}"
     );
 }
 
 #[test]
 fn shared_module_dedup_and_strictest_no_std_intersection() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("shared_ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -551,14 +440,14 @@ edition = "2021"
 rust-version = "1.85"
 "#,
     );
-    // `src/lib.rs` is `#![no_std]` (`EnvTier::Core`), while `src/main.rs` is `std` (`EnvTier::Std`),
+    // `src/lib.rs` is `#![no_std]` (`NoStd { alloc: false }`), while `src/main.rs` is `std` (`EnvTier::Std`),
     // and BOTH declare `mod shared;`!
     write_file_all(&ws_dir.join("src/lib.rs"), "#![no_std]\npub mod shared;\n");
     write_file_all(&ws_dir.join("src/main.rs"), "mod shared;\nfn main() {}\n");
     write_file_all(
         &ws_dir.join("src/shared.rs"),
-        r#"pub fn helper(x: Option<u32>) -> bool {
-    let _only_if_std = std::sync::OnceLock::new();
+        r#"pub fn helper(x: Option<u32>, p: &str) -> bool {
+    let _only_if_std = std::path::Path::new(p).try_exists();
     x.map_or(false, |v| v == 7)
 }
 "#,
@@ -580,8 +469,6 @@ rust-version = "1.85"
 
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .arg("--rules")
-        .arg(&rules_dir)
         .arg("--ignore-clippy-conf-dir")
         .output()
         .unwrap();
@@ -589,14 +476,14 @@ rust-version = "1.85"
     let stdout = String::from_utf8(out.stdout).unwrap();
 
     // 1. `src/shared.rs` was scanned ONCE (so `option-is-some-and` appears ONCE for `src/shared.rs`)
-    //    AND under strictest `EnvTier::Core` (so `std-lazylock-marker` is hidden and counted in `hidden by no_std/env_tier: 1 site`)!
+    //    AND under strictest `no_std` (so `std`-tier `fs-exists` is hidden and counted in `hidden by no_std/env_tier: 1 site`)!
     assert_eq!(
         stdout.matches("src/shared.rs:").count(),
         1,
         "report:\n{stdout}"
     );
     assert!(
-        !stdout.contains("std-lazylock-marker"),
+        !stdout.contains("fs-exists"),
         "std rule must be hidden in shared no_std+std module:\n{stdout}"
     );
     assert!(
@@ -614,9 +501,6 @@ rust-version = "1.85"
 #[test]
 fn exclusions_for_orphan_rs_include_generated_snapshots_and_manifest_safety() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("safety_ws");
     // Virtual workspace with `resolver = "2"` + 2 members (`ed2021` with `resolver = "2"` and `ed2024` with `resolver = "2"`).
     write_file_all(
@@ -632,7 +516,7 @@ resolver = "2"
 name = "ed2021"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 resolver = "2"
 "#,
     );
@@ -642,14 +526,14 @@ resolver = "2"
 name = "ed2024"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 resolver = "2"
 "#,
     );
 
-    // `ed2021/src/lib.rs` includes `generated_table.rs` via `include!("generated_table.rs")`
-    // and links `gen_mod.rs` (which has UTF-8 BOM + 20-line license header + `@generated` at line 22!)
-    // and `bad_utf8.rs` (invalid UTF-8) and `huge.rs` (> 2 MiB).
+    // `ed2021/src/lib.rs` includes `generated_table.rs` via `include!("generated_table.rs")`,
+    // links `gen_mod.rs` (UTF-8 BOM + 20-line license + `@generated`), `bad_utf8.rs`, `huge.rs`,
+    // and triggers one off-by-default rule (`size-of-prelude`: `std::mem::size_of::<u64>()`).
     write_file_all(
         &ws_dir.join("crates/ed2021/src/lib.rs"),
         r#"pub mod gen_mod;
@@ -659,7 +543,7 @@ pub mod huge;
 include!("generated_table.rs");
 
 pub fn real_code(x: Option<u32>) -> bool {
-    let _ = x.is_none();
+    let _ = std::mem::size_of::<u64>();
     x.map_or(false, |v| v == 1)
 }
 "#,
@@ -691,12 +575,12 @@ pub fn real_code(x: Option<u32>) -> bool {
     );
     write_file_all(&ws_dir.join("crates/ed2021/src/huge.rs"), huge_body);
 
-    // Orphan `tests/ui/case.rs` containing BOTH AST pattern AND `LEGACY_TOOLCHAIN_TOKEN`!
-    // Plus `tests/ui/case.stderr`, `snapshots/foo.snap`, `snapshots/foo.snap.new`, `foo.stdout`, `foo.expect`
-    // containing `LEGACY_TOOLCHAIN_TOKEN`, and ONE real `Makefile` containing `LEGACY_TOOLCHAIN_TOKEN`!
+    // Orphan `tests/ui/case.rs` containing BOTH AST pattern AND `--nocapture`!
+    // Plus `.stderr`, `.stdout`, `.snap`, `.snap.new`, `.expect` containing `--nocapture`,
+    // and ONE real `Makefile` containing `--nocapture` (`libtest-no-capture`, since 1.88)!
     write_file_all(
         &ws_dir.join("crates/ed2021/tests/ui/case.rs"),
-        "// LEGACY_TOOLCHAIN_TOKEN\nfn main() { let _ = Some(1).map_or(false, |v| v == 1); }\n",
+        "// --nocapture\nfn main() { let _ = Some(1).map_or(false, |v| v == 1); }\n",
     );
     for snap_rel in [
         "crates/ed2021/tests/ui/case.stderr",
@@ -705,19 +589,17 @@ pub fn real_code(x: Option<u32>) -> bool {
         "crates/ed2021/tests/snapshots/out.snap.new",
         "crates/ed2021/tests/golden.expect",
     ] {
-        write_file_all(&ws_dir.join(snap_rel), "LEGACY_TOOLCHAIN_TOKEN\n");
+        write_file_all(&ws_dir.join(snap_rel), "cargo test -- --nocapture\n");
     }
     write_file_all(
         &ws_dir.join("Makefile"),
-        "check:\n\t# LEGACY_TOOLCHAIN_TOKEN\n",
+        "check:\n\tcargo test -- --nocapture\n",
     );
 
     write_file_all(&ws_dir.join("crates/ed2024/src/lib.rs"), "pub fn ok() {}\n");
 
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .arg("--rules")
-        .arg(&rules_dir)
         .arg("--ignore-clippy-conf-dir")
         .output()
         .unwrap();
@@ -731,7 +613,7 @@ pub fn real_code(x: Option<u32>) -> bool {
         "report:\n{stdout}"
     );
     assert!(!stdout.contains("crates/ed2024/Cargo.toml:"));
-    // 2. `ci-legacy-token` fires ONLY on `Makefile` (1 site), NEVER on `tests/ui/case.rs` or `.stderr`/`.snap`/`.expect`!
+    // 2. `libtest-no-capture` fires ONLY on `Makefile` (1 site), NEVER on `tests/ui/case.rs` or `.stderr`/`.snap`/`.expect`!
     assert_eq!(stdout.matches("Makefile:").count(), 1, "report:\n{stdout}");
     assert!(!stdout.contains("case.rs:"));
     assert!(!stdout.contains("case.stderr"));
@@ -769,26 +651,6 @@ pub fn real_code(x: Option<u32>) -> bool {
 #[test]
 fn fingerprint_v1_stability_json_cargo_metadata_roundtrip_table_collapse_and_panic_isolation() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
-
-    // Add a test rule invoking `__test_panic_detector` (`default = "off"`, enabled only when requested) to test silent `catch_unwind`.
-    write_file_all(
-        &rules_dir.join("rules/panic-probe.toml"),
-        r#"id = "panic-probe"
-requires = ["1.70::lib::is_some_and"]
-confidence = "check"
-check = "probe"
-verified-by = "reading"
-status = "stable"
-default = "off"
-behavior = "none"
-semver = "none"
-detector = "__test_panic_detector"
-message = "Synthetic panic probe."
-"#,
-    );
-
     let ws_dir = tmp.path().join("fp_ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -801,7 +663,7 @@ rust-version = "1.88"
     );
     write_file_all(
         &ws_dir.join("Makefile"),
-        "ci:\n\t# LEGACY_TOOLCHAIN_TOKEN\n",
+        "ci:\n\tcargo test -- --nocapture\n",
     );
     write_file_all(
         &ws_dir.join("src/lib.rs"),
@@ -821,8 +683,6 @@ rust-version = "1.88"
     let run_json = |dir: &Path| -> Vec<serde_json::Value> {
         let out = Command::new(cargo_renew_bin())
             .current_dir(dir)
-            .args(["--rules"])
-            .arg(&rules_dir)
             .args(["--format", "json", "--ignore-clippy-conf-dir"])
             .output()
             .unwrap();
@@ -831,11 +691,11 @@ rust-version = "1.88"
 
         // Verify `cargo_metadata::Message::parse_stream` parses EVERY line without error
         // AND replacement-bearing messages place `suggested_replacement` in `children[0]` (`level == Help`),
-        // leaving top-level `spans[0].suggested_replacement == None` (`design.md §4.7`, `Р2-1`)!
+        // leaving top-level `spans[0].suggested_replacement == None`!
         let parsed_msgs: Vec<Message> = Message::parse_stream(Cursor::new(&out.stdout))
             .map(|r| r.expect("valid cargo_metadata::Message"))
             .collect();
-        // Sorted by `rel_path`: `Makefile` (`ci-legacy-token` with replacement), `src/lib.rs` (`option-is-some-and`), then `renew-summary`!
+        // Sorted by `rel_path`: `Makefile` (`libtest-no-capture`), `src/lib.rs` (`option-is-some-and`), then `renew-summary`!
         assert_eq!(parsed_msgs.len(), 3);
         match &parsed_msgs[0] {
             Message::CompilerMessage(cm) => {
@@ -848,7 +708,7 @@ rust-version = "1.88"
                     cm.message.children[0].spans[0]
                         .suggested_replacement
                         .as_deref(),
-                    Some("MODERN_TOOLCHAIN_TOKEN")
+                    Some("--no-capture")
                 );
             }
             other => panic!("expected CompilerMessage, got {other:?}"),
@@ -868,8 +728,8 @@ rust-version = "1.88"
         .to_string();
     assert_eq!(fp_before.len(), 16);
 
-    // Now rename local variables (`candidate_val` -> `input_opt`, `item` -> `num`), rename lifetime/bounds on `impl`,
-    // add a neighbor function above, AND add logging statements inside the closure block!
+    // Rename local variables, rename lifetime/bounds on `impl`, add a neighbor function above,
+    // AND add logging statements inside the closure block!
     write_file_all(
         &ws_dir.join("src/lib.rs"),
         r#"pub mod worker {
@@ -902,41 +762,61 @@ rust-version = "1.88"
         "64-bit v1 fingerprint MUST survive local variable renames, added logs, and neighboring edits!"
     );
 
-    // Test panic isolation: add `src/panicky.rs` containing `panic_trigger_renew_sentinel()` and enable `panic-probe`!
+    // Test worker `catch_unwind` panic isolation via `CatalogBundle::clone_with_test_panic_rule`:
+    // `src/panicky.rs` panics inside `TEST_PANIC_RULE_SPEC` while `src/lib.rs` still succeeds cleanly!
     write_file_all(
         &ws_dir.join("src/lib.rs"),
         r#"pub mod panicky;
-pub fn good(x: Option<u32>) -> bool { x.map_or(false, |v| v == 1) }
+pub const ONLY_CONST: usize = 1;
 "#,
     );
     write_file_all(
         &ws_dir.join("src/panicky.rs"),
         "pub fn trigger_renew_test_panic() {}\n",
     );
-
-    let panic_out = Command::new(cargo_renew_bin())
-        .current_dir(&ws_dir)
-        .arg("--rules")
-        .arg(&rules_dir)
-        .args(["--enable", "panic-probe", "--ignore-clippy-conf-dir"])
-        .output()
+    {
+        let panic_cat = CatalogBundle::builtin()
+            .unwrap()
+            .clone_with_test_panic_rule();
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir.clone()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
         .unwrap();
-    assert!(
-        panic_out.status.success(),
-        "caught detector panic must still return exit code 0"
-    );
-    assert!(
-        panic_out.stderr.is_empty(),
-        "silent panic hook must write 0 bytes to stderr! got: {}",
-        String::from_utf8_lossy(&panic_out.stderr)
-    );
-    let panic_stdout = String::from_utf8(panic_out.stdout).unwrap();
-    // `src/lib.rs` still produced its finding, AND `src/panicky.rs` is reported in `summary:`!
-    assert!(panic_stdout.contains("src/lib.rs:2"));
-    assert!(
-        panic_stdout.contains("panics caught (please report): 1 [src/panicky.rs"),
-        "expected panic location in summary:\n{panic_stdout}"
-    );
+        let mut enabled = BTreeSet::new();
+        enabled.insert(cargo_renew_core::rules::TEST_PANIC_RULE_ID.to_string());
+        let cfg = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[ws.packages[0].pkg_dir.clone()],
+            "0.1.0",
+            enabled,
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        let report = scan_workspace(&ws, &panic_cat, &cfg, &ScanScope::default()).unwrap();
+        assert_eq!(
+            report.stats.panicked_locations.len(),
+            1,
+            "expected exactly 1 caught panic on src/panicky.rs: {:?}",
+            report.stats.panicked_locations
+        );
+        assert!(
+            report.stats.panicked_locations[0].contains("src/panicky.rs"),
+            "unexpected panic record: {:?}",
+            report.stats.panicked_locations[0]
+        );
+        // Meanwhile, `Makefile`'s `libtest-no-capture` finding STILL completed cleanly!
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "libtest-no-capture"),
+            "non-panicking files must still emit findings!"
+        );
+    }
 
     // Finally, test `> 50` sites table collapse vs `--rule` narrowed detailed view AND `.cargo-renew.toml`!
     let mut fifty_five = String::new();
@@ -950,8 +830,6 @@ pub fn good(x: Option<u32>) -> bool { x.map_or(false, |v| v == 1) }
     let collapsed = String::from_utf8(
         Command::new(cargo_renew_bin())
             .current_dir(&ws_dir)
-            .arg("--rules")
-            .arg(&rules_dir)
             .arg("--ignore-clippy-conf-dir")
             .output()
             .unwrap()
@@ -969,8 +847,6 @@ pub fn good(x: Option<u32>) -> bool { x.map_or(false, |v| v == 1) }
     let narrowed = String::from_utf8(
         Command::new(cargo_renew_bin())
             .current_dir(&ws_dir)
-            .arg("--rules")
-            .arg(&rules_dir)
             .args(["--rule", "option-is-some-and", "--ignore-clippy-conf-dir"])
             .output()
             .unwrap()
@@ -980,31 +856,27 @@ pub fn good(x: Option<u32>) -> bool { x.map_or(false, |v| v == 1) }
     assert!(!narrowed.contains("hint: >50 sites matched"));
     assert!(narrowed.contains("src/lib.rs:1"));
 
-    // Hierarchical `.cargo-renew.toml` `disable = ["option-is-some-and", "ci-legacy-token"]`:
+    // Hierarchical `.cargo-renew.toml` `disable = ["option-is-some-and", "libtest-no-capture"]`:
     write_file_all(
         &ws_dir.join(".cargo-renew.toml"),
-        "required-version = \"0.1\"\ndisable = [\"option-is-some-and\", \"ci-legacy-token\"]\n",
+        "required-version = \"0.1\"\ndisable = [\"option-is-some-and\", \"libtest-no-capture\"]\n",
     );
-    let disabled_out = String::from_utf8(
-        Command::new(cargo_renew_bin())
-            .current_dir(&ws_dir)
-            .arg("--rules")
-            .arg(&rules_dir)
-            .arg("--ignore-clippy-conf-dir")
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert!(disabled_out.contains("summary: 0 sites in 0 rules"));
+    let disabled_out = Command::new(cargo_renew_bin())
+        .current_dir(&ws_dir)
+        .args(["--check", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        disabled_out.status.success(),
+        "`--check` must exit 0 when all findings are disabled/clean"
+    );
+    let disabled_txt = String::from_utf8(disabled_out.stdout).unwrap();
+    assert!(disabled_txt.contains("summary: 0 sites in 0 rules"));
 }
 
 #[test]
 fn multi_package_mixed_msrv_edition_and_no_std_observable_reports() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("ext_rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("multi_ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -1041,8 +913,9 @@ rust-version = "1.88"
     );
     write_file_all(
         &ws_dir.join("crates/std-modern/src/lib.rs"),
-        r#"pub fn build_cell(v: Option<usize>) -> bool {
-    let _c: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        r#"use std::path::Path;
+pub fn build_cell(v: Option<usize>, p: &str) -> bool {
+    let _ = Path::new(p).try_exists();
     v.map_or(false, |x| x == 0)
 }
 "#,
@@ -1051,8 +924,6 @@ rust-version = "1.88"
     let text_out = String::from_utf8(
         Command::new(cargo_renew_bin())
             .current_dir(&ws_dir)
-            .arg("--rules")
-            .arg(&rules_dir)
             .arg("--ignore-clippy-conf-dir")
             .output()
             .unwrap()
@@ -1071,8 +942,6 @@ rust-version = "1.88"
     let json_out = String::from_utf8(
         Command::new(cargo_renew_bin())
             .current_dir(&ws_dir)
-            .args(["--rules"])
-            .arg(&rules_dir)
             .args(["--format", "json", "--ignore-clippy-conf-dir"])
             .output()
             .unwrap()
@@ -1092,29 +961,6 @@ rust-version = "1.88"
 #[test]
 fn text_rules_scan_attached_rust_modules_while_excluding_orphan_rs_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let rules_dir = tmp.path().join("rules_pack");
-    write_file_all(
-        &rules_dir.join("triage.toml"),
-        "covers = [\"1.56\", \"1.100\"]\n",
-    );
-    write_file_all(
-        &rules_dir.join("text-rules.toml"),
-        r#"[[rule]]
-id = "legacy-cli-flag"
-since = "1.88"
-confidence = "check"
-status = "stable"
-default = "on"
-behavior = "none"
-verified-by = "reading"
-summary = "Replace `--old-cli-flag` with `--new-cli-flag`."
-check-message = "invocation targets the modern test harness"
-files = ["*"]
-pattern = "--old-cli-flag"
-replacement = "--new-cli-flag"
-"#,
-    );
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -1141,28 +987,53 @@ rust-version = "1.88"
         "#!/bin/sh\ncargo test -- --old-cli-flag\n",
     );
 
-    let out = Command::new(cargo_renew_bin())
-        .current_dir(&ws_dir)
-        .args(["--rules"])
-        .arg(&rules_dir)
-        .args(["--format", "json", "--ignore-clippy-conf-dir"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
+    let mut custom_cat = CatalogBundle::builtin().unwrap().clone();
+    custom_cat.text_rules.push(
+        CompiledTextRule::compile(&TextRuleSpec {
+            id: "legacy-cli-flag".to_string(),
+            aliases: Vec::new(),
+            since: RustMinorVersion::new(1, 88),
+            edition: None,
+            confidence: Confidence::Check,
+            status: RuleStatus::Stable,
+            default: RuleDefault::On,
+            behavior: BehaviorSpec::Keyword("none".to_string()),
+            summary: "Replace `--old-cli-flag` with `--new-cli-flag`.".to_string(),
+            explanation: None,
+            keep_when: None,
+            check_message: Some("invocation targets the modern test harness".to_string()),
+            verified_by: Some(VerifiedBy::Reading),
+            files: vec!["*".to_string()],
+            exclude_files: Vec::new(),
+            pattern: "--old-cli-flag".to_string(),
+            replacement: Some("--new-cli-flag".to_string()),
+        })
+        .unwrap(),
+    );
 
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let mut hit_files = Vec::new();
-    for line in stdout.lines() {
-        let v: serde_json::Value = serde_json::from_str(line).unwrap();
-        if v["reason"] == "compiler-message" {
-            hit_files.push(
-                v["message"]["spans"][0]["file_name"]
-                    .as_str()
-                    .unwrap()
-                    .to_string(),
-            );
-        }
-    }
+    let ws = WorkspaceModel::discover(&DiscoveryOptions {
+        cwd: Some(ws_dir.clone()),
+        ignore_clippy_conf_dir: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let cfg = EffectiveConfig::load(
+        &ws.workspace_root,
+        &[ws.packages[0].pkg_dir.clone()],
+        "0.1.0",
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        false,
+    )
+    .unwrap();
+    let report = scan_workspace(&ws, &custom_cat, &cfg, &ScanScope::default()).unwrap();
+    let mut hit_files: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "legacy-cli-flag")
+        .map(|f| f.rel_path.clone())
+        .collect();
     hit_files.sort();
     assert_eq!(hit_files, vec!["scripts/run.sh", "src/lib.rs"]);
 }
@@ -1170,9 +1041,6 @@ rust-version = "1.88"
 #[test]
 fn cross_file_mod_context_paired_cfg_attr_paths_and_explicit_relative_imports() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -1185,11 +1053,11 @@ rust-version = "1.85"
     );
 
     // `#![cfg_attr(all(not(feature = "std"), not(test)), no_std)]` crate root:
-    // - `#[cfg(test)] mod ext_tests;` MUST inherit `under_cfg_test = true`, unlocking `EnvTier::Std`!
+    // - `#[cfg(test)] mod ext_tests;` MUST inherit `under_cfg_test = true`, unlocking `EnvTier::Std` (`fs-exists`)!
     // - Paired `#[cfg_attr(unix, path = "sys/unix.rs")] #[cfg_attr(windows, path = "sys/windows.rs")] mod sys;`
     //   MUST attach BOTH files (`0` `outside_module_tree_files`!) and mark findings `cfg_guarded = true`!
-    // - `#[clippy::msrv = "1.75"] mod legacy_msrv;` MUST cap effective MSRV to `1.75`, suppressing `1.80` `OnceLock` rule!
-    // - `mod explicit_rel;` tests `use super::OnceLock;` and `use crate::reexp::OnceLock;` (`Exact`) vs `struct OnceLock;` (`Res::Local`)!
+    // - `#[clippy::msrv = "1.75"] mod legacy_msrv;` MUST cap effective MSRV to `1.75`, suppressing `1.81` `fs-exists`!
+    // - `mod explicit_rel;` tests `use super::super::Path;` and `use crate::reexp::Path;` vs shadowed `struct Path;`!
     write_file_all(
         &ws_dir.join("src/lib.rs"),
         r#"#![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
@@ -1198,11 +1066,11 @@ extern crate std;
 
 pub use core::option::Option;
 #[cfg(feature = "std")]
-pub use std::sync::OnceLock;
+pub use std::path::Path;
 
 pub mod reexp {
     #[cfg(feature = "std")]
-    pub use std::sync::OnceLock;
+    pub use std::path::Path;
 }
 
 #[cfg_attr(unix, path = "sys/unix.rs")]
@@ -1237,19 +1105,19 @@ pub mod explicit_rel;
     );
     write_file_all(
         &ws_dir.join("src/ext_tests.rs"),
-        r#"use std::sync::OnceLock;
+        r#"use std::path::Path;
 
-pub fn test_helper() {
-    let _c: OnceLock<u32> = OnceLock::new();
+pub fn test_helper(p: &str) {
+    let _ = Path::new(p).try_exists();
 }
 "#,
     );
     write_file_all(
         &ws_dir.join("src/legacy_msrv.rs"),
-        r#"use std::sync::OnceLock;
+        r#"use std::path::Path;
 
-pub fn capped_at_175(x: Option<u32>) -> bool {
-    let _c: OnceLock<u32> = OnceLock::new();
+pub fn capped_at_175(x: Option<u32>, p: &str) -> bool {
+    let _ = Path::new(p).try_exists();
     x.map_or(false, |v| v > 3)
 }
 "#,
@@ -1257,28 +1125,27 @@ pub fn capped_at_175(x: Option<u32>) -> bool {
     write_file_all(
         &ws_dir.join("src/explicit_rel.rs"),
         r#"mod via_super {
-    use super::super::OnceLock;
-    pub fn hit_super() {
-        let _c: OnceLock<u32> = OnceLock::new();
+    use super::super::Path;
+    pub fn hit_super(p: &str) {
+        let _ = Path::new(p).try_exists();
     }
 }
 
 mod via_crate {
-    use crate::reexp::OnceLock;
-    pub fn hit_crate() {
-        let _c: OnceLock<u32> = OnceLock::new();
+    use crate::reexp::Path;
+    pub fn hit_crate(p: &str) {
+        let _ = Path::new(p).try_exists();
     }
 }
 
 mod shadowed {
-    struct OnceLock;
-    impl OnceLock {
-        fn new() -> Self {
-            Self
-        }
+    struct Path;
+    impl Path {
+        fn new(_: &str) -> Self { Self }
+        fn try_exists(&self) -> bool { false }
     }
-    pub fn must_not_match() {
-        let _local = OnceLock::new();
+    pub fn must_not_match(p: &str) {
+        let _local = Path::new(p).try_exists();
     }
 }
 "#,
@@ -1286,13 +1153,7 @@ mod shadowed {
 
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--format",
-            "json",
-            "--ignore-clippy-conf-dir",
-        ])
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
         .output()
         .unwrap();
     assert!(
@@ -1336,15 +1197,15 @@ mod shadowed {
         true
     )));
 
-    // 2. `src/ext_tests.rs` inherited `under_cfg_test = true`, unlocking `std-lazylock-marker` in `#![no_std]` crate!
+    // 2. `src/ext_tests.rs` inherited `under_cfg_test = true`, unlocking `fs-exists` in `#![no_std]` crate!
     assert!(hits.contains(&(
         "src/ext_tests.rs".to_string(),
-        "std-lazylock-marker".to_string(),
+        "fs-exists".to_string(),
         true
     )));
 
     // 3. `src/legacy_msrv.rs` (`#[clippy::msrv = "1.75"]`) matched `1.70` `option-is-some-and`,
-    //    but suppressed `1.80` `std-lazylock-marker`!
+    //    but suppressed `1.81` `fs-exists`!
     assert!(
         hits.iter()
             .any(|(f, r, _)| f == "src/legacy_msrv.rs" && r == "option-is-some-and")
@@ -1352,14 +1213,14 @@ mod shadowed {
     assert!(
         !hits
             .iter()
-            .any(|(f, r, _)| f == "src/legacy_msrv.rs" && r == "std-lazylock-marker")
+            .any(|(f, r, _)| f == "src/legacy_msrv.rs" && r == "fs-exists")
     );
 
-    // 4. `src/explicit_rel.rs` matched BOTH `use super::super::OnceLock` and `use crate::reexp::OnceLock` (2 hits),
-    //    and did NOT match `mod shadowed`'s local `struct OnceLock`!
+    // 4. `src/explicit_rel.rs` matched BOTH `use super::super::Path` and `use crate::reexp::Path` (2 hits),
+    //    and did NOT match `mod shadowed`'s local `struct Path`!
     let rel_hits: Vec<_> = hits
         .iter()
-        .filter(|(f, r, _)| f == "src/explicit_rel.rs" && r == "std-lazylock-marker")
+        .filter(|(f, r, _)| f == "src/explicit_rel.rs" && r == "fs-exists")
         .collect();
     assert_eq!(
         rel_hits.len(),
@@ -1371,8 +1232,6 @@ mod shadowed {
     let single_out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
         .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
             "--format",
             "json",
             "--ignore-clippy-conf-dir",
@@ -1393,9 +1252,6 @@ mod shadowed {
 #[test]
 fn workspace_exclude_respected_standalone_subcrates_isolated_and_explicit_excluded_path_scanned() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_sample_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -1426,8 +1282,6 @@ serde = "1.0"
     );
 
     // Standalone nested crate NOT in `members` and NOT in `exclude`:
-    // Must be auto-discovered with `is_workspace_member = false` (so `serde = "1.0"` does NOT trigger
-    // `.workspace = true`, while its Rust code IS scanned and NOT marked `outside_module_tree`!).
     write_file_all(
         &ws_dir.join("examples/standalone-app/Cargo.toml"),
         r#"[package]
@@ -1450,7 +1304,6 @@ serde = "1.0"
     );
 
     // Excluded nested subworkspace `fuzz/` (`exclude = ["fuzz"]`):
-    // Skipped on default `cargo renew`, scanned when explicitly targeted via `cargo renew fuzz`!
     write_file_all(
         &ws_dir.join("fuzz/Cargo.toml"),
         r#"[package]
@@ -1474,13 +1327,7 @@ rust-version = "1.85"
     // 1. Default workspace run:
     let def_out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--format",
-            "json",
-            "--ignore-clippy-conf-dir",
-        ])
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
         .output()
         .unwrap();
     assert!(
@@ -1518,14 +1365,7 @@ rust-version = "1.85"
     // 2. Explicit `cargo renew fuzz`: scans `fuzz/src/lib.rs` cleanly!
     let fuzz_out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--format",
-            "compact",
-            "--ignore-clippy-conf-dir",
-            "fuzz",
-        ])
+        .args(["--format", "compact", "--ignore-clippy-conf-dir", "fuzz"])
         .output()
         .unwrap();
     assert!(

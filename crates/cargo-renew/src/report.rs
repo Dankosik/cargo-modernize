@@ -3,8 +3,9 @@
 
 use cargo_renew_core::inventory::CrateTier;
 use cargo_renew_core::{
-    Applicability, BasisGroup, CatalogBundle, RuleTrack, TargetKind, VerifiedBy, WorkspaceFinding,
-    WorkspaceScanReport, WorkspaceScanStats,
+    Applicability, BasisGroup, CatalogBundle, RuleTrack, SpanSuggestionSlot, TargetKind,
+    VerifiedBy, WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats,
+    compute_rustfix_deferred_indices,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -695,6 +696,8 @@ struct RenewRuleMetadata<'a> {
     msrv_reliable: bool,
     scope_chain: &'a str,
     fingerprint: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    rustfix_deferred: bool,
 }
 
 #[derive(Serialize)]
@@ -731,7 +734,10 @@ pub fn render_json_report(
     // Build quick lookup map for `(requires, crate_tier)` by `rule_id`.
     let mut rule_req_tier: BTreeMap<&str, (Vec<String>, Option<CrateTier>)> = BTreeMap::new();
     for r in &catalog.ast_rules {
-        rule_req_tier.insert(r.id.as_str(), (r.requires.clone(), Some(r.crate_tier)));
+        rule_req_tier.insert(
+            r.meta.id.as_str(),
+            (r.meta.requires.clone(), Some(r.meta.crate_tier)),
+        );
     }
     for mr in &catalog.manifest_rules {
         rule_req_tier.insert(mr.id.as_str(), (mr.requires.clone(), None));
@@ -745,13 +751,38 @@ pub fn render_json_report(
         distinct_rules.insert(f.rule_id.as_str());
     }
 
+    // Disambiguate overlapping replacement spans so `rustfix::collect_suggestions` never fails with `AlreadyReplaced`.
+    let mut slot_to_finding: Vec<usize> = Vec::new();
+    let mut slots: Vec<SpanSuggestionSlot> = Vec::new();
+    for (idx, f) in displayed_findings.iter().enumerate() {
+        if f.suggested_replacement.is_some()
+            && let Some(app) = f.applicability
+        {
+            slot_to_finding.push(idx);
+            slots.push(SpanSuggestionSlot {
+                index: idx,
+                rel_path: f.rel_path.clone(),
+                byte_range: f.byte_range.clone(),
+                applicability: app,
+            });
+        }
+    }
+    let deferred_slots = compute_rustfix_deferred_indices(&slots);
+    let mut finding_deferred = vec![false; displayed_findings.len()];
+    for (slot_i, &is_def) in deferred_slots.iter().enumerate() {
+        if is_def {
+            finding_deferred[slot_to_finding[slot_i]] = true;
+        }
+    }
+
     if !opts.summary_only {
-        for f in displayed_findings {
+        for (idx, f) in displayed_findings.iter().enumerate() {
             let (requires, crate_tier) = rule_req_tier
                 .get(f.rule_id.as_str())
                 .cloned()
                 .unwrap_or_else(|| (Vec::new(), None));
-            let env = build_compiler_message_envelope(f, requires, crate_tier);
+            let env =
+                build_compiler_message_envelope(f, requires, crate_tier, finding_deferred[idx]);
             if let Ok(line) = serde_json::to_string(&env) {
                 out.push_str(&line);
                 out.push('\n');
@@ -795,6 +826,7 @@ fn build_compiler_message_envelope<'a>(
     f: &'a WorkspaceFinding,
     requires: Vec<String>,
     crate_tier: Option<CrateTier>,
+    rustfix_deferred: bool,
 ) -> CargoCompilerMessageEnvelope<'a> {
     let package_id = f.package_id.clone().unwrap_or_else(|| {
         format!(
@@ -884,7 +916,7 @@ fn build_compiler_message_envelope<'a>(
 
     let mut children = Vec::new();
     let app_str = f.applicability.map(applicability_rustc_str);
-    if let Some(ref repl) = f.suggested_replacement {
+    if !rustfix_deferred && let Some(ref repl) = f.suggested_replacement {
         let mut help_span = primary_span.clone();
         help_span.suggested_replacement = Some(repl.clone());
         help_span.suggestion_applicability = Some(app_str.unwrap_or("MaybeIncorrect"));
@@ -965,6 +997,7 @@ fn build_compiler_message_envelope<'a>(
             msrv_reliable: f.msrv_reliable,
             scope_chain: &f.scope_chain,
             fingerprint: f.fingerprint.as_str(),
+            rustfix_deferred,
         },
     }
 }

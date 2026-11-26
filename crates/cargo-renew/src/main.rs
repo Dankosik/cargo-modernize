@@ -1,18 +1,20 @@
-//! `cargo renew` / `cargo-renew` CLI entry point (`design.md §4.6`, `§4.7`, `T03`).
+//! `cargo renew` / `cargo-renew` CLI entry point.
 
 mod cli;
 mod report;
 
-use crate::cli::{CliArgs, OutputFormat, RenewSubcommand};
+use crate::cli::{CliArgs, GuidelinesFormat, GuidelinesSubcommand, OutputFormat, RenewSubcommand};
 use crate::report::{
     ReportRenderOptions, render_compact_report, render_github_report, render_json_report,
     render_text_report,
 };
 use cargo_renew_core::{
     BaselineKeepEntry, CONFIG_FILE_NAME, CatalogBundle, ClippyMessagesIndex, DiffSpec,
-    DiscoveryOptions, EffectiveConfig, PostScanFilterOptions, RenewError, ScanScope, VcsOptions,
-    WhyOptions, WorkspaceModel, apply_post_scan_filters, explain_rule, explain_why_not_matched,
-    install_cli_silent_panic_hook, resolve_diff, scan_workspace, write_keep_entries_to_config,
+    DiscoveryOptions, EffectiveConfig, GuidelinesFilter, PostScanFilterOptions, RenewError,
+    ScanScope, VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters, explain_rules,
+    explain_why_not_matched, install_cli_silent_panic_hook, list_guidelines,
+    render_guidelines_json, render_guidelines_text, resolve_diff, scan_workspace,
+    write_keep_entries_to_config,
 };
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -23,36 +25,58 @@ fn main() -> ExitCode {
     install_cli_silent_panic_hook();
     let args = CliArgs::parse_from_env();
     match run(args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             let _ = writeln!(io::stderr(), "error: {err}");
-            // Exit code `2` signals CLI/config/VCS/runtime errors, reserving `1` strictly for `--check` findings (`Р3-6`).
+            // Exit code `2` signals CLI/config/VCS/runtime errors, reserving `1` strictly for `--check` findings.
             ExitCode::from(2)
         }
     }
 }
 
-fn run(args: CliArgs) -> Result<(), RenewError> {
-    // 1. Load built-in (`&'static CatalogBundle`, zero clone, `Р5 §3.1`) or `--rules <dir>` catalog bundle.
-    let owned_catalog: CatalogBundle;
-    let catalog: &CatalogBundle = match &args.rules_dir {
-        Some(dir) => {
-            owned_catalog = CatalogBundle::from_rules_dir(dir)?;
-            &owned_catalog
-        }
-        None => CatalogBundle::builtin()?,
-    };
+fn run(args: CliArgs) -> Result<ExitCode, RenewError> {
+    // 1. Load built-in `&'static CatalogBundle` (zero startup TOML parsing for inventory & entries).
+    let catalog: &CatalogBundle = CatalogBundle::builtin()?;
 
-    // 1b. Handle `explain <id>` and `why <id> <file:line[:col]>` subcommands (`T06`).
+    // 1b. Handle `guidelines`, `explain`, and `why` subcommands.
     if let Some(ref subcmd) = args.command {
-        if args.write_keep || args.reason.is_some() {
+        if args.write_keep || args.reason.is_some() || args.check {
             return Err(RenewError::Usage(
-                "`--write-keep` and `--reason` cannot be combined with `explain` or `why`"
+                "`--write-keep`, `--reason`, and `--check` cannot be combined with subcommands"
                     .to_string(),
             ));
         }
         let output = match subcmd {
-            RenewSubcommand::Explain { id } => explain_rule(catalog, id)?,
+            RenewSubcommand::Guidelines { action } => match action {
+                GuidelinesSubcommand::List {
+                    msrv,
+                    since,
+                    edition,
+                    impact,
+                    class,
+                    format,
+                } => {
+                    let (eff_msrv, eff_ed) = if msrv.is_none() && edition.is_none() {
+                        detect_workspace_guidelines_bounds(&args)
+                    } else {
+                        (*msrv, *edition)
+                    };
+                    let filter = GuidelinesFilter {
+                        msrv: eff_msrv.or(args.assume_rust_version),
+                        since: *since,
+                        edition: eff_ed,
+                        impact: *impact,
+                        class: *class,
+                        include_preview: true,
+                    };
+                    let rows = list_guidelines(catalog, &filter);
+                    match format {
+                        GuidelinesFormat::Text => render_guidelines_text(&rows, &filter),
+                        GuidelinesFormat::Json => render_guidelines_json(&rows)?,
+                    }
+                }
+            },
+            RenewSubcommand::Explain { ids } => explain_rules(catalog, ids)?,
             RenewSubcommand::Why { id, location } => {
                 let cwd = std::env::current_dir().map_err(|e| {
                     RenewError::io("failed to determine current working directory", e)
@@ -77,10 +101,10 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
         stdout
             .flush()
             .map_err(|e| RenewError::io("failed to flush stdout", e))?;
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
-    // 2. Validate `--write-keep` / `--reason`, `--rule <id>` filters, and stdin flag exclusivity (`Р3-6`, `Р5`).
+    // 2. Validate `--write-keep` / `--reason`, `--rule <id>` filters, and stdin flag exclusivity.
     if args.write_keep && args.reason.as_deref().is_none_or(|s| s.trim().is_empty()) {
         return Err(RenewError::Usage(
             "`--write-keep` requires `--reason <TEXT>` explaining why baseline findings are kept"
@@ -90,6 +114,11 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
     if !args.write_keep && args.reason.is_some() {
         return Err(RenewError::Usage(
             "`--reason` can only be used together with `--write-keep`".to_string(),
+        ));
+    }
+    if args.write_keep && args.check {
+        return Err(RenewError::Usage(
+            "`--write-keep` cannot be combined with `--check`".to_string(),
         ));
     }
     let diff_uses_stdin = args.diff.as_deref() == Some("-");
@@ -150,7 +179,7 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
         resolved_paths.push(resolved);
     }
 
-    // 6. Load hierarchical `.cargo-renew.toml` (`workspace_root` + member `pkg_dir`s) merged with CLI flags.
+    // 6. Load hierarchical `.cargo-renew.toml` merged with CLI flags.
     let pkg_dirs: Vec<PathBuf> = ws.packages.iter().map(|p| p.pkg_dir.clone()).collect();
     let config = EffectiveConfig::load(
         &ws.workspace_root,
@@ -162,7 +191,7 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
         args.preview,
     )?;
 
-    // 7. Resolve optional `--clippy-messages` (file or `-` stdin) and `--diff` (`ScanScope` provider, `T05`, `Р3-6`, `Р5`).
+    // 7. Resolve optional `--clippy-messages` and `--diff`.
     let clippy_index = match &args.clippy_messages {
         Some(cp) if cp == Path::new("-") => {
             let stdin = io::stdin();
@@ -217,9 +246,6 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
                 ) {
                     Ok(diff) => Some(diff),
                     Err(vcs_err) => {
-                        // Disambiguate `cargo renew --diff <path>` (`Р5 §5.1`): if `<raw_rev>` is not a valid VCS
-                        // revision, `args.paths` is empty, and `<raw_rev>` exists on disk inside the project,
-                        // treat `--diff` as working-tree diff narrowed to `<raw_rev>`!
                         if args.paths.is_empty()
                             && let Ok(disambig_path) =
                                 resolve_cli_scope_path(Path::new(raw_rev), &cwd, &ws.workspace_root)
@@ -253,8 +279,7 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
     };
     let mut scan_report = scan_workspace(&ws, catalog, &config, &scope)?;
 
-    // 8. Apply Clippy deduplication, `keep` suppressions (BEFORE `--since`/`--diff` slice), `stale-fingerprint`,
-    //    unused-`keep` audit, and final `--since` / `--diff` filters (`T05`, `Р3-6`).
+    // 8. Apply Clippy deduplication, `keep` suppressions, `stale-fingerprint`, and `--since`/`--diff` filters.
     apply_post_scan_filters(
         &mut scan_report,
         &ws,
@@ -274,7 +299,7 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
         _ => &scan_report.findings[..],
     };
 
-    // 9b. Handle `--write-keep --reason <TEXT>` day-one baseline onboarding (`Р5 §5.4`).
+    // 9b. Handle `--write-keep --reason <TEXT>` day-one baseline onboarding.
     if args.write_keep {
         let reason = args.reason.as_deref().unwrap_or_default().trim();
         let entries: Vec<BaselineKeepEntry> = displayed_slice
@@ -299,14 +324,14 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
         stdout
             .flush()
             .map_err(|e| RenewError::io("failed to flush stdout", e))?;
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // 10. Format and write report (`text`, `compact`, `github`, or Cargo `compiler-message` `json`).
     let render_opts = ReportRenderOptions {
         summary_only: args.summary,
         is_narrowed: args.is_narrowed(),
-        is_check_mode: false,
+        is_check_mode: args.check,
         clippy_messages_supplied: clippy_index.is_some(),
     };
     let rendered = match args.format {
@@ -326,24 +351,45 @@ fn run(args: CliArgs) -> Result<(), RenewError> {
         .flush()
         .map_err(|e| RenewError::io("failed to flush stdout", e))?;
 
-    Ok(())
+    if args.check && !scan_report.findings.is_empty() {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn detect_workspace_guidelines_bounds(
+    args: &CliArgs,
+) -> (
+    Option<cargo_renew_core::inventory::RustMinorVersion>,
+    Option<cargo_renew_core::RustEdition>,
+) {
+    if args.manifest_path.is_none() && args.assume_rust_version.is_some() {
+        return (args.assume_rust_version, None);
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return (None, None);
+    };
+    let disc = DiscoveryOptions {
+        manifest_path: args.manifest_path.clone(),
+        cwd: Some(cwd),
+        explicit_target_paths: Vec::new(),
+        assume_rust_version: args.assume_rust_version,
+        ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
+        cargo_bin: None,
+        rustc_bin: None,
+    };
+    let Ok(ws) = WorkspaceModel::discover(&disc) else {
+        return (None, None);
+    };
+    let min_msrv = ws.packages.iter().map(|p| p.basis.version).min();
+    let max_ed = ws.packages.iter().map(|p| p.edition).max();
+    (min_msrv, max_ed)
 }
 
 fn validate_known_rules(requested: &[String], catalog: &CatalogBundle) -> Result<(), RenewError> {
     for req in requested {
-        let found_ast = catalog
-            .ast_rules
-            .iter()
-            .any(|r| r.id == *req || r.aliases.iter().any(|a| a == req));
-        let found_mf = catalog
-            .manifest_rules
-            .iter()
-            .any(|r| r.id == *req || r.aliases.iter().any(|a| a == req));
-        let found_txt = catalog
-            .text_rules
-            .iter()
-            .any(|r| r.spec.id == *req || r.spec.aliases.iter().any(|a| a == req));
-        if !found_ast && !found_mf && !found_txt {
+        if catalog.find_rule(req).is_none() {
             return Err(RenewError::Usage(format!(
                 "unknown rule `{req}` in active catalog"
             )));

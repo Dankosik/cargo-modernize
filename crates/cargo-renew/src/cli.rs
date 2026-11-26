@@ -1,11 +1,12 @@
-//! Command-line argument parser for `cargo renew` / `cargo-renew` (`design.md §4.6`, `§4.7`, `T03`, `T06`).
+//! Command-line argument parser for `cargo renew` / `cargo-renew`.
 
 use cargo_renew_core::inventory::RustMinorVersion;
+use cargo_renew_core::{RuleClass, RuleImpact, RustEdition};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// Output format for `cargo renew` (`design.md §4.7`, `§9`, `Р3-6`, `Р5`).
+/// Output format for `cargo renew`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum OutputFormat {
     #[default]
@@ -15,14 +16,53 @@ pub enum OutputFormat {
     Json,
 }
 
-/// Optional subcommands (`explain` and `why`, `design.md §4.6`, `§4.7`, `T06`).
+/// Output format for `cargo renew guidelines list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum GuidelinesFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+/// Subcommands under `cargo renew guidelines`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum GuidelinesSubcommand {
+    /// Print a compact, version-filtered index of modern Rust guidelines (`100% C1 + C3 + C4`).
+    List {
+        /// Maximum Rust version (`1.NN`) to include (defaults to detected workspace MSRV when omitted inside a workspace, or all releases).
+        #[arg(long = "msrv", value_name = "1.NN", value_parser = parse_rust_minor)]
+        msrv: Option<RustMinorVersion>,
+        /// Minimum Rust version (`1.NN`) to include (inclusive).
+        #[arg(long = "since", value_name = "1.NN", value_parser = parse_rust_minor)]
+        since: Option<RustMinorVersion>,
+        /// Maximum Rust edition (`2015`..=`2024`) to include.
+        #[arg(long = "edition", value_name = "EDITION")]
+        edition: Option<RustEdition>,
+        /// Filter by modernization impact (`high` | `medium` | `low`).
+        #[arg(long = "impact", value_name = "IMPACT")]
+        impact: Option<RuleImpact>,
+        /// Filter by detection class (`c1` | `c3` | `c4`).
+        #[arg(long = "class", value_name = "CLASS")]
+        class: Option<RuleClass>,
+        /// Output format (`text` or `json`).
+        #[arg(long = "format", value_enum, default_value_t = GuidelinesFormat::Text)]
+        format: GuidelinesFormat,
+    },
+}
+
+/// Optional subcommands (`guidelines`, `explain`, and `why`).
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum RenewSubcommand {
-    /// Print rule description, minimum Rust/const versions, examples, behavior, SemVer, and API docs.
+    /// Browse version-filtered Rust modernization guidelines (`C1 + C3 + C4`) for humans and AI agents.
+    Guidelines {
+        #[command(subcommand)]
+        action: GuidelinesSubcommand,
+    },
+    /// Print rule description, minimum Rust/const versions, examples, behavior, SemVer, and API docs for one or more rule IDs.
     Explain {
-        /// Rule ID or legacy alias.
-        #[arg(value_name = "ID")]
-        id: String,
+        /// One or more rule IDs or legacy aliases.
+        #[arg(value_name = "ID", required = true, num_args = 1..)]
+        ids: Vec<String>,
     },
     /// Explain why a rule did not match (or how it matched) at `<file:line[:col]>`.
     Why {
@@ -35,13 +75,13 @@ pub enum RenewSubcommand {
     },
 }
 
-/// Rust workspace modernization scanner for std, language, Cargo, and edition changes.
+/// Rust workspace modernization scanner and knowledge catalog for std, language, Cargo, and edition changes.
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "cargo-renew",
     bin_name = "cargo renew",
     version,
-    about = "Scan a Rust workspace for standard library, language, Cargo, and edition modernizations"
+    about = "Scan a Rust workspace and query version-filtered modern Rust guidelines"
 )]
 pub struct CliArgs {
     #[command(subcommand)]
@@ -62,6 +102,10 @@ pub struct CliArgs {
     /// Output format: human-readable `text` (`format 1`), one-line-per-site `compact`, GitHub Actions PR annotations `github`, or Cargo `compiler-message` `json`.
     #[arg(long = "format", value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
+
+    /// CI gate mode: never collapse reports and exit with code `1` if any unsuppressed findings are reported (`0` if clean, `2` on error).
+    #[arg(long = "check")]
+    pub check: bool,
 
     /// Print only the header, per-rule counts table, and summary footer.
     #[arg(long = "summary")]
@@ -112,11 +156,7 @@ pub struct CliArgs {
     #[arg(long = "reason", value_name = "TEXT")]
     pub reason: Option<String>,
 
-    /// Load rules from a directory on disk (`--rules <dir>`).
-    #[arg(long = "rules", value_name = "DIR", global = true)]
-    pub rules_dir: Option<PathBuf>,
-
-    /// Override the assumed Rust version (`1.NN`) for all packages (used in corpus & regression runs).
+    /// Override the assumed Rust version (`1.NN`) for all packages.
     #[arg(long = "assume-rust-version", value_name = "1.NN", value_parser = parse_rust_minor, global = true)]
     pub assume_rust_version: Option<RustMinorVersion>,
 
@@ -145,7 +185,7 @@ impl CliArgs {
     }
 
     /// Whether the user explicitly narrowed the report (`--diff`, `--since`, `--rule`, `<paths>`, `-p`, or `--limit`),
-    /// disabling the automatic `> 50` sites table collapse (`design.md §4.7`, `Р3-6`).
+    /// disabling the automatic `> 50` sites table collapse.
     pub fn is_narrowed(&self) -> bool {
         self.diff.is_some()
             || self.since.is_some()
@@ -158,7 +198,6 @@ impl CliArgs {
 
 fn parse_rust_minor(raw: &str) -> Result<RustMinorVersion, String> {
     let trimmed = raw.trim();
-    // Accept both `1.NN` and `1.NN.P` (normalizing patch away to minor `1.NN`).
     let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.len() == 3 {
         let _patch: u32 = parts[2]
@@ -180,6 +219,7 @@ mod tests {
             "renew",
             "-p",
             "core-pkg",
+            "--check",
             "--assume-rust-version",
             "1.88.0",
             "--format",
@@ -187,6 +227,7 @@ mod tests {
             "src/lib.rs",
         ]);
         assert_eq!(cli.packages, vec!["core-pkg"]);
+        assert!(cli.check);
         assert_eq!(cli.assume_rust_version, Some(RustMinorVersion::new(1, 88)));
         assert_eq!(cli.format, OutputFormat::Json);
         assert_eq!(cli.paths, vec![PathBuf::from("src/lib.rs")]);
@@ -194,37 +235,63 @@ mod tests {
     }
 
     #[test]
-    fn parses_explain_and_why_subcommands_with_global_flags() {
+    fn parses_guidelines_multi_explain_and_why_subcommands() {
+        let gl = CliArgs::parse_from_iter([
+            "cargo-renew",
+            "renew",
+            "guidelines",
+            "list",
+            "--msrv",
+            "1.98",
+            "--since",
+            "1.88",
+            "--class",
+            "c4",
+            "--impact",
+            "high",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            gl.command,
+            Some(RenewSubcommand::Guidelines {
+                action: GuidelinesSubcommand::List {
+                    msrv: Some(RustMinorVersion::new(1, 98)),
+                    since: Some(RustMinorVersion::new(1, 88)),
+                    edition: None,
+                    impact: Some(RuleImpact::High),
+                    class: Some(RuleClass::C4),
+                    format: GuidelinesFormat::Json,
+                }
+            })
+        );
+
         let ex1 = CliArgs::parse_from_iter([
             "cargo-renew",
             "renew",
             "explain",
-            "--rules",
-            "custom/rules",
-            "duration-from-mins",
+            "duration-units",
+            "bool-ok-or",
         ]);
         assert_eq!(
             ex1.command,
             Some(RenewSubcommand::Explain {
-                id: "duration-from-mins".to_string()
+                ids: vec!["duration-units".to_string(), "bool-ok-or".to_string()]
             })
         );
-        assert_eq!(ex1.rules_dir, Some(PathBuf::from("custom/rules")));
 
         let ex2 = CliArgs::parse_from_iter([
             "cargo-renew",
-            "--rules",
-            "custom/rules",
             "why",
             "--assume-rust-version",
             "1.75",
-            "my-rule",
+            "duration-units",
             "src/lib.rs:42:9",
         ]);
         assert_eq!(
             ex2.command,
             Some(RenewSubcommand::Why {
-                id: "my-rule".to_string(),
+                id: "duration-units".to_string(),
                 location: "src/lib.rs:42:9".to_string(),
             })
         );

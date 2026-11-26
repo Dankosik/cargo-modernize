@@ -1,5 +1,7 @@
 mod accepted;
+mod check_catalog;
 mod editions;
+mod export_clippy;
 mod git_repo;
 mod lib_scan;
 mod msrvs;
@@ -41,6 +43,14 @@ fn run() -> Result<(), String> {
 
     match args[0].as_str() {
         "inventory" => cmd_inventory(&args[1..]),
+        "check-catalog" => {
+            let workspace_root = locate_workspace_root()?;
+            check_catalog::cmd_check_catalog(&args[1..], &workspace_root)
+        }
+        "export-clippy-candidates" => {
+            let workspace_root = locate_workspace_root()?;
+            export_clippy::cmd_export_clippy_candidates(&args[1..], &workspace_root)
+        }
         "stress-ui" => {
             let workspace_root = locate_workspace_root()?;
             stress_ui::cmd_stress_ui(&args[1..], &workspace_root)
@@ -58,11 +68,15 @@ cargo xtask — internal maintainer tooling for cargo-renew
 
 USAGE:
     cargo xtask inventory <TARGET> [OPTIONS]
+    cargo xtask check-catalog [OPTIONS]
+    cargo xtask export-clippy-candidates [OPTIONS]
     cargo xtask stress-ui [OPTIONS]
 
 SUBCOMMANDS:
-    inventory    Extract versioned Rust release & edition inventories from rust-lang/rust
-    stress-ui    Stress-test cargo-renew-core on rustc tests/ui, tests/rustdoc-ui, and tests/crashes
+    inventory                 Extract versioned Rust release & edition inventories from rust-lang/rust
+    check-catalog             Verify catalog entries, triage coverage, and paired compilable fixtures from disk
+    export-clippy-candidates  Export C4 (needs-types) catalog entries as Markdown for rust-clippy
+    stress-ui                 Stress-test cargo-renew-core on rustc tests/ui, tests/rustdoc-ui, and tests/crashes
 
 INVENTORY TARGETS:
     1.NN            Generate catalog/inventory/1.NN.toml (with 1.(NN-1).0 -> 1.NN.0 AST diff)

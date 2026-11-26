@@ -1,12 +1,12 @@
-//! `cargo-renew-core`: inventory & rule schemas, exclusive `ra_ap_syntax`/`ra_ap_parser` adapter,
-//! structural AST/CST pattern matcher, scope-aware import map, fragment & doc-example extractors,
-//! and intra-file conflict resolver.
+//! `cargo-renew-core`: inventory & declarative rule passport schemas, exclusive
+//! `ra_ap_syntax`/`ra_ap_parser` adapter, Rust CST modernization rules (`Ruff` model),
+//! scope-aware import map, fragment & doc-example extractors, replacement SDK (`sugg`),
+//! progressive-disclosure `guidelines` index, and intra-file conflict resolver.
 
 pub mod catalog;
 pub mod config;
 pub mod conflicts;
 pub mod context;
-pub mod detectors;
 pub mod docs;
 pub mod engine;
 pub mod error;
@@ -14,17 +14,18 @@ pub mod explain;
 pub mod filters;
 pub mod fingerprint;
 pub mod fragments;
+pub mod guidelines;
 pub mod inventory;
 pub mod manifest_rules;
-pub mod matcher;
 pub mod preds;
 pub mod reexports;
 pub mod rule;
+pub mod rules;
 pub mod scan_scope;
 pub mod scope;
 pub mod scope_cache;
+pub mod sugg;
 pub mod syntax_adapter;
-pub mod template;
 pub mod text_rules;
 pub mod triage;
 pub mod vcs;
@@ -43,30 +44,35 @@ pub use context::{
 };
 pub use engine::{
     DualScanFileOutput, FileScanStats, Finding, FindingOrigin, ScanFileOptions, ScanFileOutput,
-    SelectedAfter, scan_file, scan_file_default, scan_file_dual, scan_file_with_options,
+    scan_file, scan_file_default, scan_file_dual, scan_file_with_options,
 };
 pub use error::RenewError;
 pub use explain::{
-    WhyLocation, WhyOptions, explain_rule, explain_why_not_matched, parse_why_location,
+    WhyLocation, WhyOptions, explain_rule, explain_rules, explain_why_not_matched,
+    parse_why_location,
 };
 pub use filters::{
     ClippyMessagesIndex, FileInlineKeeps, PostScanFilterOptions, apply_post_scan_filters,
     extract_file_inline_keeps,
 };
 pub use fingerprint::{FingerprintV1, normalize_pkg_rel_path_unix, scope_chain_matches_selector};
+pub use guidelines::{
+    GuidelineRow, GuidelinesFilter, list_guidelines, render_guidelines_json, render_guidelines_text,
+};
 pub use manifest_rules::{
     ManifestDetector, ManifestFinding, ManifestRuleSpec, ManifestRulesFile, TargetManifestInput,
     WorkspaceManifestContext, scan_manifest_toml,
 };
-pub use preds::{
-    Binds, Bound, BoundKind, CapturedBind, CapturedBinds, CheckPred, Tri, TypeCategory, TypeOracle,
-    UnknownTypeOracle, WherePred, lookup_captured_bind,
-};
+pub use preds::Tri;
 pub use reexports::ReexportsTable;
 pub use rule::{
-    Applicability, BehaviorClasses, BehaviorSpec, ClippyLintSpec, ClippyRelation, CompiledAfter,
-    CompiledForm, CompiledRule, Confidence, InventoryIndex, RuleDefault, RuleFile, RuleStatus,
-    SemverImpact, VerifiedBy, validate_rule_set,
+    Applicability, BehaviorClasses, BehaviorSpec, ClippyLintSpec, ClippyRelation, CompiledRule,
+    Confidence, InventoryIndex, RawRuleEntry, RawRuleEntryFile, RuleClass, RuleDefault, RuleImpact,
+    RuleMeta, RuleStatus, RuleTrackKind, SemverImpact, VerifiedBy, validate_kebab_id,
+    validate_rule_metas,
+};
+pub use rules::{
+    DetectorFilter, RuleCtx, RuleSpec, TEST_PANIC_RULE_ID, all_rule_specs, find_rule_spec,
 };
 pub use scan_scope::{
     BasisGroup, MAX_FILE_BYTES, MsrvDeltaNotice, RuleTrack, ScanScope, StaleFingerprintNotice,
@@ -75,8 +81,10 @@ pub use scan_scope::{
 };
 pub use scope::{ModuleScopeSummary, ParentScopeLoader, Res, summarize_source_file_scopes};
 pub use scope_cache::{ParentAttachment, WorkspaceScopeCache};
-pub use syntax_adapter::{LineCol, LineIndex, RustEdition, SharedSyntaxNode, Utf8BomText};
-pub use template::{CompiledPattern, FragmentKind};
+pub use sugg::{ReplacementKind, SpanSuggestionSlot, compute_rustfix_deferred_indices};
+pub use syntax_adapter::{
+    LineCol, LineIndex, RustEdition, SharedSyntaxNode, SkeletonFlags, Utf8BomText,
+};
 pub use text_rules::{
     CompiledTextRule, TextFinding, TextRuleSpec, TextRulesFile, is_hard_excluded_from_text_rules,
     scan_text_file,
@@ -91,6 +99,7 @@ pub use workspace::{
 // Compile-time guarantee that compiled rules, scope summaries, findings, and scan outputs are `Send + Sync`.
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<RuleMeta>();
     assert_send_sync::<CompiledRule>();
     assert_send_sync::<ModuleScopeSummary>();
     assert_send_sync::<Finding>();

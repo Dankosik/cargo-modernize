@@ -1,0 +1,156 @@
+# Open Knowledge Catalog: Rust Edition 2024 Guidelines (`C4` / Advisory)
+# Complements executable Edition 2024 CST rules (`unsafe-extern`) and manifest rules
+# (`cargo-redundant-resolver-v3`, `cargo-deprecated-underscore-keys`).
+
+[[entry]]
+id = "rpit-lifetime-capture"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `use<..>` precise capturing instead of `Captures` trait tricks under Edition 2024 RPIT rules"
+message = "Edition 2024 `impl Trait` captures all in-scope generic parameters by default; use `use<...>` to specify exact captures"
+requires = ["edition-2024::rpit-lifetime-capture", "1.82::lang::precise_capturing"]
+edition = "2024"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify lifetime capture bounds match callers (especially on `pub` APIs — SemVer sensitive)"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting pre-1.82 MSRV or intentionally capturing all lifetimes"
+before-example = """
+trait Captures<U> {}
+impl<T: ?Sized, U> Captures<U> for T {}
+fn iter<'a, T>(s: &'a [T]) -> impl Iterator<Item = &'a T> + Captures<&'a ()> { s.iter() }
+"""
+after-example = """
+fn iter<'a, T>(s: &'a [T]) -> impl Iterator<Item = &'a T> + use<'a, T> { s.iter() }
+"""
+
+[[entry]]
+id = "unsafe-attributes"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Mark `#[unsafe(no_mangle)]`, `#[unsafe(export_name)]`, and `#[unsafe(link_section)]` as unsafe in Edition 2024"
+message = "Edition 2024 requires `#[unsafe(...)]` on soundness-critical FFI attributes (`no_mangle`, `export_name`, `link_section`)"
+requires = ["edition-2024::unsafe-attributes"]
+edition = "2024"
+confidence = "exact"
+status = "stable"
+default = "on"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "compiling on Rust < 1.82"
+before-example = """
+#[no_mangle]
+pub extern "C" fn exported_symbol() {}
+"""
+after-example = """
+#[unsafe(no_mangle)]
+pub extern "C" fn exported_symbol() {}
+"""
+
+[[entry]]
+id = "static-mut-references"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Replace `&STATIC_MUT` / `&mut STATIC_MUT` with `&raw const` / `&raw mut` or interior mutability (`OnceLock`, `Atomic*`)"
+message = "taking references to `static mut` is deny-by-default in Edition 2024; use raw borrow operators or safe synchronization"
+requires = ["edition-2024::static-mut-references"]
+edition = "2024"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "prefer `Atomic*` / `Mutex` / `OnceLock` over `static mut` whenever possible; otherwise use `&raw const` / `&raw mut`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "never — shared/mutable references to `static mut` are unsound under aliasing rules"
+before-example = """
+static mut COUNTER: usize = 0;
+let ptr = unsafe { &mut COUNTER as *mut usize };
+"""
+after-example = """
+static mut COUNTER: usize = 0;
+let ptr = &raw mut COUNTER;
+"""
+
+[[entry]]
+id = "newly-unsafe-env-functions"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Avoid or isolate `std::env::set_var` / `remove_var` (now `unsafe` in Edition 2024 due to multi-threaded data races)"
+message = "`std::env::set_var` and `remove_var` are `unsafe` in Edition 2024; pass config explicitly or scope mutations to single-threaded startup"
+requires = ["edition-2024::newly-unsafe-functions"]
+edition = "2024"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify no other threads can read environment variables concurrently before wrapping in `unsafe`"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "setting process-wide environment variables before spawning any threads (or use `Command::env` for child processes)"
+before-example = """
+std::env::set_var("APP_MODE", "test");
+"""
+after-example = """
+// Prefer passing config explicitly or `Command::new(...).env("APP_MODE", "test")`.
+"""
+
+[[entry]]
+id = "intoiterator-box-slice"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Iterate owned `Box<[T]>` directly with `.into_iter()` instead of `.into_vec().into_iter()`"
+message = "Edition 2024 resolves `Box<[T]>::into_iter()` by value without needing `.into_vec()`"
+requires = ["edition-2024::intoiterator-box-slice"]
+edition = "2024"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Box<[T]>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting Edition 2021 or earlier where `boxed_slice.into_iter()` resolves to `&[T]::into_iter`"
+clippy-candidate-note = "Detect `boxed_slice.into_vec().into_iter()` on Edition 2024."
+before-example = """
+for item in boxed_slice.into_vec().into_iter() {
+    consume(item);
+}
+"""
+after-example = """
+for item in boxed_slice {
+    consume(item);
+}
+"""
+
+[[entry]]
+id = "gen-keyword-reservation"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Rename or raw-escape `gen` identifiers (`r#gen`) for Edition 2024 compatibility"
+message = "`gen` is a reserved keyword in Edition 2024; rename the identifier or use `r#gen`"
+requires = ["edition-2024::gen-keyword"]
+edition = "2024"
+confidence = "exact"
+status = "stable"
+default = "on"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "public API compatibility requires `r#gen` rather than renaming"
+before-example = """
+let gen = next_generation();
+"""
+after-example = """
+let generation = next_generation();
+"""

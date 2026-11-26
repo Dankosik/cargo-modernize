@@ -1,3 +1,100 @@
-# Structural Cargo.toml modernization rules evaluated via `toml_edit::DocumentMut` + `WorkspaceModel`
-# (`design.md §4.2`, `§4.6`, `T03`, `T11`).
-rule = []
+# Structural Cargo.toml modernization rules (outside Cargo 1.100's 15 native `[lints.cargo]` lints).
+# Evaluated via lossless `toml_edit::Document` spans in `cargo_renew_core::manifest_rules`.
+
+[[rule]]
+id = "cargo-workspace-dep-inherit"
+since = "1.64"
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+detector = "workspace_dependency_inheritance"
+summary = "Inherit matching dependencies from `[workspace.dependencies]` via `workspace = true`"
+explanation = "Since Rust 1.64, workspace members can inherit dependencies declared in `[workspace.dependencies]` instead of duplicating version requirements."
+keep-when = "a member intentionally pins a different version or independent feature set from the workspace root"
+verified-by = "build"
+requires = ["1.64::note::cargo::pr10859"]
+
+[[rule]]
+id = "cargo-workspace-pkg-inherit"
+since = "1.64"
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+detector = "workspace_package_inheritance"
+summary = "Inherit matching package metadata fields from `[workspace.package]` via `workspace = true`"
+explanation = "Since Rust 1.64, fields such as `edition`, `license`, `rust-version`, `authors`, and `repository` can be inherited from `[workspace.package]`."
+keep-when = "a member crate intentionally overrides metadata independently of the workspace"
+verified-by = "build"
+requires = ["1.64::note::cargo::pr10859"]
+
+[[rule]]
+id = "cargo-lints-table"
+since = "1.74"
+confidence = "check"
+status = "stable"
+default = "on"
+behavior = "none"
+semver = "none"
+detector = "crate_lints_table"
+summary = "Move crate-root `#![warn/deny/allow(...)]` lint attributes into `Cargo.toml` `[lints]`"
+explanation = "Since Rust 1.74, `[lints.rust]` and `[lints.clippy]` in `Cargo.toml` centralize lint configuration across targets and integrate cleanly with `[workspace.lints]`."
+keep-when = "lint attributes are gated with `#![cfg_attr(...)]` or intentionally scoped to a single binary/test target"
+check-message = "verify moving crate-root lint attributes to `[lints]` applies appropriately to all targets in this package"
+verified-by = "build"
+requires = ["1.74::note::cargo::pr12648"]
+
+[[rule]]
+id = "cargo-redundant-resolver-v2"
+since = "1.56"
+edition = "2021"
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+detector = "redundant_resolver_v2"
+summary = "Remove redundant `resolver = \"2\"` on Edition 2021 `[package]` manifests"
+explanation = "Edition 2021 packages default to Cargo feature resolver v2 automatically (never removed on virtual workspaces without `[package]`, where Cargo defaults to v1)."
+keep-when = "the manifest is a virtual workspace without `[package]` or targets Edition 2018"
+verified-by = "build"
+requires = ["edition-2021::default-cargo-resolver"]
+
+[[rule]]
+id = "cargo-redundant-resolver-v3"
+since = "1.85"
+edition = "2024"
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+detector = { kind = "redundant_edition_default_resolver", edition = "2024", resolver = "3" }
+summary = "Remove redundant `resolver = \"3\"` on Edition 2024 `[package]` manifests"
+explanation = "Edition 2024 packages default to Cargo MSRV-aware feature resolver v3 automatically (never removed on virtual workspaces without `[package]`)."
+keep-when = "the manifest is a virtual workspace without `[package]`"
+verified-by = "build"
+requires = ["1.84::note::cargo::pr14754", "edition-2024::cargo-resolver"]
+
+[[rule]]
+id = "cargo-deprecated-underscore-keys"
+since = "1.56"
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+detector = "deprecated_underscore_keys"
+summary = "Replace deprecated Cargo underscore/alias keys (`[project]`, `dev_dependencies`, `default_features`, `crate_type`, `proc_macro`) removed in Edition 2024"
+explanation = "Edition 2024 removes legacy Cargo.toml table and key aliases (`[project]`, `dev_dependencies`, `build_dependencies`, `default_features`, `crate_type`, `proc_macro`)."
+keep-when = "never — kebab-case equivalents work in every Rust edition"
+verified-by = "build"
+requires = ["edition-2024::cargo-table-key-names"]

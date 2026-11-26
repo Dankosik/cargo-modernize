@@ -1,10 +1,13 @@
 [package]
 name = "cargo-renew-core"
-description = "Core matching, scope resolution, and catalog schema for cargo-renew"
+description = "Core CST rules, scope resolution, guidelines index, and workspace engine for cargo-renew"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "../../README.md"
+keywords = ["rust", "modernize", "ast", "msrv"]
+categories = ["development-tools"]
 
 [dependencies]
 cargo-renew-catalog.workspace = true

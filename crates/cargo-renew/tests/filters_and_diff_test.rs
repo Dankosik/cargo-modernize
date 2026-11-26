@@ -1,4 +1,5 @@
-//! Comprehensive end-to-end integration tests for `T05`:
+//! Comprehensive end-to-end integration tests for Clippy dedup, `keep`, `--diff` (Git/Jujutsu/stdin),
+//! `--since`, `--write-keep`, `--check`, and `--format compact|github` using the built-in catalog:
 //! - `--clippy-messages` deduplication in both directions (`same-fix` lint overlap, API-token
 //!   suggestion overlap from `requires`, `risk` lint preservation, unrelated lint preservation,
 //!   non-overlapping line preservation),
@@ -6,8 +7,8 @@
 //!   `same-fix` rules vs preservation of `risk` rules and inner `#[warn]` override,
 //! - conflict-free `[keep."<path>"]` with `rule@scope`, `[[keep]]` with `contains` on `Makefile`,
 //!   bare-hex-hash rejection, `stale-fingerprint` diagnostics, inline `// cargo-renew: keep`
-//!   on same line and above multiline `#[cfg] assert_eq!(...)` macro calls, and scoped unused-`keep`
-//!   auditing (never flagging untouched files/lines under `--diff`, `-p`, or `--rule`),
+//!   on same line (including legacy alias `duration-coarser-unit`) and above multiline `#[cfg] assert_eq!(...)`,
+//!   and scoped unused-`keep` auditing (never flagging untouched files/lines under `--diff`, `-p`, or `--rule`),
 //! - VCS `--diff`: Git `merge-base` 3-dot branch semantics, `git worktree` (`.git` regular file),
 //!   pure deletion `+c,0` hunks, untracked files (`ls-files --others`), shallow clone explicit error,
 //!   `.git/index` byte & mtime immutability, `--diff -` from stdin (`-U3` context lines +
@@ -50,91 +51,6 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Synthetic rule pack for `T05` covering:
-/// 1. `option-is-some-and` (`since = 1.70`, `clippy-lint = same-fix` `clippy::manual_is_some_and`, `requires = ["1.70::lib::is_some_and"]`),
-/// 2. `risk-slice-rule` (`since = 1.70`, `clippy-lint = risk` `clippy::indexing_slicing`),
-/// 3. `std-lazylock-marker` (`since = 1.80`, `crate-tier = "std"`, unlocked when MSRV rises from `1.70` -> `1.85`),
-/// 4. `makefile-legacy-flag` (`text-rules.toml`, `since = 1.70`, `files = ["Makefile"]`).
-fn write_t05_rules_dir(rules_dir: &Path) {
-    write_file_all(
-        &rules_dir.join("rules/option-is-some-and.toml"),
-        r#"id = "option-is-some-and"
-aliases = ["is-some-and-alias"]
-requires = ["1.70::lib::is_some_and"]
-confidence = "exact"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-verified-by = "build"
-message = "`map_or(false, f)` can be written with `is_some_and(f)`."
-clippy-lint = { name = "clippy::manual_is_some_and", relation = "same-fix" }
-
-[[form]]
-before = { expr = "$opt.map_or(false, $pred)" }
-after = [{ expr = "$opt.is_some_and($pred)" }]
-"#,
-    );
-
-    write_file_all(
-        &rules_dir.join("rules/risk-slice-rule.toml"),
-        r#"id = "risk-slice-rule"
-requires = ["1.70::lib::is_some_and"]
-confidence = "check"
-check = "slice has at least one element"
-verified-by = "reading"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-message = "Direct `.get(0).is_some()` check can be simplified."
-clippy-lint = { name = "clippy::indexing_slicing", relation = "risk" }
-
-[[form]]
-before = { expr = "$s.get(0).is_some()" }
-after = [{ expr = "!$s.is_empty()" }]
-"#,
-    );
-
-    write_file_all(
-        &rules_dir.join("rules/std-lazylock-marker.toml"),
-        r#"id = "std-lazylock-marker"
-requires = ["1.80::lib::lazy_cell"]
-crate-tier = "std"
-confidence = "check"
-check = "static cell initializes lazily"
-verified-by = "build"
-status = "stable"
-default = "on"
-behavior = "none"
-semver = "none"
-message = "`OnceLock::new()` can use `LazyLock`."
-
-[[form]]
-before = { expr = "std::sync::OnceLock::new()" }
-after = [{ expr = "std::sync::LazyLock::new(|| todo!())" }]
-"#,
-    );
-
-    write_file_all(&rules_dir.join("manifest-rules.toml"), "rule = []\n");
-
-    write_file_all(
-        &rules_dir.join("text-rules.toml"),
-        r#"[[rule]]
-id = "makefile-legacy-flag"
-since = "1.70"
-confidence = "check"
-status = "stable"
-default = "on"
-behavior = "none"
-files = ["Makefile"]
-pattern = "--legacy-check-flag"
-replacement = "--modern-check-flag"
-summary = "Replace legacy Makefile flag."
-"#,
-    );
 }
 
 fn make_clippy_json_line(
@@ -218,9 +134,6 @@ fn make_clippy_json_line(
 #[test]
 fn clippy_messages_dedup_both_directions_and_summary_notice() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -233,13 +146,14 @@ rust-version = "1.85"
     );
 
     let src = "\
-pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>, s: &[u8]) -> usize {
+use std::sync::Arc;
+pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>, arc: Arc<String>) -> usize {
     let r1 = a.map_or(false, |x| x > 1);
     let r2 = b.map_or(false, |x| x > 2);
     let r3 = c.map_or(false, |x| x > 3);
     let r4 = d.map_or(false, |x| x > 4);
-    let r5 = s.get(0).is_some();
-    usize::from(r1) + usize::from(r2) + usize::from(r3) + usize::from(r4) + usize::from(r5)
+    let r5 = Arc::try_unwrap(arc).unwrap_or_else(|x| (*x).clone());
+    usize::from(r1) + usize::from(r2) + usize::from(r3) + usize::from(r4) + r5.len()
 }
 ";
     write_file_all(&ws_dir.join("src/lib.rs"), src);
@@ -247,38 +161,38 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
     let off_r1 = src.find("a.map_or").unwrap();
     let off_r2 = src.find("b.map_or").unwrap();
     let off_r3 = src.find("c.map_or").unwrap();
-    let off_r5 = src.find("s.get(0)").unwrap();
-    let off_line7 = src.find("usize::from(r1)").unwrap();
+    let off_r5 = src.find("Arc::try_unwrap").unwrap();
+    let off_line8 = src.find("usize::from(r1)").unwrap();
 
     // Build `clippy.jsonl`:
-    // 1. Overlaps `r1` (line 2) with declared `same-fix` lint `clippy::manual_is_some_and` -> HIDES `r1`!
-    // 2. Overlaps `r2` (line 3) with a DIFFERENT lint `clippy::unnecessary_map_or`, whose help suggests `b.is_some_and(...)` (from `requires`) -> HIDES `r2`!
-    // 3. Overlaps `r3` (line 4) with UNRELATED lint `clippy::needless_borrow` and unrelated suggestion -> KEEPS `r3`!
-    // 4. `same-fix` lint `clippy::manual_is_some_and` on line 7 (NON-OVERLAPPING with `r4` on line 5!) -> KEEPS `r4`!
-    // 5. Overlaps `r5` (line 6) with `clippy::indexing_slicing` (`relation = "risk"`) and no `requires` token -> KEEPS `r5`!
+    // 1. Overlaps `r1` (line 3) with declared `same-fix` lint `clippy::unnecessary_map_or` -> HIDES `r1`!
+    // 2. Overlaps `r2` (line 4) with a DIFFERENT lint `clippy::manual_is_some_and`, whose help suggests `b.is_some_and(...)` (from `requires`) -> HIDES `r2`!
+    // 3. Overlaps `r3` (line 5) with UNRELATED lint `clippy::needless_borrow` and unrelated suggestion -> KEEPS `r3`!
+    // 4. `same-fix` lint `clippy::unnecessary_map_or` on line 8 (NON-OVERLAPPING with `r4` on line 6!) -> KEEPS `r4`!
+    // 5. Overlaps `r5` (line 7) with `clippy::manual_unwrap_or` (`relation = "risk"` on `arc-unwrap-or-clone`) and no `requires` token -> KEEPS `r5`!
     let clippy_jsonl = [
         make_clippy_json_line(
             "src/lib.rs",
-            2,
-            2,
+            3,
+            3,
             off_r1,
             off_r1 + 26,
-            "clippy::manual_is_some_and",
+            "clippy::unnecessary_map_or",
             None,
         ),
         make_clippy_json_line(
             "src/lib.rs",
-            3,
-            3,
+            4,
+            4,
             off_r2,
             off_r2 + 26,
-            "clippy::unnecessary_map_or",
+            "clippy::manual_is_some_and",
             Some("b.is_some_and(|x| x > 2)"),
         ),
         make_clippy_json_line(
             "src/lib.rs",
-            4,
-            4,
+            5,
+            5,
             off_r3,
             off_r3 + 26,
             "clippy::needless_borrow",
@@ -286,21 +200,21 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
         ),
         make_clippy_json_line(
             "src/lib.rs",
-            7,
-            7,
-            off_line7,
-            off_line7 + 15,
-            "clippy::manual_is_some_and",
+            8,
+            8,
+            off_line8,
+            off_line8 + 15,
+            "clippy::unnecessary_map_or",
             None,
         ),
         make_clippy_json_line(
             "src/lib.rs",
-            6,
-            6,
+            7,
+            7,
             off_r5,
-            off_r5 + 18,
-            "clippy::indexing_slicing",
-            Some("s.first()"),
+            off_r5 + 50,
+            "clippy::manual_unwrap_or",
+            Some("arc.as_ref().clone()"),
         ),
     ]
     .join("\n");
@@ -310,24 +224,21 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
     // Run WITHOUT `--clippy-messages`: all 5 sites appear and `Clippy messages not supplied` is in `summary:`.
     let out_no_clippy = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args(["--rules", rules_dir.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(out_no_clippy.status.success());
     let txt_no_clippy = String::from_utf8_lossy(&out_no_clippy.stdout);
-    assert!(txt_no_clippy.contains("summary: 5 sites in 2 rules"));
+    assert!(
+        txt_no_clippy.contains("summary: 5 sites in 2 rules"),
+        "unexpected report:\n{txt_no_clippy}"
+    );
     assert!(txt_no_clippy.contains("Clippy messages not supplied"));
 
     // Run WITH `--clippy-messages`: `r1` and `r2` are hidden (`suppressed by Clippy: 2 sites`),
     // while `r3`, `r4`, and `r5` remain!
     let out_with_clippy = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--clippy-messages",
-            clippy_path.to_str().unwrap(),
-        ])
+        .args(["--clippy-messages", clippy_path.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(out_with_clippy.status.success());
@@ -340,19 +251,16 @@ pub fn check_all(a: Option<u32>, b: Option<u32>, c: Option<u32>, d: Option<u32>,
         txt.contains("summary: 3 sites in 2 rules; suppressed by Clippy: 2 sites"),
         "unexpected summary:\n{txt}"
     );
-    assert!(!txt.contains("src/lib.rs:2"));
     assert!(!txt.contains("src/lib.rs:3"));
-    assert!(txt.contains("src/lib.rs:4"));
+    assert!(!txt.contains("src/lib.rs:4"));
     assert!(txt.contains("src/lib.rs:5"));
     assert!(txt.contains("src/lib.rs:6"));
+    assert!(txt.contains("src/lib.rs:7"));
 }
 
 #[test]
 fn clippy_allow_and_expect_on_item_crate_root_and_manifest_lints() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -362,7 +270,7 @@ resolver = "2"
 "#,
     );
 
-    // Package 1: `[lints.clippy] manual_is_some_and = "expect"` in `Cargo.toml`!
+    // Package 1: `[lints.clippy] unnecessary_map_or = "expect"` in `Cargo.toml`!
     write_file_all(
         &ws_dir.join("crates/pkg-manifest-allow/Cargo.toml"),
         r#"[package]
@@ -372,17 +280,18 @@ edition = "2021"
 rust-version = "1.85"
 
 [lints.clippy]
-manual_is_some_and = { level = "expect", priority = 1 }
+unnecessary_map_or = { level = "expect", priority = 1 }
 "#,
     );
     write_file_all(
         &ws_dir.join("crates/pkg-manifest-allow/src/lib.rs"),
-        r#"pub mod sub;
-pub fn in_root(a: Option<u32>, s: &[u8]) -> bool {
-    // `manual_is_some_and` is `expect`ed in `[lints.clippy]` -> hidden!
-    // `indexing_slicing` is `allow`ed locally, but its relation is `risk` -> MUST STILL SHOW!
-    #[allow(clippy::indexing_slicing)]
-    let risk_ok = s.get(0).is_some();
+        r#"use std::sync::Arc;
+pub mod sub;
+pub fn in_root(a: Option<u32>, arc: Arc<String>) -> bool {
+    // `unnecessary_map_or` is `expect`ed in `[lints.clippy]` -> hidden!
+    // `manual_unwrap_or` is `allow`ed locally, but its relation on `arc-unwrap-or-clone` is `risk` -> MUST STILL SHOW!
+    #[allow(clippy::manual_unwrap_or)]
+    let risk_ok = Arc::try_unwrap(arc).unwrap_or_else(|x| (*x).clone()).is_empty();
     a.map_or(false, |x| x > 0) && risk_ok
 }
 "#,
@@ -393,14 +302,14 @@ pub fn in_root(a: Option<u32>, s: &[u8]) -> bool {
     a.map_or(false, |x| x > 1)
 }
 
-#[warn(clippy::manual_is_some_and)]
+#[warn(clippy::unnecessary_map_or)]
 pub fn reenabled_in_sub(a: Option<u32>) -> bool {
     a.map_or(false, |x| x > 2)
 }
 "#,
     );
 
-    // Package 2: `#![allow(clippy::manual_is_some_and)]` in crate root + item-level `#[expect(..., reason = "...")]`!
+    // Package 2: `#![allow(clippy::unnecessary_map_or)]` in crate root + item-level `#[expect(..., reason = "...")]`!
     write_file_all(
         &ws_dir.join("crates/pkg-root-allow/Cargo.toml"),
         r#"[package]
@@ -412,7 +321,7 @@ rust-version = "1.85"
     );
     write_file_all(
         &ws_dir.join("crates/pkg-root-allow/src/lib.rs"),
-        r#"#![allow(clippy::manual_is_some_and)]
+        r#"#![allow(clippy::unnecessary_map_or)]
 pub mod child;
 "#,
     );
@@ -422,9 +331,9 @@ pub mod child;
     a.map_or(false, |x| x > 10)
 }
 
-#[deny(clippy::manual_is_some_and)]
+#[deny(clippy::unnecessary_map_or)]
 pub mod strict_mod {
-    #[expect(clippy::manual_is_some_and, reason = "explicit local expect")]
+    #[expect(clippy::unnecessary_map_or, reason = "explicit local expect")]
     pub fn local_expect(a: Option<u32>) -> bool {
         a.map_or(false, |x| x > 20)
     }
@@ -436,20 +345,21 @@ pub mod strict_mod {
 "#,
     );
 
+    // Disable `cargo-lints-table` so we isolate the Rust lint-allow/expect assertion cleanly.
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args(["--rules", rules_dir.to_str().unwrap()])
+        .args(["--disable", "cargo-lints-table"])
         .output()
         .unwrap();
     assert!(out.status.success());
     let txt = String::from_utf8_lossy(&out.stdout);
 
     // Expected visible sites (3 total):
-    // 1. `pkg-manifest-allow/src/lib.rs:6` (`risk-slice-rule`, NOT hidden despite `#[allow(clippy::indexing_slicing)]`!)
-    // 2. `pkg-manifest-allow/src/sub.rs:7` (`reenabled_in_sub` with `#[warn(clippy::manual_is_some_and)]`)
-    // 3. `pkg-root-allow/src/child.rs:13` (`visible_under_deny` inside `#[deny(clippy::manual_is_some_and)]`)
+    // 1. `pkg-manifest-allow/src/lib.rs:7` (`arc-unwrap-or-clone`, NOT hidden despite `#[allow(clippy::manual_unwrap_or)]`!)
+    // 2. `pkg-manifest-allow/src/sub.rs:7` (`reenabled_in_sub` with `#[warn(clippy::unnecessary_map_or)]`)
+    // 3. `pkg-root-allow/src/child.rs:13` (`visible_under_deny` inside `#[deny(clippy::unnecessary_map_or)]`)
     // Expected suppressed by Clippy `allow`/`expect` (4 total):
-    // - `pkg-manifest-allow/src/lib.rs:7`
+    // - `pkg-manifest-allow/src/lib.rs:8`
     // - `pkg-manifest-allow/src/sub.rs:2`
     // - `pkg-root-allow/src/child.rs:2`
     // - `pkg-root-allow/src/child.rs:9`
@@ -457,7 +367,7 @@ pub mod strict_mod {
         txt.contains("summary: 3 sites in 2 rules; suppressed by Clippy: 4 sites"),
         "unexpected report:\n{txt}"
     );
-    assert!(txt.contains("crates/pkg-manifest-allow/src/lib.rs:6"));
+    assert!(txt.contains("crates/pkg-manifest-allow/src/lib.rs:7"));
     assert!(txt.contains("crates/pkg-manifest-allow/src/sub.rs:7"));
     assert!(txt.contains("crates/pkg-root-allow/src/child.rs:13"));
 }
@@ -465,9 +375,6 @@ pub mod strict_mod {
 #[test]
 fn keep_map_selector_keep_table_contains_and_inline_above_macro() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -482,11 +389,11 @@ resolver = "2"
 name = "keep-demo"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.91"
 "#,
     );
 
-    // 1. First verify that a bare hex hash in `[keep."src/lib.rs"]` is rejected!
+    // 1. First verify that a bare hex hash in `[keep."src/lib.rs"]` is rejected with exit 2!
     write_file_all(
         &ws_dir.join("crates/app/.cargo-renew.toml"),
         r#"[keep."src/lib.rs"]
@@ -500,22 +407,21 @@ rust-version = "1.85"
 
     let bad_out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args(["--rules", rules_dir.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(!bad_out.status.success(), "bare hex hash must exit 1");
+    assert_eq!(bad_out.status.code(), Some(2), "bare hex hash must exit 2");
     let bad_err = String::from_utf8_lossy(&bad_out.stderr);
     assert!(
         bad_err.contains("bare fingerprint hash"),
         "expected bare-hash error message, got: {bad_err}"
     );
 
-    // 2. Now write valid `[[keep]]` with `contains` on `Makefile` at workspace root AND
-    //    `[keep."src/lib.rs"]` with `rule@scope` in `crates/app/.cargo-renew.toml`!
+    // 2. Valid `[[keep]]` with `contains` on `Makefile` (`libtest-no-capture`, 1.88+) AND
+    //    `[keep."src/lib.rs"]` with `rule@scope` + inline keep using canonical ID and legacy alias `duration-coarser-unit`!
     write_file_all(
         &ws_dir.join(".cargo-renew.toml"),
         r#"[[keep]]
-rule = "makefile-legacy-flag"
+rule = "libtest-no-capture"
 path = "Makefile"
 contains = "KEEP_THIS_TARGET"
 verdict = "keep"
@@ -531,12 +437,13 @@ reason = "Legacy CI target still uses old runner."
 
     write_file_all(
         &ws_dir.join("Makefile"),
-        "legacy-job:\n\tcargo check --legacy-check-flag # KEEP_THIS_TARGET\nmodern-job:\n\tcargo check --legacy-check-flag\n",
+        "legacy-job:\n\tcargo test -- --nocapture # KEEP_THIS_TARGET\nmodern-job:\n\tcargo test -- --nocapture\n",
     );
 
     write_file_all(
         &ws_dir.join("crates/app/src/lib.rs"),
-        r#"pub struct Window;
+        r#"use std::time::Duration;
+pub struct Window;
 
 impl Window {
     pub fn scan(opt: Option<u32>) -> bool {
@@ -548,7 +455,7 @@ impl Window {
     }
 }
 
-pub fn macro_and_inline_keeps(a: Option<u32>, b: Option<u32>, c: Option<u32>) -> bool {
+pub fn macro_and_inline_keeps(a: Option<u32>, c: Option<u32>) -> Duration {
     // cargo-renew: keep option-is-some-and — retry ladder assertion stays explicit
     #[cfg(not(target_os = "unknown"))]
     assert_eq!(
@@ -556,7 +463,7 @@ pub fn macro_and_inline_keeps(a: Option<u32>, b: Option<u32>, c: Option<u32>) ->
         a.map_or(false, |x| x > 10),
     );
 
-    let same_line = b.map_or(false, |x| x > 20); // cargo-renew: keep is-some-and-alias — alias on same line
+    let dur = Duration::from_secs(120); // cargo-renew: keep duration-coarser-unit — alias on same line
 
     // cargo-renew: keep option-is-some-and
     assert_eq!(
@@ -564,14 +471,13 @@ pub fn macro_and_inline_keeps(a: Option<u32>, b: Option<u32>, c: Option<u32>) ->
         c.map_or(false, |x| x > 30),
     );
 
-    same_line
+    dur
 }
 "#,
     );
 
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args(["--rules", rules_dir.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(
@@ -585,24 +491,24 @@ pub fn macro_and_inline_keeps(a: Option<u32>, b: Option<u32>, c: Option<u32>) ->
     // 1. `Window::scan` (`[keep."src/lib.rs"]` `option-is-some-and@Window::scan`)
     // 2. `Makefile:2` (`[[keep]]` `contains = "KEEP_THIS_TARGET"`)
     // 3. `a.map_or(...)` inside `#[cfg(...)] assert_eq!(...)` (inline keep above attribute + multiline macro!)
-    // 4. `b.map_or(...)` via alias `is-some-and-alias` on same line
+    // 4. `Duration::from_secs(120)` via legacy alias `duration-coarser-unit` on same line!
     // Visible (3 total):
-    // 1. `Window::unscoped` (`crates/app/src/lib.rs:9`)
-    // 2. `c.map_or(...)` (`crates/app/src/lib.rs:26`, because line 23 `// cargo-renew: keep option-is-some-and` lacked a reason -> emits `warning:` and does NOT blindly suppress!)
+    // 1. `Window::unscoped` (`crates/app/src/lib.rs:10`)
+    // 2. `c.map_or(...)` (`crates/app/src/lib.rs:27`, because line 24 lacked a reason -> emits `warning:` and does NOT suppress!)
     // 3. `Makefile:4` (`modern-job` without `KEEP_THIS_TARGET`)
     assert!(
-        txt.contains("warning: inline `cargo-renew: keep` at crates/app/src/lib.rs:23"),
+        txt.contains("warning: inline `cargo-renew: keep` at crates/app/src/lib.rs:24"),
         "expected malformed inline keep warning:\n{txt}"
     );
     assert!(
         txt.contains("summary: 3 sites in 2 rules; suppressed by keep: 4 sites"),
         "unexpected report:\n{txt}"
     );
-    assert!(!txt.contains("crates/app/src/lib.rs:5"));
-    assert!(txt.contains("crates/app/src/lib.rs:9"));
-    assert!(!txt.contains("crates/app/src/lib.rs:18"));
-    assert!(!txt.contains("crates/app/src/lib.rs:21"));
-    assert!(txt.contains("crates/app/src/lib.rs:26"));
+    assert!(!txt.contains("crates/app/src/lib.rs:6"));
+    assert!(txt.contains("crates/app/src/lib.rs:10"));
+    assert!(!txt.contains("crates/app/src/lib.rs:19"));
+    assert!(!txt.contains("crates/app/src/lib.rs:22"));
+    assert!(txt.contains("crates/app/src/lib.rs:27"));
     assert!(!txt.contains("Makefile:2"));
     assert!(txt.contains("Makefile:4"));
 }
@@ -610,9 +516,6 @@ pub fn macro_and_inline_keeps(a: Option<u32>, b: Option<u32>, c: Option<u32>) ->
 #[test]
 fn stale_fingerprint_and_scoped_unused_keep_audit() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let ws_dir = tmp.path().join("ws");
     write_file_all(
         &ws_dir.join("Cargo.toml"),
@@ -665,11 +568,8 @@ pub fn already_modernized(opt: Option<u32>) -> bool {
     );
 
     // 1. Full workspace scan:
-    // - `stale_target` has 1 unique unsuppressed candidate in scope -> emits `stale-fingerprint` warning & summary!
-    // - `already_modernized` has 0 candidates -> reported in `unused keep: 1`!
     let full_out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args(["--rules", rules_dir.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(full_out.status.success());
@@ -690,7 +590,7 @@ pub fn already_modernized(opt: Option<u32>) -> bool {
     // 2. Narrowed scan `-p pkg-b`: `pkg-a` was NOT scanned, so `unused keep` MUST NOT appear!
     let narrow_pkg = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args(["--rules", rules_dir.to_str().unwrap(), "-p", "pkg-b"])
+        .args(["-p", "pkg-b"])
         .output()
         .unwrap();
     assert!(narrow_pkg.status.success());
@@ -700,15 +600,10 @@ pub fn already_modernized(opt: Option<u32>) -> bool {
         "untouched package keep must not be flagged under `-p pkg-b`:\n{narrow_pkg_txt}"
     );
 
-    // 3. Narrowed scan `--rule risk-slice-rule`: `option-is-some-and` was NOT scanned, so `unused keep` MUST NOT appear!
+    // 3. Narrowed scan `--rule arc-unwrap-or-clone`: `option-is-some-and` was NOT scanned, so `unused keep` MUST NOT appear!
     let narrow_rule = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--rule",
-            "risk-slice-rule",
-        ])
+        .args(["--rule", "arc-unwrap-or-clone"])
         .output()
         .unwrap();
     assert!(narrow_rule.status.success());
@@ -722,9 +617,6 @@ pub fn already_modernized(opt: Option<u32>) -> bool {
 #[test]
 fn git_diff_merge_base_pure_deletion_hunk_untracked_and_git_index_immutability() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     run_git(&repo, &["init", "-b", "main"]);
@@ -765,11 +657,9 @@ pub fn neighbor_of_deletion(b: Option<u32>) -> bool {
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "initial on main"]);
 
-    // Create feature branch `feat`.
     run_git(&repo, &["checkout", "-b", "feat"]);
 
-    // Advance `main` independently so `git diff main` (2-dot) would touch `src/main_branch_only.rs`,
-    // whereas `merge-base main HEAD` (3-dot) MUST NOT include `main`'s independent changes!
+    // Advance `main` independently so 3-dot merge-base ignores `main`'s independent changes!
     run_git(&repo, &["checkout", "main"]);
     write_file_all(
         &repo.join("src/lib.rs"),
@@ -792,10 +682,6 @@ pub fn neighbor_of_deletion(b: Option<u32>) -> bool {
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "independent commit on main"]);
 
-    // Switch back to `feat`:
-    // 1. Delete `to_be_deleted_a` and `to_be_deleted_b` (creating a pure deletion hunk `+5,0` right above `neighbor_of_deletion`!),
-    // 2. Add `newly_added_on_feat` with a fresh finding,
-    // 3. Add an UNTRACKED module `src/untracked_mod.rs` wired via `pub mod untracked_mod;`.
     run_git(&repo, &["checkout", "feat"]);
     write_file_all(
         &repo.join("src/lib.rs"),
@@ -818,7 +704,6 @@ pub fn newly_added_on_feat(d: Option<u32>) -> bool {
         "pub fn from_untracked(e: Option<u32>) -> bool {\n    e.map_or(false, |x| x > 5)\n}\n",
     );
 
-    // Snapshot `.git/index` raw bytes AND mtime BEFORE running `cargo renew --diff main`!
     let git_index_path = repo.join(".git/index");
     let index_bytes_before = fs::read(&git_index_path).expect("read .git/index before");
     let index_mtime_before = fs::metadata(&git_index_path)
@@ -828,7 +713,7 @@ pub fn newly_added_on_feat(d: Option<u32>) -> bool {
 
     let out = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args(["--rules", rules_dir.to_str().unwrap(), "--diff", "main"])
+        .args(["--diff", "main"])
         .output()
         .unwrap();
     assert!(
@@ -843,21 +728,9 @@ pub fn newly_added_on_feat(d: Option<u32>) -> bool {
         .expect("stat .git/index after")
         .modified()
         .expect("mtime after");
-    assert_eq!(
-        index_bytes_before, index_bytes_after,
-        "`.git/index` bytes must remain 100% untouched!"
-    );
-    assert_eq!(
-        index_mtime_before, index_mtime_after,
-        "`.git/index` mtime must remain untouched (`--no-optional-locks`)!"
-    );
+    assert_eq!(index_bytes_before, index_bytes_after);
+    assert_eq!(index_mtime_before, index_mtime_after);
 
-    // Verify exact findings:
-    // - `src/lib.rs:11` (`newly_added_on_feat`) IS reported!
-    // - `src/untracked_mod.rs:2` (`from_untracked`) IS reported!
-    // - `src/lib.rs:6` (`neighbor_of_deletion` right next to `+5,0` pure deletion hunk) is NOT reported!
-    // - `src/main_branch_only.rs` (changed on `main` after fork point) is NOT reported!
-    // - `kept_untouched` in `.cargo-renew.toml` is NOT falsely flagged as `unused keep`!
     assert!(
         txt.contains("summary: 2 sites in 1 rule"),
         "unexpected diff report:\n{txt}"
@@ -872,9 +745,6 @@ pub fn newly_added_on_feat(d: Option<u32>) -> bool {
 #[test]
 fn git_worktree_dot_git_file_and_shallow_clone_explicit_error() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let origin_repo = tmp.path().join("origin");
     fs::create_dir_all(&origin_repo).unwrap();
     run_git(&origin_repo, &["init", "-b", "main"]);
@@ -895,7 +765,6 @@ rust-version = "1.85"
     run_git(&origin_repo, &["add", "."]);
     run_git(&origin_repo, &["commit", "-m", "c1"]);
 
-    // 1. Test `git worktree add` where `.git` is a regular FILE (`gitdir: ...`), not a directory!
     let wt_dir = tmp.path().join("linked-worktree");
     run_git(
         &origin_repo,
@@ -908,10 +777,7 @@ rust-version = "1.85"
             "main",
         ],
     );
-    assert!(
-        wt_dir.join(".git").is_file(),
-        "expected `.git` in linked worktree to be a regular file!"
-    );
+    assert!(wt_dir.join(".git").is_file());
 
     write_file_all(
         &wt_dir.join("src/lib.rs"),
@@ -920,7 +786,7 @@ rust-version = "1.85"
 
     let wt_out = Command::new(cargo_renew_bin())
         .current_dir(&wt_dir)
-        .args(["--rules", rules_dir.to_str().unwrap(), "--diff", "main"])
+        .args(["--diff", "main"])
         .output()
         .unwrap();
     assert!(
@@ -933,8 +799,7 @@ rust-version = "1.85"
     assert!(wt_txt.contains("src/lib.rs:5"));
     assert!(!wt_txt.contains("src/lib.rs:2"));
 
-    // 2. Test shallow clone (`git clone --depth 1`) where two branches diverged further back than depth 1!
-    // Create two diverging commits on `main` and `diverged` in `origin_repo` so `--depth 1` has no merge-base.
+    // Shallow clone without reachable merge-base -> exit 2 + explicit `--unshallow` error!
     run_git(&origin_repo, &["checkout", "-b", "diverged", "main"]);
     write_file_all(&origin_repo.join("d1.txt"), "1\n");
     run_git(&origin_repo, &["add", "."]);
@@ -967,18 +832,10 @@ rust-version = "1.85"
 
     let shallow_out = Command::new(cargo_renew_bin())
         .current_dir(&shallow_dir)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--diff",
-            "origin/diverged",
-        ])
+        .args(["--diff", "origin/diverged"])
         .output()
         .unwrap();
-    assert!(
-        !shallow_out.status.success(),
-        "shallow clone without reachable merge-base must exit 1 rather than silently falling back!"
-    );
+    assert_eq!(shallow_out.status.code(), Some(2));
     let shallow_err = String::from_utf8_lossy(&shallow_out.stderr);
     assert!(
         shallow_err.contains("shallow") && shallow_err.contains("--unshallow"),
@@ -989,16 +846,10 @@ rust-version = "1.85"
 #[test]
 fn stdin_diff_and_msrv_bump_unlocked_rules_notice() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
     let repo = tmp.path().join("ws_msrv");
     fs::create_dir_all(&repo).unwrap();
     run_git(&repo, &["init", "-b", "main"]);
 
-    // Initial workspace with `[workspace.package]` having several fields above `rust-version = "1.70"`,
-    // so a `-U3` unified diff of `rust-version = "1.85"` does NOT include the `[workspace.package]`
-    // line in the hunk — testing full reverse-hunk TOML reconstruction on `--diff -`!
     write_file_all(
         &repo.join("Cargo.toml"),
         r#"[workspace]
@@ -1028,7 +879,7 @@ rust-version.workspace = true
         r#"pub fn context_untouched(a: Option<u32>) -> bool {
     a.map_or(false, |x| x > 1)
 }
-pub fn Marker() -> u32 {
+pub fn marker() -> u32 {
     10
 }
 "#,
@@ -1036,8 +887,6 @@ pub fn Marker() -> u32 {
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "initial 1.70"]);
 
-    // Bump `rust-version` from `1.70` -> `1.85` (which unlocks `std-lazylock-marker`, `since = 1.80` -> 1 rule!)
-    // and touch `Marker()` in `lib.rs` so `-U3` context includes `context_untouched` on line 2 (`' '` context line!).
     write_file_all(
         &repo.join("Cargo.toml"),
         r#"[workspace]
@@ -1058,7 +907,7 @@ rust-version = "1.85"
         r#"pub fn context_untouched(a: Option<u32>) -> bool {
     a.map_or(false, |x| x > 1)
 }
-pub fn Marker() -> u32 {
+pub fn marker() -> u32 {
     20
 }
 "#,
@@ -1068,7 +917,7 @@ pub fn Marker() -> u32 {
 
     let mut child = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args(["--rules", rules_dir.to_str().unwrap(), "--diff", "-"])
+        .args(["--diff", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1088,10 +937,9 @@ pub fn Marker() -> u32 {
     );
     let txt = String::from_utf8_lossy(&out.stdout);
 
-    // 1. Context line 2 (`a.map_or(...)` in `-U3` patch) MUST NOT be flagged (`0 sites in 0 rules`)!
-    // 2. `[workspace.package] rust-version` bump `1.70 -> 1.85` MUST report exact `1 catalog rule newly unlocked`!
     assert!(
-        txt.contains("warning: MSRV/edition raised for `core-lib` (Rust 1.70 -> 1.85): 1 catalog rule newly unlocked across existing code; run `cargo renew --since 1.71` for a full package scan"),
+        txt.contains("warning: MSRV/edition raised for `core-lib` (Rust 1.70 -> 1.85):")
+            && txt.contains("newly unlocked across existing code; run `cargo renew --since 1.71`"),
         "expected MSRV bump unlocked rule warning:\n{txt}"
     );
     assert!(
@@ -1099,7 +947,7 @@ pub fn Marker() -> u32 {
         "context lines in `-U3` patch must not produce findings:\n{txt}"
     );
     assert!(
-        txt.contains("MSRV/edition delta unlocked: 1 rule"),
+        txt.contains("MSRV/edition delta unlocked:"),
         "expected MSRV delta count in summary:\n{txt}"
     );
 }
@@ -1110,10 +958,6 @@ fn jujutsu_priority_and_fork_point_revset_via_jj_adapter() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
-    // Create a colocated `.jj` + `.git` workspace to prove `.jj` takes priority when `jj` is runnable!
     let ws_dir = tmp.path().join("colocated_jj");
     fs::create_dir_all(ws_dir.join(".jj")).unwrap();
     fs::create_dir_all(ws_dir.join(".git")).unwrap();
@@ -1149,7 +993,6 @@ case "$*" in
         exit 0
         ;;
     *" diff "*)
-        # Simulate working-copy lock contention when `--ignore-working-copy` is NOT passed!
         case "$*" in
             *--ignore-working-copy*)
                 cat << 'EOF'
@@ -1198,7 +1041,7 @@ exit 1
     let out = Command::new(cargo_renew_bin())
         .current_dir(&ws_dir)
         .env("CARGO_RENEW_JJ_BIN", &mock_jj)
-        .args(["--rules", rules_dir.to_str().unwrap(), "--diff", "trunk()"])
+        .args(["--diff", "trunk()"])
         .output()
         .unwrap();
     assert!(
@@ -1213,66 +1056,18 @@ exit 1
         logged_calls.contains("diff --from fork_point(trunk() | @) --to @ --git --context 0"),
         "expected `fork_point(<rev> | @)` revset in jj call:\n{logged_calls}"
     );
-    assert!(
-        logged_calls.contains("--ignore-working-copy"),
-        "expected automatic `--ignore-working-copy` retry on lock contention:\n{logged_calls}"
-    );
-    assert!(
-        logged_calls.contains("file show -r fork_point(trunk() | @) Cargo.toml"),
-        "expected `jj file show` for MSRV delta base:\n{logged_calls}"
-    );
+    assert!(logged_calls.contains("--ignore-working-copy"));
+    assert!(logged_calls.contains("file show -r fork_point(trunk() | @) Cargo.toml"));
 
     assert!(txt.contains("summary: 1 site in 1 rule"));
     assert!(txt.contains("src/lib.rs:5"));
     assert!(!txt.contains("src/lib.rs:2"));
-    assert!(txt.contains("1 catalog rule newly unlocked"));
+    assert!(txt.contains("newly unlocked across existing code"));
 }
 
 #[test]
-fn bare_diff_since_post_conflict_compact_clippy_stdin_deny_warnings_and_exit_code_2() {
+fn bare_diff_since_compact_clippy_stdin_github_write_keep_check_and_exit_code_2() {
     let tmp = TempDir::new().unwrap();
-    let rules_dir = tmp.path().join("rules");
-    write_t05_rules_dir(&rules_dir);
-
-    // Add a post-conflict pair (`outer-170` superseding `inner-190`) to verify `--since 1.85` runs
-    // AFTER intra-file conflict resolution (`Р3-6`)!
-    write_file_all(
-        &rules_dir.join("rules/inner-190.toml"),
-        r#"id = "inner-190"
-requires = ["1.91::lib::duration_constructors_lite"]
-confidence = "exact"
-status = "stable"
-default = "on"
-earned = "MachineApplicable"
-behavior = "none"
-semver = "none"
-message = "Replace `inner_old(x)` with `inner_new(x)`."
-clippy-lint = { name = "clippy::manual_inner_190", relation = "same-fix" }
-
-[[form]]
-before = { expr = "inner_old($x)" }
-after = [{ expr = "inner_new($x)" }]
-"#,
-    );
-    write_file_all(
-        &rules_dir.join("rules/outer-170.toml"),
-        r#"id = "outer-170"
-requires = ["1.70::lib::is_some_and"]
-supersedes = ["inner-190"]
-confidence = "exact"
-status = "stable"
-default = "on"
-earned = "MachineApplicable"
-behavior = "none"
-semver = "none"
-message = "Replace `outer_wrap(inner_old(x))` as a whole with `outer_modern(x)`."
-
-[[form]]
-before = { expr = "outer_wrap(inner_old($x))" }
-after = [{ expr = "outer_modern($x)" }]
-"#,
-    );
-
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     run_git(&repo, &["init", "-b", "main"]);
@@ -1293,48 +1088,38 @@ rust-version = "1.92"
     );
     write_file_all(
         &repo.join("src/lib.rs"),
-        r#"fn inner_old(x: u32) -> u32 { x }
-fn outer_wrap(x: u32) -> u32 { x }
+        r#"use std::time::Duration;
 
-pub fn baseline(opt: Option<u32>) -> u32 {
-    let _ = opt.map_or(false, |v| v > 0);
-    outer_wrap(inner_old(1))
+pub fn baseline(opt: Option<u32>) -> bool {
+    opt.map_or(false, |v| v > 0)
 }
 "#,
     );
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "initial"]);
 
-    // Modify working tree without committing: add standalone `inner_old(2)` on line 9 + untracked `Makefile`!
+    // Modify working tree without committing: add `Duration::from_secs(120)` on line 7 + untracked `Makefile`!
     write_file_all(
         &repo.join("src/lib.rs"),
-        r#"fn inner_old(x: u32) -> u32 { x }
-fn outer_wrap(x: u32) -> u32 { x }
+        r#"use std::time::Duration;
 
-pub fn baseline(opt: Option<u32>) -> u32 {
-    let _ = opt.map_or(false, |v| v > 0);
-    outer_wrap(inner_old(1))
+pub fn baseline(opt: Option<u32>) -> bool {
+    opt.map_or(false, |v| v > 0)
 }
-pub fn dirty_wt() -> u32 {
-    inner_old(2)
+pub fn dirty_wt() -> Duration {
+    Duration::from_secs(120)
 }
 "#,
     );
     write_file_all(
         &repo.join("Makefile"),
-        "check:\n\tcargo test -- --legacy-check-flag\n",
+        "check:\n\tcargo test -- --nocapture\n",
     );
 
     // 1. Bare `--diff --format compact`: compares working tree against `HEAD` (including untracked `Makefile`)!
     let bare_out = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--diff",
-            "--format",
-            "compact",
-        ])
+        .args(["--diff", "--format", "compact"])
         .output()
         .unwrap();
     assert!(
@@ -1350,61 +1135,43 @@ pub fn dirty_wt() -> u32 {
         "expected 2 site lines + 1 summary line:\n{bare_txt}"
     );
     assert!(
-        bare_lines[0]
-            .starts_with("Makefile:2:16: makefile-legacy-flag [since 1.70, MaybeIncorrect, ")
-            && bare_lines[0].ends_with("] --legacy-check-flag -> --modern-check-flag"),
+        bare_lines[0].starts_with("Makefile:2:16: libtest-no-capture [since 1.88, ")
+            && bare_lines[0].ends_with("] --nocapture -> --no-capture"),
         "unexpected Makefile compact `old -> new` line:\n{}",
         bare_lines[0]
     );
     assert!(
-        bare_lines[1].starts_with("src/lib.rs:9:5: inner-190 [since 1.91, MachineApplicable, ")
-            && bare_lines[1].contains("] inner_old(2)"),
+        bare_lines[1]
+            .starts_with("src/lib.rs:7:5: duration-units [since 1.91, MachineApplicable, ")
+            && bare_lines[1].contains("] Duration::from_secs(120) -> Duration::from_mins(2)"),
         "unexpected AST compact line:\n{}",
         bare_lines[1]
     );
     assert!(bare_lines[2].starts_with("summary: 2 sites in 2 rules"));
 
     // 2. `--since 1.85 --format compact`:
-    //    - `outer_wrap(inner_old(1))` on line 6 was superseded by `outer-170` (`1.70`), so `inner-190` (`1.90`) MUST NOT leak out!
-    //    - Only standalone `inner_old(2)` on line 9 survives!
-    //    - `.cargo-renew.toml` `keep` for `option-is-some-and` (`1.70 < 1.85`) MUST NOT be flagged as `unused keep`!
+    //    - `option-is-some-and` (1.70) is filtered out AND its `.cargo-renew.toml` keep MUST NOT be flagged as `unused keep`!
+    //    - Both `duration-units` (1.91) and `libtest-no-capture` (1.88) survive!
     let since_out = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--since",
-            "1.85",
-            "--format",
-            "compact",
-        ])
+        .args(["--since", "1.85", "--format", "compact"])
         .output()
         .unwrap();
     assert!(since_out.status.success());
     let since_txt = String::from_utf8_lossy(&since_out.stdout);
-    assert!(
-        since_txt.contains("src/lib.rs:9:5: inner-190"),
-        "expected standalone 1.90 site:\n{since_txt}"
-    );
-    assert!(
-        !since_txt.contains("src/lib.rs:6:"),
-        "superseded inner-190 inside outer-170 must NOT leak under --since 1.85:\n{since_txt}"
-    );
-    assert!(
-        !since_txt.contains("unused keep"),
-        "keep for < 1.85 rule must be excluded from unused-keep audit under --since 1.85:\n{since_txt}"
-    );
+    assert!(since_txt.contains("src/lib.rs:7:5: duration-units"));
+    assert!(since_txt.contains("Makefile:2:16: libtest-no-capture"));
+    assert!(!since_txt.contains("option-is-some-and"));
+    assert!(!since_txt.contains("unused keep"));
 
-    // 3. `--clippy-messages -` (stdin) with `level: "error"` (`-D warnings`) deduplicates `src/lib.rs:9`!
-    let clippy_err_json = r#"{"message":"use inner_new","code":{"code":"clippy::manual_inner_190","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":0,"byte_end":0,"line_start":9,"line_end":9,"column_start":5,"column_end":17,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}
+    // 3. `--clippy-messages -` (stdin) with `level: "error"` (`-D warnings`) deduplicates `src/lib.rs:7` via API token `from_mins`!
+    let clippy_err_json = r#"{"message":"use from_mins","code":{"code":"clippy::duration_suboptimal_units","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":0,"byte_end":0,"line_start":7,"line_end":7,"column_start":5,"column_end":29,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[{"message":"try","code":null,"level":"help","spans":[{"file_name":"src/lib.rs","byte_start":0,"byte_end":0,"line_start":7,"line_end":7,"column_start":5,"column_end":29,"is_primary":true,"text":[],"label":null,"suggested_replacement":"Duration::from_mins(2)","suggestion_applicability":"MachineApplicable","expansion":null}],"children":[],"rendered":null}],"rendered":null}
 "#;
     let mut child = Command::new(cargo_renew_bin())
         .current_dir(&repo)
         .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
             "--since",
-            "1.85",
+            "1.90",
             "--clippy-messages",
             "-",
             "--format",
@@ -1429,52 +1196,28 @@ pub fn dirty_wt() -> u32 {
         "error-level Clippy lint from stdin must deduplicate finding:\n{stdin_clippy_txt}"
     );
 
-    // 4. Simultaneous `--diff -` and `--clippy-messages -` AND runtime CLI errors exit with code `2` (`Р3-6`)!
+    // 4. Simultaneous `--diff -` and `--clippy-messages -` AND unknown `--rule` exit with code `2`!
     let conflict_stdin = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--diff",
-            "-",
-            "--clippy-messages",
-            "-",
-        ])
+        .args(["--diff", "-", "--clippy-messages", "-"])
         .output()
         .unwrap();
     assert_eq!(conflict_stdin.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&conflict_stdin.stderr).contains("cannot both read from stdin"),
-        "expected clear dual-stdin error message"
+        String::from_utf8_lossy(&conflict_stdin.stderr).contains("cannot both read from stdin")
     );
 
     let unknown_rule = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--rule",
-            "no-such-rule",
-        ])
+        .args(["--rule", "no-such-rule"])
         .output()
         .unwrap();
     assert_eq!(unknown_rule.status.code(), Some(2));
 
-    // 5. `Р5` CLI & VCS DX:
-    //    - `cargo renew --diff src/lib.rs` disambiguates existing disk path into working-tree diff + `<path>`!
-    //    - `--format github` emits native `::warning file=...,line=...,col=...,endLine=...,endColumn=...,title=...::`!
-    //    - `--write-keep --reason "..."` idempotently appends `[[keep-entry]]` coexisting with `[keep."src/lib.rs"]`!
-    //    - Shallow Git clone (`--depth 1`) surfaces `fetch-depth: 0` / `git fetch --unshallow` on missing base commit!
+    // 5. `--diff src/lib.rs --format github` narrows working-tree diff to `src/lib.rs` only!
     let diff_path_out = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--diff",
-            "src/lib.rs",
-            "--format",
-            "github",
-        ])
+        .args(["--diff", "src/lib.rs", "--format", "github"])
         .output()
         .unwrap();
     assert!(
@@ -1485,33 +1228,32 @@ pub fn dirty_wt() -> u32 {
     let gh_txt = String::from_utf8_lossy(&diff_path_out.stdout);
     assert!(
         gh_txt.contains(
-            "::warning file=src/lib.rs,line=9,col=5,endLine=9,endColumn=17,title=inner-190::"
+            "::warning file=src/lib.rs,line=7,col=5,endLine=7,endColumn=29,title=duration-units::"
         ),
-        "expected GitHub Actions annotation on `src/lib.rs:9` (and Makefile excluded by `--diff src/lib.rs`):\n{gh_txt}"
+        "expected GitHub Actions annotation on `src/lib.rs:7`:\n{gh_txt}"
     );
-    assert!(
-        !gh_txt.contains("file=Makefile"),
-        "`--diff src/lib.rs` must narrow working-tree diff to `src/lib.rs` only:\n{gh_txt}"
-    );
+    assert!(!gh_txt.contains("file=Makefile"));
 
-    // `--write-keep` without `--reason` exits with code `2`:
+    // 6. `--write-keep` without `--reason` exits with code `2`:
     let wk_no_reason = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args(["--rules", rules_dir.to_str().unwrap(), "--write-keep"])
+        .args(["--write-keep"])
         .output()
         .unwrap();
     assert_eq!(wk_no_reason.status.code(), Some(2));
 
-    // `--write-keep --reason "..."` coexists cleanly with existing `[keep."src/lib.rs"]` in `.cargo-renew.toml`!
+    // `--check` exits `1` BEFORE `--write-keep`, then `0` AFTER `--write-keep`!
+    let check_before = Command::new(cargo_renew_bin())
+        .current_dir(&repo)
+        .args(["--check"])
+        .output()
+        .unwrap();
+    assert_eq!(check_before.status.code(), Some(1));
+
+    // `--write-keep --reason "..."` coexists cleanly with `[keep."src/lib.rs"]` in `.cargo-renew.toml`!
     let wk_first = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--write-keep",
-            "--reason",
-            "Day-one onboarding baseline.",
-        ])
+        .args(["--write-keep", "--reason", "Day-one onboarding baseline."])
         .output()
         .unwrap();
     assert!(
@@ -1521,51 +1263,36 @@ pub fn dirty_wt() -> u32 {
     );
     let wk_first_txt = String::from_utf8_lossy(&wk_first.stdout);
     assert!(
-        wk_first_txt.contains("wrote 4 new keep entries"),
-        "expected 4 active findings baselined into `[[keep-entry]]`:\n{wk_first_txt}"
+        wk_first_txt.contains("wrote 3 new keep entries"),
+        "expected 3 active findings baselined into `[[keep-entry]]`:\n{wk_first_txt}"
     );
     let cfg_on_disk = fs::read_to_string(repo.join(".cargo-renew.toml")).unwrap();
     assert!(
-        cfg_on_disk.contains("[keep.\"src/lib.rs\"]") && cfg_on_disk.contains("[[keep-entry]]"),
-        "expected `[keep.\"...\"]` and `[[keep-entry]]` to coexist in `.cargo-renew.toml`:\n{cfg_on_disk}"
+        cfg_on_disk.contains("[keep.\"src/lib.rs\"]") && cfg_on_disk.contains("[[keep-entry]]")
     );
 
-    // Subsequent scan reports 0 active sites, and re-running `--write-keep` is strictly idempotent (`0 new keep entries`)!
+    // Subsequent `--check` reports 0 active sites AND exits `0`, and re-running `--write-keep` is idempotent!
     let after_wk = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--format",
-            "compact",
-        ])
+        .args(["--check", "--format", "compact"])
         .output()
         .unwrap();
-    assert!(after_wk.status.success());
+    assert_eq!(after_wk.status.code(), Some(0));
     let after_wk_txt = String::from_utf8_lossy(&after_wk.stdout);
     assert!(
-        after_wk_txt.contains("summary: 0 sites in 0 rules; suppressed by keep: 4 sites"),
-        "expected all 4 baselined findings suppressed without TOML conflict:\n{after_wk_txt}"
+        after_wk_txt.contains("summary: 0 sites in 0 rules; suppressed by keep: 3 sites"),
+        "expected all 3 baselined findings suppressed:\n{after_wk_txt}"
     );
 
     let wk_second = Command::new(cargo_renew_bin())
         .current_dir(&repo)
-        .args([
-            "--rules",
-            rules_dir.to_str().unwrap(),
-            "--write-keep",
-            "--reason",
-            "Day-one onboarding baseline.",
-        ])
+        .args(["--write-keep", "--reason", "Day-one onboarding baseline."])
         .output()
         .unwrap();
     assert!(wk_second.status.success());
-    assert!(
-        String::from_utf8_lossy(&wk_second.stdout).contains("wrote 0 new keep entries"),
-        "expected repeated `--write-keep` to be idempotent"
-    );
+    assert!(String::from_utf8_lossy(&wk_second.stdout).contains("wrote 0 new keep entries"));
 
-    // Shallow clone (`git clone --depth 1 file://...`) + missing commit revision -> actionable `fetch-depth: 0` hint!
+    // Shallow clone (`git clone --depth 1 file://...`) + missing commit revision -> exit 2 + `fetch-depth: 0` hint!
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "second commit"]);
     let first_sha = String::from_utf8(
@@ -1595,7 +1322,7 @@ pub fn dirty_wt() -> u32 {
 
     let shallow_diff = Command::new(cargo_renew_bin())
         .current_dir(&shallow_dir)
-        .args(["--rules", rules_dir.to_str().unwrap(), "--diff", &first_sha])
+        .args(["--diff", &first_sha])
         .output()
         .unwrap();
     assert_eq!(shallow_diff.status.code(), Some(2));

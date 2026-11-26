@@ -1,0 +1,965 @@
+# Open Knowledge Catalog: Rust 1.88..=1.100
+# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `rules/recent.rs`)
+# and C4 (type-wall) guideline-only passports for `guidelines list`, `explain`,
+# and `xtask export-clippy-candidates`.
+
+# ============================================================================
+# Executable Rust CST Rules (22 rules in `rules/recent.rs`)
+# ============================================================================
+
+[[entry]]
+id = "duration-units"
+aliases = ["duration-coarser-unit"]
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `Duration::from_mins` / `Duration::from_hours` instead of `Duration::from_secs(60 * n)`"
+message = "use `Duration::from_mins` or `Duration::from_hours` instead of `Duration::from_secs` with a minute/hour multiple"
+requires = ["1.91::lib::duration_constructors_lite"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the unit is explicitly documented in seconds (e.g. a protocol field or CLI timeout expressed in seconds)"
+before-example = """
+let timeout = std::time::Duration::from_secs(5 * 60);
+let ttl = std::time::Duration::from_secs(3600);
+"""
+after-example = """
+let timeout = std::time::Duration::from_mins(5);
+let ttl = std::time::Duration::from_hours(1);
+"""
+
+[[entry]]
+id = "strip-circumfix"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `strip_circumfix(prefix, suffix)` instead of chaining `strip_prefix` and `strip_suffix`"
+message = "use `strip_circumfix` instead of chaining `strip_prefix` and `strip_suffix`"
+requires = ["1.98::lib::strip_circumfix"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `&str` or `&[T]` and prefix/suffix patterns are compatible with `strip_circumfix`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the receiver is a custom type implementing `strip_prefix`/`strip_suffix` without `strip_circumfix`"
+before-example = """
+let inner = s.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+"""
+after-example = """
+let inner = s.strip_circumfix('[', ']');
+"""
+
+[[entry]]
+id = "bool-ok-or"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `cond.ok_or(err)` / `cond.ok_or_else(|| err)` instead of `if cond { Ok(()) } else { Err(err) }`"
+message = "use `bool::ok_or` or `bool::ok_or_else` instead of branching into `Ok(())` / `Err(...)`"
+requires = ["1.98::lib::bool_to_result"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the error expression has no side effects when switching to eager `ok_or`, or prefer `ok_or_else`"
+verified-by = "build"
+semver = "none"
+keep-when = "early return (`if !cond { return Err(e); }`) or multi-statement error handling is clearer"
+before-example = """
+let res = if is_valid { Ok(()) } else { Err("invalid") };
+let res2 = is_valid.then_some(()).ok_or("invalid");
+"""
+after-example = """
+let res = is_valid.ok_or("invalid");
+let res2 = is_valid.ok_or("invalid");
+"""
+[entry.behavior]
+evaluation = "same (uses `ok_or_else` when error expression is non-pure)"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "may require type annotation if error type was inferred from surrounding context"
+const-eval = "not const-fn; skipped in const contexts"
+
+[[entry]]
+id = "assert-matches"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `std::assert_matches!` / `debug_assert_matches!` instead of `assert!(matches!(...))`"
+message = "use `assert_matches!` instead of `assert!(matches!(...))`"
+requires = ["1.96::lib::assert_matches"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+semver = "none"
+keep-when = "the assertion inspects a negated pattern (`assert!(!matches!(...))`) or custom test macro"
+before-example = """
+assert!(matches!(res, Ok(x) if x > 0));
+"""
+after-example = """
+core::assert_matches!(res, Ok(x) if x > 0);
+"""
+[entry.behavior]
+evaluation = "same"
+drop-order = "same"
+panic-overflow = "panic message prints the matched value via `Debug` (requires `Debug` on scrutinee)"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
+
+[[entry]]
+id = "array-windows"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `slice.array_windows::<N>()` instead of `slice.windows(N)` with fixed indexing"
+message = "use `slice::array_windows` instead of `windows(N)` with manual fixed-size slice indexing"
+requires = ["1.94::lib::array_windows"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is a slice (`&[T]`) so `array_windows` yields `&[T; N]` without bounds checks"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "window size `N` is determined at runtime or receiver is a custom type"
+before-example = """
+for w in data.windows(2) {
+    let diff = w[1] - w[0];
+}
+"""
+after-example = """
+for &[a, b] in data.array_windows() {
+    let diff = b - a;
+}
+"""
+
+[[entry]]
+id = "result-flatten"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Result::flatten()` instead of `.and_then(core::convert::identity)` or nested `match`"
+message = "use `Result::flatten()` instead of manually unwrapping nested `Result<Result<T, E>, E>`"
+requires = ["1.89::lib::result_flattening"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Result<Result<T, E>, E>` with matching error types"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "inner and outer error types differ and rely on `From` conversion"
+clippy-lint = { name = "clippy::result_flatten", relation = "same-fix" }
+before-example = """
+let out = nested.and_then(|r| r);
+"""
+after-example = """
+let out = nested.flatten();
+"""
+
+[[entry]]
+id = "cell-update"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `cell.update(|v| ...)` instead of `cell.set(f(cell.get()))`"
+message = "use `Cell::update` instead of `cell.set(... cell.get() ...)`"
+requires = ["1.88::lib::cell_update"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `core::cell::Cell<T>` with `T: Copy` and that reading once via `update` preserves semantics"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is not `Cell<T>` (e.g. a custom setter with side effects or locking)"
+before-example = """
+counter.set(counter.get() + 1);
+"""
+after-example = """
+counter.update(|v| v + 1);
+"""
+
+[[entry]]
+id = "if-let-guard"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `match` `if let` guard instead of nested `if let` with repeated fallback arm"
+message = "use an `if let` match guard instead of duplicating fallback logic inside a match arm"
+requires = ["1.95::lang::if_let_guard"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "the `else` branch has different side effects or bindings from the following wildcard arm"
+before-example = """
+match item {
+    Some(x) => {
+        if let Ok(v) = parse(x) { handle(v); }
+    }
+    _ => {}
+}
+"""
+after-example = """
+match item {
+    Some(x) if let Ok(v) = parse(x) => handle(v),
+    _ => {}
+}
+"""
+
+[[entry]]
+id = "trim-affix"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `s.trim_prefix(p)` / `s.trim_suffix(p)` instead of `s.strip_prefix(p).unwrap_or(s)`"
+message = "use `trim_prefix` / `trim_suffix` instead of `strip_prefix`/`strip_suffix` followed by `unwrap_or`"
+requires = ["1.100::lib::trim_prefix_suffix"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `&str` or `&[T]` (note: `trim_prefix` strips at most once, matching `strip_prefix().unwrap_or(s)`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "repeated stripping (`trim_start_matches`) is intended, or receiver is a custom type"
+before-example = """
+let clean = s.strip_prefix("0x").unwrap_or(s);
+"""
+after-example = """
+let clean = s.trim_prefix("0x");
+"""
+
+[[entry]]
+id = "bool-toggle"
+class = "c3"
+impact = "low"
+track = "rust-ast"
+summary = "Use `flag.toggle()` instead of `flag = !flag`"
+message = "use `bool::toggle()` instead of `flag = !flag`"
+requires = ["1.100::lib::bool_toggle"]
+confidence = "check"
+status = "stable"
+default = "off"
+check = "verify the assigned place has type `bool` (not an integer performing bitwise NOT)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the operand is an integer (bitwise NOT) or `flag = !flag` is preferred by local style"
+before-example = """
+enabled = !enabled;
+"""
+after-example = """
+enabled.toggle();
+"""
+
+[[entry]]
+id = "from-utf8-lossy-owned"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `String::from_utf8_lossy_owned(bytes)` instead of `String::from_utf8_lossy(&bytes).into_owned()`"
+message = "use `String::from_utf8_lossy_owned` to reuse an owned `Vec<u8>` allocation when valid UTF-8"
+requires = ["1.99::lib::string_from_utf8_lossy_owned"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify argument is an owned `Vec<u8>` that is no longer needed afterward"
+verified-by = "build"
+semver = "none"
+keep-when = "the `Vec<u8>` is borrowed again later or the input is already a borrowed `&[u8]`"
+before-example = """
+let s = String::from_utf8_lossy(&buf).into_owned();
+"""
+after-example = """
+let s = String::from_utf8_lossy_owned(buf);
+"""
+[entry.behavior]
+evaluation = "same"
+drop-order = "moves `buf` immediately instead of borrowing it until `into_owned` finishes"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "requires `Vec<u8>` instead of `&[u8]`"
+const-eval = "not const-fn; skipped in const contexts"
+
+[[entry]]
+id = "char-max-len"
+class = "c1"
+impact = "low"
+track = "rust-ast"
+summary = "Use `char::MAX_LEN_UTF8` / `char::MAX_LEN_UTF16` instead of magic buffer sizes `4` / `2`"
+message = "use `char::MAX_LEN_UTF8` or `char::MAX_LEN_UTF16` for `encode_utf8`/`encode_utf16` buffer length"
+requires = ["1.93::lib::char_max_len_assoc"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the buffer intentionally holds more than a single encoded scalar value"
+before-example = """
+let s = ch.encode_utf8(&mut [0u8; 4]);
+"""
+after-example = """
+let s = ch.encode_utf8(&mut [0u8; char::MAX_LEN_UTF8]);
+"""
+
+[[entry]]
+id = "cfg-boolean-literals"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `#[cfg(true)]` / `#[cfg(false)]` instead of `#[cfg(all())]` / `#[cfg(any())]`"
+message = "use `#[cfg(true)]` or `#[cfg(false)]` instead of empty `all()` / `any()`"
+requires = ["1.88::lang::cfg_boolean_literals"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "targeting a proc-macro or tool that parses `#[cfg(...)]` without Rust 1.88 boolean literal support"
+before-example = """
+#[cfg(any())]
+fn disabled() {}
+"""
+after-example = """
+#[cfg(false)]
+fn disabled() {}
+"""
+
+[[entry]]
+id = "slice-as-array"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `slice.as_array::<N>()` / `as_mut_array::<N>()` instead of `<&[T; N]>::try_from(slice).ok()`"
+message = "use `slice::as_array` or `slice::as_mut_array` instead of `<&[T; N]>::try_from(...).ok()`"
+requires = ["1.93::lib::core_slice_as_array"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify argument is a slice (`&[T]` / `&mut [T]`) so `as_array::<N>()` returns `Option<&[T; N]>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the `TryFromSliceError` value is inspected instead of discarded with `.ok()`"
+before-example = """
+let arr = <&[u8; 4]>::try_from(bytes).ok();
+"""
+after-example = """
+let arr = bytes.as_array::<4>();
+"""
+
+[[entry]]
+id = "box-into-non-null"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Box::into_non_null(b)` instead of `NonNull::new_unchecked(Box::into_raw(b))`"
+message = "use safe `Box::into_non_null` instead of `unsafe { NonNull::new_unchecked(Box::into_raw(...)) }`"
+requires = ["1.99::lib::box_vec_non_null"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "a custom allocator or raw `*mut T` pointer is needed directly"
+before-example = """
+let ptr = unsafe { core::ptr::NonNull::new_unchecked(Box::into_raw(b)) };
+"""
+after-example = """
+let ptr = Box::into_non_null(b);
+"""
+
+[[entry]]
+id = "map-or-default"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `opt_or_res.map_or_default(f)` instead of `.map(f).unwrap_or_default()` or `.map_or_else(Default::default, f)`"
+message = "use `map_or_default` instead of `map(...).unwrap_or_default()` or `map_or_else(Default::default, ...)`"
+requires = ["1.98::lib::result_option_map_or_default"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Option<T>` or `Result<T, E>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type that does not implement `map_or_default`"
+clippy-lint = { name = "clippy::map_unwrap_or", relation = "same-fix" }
+before-example = """
+let n = opt.map(|s| s.len()).unwrap_or_default();
+"""
+after-example = """
+let n = opt.map_or_default(|s| s.len());
+"""
+
+[[entry]]
+id = "vec-from-fn"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Vec::from_fn(n, f)` instead of `(0..n).map(f).collect::<Vec<_>>()`"
+message = "use `Vec::from_fn` instead of collecting `(0..n).map(...)` into a `Vec`"
+requires = ["1.100::lib::vec_from_fn"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the upper bound `n` is `usize` and the closure takes `usize`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the range element type is not `usize` (e.g. `u32` or `i32`)"
+before-example = """
+let items = (0..count).map(|i| i * 2).collect::<Vec<_>>();
+"""
+after-example = """
+let items = Vec::from_fn(count, |i| i * 2);
+"""
+
+[[entry]]
+id = "non-null-from-ref"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `NonNull::from_ref(&x)` / `NonNull::from_mut(&mut x)` instead of `NonNull::from(&x)`"
+message = "use explicit `NonNull::from_ref` or `NonNull::from_mut` instead of `NonNull::from`"
+requires = ["1.89::lib::non_null_from_ref"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "generic code relies on `Into<NonNull<T>>` / `From`"
+before-example = """
+let p = core::ptr::NonNull::from(&value);
+"""
+after-example = """
+let p = core::ptr::NonNull::from_ref(&value);
+"""
+
+[[entry]]
+id = "floor-char-boundary"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `s.floor_char_boundary(i)` instead of `while !s.is_char_boundary(i) { i -= 1; }`"
+message = "use `str::floor_char_boundary` instead of a manual decrement loop over `is_char_boundary`"
+requires = ["1.91::lib::round_char_boundary"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify `s` is `&str` and `i` is `usize` (note: `floor_char_boundary` clamps `i > s.len()` to `s.len()`)"
+verified-by = "build"
+semver = "none"
+keep-when = "out-of-bounds `i > s.len()` must behave differently from clamping to `s.len()`"
+before-example = """
+while i > 0 && !s.is_char_boundary(i) {
+    i -= 1;
+}
+"""
+after-example = """
+i = s.floor_char_boundary(i);
+"""
+[entry.behavior]
+evaluation = "same for `i <= s.len()`"
+drop-order = "same"
+panic-overflow = "clamps `i > s.len()` to `s.len()` instead of iterating downward from `i`"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
+
+[[entry]]
+id = "path-is-empty"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `path.is_empty()` instead of `path.as_os_str().is_empty()`"
+message = "use `Path::is_empty()` instead of `path.as_os_str().is_empty()`"
+requires = ["1.98::lib::path_is_empty"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `&Path` or `PathBuf`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type implementing `as_os_str()` without `is_empty()`"
+before-example = """
+if path.as_os_str().is_empty() {}
+"""
+after-example = """
+if path.is_empty() {}
+"""
+
+[[entry]]
+id = "cfg-select"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use standard `cfg_select!` instead of external `cfg_if::cfg_if!`"
+message = "replace `cfg_if!` with standard library `core::cfg_select!`"
+requires = ["1.95::lib::cfg_select", "1.95::lang::cfg_select"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "rewrite `if #[cfg(...)] { ... } else { ... }` arms into `cfg_select! { ... => { ... } _ => { ... } }`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "targeting older Rust toolchains below 1.95 without updating MSRV"
+before-example = """
+cfg_if::cfg_if! {
+    if #[cfg(unix)] {
+        fn platform() {}
+    } else {
+        fn platform() {}
+    }
+}
+"""
+after-example = """
+core::cfg_select! {
+    unix => {
+        fn platform() {}
+    }
+    _ => {
+        fn platform() {}
+    }
+}
+"""
+
+[[entry]]
+id = "local-key-cell-update"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `KEY.update(f)` instead of `KEY.with(|c| c.set(f(c.get())))`"
+message = "use `LocalKey::<Cell<T>>::update` instead of `KEY.with(|c| c.set(f(c.get())))`"
+requires = ["1.99::lib::local_key_cell_update"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify `KEY` is a `thread_local!` `LocalKey<Cell<T>>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is not a `LocalKey<Cell<T>>`"
+before-example = """
+COUNTER.with(|c| c.set(next_id(c.get())));
+"""
+after-example = """
+COUNTER.update(next_id);
+"""
+
+# ============================================================================
+# C4 Guideline-Only Passports for Rust 1.88..=1.100 (15 entries — type-wall)
+# ============================================================================
+
+[[entry]]
+id = "let-chains"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Collapse nested `if let` / `if` checks into Edition 2024 `let` chains (`if let Some(x) = a && cond`)"
+message = "combine nested `if let` and boolean conditions with `let` chains in Rust 1.88+ (Edition 2024)"
+requires = ["1.88::lang::let_chains", "edition-2024::let-chains"]
+edition = "2024"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify drop order of temporaries in `if let` chains matches the original nested blocks"
+verified-by = "reading"
+semver = "none"
+keep-when = "there is an `else` branch attached only to the inner `if` or intermediate statements exist between checks"
+clippy-lint = { name = "clippy::collapsible_if", relation = "same-fix" }
+before-example = """
+if let Some(user) = lookup(id) {
+    if user.is_active() {
+        process(user);
+    }
+}
+"""
+after-example = """
+if let Some(user) = lookup(id) && user.is_active() {
+    process(user);
+}
+"""
+[entry.behavior]
+evaluation = "same"
+drop-order = "Edition 2024 drops temporaries in the `if let` scrutinee before entering `else`"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same"
+
+[[entry]]
+id = "hash-extract-if"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `HashMap::extract_if` / `HashSet::extract_if` instead of draining or retaining while collecting removed entries"
+message = "use `HashMap::extract_if` / `HashSet::extract_if` to filter and extract entries in one pass"
+requires = ["1.88::lib::hash_extract_if"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `HashMap`/`HashSet` and predicate ownership"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "removed items are simply discarded (`retain` is simpler and does not yield removed entries)"
+clippy-candidate-note = "Detect `let mut removed = Vec::new(); map.retain(|k, v| ...);` or key-collect + `remove` loops on `HashMap`/`HashSet`."
+before-example = """
+let keys: Vec<_> = map.iter().filter(|(_, v)| v.expired()).map(|(k, _)| k.clone()).collect();
+let removed: Vec<_> = keys.into_iter().filter_map(|k| map.remove(&k)).collect();
+"""
+after-example = """
+let removed: Vec<_> = map.extract_if(|_, v| v.expired()).map(|(_, v)| v).collect();
+"""
+
+[[entry]]
+id = "slice-as-chunks"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `slice.as_chunks::<N>()` instead of `chunks_exact(N)` with manual array conversion"
+message = "use `slice::as_chunks` / `as_chunks_mut` for statically-sized `[T; N]` chunk slices"
+requires = ["1.88::lib::slice_as_chunks"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to verify receiver is `&[T]` and chunk size `N` is a compile-time constant"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "chunk size is only known at runtime"
+clippy-candidate-note = "Detect `slice.chunks_exact(N)` where `N` is a const literal and elements are indexed or converted via `try_into()`."
+before-example = """
+let chunks = bytes.chunks_exact(4);
+let rem = chunks.remainder();
+for c in chunks {
+    let word = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+}
+"""
+after-example = """
+let (chunks, rem) = bytes.as_chunks::<4>();
+for &c in chunks {
+    let word = u32::from_le_bytes(c);
+}
+"""
+
+[[entry]]
+id = "btree-extract-if"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `BTreeMap::extract_if` / `BTreeSet::extract_if` instead of collecting keys and removing them"
+message = "use `BTreeMap::extract_if` / `BTreeSet::extract_if` to extract matching entries in-place"
+requires = ["1.91::lib::btree_extract_if"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to identify `BTreeMap` / `BTreeSet` receiver"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "removed entries are discarded (`retain` suffices)"
+clippy-candidate-note = "Detect two-pass collect-keys-then-remove loops on `BTreeMap`/`BTreeSet`."
+before-example = """
+let to_drop: Vec<_> = map.range(..cutoff).map(|(k, _)| *k).collect();
+let expired: Vec<_> = to_drop.into_iter().filter_map(|k| map.remove(&k)).collect();
+"""
+after-example = """
+let expired: Vec<_> = map.extract_if(..cutoff, |_, _| true).map(|(_, v)| v).collect();
+"""
+
+[[entry]]
+id = "eq-str-for-path"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Compare `Path`/`PathBuf` directly against `str`/`String` without `Path::new(...)` wrappers"
+message = "compare `Path` directly with `str` / `String` instead of wrapping in `Path::new(...)` or calling `as_os_str()`"
+requires = ["1.91::lib::eq_str_for_path"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm one operand is `Path`/`PathBuf` and the other is `str`/`String`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "comparing normalized paths where `Path::new` intentionally collapses trailing slashes or `./` components"
+clippy-candidate-note = "Detect `path == Path::new(s)` or `path.as_os_str() == s` when `s: &str | String` and normalization semantics match (note: `Path::eq` compares components while `PartialEq<str>` compares `OsStr`!)."
+before-example = """
+if path.as_os_str() == "Cargo.toml" {}
+"""
+after-example = """
+if path == "Cargo.toml" {}
+"""
+
+[[entry]]
+id = "unsigned-signed-diff"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `uN::checked_signed_diff` / `strict_signed_diff` instead of widening casts for signed deltas"
+message = "use `checked_signed_diff` instead of manual casts to compute a signed difference between unsigned integers"
+requires = ["1.91::lib::unsigned_signed_diff"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm operand integer widths and signedness"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "wrapping subtraction is explicitly desired"
+clippy-candidate-note = "Detect `(a as i64).checked_sub(b as i64)` or `i64::try_from(a).ok()?.checked_sub(...)` patterns on unsigned integers."
+before-example = """
+let delta = i64::try_from(a).ok().and_then(|x| i64::try_from(b).ok().and_then(|y| x.checked_sub(y)));
+"""
+after-example = """
+let delta = a.checked_signed_diff(b);
+"""
+
+[[entry]]
+id = "duration-from-nanos-u128"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `Duration::from_nanos_u128(ns)` instead of manually splitting `u128` nanoseconds into `(secs, subsec_nanos)`"
+message = "use `Duration::from_nanos_u128` instead of manual division/modulo on `u128` nanoseconds"
+requires = ["1.93::lib::duration_from_nanos_u128"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to verify operand has type `u128`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the value is already `u64` (`Duration::from_nanos` is cheaper and infallible)"
+clippy-candidate-note = "Detect `Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32)` when `ns: u128`."
+before-example = """
+let d = Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32);
+"""
+after-example = """
+let d = Duration::from_nanos_u128(ns);
+"""
+
+[[entry]]
+id = "element-offset"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `slice.element_offset(elem)` instead of `unsafe { (elem as *const T).offset_from(slice.as_ptr()) }`"
+message = "use safe `slice::element_offset` instead of unsafe pointer subtraction to find an element's index"
+requires = ["1.94::lib::element_offset"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to verify slice element type `T` and reference relationship"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the pointer may be one-past-the-end or derived from a raw pointer rather than `&T`"
+clippy-candidate-note = "Detect `unsafe { (elem as *const _).offset_from(slice.as_ptr()) as usize }`."
+before-example = """
+let idx = unsafe { (elem as *const T).offset_from(slice.as_ptr()) as usize };
+"""
+after-example = """
+let idx = slice.element_offset(elem).expect("element in slice");
+"""
+
+[[entry]]
+id = "atomic-try-update"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `Atomic*::try_update` instead of deprecated `fetch_update` or manual CAS loops"
+message = "use `Atomic*::try_update` instead of `fetch_update` (deprecated in 1.99) or manual `compare_exchange_weak` loops"
+requires = ["1.95::lib::atomic_try_update"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `core::sync::atomic::Atomic*`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "custom backoff or non-closure control flow is required inside a CAS loop"
+clippy-candidate-note = "Detect simple `loop { let cur = a.load(...); if a.compare_exchange_weak(cur, f(cur), ...).is_ok() { break cur; } }` loops (`fetch_update` itself is already deprecated by `rustc` in 1.99)."
+before-example = """
+let prev = atom.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |x| Some(x + 1));
+"""
+after-example = """
+let prev = atom.try_update(Ordering::SeqCst, Ordering::SeqCst, |x| Some(x + 1));
+"""
+
+[[entry]]
+id = "int-lowest-highest-one"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `x.lowest_one()` / `x.highest_one()` instead of `if x == 0 { None } else { Some(x.trailing_zeros()) }`"
+message = "use `lowest_one` / `highest_one` instead of zero-checking around `trailing_zeros` / `leading_zeros`"
+requires = ["1.97::lib::int_lowest_highest_one"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is a primitive integer"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the value is guaranteed non-zero and `trailing_zeros()` without `Option` is preferred"
+clippy-candidate-note = "Detect `(x != 0).then(|| x.trailing_zeros())` and `(x != 0).then(|| T::BITS - 1 - x.leading_zeros())` on primitive integers."
+before-example = """
+let lsb = (bits != 0).then(|| bits.trailing_zeros());
+let msb = (bits != 0).then(|| u64::BITS - 1 - bits.leading_zeros());
+"""
+after-example = """
+let lsb = bits.lowest_one();
+let msb = bits.highest_one();
+"""
+
+[[entry]]
+id = "uint-bit-width"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `x.bit_width()` instead of `T::BITS - x.leading_zeros()`"
+message = "use `bit_width()` instead of `T::BITS - x.leading_zeros()` on unsigned integers"
+requires = ["1.97::lib::uint_bit_width"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is an unsigned integer matching `T::BITS`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the expression uses signed integers or custom bit widths"
+clippy-candidate-note = "Detect `uN::BITS - x.leading_zeros()` on unsigned integers."
+before-example = """
+let width = u64::BITS - n.leading_zeros();
+"""
+after-example = """
+let width = n.bit_width();
+"""
+
+[[entry]]
+id = "substr-range"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `slice.subslice_range(sub)` / `str::substr_range` instead of unsafe pointer arithmetic for subslice byte ranges"
+message = "use safe `subslice_range` / `substr_range` instead of pointer offset arithmetic"
+requires = ["1.98::lib::substr_range"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm both operands are slices or `&str`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the subslice is guaranteed to be within bounds and zero-branch pointer math is profiled hot"
+clippy-candidate-note = "Detect `let start = sub.as_ptr() as usize - whole.as_ptr() as usize; start..start + sub.len()`."
+before-example = """
+let start = sub.as_ptr() as usize - whole.as_ptr() as usize;
+let range = start..start + sub.len();
+"""
+after-example = """
+let range = whole.subslice_range(sub).expect("subslice within whole");
+"""
+
+[[entry]]
+id = "vec-deque-truncate-front"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `deque.truncate_front(len)` instead of `deque.drain(..deque.len().saturating_sub(len))`"
+message = "use `VecDeque::truncate_front` instead of manually draining prefix elements"
+requires = ["1.99::lib::vec_deque_truncate_front"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `VecDeque<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the drained elements are consumed by an iterator"
+clippy-candidate-note = "Detect `deque.drain(..deque.len().saturating_sub(n))` or `while deque.len() > n { deque.pop_front(); }`."
+before-example = """
+while deque.len() > limit {
+    deque.pop_front();
+}
+"""
+after-example = """
+deque.truncate_front(limit);
+"""
+
+[[entry]]
+id = "smart-pointer-map"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `Box::map` / `Rc::map` / `Arc::map` instead of unboxing and re-allocating or manual clone/transform"
+message = "use `Box::map` (`1.100`) to transform a boxed value in place when transforming `Box<T>`"
+requires = ["1.100::lib::smart_pointer_map"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Box<T>` and check layout/allocation trade-offs"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the target type has a different size/alignment and explicit `Box::new` is clearer"
+clippy-candidate-note = "Detect `Box::new(f(*b))` when `b: Box<T>`."
+before-example = """
+let b2 = Box::new(transform(*b));
+"""
+after-example = """
+let b2 = Box::map(b, transform);
+"""
+
+[[entry]]
+id = "drop-guard"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use standard `core::mem::DropGuard` instead of hand-rolled RAII defer structs or `scopeguard`"
+message = "use `core::mem::DropGuard` instead of a custom single-use RAII drop wrapper"
+requires = ["1.100::lib::drop_guard"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt`/semantic review to confirm custom struct only runs a cleanup closure on drop"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "cleanup requires multiple fields, `Drop::drop` error logging, or `scopeguard::guard_on_unwind` semantics"
+clippy-candidate-note = "Advisory/design pattern: `core::mem::DropGuard::new(val, |v| ...)` replaces ad-hoc `struct Guard<F: FnOnce()>(Option<F>)`."
+before-example = """
+let _guard = scopeguard::guard(file, |f| cleanup(f));
+"""
+after-example = """
+let _guard = core::mem::DropGuard::new(file, |f| cleanup(f));
+"""

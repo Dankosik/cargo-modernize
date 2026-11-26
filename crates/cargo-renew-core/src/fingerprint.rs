@@ -6,11 +6,11 @@
 //! `structural_sketch` extracts terminal expressions of compound blocks and $\alpha$-normalizes
 //! local variables to De Bruijn indices (`v0`, `v1`, ...).
 
+use crate::syntax_adapter::plain_single_tail_expr;
 use crate::syntax_adapter::{
     AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, is_noise_kind,
     strip_plain_parens, strip_raw_ident,
 };
-use crate::template::plain_single_tail_expr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

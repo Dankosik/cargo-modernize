@@ -1,0 +1,487 @@
+//! Unified Rust CST modernization rules (`Ruff` model).
+//!
+//! Each executable CST rule is a static `RuleSpec` bound by canonical `id` to its declarative
+//! `RuleMeta` passport in `cargo-renew-catalog`. `C4` (type-wall) rules have declarative passports
+//! in `catalog/entries/` for `guidelines list`, `explain`, and `export-clippy-candidates`, and do
+//! not register a CST `RuleSpec`.
+
+pub mod earlier;
+pub mod recent;
+
+use crate::context::{
+    EnvTier, FileContext, InheritedModContext, NodeEffectiveContext, TargetKind,
+    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, check_in_const,
+    compact_attr_tokens, compute_node_effective_context, normalize_clippy_lint_name,
+};
+use crate::inventory::{CrateTier, RustMinorVersion};
+use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
+use crate::reexports::ReexportsTable;
+use crate::rule::VerifiedBy;
+use crate::scope::{
+    ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
+};
+use crate::sugg::ReplacementKind;
+use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode, TextRange};
+use std::sync::Arc;
+
+/// Declarative prefilter metadata so inactive rules cost zero AST node callbacks.
+#[derive(Debug, Clone, Copy)]
+pub struct DetectorFilter {
+    /// File must contain ALL of these token `SyntaxKind`s (`FileTokenSummary` bitset).
+    pub required_tokens: &'static [SyntaxKind],
+    /// File must contain ALL of these identifiers.
+    pub required_all_idents: &'static [&'static str],
+    /// If non-empty, file must contain AT LEAST ONE of these identifiers.
+    pub required_any_ident: &'static [&'static str],
+    /// Optional Cargo target kind restriction (e.g. `Some(TargetKind::CustomBuild)`).
+    pub required_target_kind: Option<TargetKind>,
+}
+
+impl DetectorFilter {
+    pub const UNFILTERED: Self = Self {
+        required_tokens: &[],
+        required_all_idents: &[],
+        required_any_ident: &[],
+        required_target_kind: None,
+    };
+
+    pub const fn tokens(tokens: &'static [SyntaxKind]) -> Self {
+        Self {
+            required_tokens: tokens,
+            required_all_idents: &[],
+            required_any_ident: &[],
+            required_target_kind: None,
+        }
+    }
+
+    pub const fn all_idents(idents: &'static [&'static str]) -> Self {
+        Self {
+            required_tokens: &[],
+            required_all_idents: idents,
+            required_any_ident: &[],
+            required_target_kind: None,
+        }
+    }
+
+    pub const fn any_ident(idents: &'static [&'static str]) -> Self {
+        Self {
+            required_tokens: &[],
+            required_all_idents: &[],
+            required_any_ident: idents,
+            required_target_kind: None,
+        }
+    }
+
+    pub const fn tokens_and_any_ident(
+        tokens: &'static [SyntaxKind],
+        idents: &'static [&'static str],
+    ) -> Self {
+        Self {
+            required_tokens: tokens,
+            required_all_idents: &[],
+            required_any_ident: idents,
+            required_target_kind: None,
+        }
+    }
+
+    pub const fn custom_build(idents: &'static [&'static str]) -> Self {
+        Self {
+            required_tokens: &[],
+            required_all_idents: &[],
+            required_any_ident: idents,
+            required_target_kind: Some(TargetKind::CustomBuild),
+        }
+    }
+}
+
+/// Static specification of an executable Rust CST rule.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleSpec {
+    pub id: &'static str,
+    pub root_kinds: &'static [SyntaxKind],
+    pub filter: DetectorFilter,
+    /// When `true`, `engine.rs` invokes this rule on `MACRO_RULES` / `MACRO_DEF` nodes before
+    /// skipping macro-definition subtrees.
+    pub scans_macro_defs: bool,
+    pub check: fn(&SyntaxNode, &mut RuleCtx<'_>),
+}
+
+/// Raw finding emitted by a Rust rule function before engine-level validation & conflict resolution.
+#[derive(Debug, Clone)]
+pub struct RawEmission {
+    /// Matched byte range inside the scanned syntax tree (`node`'s coordinate space).
+    pub tree_range: TextRange,
+    /// Rendered replacement text, or `None` when diagnostic-only.
+    pub replacement: Option<String>,
+    /// Expected syntax kind for `sugg::validate_replacement`.
+    pub replacement_kind: ReplacementKind,
+    /// Optional per-site `verified-by` override (e.g. `Build` vs `Reading` depending on form).
+    pub verified_by_override: Option<VerifiedBy>,
+    /// Optional extra `check` note that downgrades applicability from `MachineApplicable` to `MaybeIncorrect`.
+    pub downgrade_note: Option<String>,
+    /// Optional per-site `const` override when a specific form is `const`-valid even if other forms are not.
+    pub const_allowed_override: Option<bool>,
+    /// Sub-ranges of preserved expression holes inside `tree_range` (for conflict resolution & skeleton scanning).
+    pub preserved_hole_ranges: Vec<TextRange>,
+    /// Tie-breaker specificity (higher wins equal/overlapping spans).
+    pub specificity: usize,
+    pub via_ufcs: bool,
+    pub via_return_pair: bool,
+    pub msrv_ambiguous: bool,
+    pub has_expect_risk_lint: bool,
+    /// Optional diagnostic message override (defaults to `RuleMeta::message`).
+    pub message_override: Option<String>,
+}
+
+/// Rejection diagnostic captured only when `cargo renew why` is actively tracing a target site.
+#[derive(Debug, Clone)]
+pub struct WhyReject {
+    pub tree_range: TextRange,
+    pub reason: String,
+}
+
+/// Fluent builder returned by `RuleCtx::emit(...)`.
+pub struct EmitBuilder<'a> {
+    emission: &'a mut RawEmission,
+}
+
+impl<'a> EmitBuilder<'a> {
+    pub fn verified_by(self, v: VerifiedBy) -> Self {
+        self.emission.verified_by_override = Some(v);
+        self
+    }
+
+    pub fn replacement_kind(self, kind: ReplacementKind) -> Self {
+        self.emission.replacement_kind = kind;
+        self
+    }
+
+    pub fn downgrade_to_check(self, note: impl Into<String>) -> Self {
+        self.emission.downgrade_note = Some(note.into());
+        self
+    }
+
+    pub fn const_ok(self, allowed: bool) -> Self {
+        self.emission.const_allowed_override = Some(allowed);
+        self
+    }
+
+    pub fn preserved_holes(self, ranges: Vec<TextRange>) -> Self {
+        self.emission.preserved_hole_ranges = ranges;
+        self
+    }
+
+    pub fn specificity(self, score: usize) -> Self {
+        self.emission.specificity = score;
+        self
+    }
+
+    pub fn via_ufcs(self, yes: bool) -> Self {
+        self.emission.via_ufcs = yes;
+        self
+    }
+
+    pub fn via_return_pair(self, yes: bool) -> Self {
+        self.emission.via_return_pair = yes;
+        self
+    }
+
+    pub fn msrv_ambiguous(self, yes: bool) -> Self {
+        self.emission.msrv_ambiguous = yes;
+        self
+    }
+
+    pub fn message(self, msg: impl Into<String>) -> Self {
+        self.emission.message_override = Some(msg.into());
+        self
+    }
+}
+
+/// Semantic, scope, and emission context passed to every Rust CST rule function.
+pub struct RuleCtx<'a> {
+    pub file_ctx: &'a FileContext,
+    pub file_scope: &'a Arc<ModuleScopeSummary>,
+    pub parent_loader: &'a dyn ParentScopeLoader,
+    pub edition: RustEdition,
+    pub tree_text: &'a str,
+    /// Enclosing host AST node in the main syntax tree when scanning a macro/attribute/doc fragment.
+    pub host_main_node: Option<&'a SyntaxNode>,
+    /// Optional override node in `file_scope`'s tree for lexical scope queries (e.g. doctests).
+    pub scope_anchor_override: Option<&'a SyntaxNode>,
+    /// Collected findings for the current node visit.
+    pub emissions: Vec<RawEmission>,
+    /// Optional collector for `why` rejection explanations (`None` during normal workspace scans -> zero overhead).
+    pub why_rejects: Option<&'a mut Vec<WhyReject>>,
+}
+
+impl<'a> RuleCtx<'a> {
+    /// Emits a candidate finding anchored at `tree_range` with optional rendered `replacement`.
+    pub fn emit(&mut self, tree_range: TextRange, replacement: Option<String>) -> EmitBuilder<'_> {
+        self.emissions.push(RawEmission {
+            tree_range,
+            replacement,
+            replacement_kind: ReplacementKind::Expr,
+            verified_by_override: None,
+            downgrade_note: None,
+            const_allowed_override: None,
+            preserved_hole_ranges: Vec::new(),
+            specificity: 20,
+            via_ufcs: false,
+            via_return_pair: false,
+            msrv_ambiguous: false,
+            has_expect_risk_lint: false,
+            message_override: None,
+        });
+        EmitBuilder {
+            emission: self.emissions.last_mut().expect("just pushed"),
+        }
+    }
+
+    /// Records a human-readable rejection reason for `cargo renew why` (no-op during normal scanning).
+    pub fn reject(&mut self, node: &SyntaxNode, reason: impl Into<String>) {
+        if let Some(ref mut sink) = self.why_rejects {
+            sink.push(WhyReject {
+                tree_range: node.text_range(),
+                reason: reason.into(),
+            });
+        }
+    }
+
+    #[inline]
+    pub fn main_node_for<'b>(&'b self, node: &'b SyntaxNode) -> &'b SyntaxNode {
+        self.host_main_node.unwrap_or(node)
+    }
+
+    #[inline]
+    pub fn scope_anchor_for<'b>(&'b self, node: &'b SyntaxNode) -> &'b SyntaxNode {
+        self.scope_anchor_override
+            .or(self.host_main_node)
+            .unwrap_or(node)
+    }
+
+    #[inline]
+    pub fn edition(&self) -> RustEdition {
+        self.edition
+    }
+
+    /// Computes effective MSRV, environment tier, `#[cfg]`, and lint expectation context at `node`.
+    pub fn node_ctx(&self, node: &SyntaxNode) -> NodeEffectiveContext {
+        let mut nctx = compute_node_effective_context(self.main_node_for(node), self.file_ctx);
+        if self.host_main_node.is_some() {
+            let mut local_mod_ctx = InheritedModContext::default();
+            let local_ancs: Vec<SyntaxNode> = node.ancestors().collect();
+            for anc in local_ancs.into_iter().rev() {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    apply_compact_attr_to_mod_ctx(
+                        &compact_attr_tokens(&attr),
+                        None,
+                        &mut local_mod_ctx,
+                    );
+                }
+            }
+            nctx.enclosing_clippy_expect |= local_mod_ctx.enclosing_clippy_expect;
+            nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
+        }
+        nctx
+    }
+
+    /// Effective MSRV at `node` (incorporating `#[rustversion::since(...)]` and `#[clippy::msrv]`).
+    pub fn msrv_at(&self, node: &SyntaxNode) -> RustMinorVersion {
+        self.node_ctx(node).effective_msrv
+    }
+
+    /// Returns `true` when `std` is available at `node`.
+    pub fn supports_std(&self, node: &SyntaxNode) -> bool {
+        self.node_ctx(node).effective_env_tier == EnvTier::Std
+    }
+
+    /// Returns `true` when `alloc` (or `std`) is available at `node`.
+    pub fn supports_alloc(&self, node: &SyntaxNode) -> bool {
+        self.node_ctx(node)
+            .effective_env_tier
+            .supports(CrateTier::Alloc, self.file_ctx.target_kind)
+    }
+
+    /// Returns `Some(true)` in const context, `Some(false)` outside const, or `None` when uncertain.
+    pub fn in_const(&self, node: &SyntaxNode) -> Option<bool> {
+        let main_c = check_in_const(self.main_node_for(node));
+        if main_c == Some(true) {
+            return Some(true);
+        }
+        if self.host_main_node.is_some() {
+            let local_c = check_in_const(node);
+            if local_c == Some(true) {
+                return Some(true);
+            }
+            return None;
+        }
+        main_c
+    }
+
+    /// Leading whitespace indentation on the line where `node` starts.
+    pub fn line_indent(&self, node: &SyntaxNode) -> &str {
+        let start: usize = node.text_range().start().into();
+        let before = self.tree_text.get(..start).unwrap_or("");
+        let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
+        let prefix = &before[line_start..];
+        let indent_len = prefix
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        &prefix[..indent_len]
+    }
+
+    /// Returns `true` when `lint_name` (`"clippy::..."` or short name) is allowed/expected at `node`.
+    pub fn is_lint_allowed(&self, node: &SyntaxNode, lint_name: &str) -> bool {
+        let norm = normalize_clippy_lint_name(lint_name);
+        let mut allowed = self.file_ctx.crate_allowed_clippy_lints.clone();
+        let main_ancs: Vec<SyntaxNode> = self.main_node_for(node).ancestors().collect();
+        for anc in main_ancs.into_iter().rev() {
+            for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
+            }
+        }
+        if self.host_main_node.is_some() {
+            let local_ancs: Vec<SyntaxNode> = node.ancestors().collect();
+            for anc in local_ancs.into_iter().rev() {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
+                }
+            }
+        }
+        allowed.contains(&norm)
+    }
+
+    /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
+    pub fn resolves_to(&self, path_or_expr: &SyntaxNode, targets: &[&str]) -> Tri {
+        let nctx = self.node_ctx(path_or_expr);
+        let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
+        let pred_ctx = PredEvalContext {
+            file_scope: self.file_scope,
+            effective_env_tier: &nctx.effective_env_tier,
+            effective_msrv: nctx.effective_msrv,
+            file_ctx: self.file_ctx,
+            parent_loader: self.parent_loader,
+            to_main_node: &to_main,
+        };
+        let mut notes = Vec::new();
+        eval_resolves_to_node(path_or_expr, targets, &pred_ctx, &mut notes)
+    }
+
+    /// Checks whether bare prelude identifier `ident` (`"Ok"`, `"Err"`, `"Some"`, `"None"`, `"Default"`, etc.)
+    /// resolves to its unshadowed Rust prelude item at `at_node`.
+    pub fn is_unshadowed_prelude(&self, ident: &str, at_node: &SyntaxNode) -> Tri {
+        let nctx = self.node_ctx(at_node);
+        let Some(expected_prelude) = lookup_prelude_item(
+            ident,
+            self.edition,
+            &nctx.effective_env_tier,
+            nctx.effective_msrv,
+        ) else {
+            return Tri::No;
+        };
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at(
+            false,
+            &[ident.to_string()],
+            anchor,
+            self.file_scope,
+            &nctx.effective_env_tier,
+            nctx.effective_msrv,
+            self.file_ctx,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let reexports = ReexportsTable::builtin();
+                if reexports.canonicalize_path(&actual)
+                    == reexports.canonicalize_path(expected_prelude)
+                {
+                    Tri::Yes
+                } else {
+                    Tri::No
+                }
+            }
+            Res::Local => Tri::No,
+            Res::Unknown => Tri::Unknown,
+        }
+    }
+}
+
+/// Complete registry of all executable Rust CST rules (`1.64..=1.100` + editions).
+pub fn all_rule_specs() -> &'static [&'static RuleSpec] {
+    static SPECS: std::sync::OnceLock<Vec<&'static RuleSpec>> = std::sync::OnceLock::new();
+    SPECS
+        .get_or_init(|| {
+            let mut out = Vec::with_capacity(recent::RULES.len() + earlier::RULES.len());
+            out.extend(recent::RULES.iter());
+            out.extend(earlier::RULES.iter());
+            out
+        })
+        .as_slice()
+}
+
+/// Looks up an executable `RuleSpec` by its canonical kebab-case rule ID.
+pub fn find_rule_spec(id: &str) -> Option<&'static RuleSpec> {
+    all_rule_specs().iter().copied().find(|spec| spec.id == id)
+}
+
+/// Internal test-only panicking rule spec used by integration tests to verify `catch_unwind` isolation.
+pub const TEST_PANIC_RULE_ID: &str = "internal-test-panic";
+
+pub const TEST_PANIC_RULE_SPEC: RuleSpec = RuleSpec {
+    id: TEST_PANIC_RULE_ID,
+    root_kinds: &[SyntaxKind::FN],
+    filter: DetectorFilter::UNFILTERED,
+    scans_macro_defs: false,
+    check: |_node, _ctx| {
+        panic!("intentional test panic inside worker catch_unwind verification");
+    },
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::CatalogBundle;
+    use crate::engine::scan_file_default;
+
+    #[test]
+    fn cfg_boolean_literals_matches_all_and_any() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "cfg-boolean-literals")
+            .expect("cfg-boolean-literals rule exists");
+        let src = "#[cfg(all())]\npub fn a() {}\n#[cfg(any())]\npub fn b() {}\n";
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
+        assert_eq!(out.findings.len(), 2, "findings: {:?}", out.findings);
+        assert_eq!(
+            out.findings[0].suggested_replacement.as_deref(),
+            Some("#[cfg(true)]")
+        );
+        assert_eq!(
+            out.findings[1].suggested_replacement.as_deref(),
+            Some("#[cfg(false)]")
+        );
+    }
+
+    #[test]
+    fn nested_macro_fragments_use_relative_slice_without_panicking() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let src = r#"
+use std::collections::BTreeMap;
+pub fn demo(map: &BTreeMap<u32, Vec<&str>>) {
+    let key = 1u32;
+    let g = "const_foo";
+    let _stripped = g.strip_prefix("const_").unwrap_or(g);
+    assert_eq!(map[&key], vec!["INTEGER_SIGN_CAST", "INT_MIDPOINT"]);
+}
+"#;
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(out.findings.iter().any(|f| f.rule_id == "trim-affix"));
+    }
+}

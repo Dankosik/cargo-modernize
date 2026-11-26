@@ -129,6 +129,14 @@ pub fn is_comment_token_kind(kind: SyntaxKind) -> bool {
     )
 }
 
+/// Returns true if `kind` is an identifier or any Rust contextual keyword (`cfg`, `raw`, `default`, `union`, `macro_rules`, etc.).
+#[inline]
+pub fn is_ident_like(kind: SyntaxKind) -> bool {
+    kind == SyntaxKind::IDENT
+        || kind.is_contextual_keyword(RustEdition::Edition2024.to_ra())
+        || kind.is_contextual_keyword(RustEdition::Edition2015.to_ra())
+}
+
 /// Returns true if `kind` is a string, byte-string, C-string, char, or byte literal token.
 #[inline]
 pub fn is_string_or_char_token_kind(kind: SyntaxKind) -> bool {
@@ -855,12 +863,159 @@ pub fn is_any_literal_node(node: &SyntaxNode) -> bool {
     parse_int_literal_node(&stripped).is_some() || is_float_literal_node(&stripped)
 }
 
-/// Zero-allocation structural AST navigation and control-flow helpers for first-class detectors (`Р5 §2.2`).
+/// Non-hole attributes, comments, and syntactic context flags recorded on a match.
+#[derive(Debug, Clone, Default)]
+pub struct SkeletonFlags {
+    /// `#[cfg(...)]` or `#[rustversion::...]` inside the rewritten span outside preserved holes.
+    pub has_inner_cfg: bool,
+    /// `#[expect(...)]` inside the rewritten span outside preserved holes.
+    pub has_inner_expect: bool,
+    /// Any other `#[...]` attribute inside the rewritten span outside preserved holes.
+    pub has_inner_other_attr: bool,
+    /// `//` or `/* ... */` comment inside the rewritten span outside preserved holes.
+    pub has_non_hole_comments: bool,
+    /// Preserved leading item `VISIBILITY` (`pub`, `pub(crate)`, etc.) excluded from `tree_range`.
+    pub preserved_visibility: Option<String>,
+    /// Matched node sits directly beneath `&expr` or `&mut expr` (`REF_EXPR`), risking loss of rvalue static promotion.
+    pub under_ref_expr: bool,
+    /// Enclosing `#[expect(...)]` on a risk lint (populated by rules/engine when applicable).
+    pub has_expect_risk_lint: bool,
+}
+
+/// Iterates over all non-whitespace, non-comment tokens in `node`.
+pub fn non_noise_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> + use<> {
+    node.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !is_noise_kind(t.kind()))
+}
+
+/// Plain single-expression block `{ expr }` with no attributes, comments, labels, or
+/// `unsafe`/`async`/`const`/`try`/`gen` modifiers.
+pub fn plain_single_tail_expr(block: &SyntaxNode) -> Option<SyntaxNode> {
+    if block.kind() != SyntaxKind::BLOCK_EXPR {
+        return None;
+    }
+    for el in block.children_with_tokens() {
+        match el {
+            NodeOrToken::Token(ref t) => {
+                if is_comment_token_kind(t.kind()) || !t.kind().is_trivia() {
+                    return None;
+                }
+            }
+            NodeOrToken::Node(ref n) => {
+                if n.kind() != SyntaxKind::STMT_LIST {
+                    return None;
+                }
+            }
+        }
+    }
+    let stmt_list = block
+        .children()
+        .find(|c| c.kind() == SyntaxKind::STMT_LIST)?;
+    let has_direct_comment_or_attr = stmt_list.children_with_tokens().any(|el| match el {
+        NodeOrToken::Token(t) => is_comment_token_kind(t.kind()),
+        NodeOrToken::Node(n) => n.kind() == SyntaxKind::ATTR,
+    });
+    if has_direct_comment_or_attr {
+        return None;
+    }
+    let mut children = stmt_list.children();
+    let only = children.next()?;
+    if children.next().is_some() || !ast::Expr::can_cast(only.kind()) {
+        return None;
+    }
+    if only.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+        return None;
+    }
+    Some(only)
+}
+
+/// Returns `true` if `node` (peeling outer parentheses) sits directly beneath `&expr` or `&mut expr`.
+pub fn is_directly_under_ref_expr(node: &SyntaxNode) -> bool {
+    let mut curr = node.parent();
+    while let Some(p) = curr {
+        if p.kind() == SyntaxKind::PAREN_EXPR {
+            curr = p.parent();
+            continue;
+        }
+        return p.kind() == SyntaxKind::REF_EXPR;
+    }
+    false
+}
+
+/// Scans non-hole tokens and `ATTR` nodes inside `matched_range` of `container` to detect
+/// inner `#[cfg]`, `#[expect]`, other attributes, and comments that rewriting the skeleton would lose.
+pub fn scan_skeleton_flags(
+    container: &SyntaxNode,
+    matched_range: TextRange,
+    hole_ranges: &[TextRange],
+) -> SkeletonFlags {
+    let inside_any_hole = |r: TextRange| {
+        hole_ranges
+            .iter()
+            .any(|hr| hr.start() <= r.start() && r.end() <= hr.end())
+    };
+
+    let mut flags = SkeletonFlags {
+        under_ref_expr: is_directly_under_ref_expr(container),
+        ..SkeletonFlags::default()
+    };
+    let mut preorder = container.preorder_with_tokens();
+    while let Some(ev) = preorder.next() {
+        let WalkEvent::Enter(el) = ev else {
+            continue;
+        };
+        let r = el.text_range();
+        let is_root = matches!(&el, NodeOrToken::Node(n) if n == container);
+        if !is_root && (r.end() <= matched_range.start() || r.start() >= matched_range.end()) {
+            if matches!(el, NodeOrToken::Node(_)) {
+                preorder.skip_subtree();
+            }
+            continue;
+        }
+        if !is_root && inside_any_hole(r) {
+            if matches!(el, NodeOrToken::Node(_)) {
+                preorder.skip_subtree();
+            }
+            continue;
+        }
+        if is_root && inside_any_hole(r) {
+            break;
+        }
+        match el {
+            NodeOrToken::Node(ref n) if n.kind() == SyntaxKind::ATTR => {
+                let compact: String = non_noise_tokens(n).map(|t| t.text().to_string()).collect();
+                if compact.starts_with("#[cfg(")
+                    || compact.starts_with("#![cfg(")
+                    || compact.starts_with("#[cfg_attr(")
+                    || compact.starts_with("#![cfg_attr(")
+                    || compact.starts_with("#[rustversion::")
+                    || compact.starts_with("#![rustversion::")
+                {
+                    flags.has_inner_cfg = true;
+                } else if compact.starts_with("#[expect(") || compact.starts_with("#![expect(") {
+                    flags.has_inner_expect = true;
+                } else {
+                    flags.has_inner_other_attr = true;
+                }
+                preorder.skip_subtree();
+            }
+            NodeOrToken::Token(ref t) if t.kind() == SyntaxKind::COMMENT => {
+                flags.has_non_hole_comments = true;
+            }
+            _ => {}
+        }
+    }
+    flags
+}
+
+/// Zero-allocation structural AST navigation and control-flow helpers for Rust rules.
 pub mod ast_utils {
     use super::{
-        AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast,
-        is_comment_token_kind, is_noise_kind, strip_plain_parens, strip_raw_ident,
+        AstNode, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, SyntaxToken,
+        TextRange, ast, is_noise_kind, non_noise_tokens, strip_plain_parens, strip_raw_ident,
     };
+    use ast::HasName;
 
     /// Computes `node.text_range()` excluding leading outer attributes, doc comments, and trivia.
     pub fn non_attr_range(node: &SyntaxNode) -> TextRange {
@@ -888,12 +1043,13 @@ pub mod ast_utils {
         strip_plain_parens(node)
     }
 
-    /// Unwraps plain `(expr)` and modifier-free, comment-free, single-tail `{ expr }` blocks.
+    /// Unwraps plain `(expr)` and modifier-free, attr-free, single-tail `{ expr }` blocks.
+    /// Comments inside the block are still tracked by `scan_skeleton_flags` to cap `Applicability`.
     pub fn peel_blocks_and_parens(node: &SyntaxNode) -> SyntaxNode {
         let mut curr = strip_plain_parens(node);
         while curr.kind() == SyntaxKind::BLOCK_EXPR {
             let plain_block = curr.children_with_tokens().all(|el| match el {
-                NodeOrToken::Token(t) => !is_comment_token_kind(t.kind()) && t.kind().is_trivia(),
+                NodeOrToken::Token(t) => t.kind().is_trivia(),
                 NodeOrToken::Node(n) => n.kind() == SyntaxKind::STMT_LIST,
             });
             if !plain_block {
@@ -903,11 +1059,8 @@ pub mod ast_utils {
             else {
                 break;
             };
-            let has_inner_comment_or_attr = stmt_list.children_with_tokens().any(|el| match el {
-                NodeOrToken::Token(t) => is_comment_token_kind(t.kind()),
-                NodeOrToken::Node(n) => n.kind() == SyntaxKind::ATTR,
-            });
-            if has_inner_comment_or_attr {
+            let has_inner_attr = stmt_list.children().any(|n| n.kind() == SyntaxKind::ATTR);
+            if has_inner_attr {
                 break;
             }
             let mut children = stmt_list.children();
@@ -1110,6 +1263,289 @@ pub mod ast_utils {
             }
             _ => false,
         }
+    }
+
+    /// Checks whether two AST nodes have identical non-noise token sequences (normalizing `r#ident`).
+    pub fn same_tokens(a: &SyntaxNode, b: &SyntaxNode) -> bool {
+        let pa = strip_plain_parens(a);
+        let pb = strip_plain_parens(b);
+        let mut ta = non_noise_tokens(&pa);
+        let mut tb = non_noise_tokens(&pb);
+        loop {
+            match (ta.next(), tb.next()) {
+                (None, None) => return true,
+                (Some(x), Some(y)) => {
+                    if x.kind() != y.kind() {
+                        return false;
+                    }
+                    let tx = if x.kind() == SyntaxKind::IDENT {
+                        strip_raw_ident(x.text())
+                    } else {
+                        x.text()
+                    };
+                    let ty = if y.kind() == SyntaxKind::IDENT {
+                        strip_raw_ident(y.text())
+                    } else {
+                        y.text()
+                    };
+                    if tx != ty {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Checks whether `node` mentions variable identifier `ident` (skipping `.field` / `.method()` names).
+    pub fn mentions_ident(node: &SyntaxNode, ident: &str) -> bool {
+        for el in node.descendants_with_tokens() {
+            let Some(tok) = el.into_token() else {
+                continue;
+            };
+            if tok.kind() == SyntaxKind::IDENT && strip_raw_ident(tok.text()) == ident {
+                if let Some(nr) = tok.parent().filter(|p| p.kind() == SyntaxKind::NAME_REF)
+                    && let Some(gp) = nr.parent()
+                    && matches!(
+                        gp.kind(),
+                        SyntaxKind::FIELD_EXPR | SyntaxKind::METHOD_CALL_EXPR
+                    )
+                {
+                    continue;
+                }
+                return true;
+            }
+            if tok.kind() == SyntaxKind::STRING && tok.text().contains('{') {
+                let exact = format!("{{{ident}}}");
+                let fmt = format!("{{{ident}:");
+                if tok.text().contains(&exact) || tok.text().contains(&fmt) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Matches binary expression `lhs <op> rhs` (peeling outer parens).
+    pub fn match_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Option<(SyntaxNode, SyntaxNode)> {
+        let stripped = strip_plain_parens(expr);
+        if stripped.kind() != SyntaxKind::BIN_EXPR {
+            return None;
+        }
+        let has_op = stripped
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == op);
+        if !has_op {
+            return None;
+        }
+        let mut kids = stripped
+            .children()
+            .filter(|c| ast::Expr::can_cast(c.kind()));
+        let lhs = kids.next()?;
+        let rhs = kids.next()?;
+        Some((lhs, rhs))
+    }
+
+    /// Flattens a left- or right-associative binary operator chain (`a && b && c`) into its operands.
+    pub fn flatten_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Vec<SyntaxNode> {
+        let mut out = Vec::new();
+        fn rec(node: &SyntaxNode, op: SyntaxKind, out: &mut Vec<SyntaxNode>) {
+            let stripped = strip_plain_parens(node);
+            if let Some((lhs, rhs)) = match_bin_op(&stripped, op) {
+                rec(&lhs, op, out);
+                rec(&rhs, op, out);
+            } else {
+                out.push(stripped);
+            }
+        }
+        rec(expr, op, &mut out);
+        out
+    }
+
+    /// Matches a single-parameter non-`async`, non-`const` closure `|x| body` (without type annotations
+    /// or `move` restriction mismatches), returning `(param_ident, body_expr)`.
+    pub fn match_closure_1(expr: &SyntaxNode) -> Option<(String, SyntaxNode)> {
+        let stripped = strip_plain_parens(expr);
+        let closure = ast::ClosureExpr::cast(stripped)?;
+        if closure.async_token().is_some() || closure.const_token().is_some() {
+            return None;
+        }
+        let param_list = closure.param_list()?;
+        let mut params = param_list.params();
+        let only = params.next()?;
+        if params.next().is_some() {
+            return None;
+        }
+        let pat = only.pat()?;
+        let ident = match pat {
+            ast::Pat::IdentPat(ip) => {
+                if ip.ref_token().is_some() || ip.pat().is_some() {
+                    return None;
+                }
+                let name = ip.name()?.ident_token()?;
+                let s = strip_raw_ident(name.text());
+                if s == "_" {
+                    return None;
+                }
+                s.to_string()
+            }
+            _ => return None,
+        };
+        let body = closure.body()?.syntax().clone();
+        Some((ident, body))
+    }
+
+    /// Matches a 1-argument call `callee(arg)` where `callee` matches `path_segs` (peeling parens).
+    pub fn extract_call_1(expr: &SyntaxNode, path_segs: &[&str]) -> Option<SyntaxNode> {
+        let (callee, args) = match_call(expr)?;
+        if args.len() != 1 {
+            return None;
+        }
+        if path_eq_segments(&callee, path_segs) {
+            Some(args.into_iter().next().unwrap())
+        } else {
+            None
+        }
+    }
+
+    /// Matches a 1-element tuple-struct or tuple-variant pattern `Variant(inner_pat)`
+    /// (also accepting `core::...::Variant` / `std::...::Variant` when last segment matches `variant`).
+    pub fn extract_tuple_pat_1(pat: &SyntaxNode, variant: &str) -> Option<SyntaxNode> {
+        let stripped = strip_plain_parens(pat);
+        let tp = ast::TupleStructPat::cast(stripped)?;
+        let path = tp.path()?;
+        let last_seg = path.segment()?.name_ref()?.ident_token()?;
+        if strip_raw_ident(last_seg.text()) != variant {
+            return None;
+        }
+        let mut fields = tp.fields();
+        let only = fields.next()?;
+        if fields.next().is_some() {
+            return None;
+        }
+        Some(only.syntax().clone())
+    }
+
+    /// Matches either a method call `recv.method(args...)` or a UFCS call `Type::method(recv, args...)`
+    /// where the final path segment equals `method_name`.
+    /// Returns `(receiver, remaining_args, via_ufcs, optional_qualifier_path)`.
+    pub fn match_method_or_ufcs(
+        node: &SyntaxNode,
+        method_name: &str,
+    ) -> Option<(SyntaxNode, Vec<SyntaxNode>, bool, Option<SyntaxNode>)> {
+        if let Some((recv, m_tok, args)) = match_method_call(node)
+            && strip_raw_ident(m_tok.text()) == method_name
+        {
+            return Some((recv, args, false, None));
+        }
+        if let Some((callee, mut args)) = match_call(node)
+            && !args.is_empty()
+            && let Some(pe) = ast::PathExpr::cast(strip_plain_parens(&callee))
+            && let Some(path) = pe.path()
+            && let Some(qual) = path.qualifier()
+            && let Some(seg) = path.segment()
+            && let Some(nr) = seg.name_ref()
+            && let Some(tok) = nr.ident_token()
+            && strip_raw_ident(tok.text()) == method_name
+        {
+            let qual_is_type_or_trait = qual.segment().is_some_and(|qs| {
+                qs.type_anchor().is_some()
+                    || qs
+                        .name_ref()
+                        .and_then(|qnr| qnr.ident_token())
+                        .is_some_and(|qt| {
+                            strip_raw_ident(qt.text()).starts_with(|c: char| c.is_ascii_uppercase())
+                        })
+                    || qs.self_type_token().is_some()
+            });
+            if !qual_is_type_or_trait {
+                return None;
+            }
+            let recv = args.remove(0);
+            return Some((recv, args, true, Some(qual.syntax().clone())));
+        }
+        None
+    }
+
+    /// Splits a raw macro token-tree argument slice at the first top-level comma (respecting
+    /// nested `(...)`, `[...]`, `{...}`, strings, comments, and Rust edition lexing).
+    pub fn split_first_top_comma(src: &str, edition: RustEdition) -> (&str, Option<&str>) {
+        let lexed = LexedBuffer::new(src, edition);
+        let mut depth: i32 = 0;
+        for i in 0..lexed.len() {
+            let kind = lexed.kind(i);
+            match kind {
+                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
+                SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => {
+                    depth = (depth - 1).max(0);
+                }
+                SyntaxKind::COMMA if depth == 0 => {
+                    let range = lexed.text_range(i);
+                    let head = &src[..range.start];
+                    let tail = &src[range.end..];
+                    return (head, Some(tail));
+                }
+                _ => {}
+            }
+        }
+        (src, None)
+    }
+
+    /// Matches an early-return statement followed by a tail expression in a `STMT_LIST`:
+    /// `if cond { return early_val; } tail_val` (no `else` branch).
+    /// Returns `(cond, early_val, tail_val, span_range)` for the pair ending at `tail_expr`.
+    pub fn match_if_return_pair(
+        stmt_list: &SyntaxNode,
+    ) -> Option<(SyntaxNode, SyntaxNode, SyntaxNode, TextRange)> {
+        let stmts: Vec<SyntaxNode> = stmt_list
+            .children()
+            .filter(|c| c.kind() != SyntaxKind::ATTR)
+            .collect();
+        if stmts.len() < 2 {
+            return None;
+        }
+        let tail = stmts.last()?;
+        if !ast::Expr::can_cast(tail.kind()) {
+            return None;
+        }
+        let prev = &stmts[stmts.len() - 2];
+        if prev.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return None;
+        }
+        let if_node = if prev.kind() == SyntaxKind::EXPR_STMT {
+            prev.first_child()?
+        } else {
+            prev.clone()
+        };
+        if if_node.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return None;
+        }
+        let if_expr = ast::IfExpr::cast(if_node)?;
+        if if_expr.else_branch().is_some() {
+            return None;
+        }
+        let cond = if_expr.condition()?.syntax().clone();
+        let then_blk = if_expr.then_branch()?;
+        let inner_stmts: Vec<SyntaxNode> = then_blk
+            .stmt_list()?
+            .syntax()
+            .children()
+            .filter(|c| c.kind() != SyntaxKind::ATTR)
+            .collect();
+        if inner_stmts.len() != 1 {
+            return None;
+        }
+        let only = &inner_stmts[0];
+        let ret_node = if only.kind() == SyntaxKind::EXPR_STMT {
+            only.first_child()?
+        } else {
+            only.clone()
+        };
+        let ret_expr = ast::ReturnExpr::cast(ret_node)?;
+        let ret_val = ret_expr.expr()?.syntax().clone();
+        let span = TextRange::new(non_attr_range(prev).start(), tail.text_range().end());
+        Some((cond, ret_val, tail.clone(), span))
     }
 }
 

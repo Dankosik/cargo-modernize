@@ -10,14 +10,15 @@ use crate::context::{
     detect_crate_root_env_tier, normalize_clippy_lint_name,
 };
 use crate::engine::{FileScanStats, Finding, FindingOrigin, ScanFileOptions, scan_file_dual};
-use crate::filters::{FileInlineKeeps, extract_file_inline_keeps};
+use crate::filters::{
+    FileInlineKeeps, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
+};
 use crate::fingerprint::{FingerprintV1, normalize_pkg_rel_path_unix};
 use crate::fragments::{FragmentStats, extract_fragments_from_tree};
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     ManifestFinding, ManifestRuleSpec, TargetManifestInput, scan_manifest_toml,
 };
-use crate::preds::UnknownTypeOracle;
 use crate::rule::{
     Applicability, BehaviorSpec, ClippyLintSpec, CompiledRule, Confidence, RuleDefault, RuleStatus,
     SemverImpact, VerifiedBy,
@@ -2335,10 +2336,10 @@ fn execute_single_rust_file(
     let mut off_rules: Vec<&CompiledRule> = Vec::new();
     for r in all_ast_rules {
         let (enabled, only_off_by_default) = config.is_rule_enabled(
-            &r.id,
-            &r.aliases,
-            r.status,
-            r.default,
+            &r.meta.id,
+            &r.meta.aliases,
+            r.meta.status,
+            r.meta.default,
             Some(&planned.pkg_dir),
         );
         if enabled {
@@ -2351,11 +2352,13 @@ fn execute_single_rust_file(
     let mut scanned_rules: Vec<String> = active_rules
         .iter()
         .filter(|r| {
-            planned.file_ctx.msrv >= r.since
-                && r.edition
+            planned.file_ctx.msrv >= r.meta.since
+                && r.meta
+                    .edition
                     .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
-                && (r.targets.is_empty() || r.targets.contains(&planned.file_ctx.target_kind))
-                && match (&r.requires_dependency, &planned.file_ctx.known_deps) {
+                && (r.meta.targets.is_empty()
+                    || r.meta.targets.contains(&planned.file_ctx.target_kind))
+                && match (&r.meta.requires_dependency, &planned.file_ctx.known_deps) {
                     (Some(dep), Some(deps)) => {
                         let norm = dep.replace('-', "_");
                         deps.contains(&norm) || deps.contains(dep)
@@ -2363,9 +2366,8 @@ fn execute_single_rust_file(
                     _ => true,
                 }
         })
-        .map(|r| r.id.clone())
+        .map(|r| r.meta.id.clone())
         .collect();
-    let inline_keeps = extract_file_inline_keeps(raw_text, &planned.rel_path, RuleTrack::Ast);
 
     let scan_outcome = run_with_silent_catch_unwind(|| {
         let dual = scan_file_dual(
@@ -2374,7 +2376,6 @@ fn execute_single_rust_file(
             &active_rules,
             &off_rules,
             scope_cache,
-            &UnknownTypeOracle,
             ScanFileOptions { eager_stats: false },
         );
         if let Some(scope) = dual.file_scope {
@@ -2399,6 +2400,13 @@ fn execute_single_rust_file(
                 };
             }
         };
+
+    let inline_keeps = extract_file_inline_keeps_excluding(
+        raw_text,
+        &planned.rel_path,
+        RuleTrack::Ast,
+        &string_literal_disk_ranges,
+    );
 
     for f in &active_findings {
         if !scanned_rules.contains(&f.rule_id) {

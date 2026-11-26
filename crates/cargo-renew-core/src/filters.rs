@@ -54,6 +54,34 @@ impl FileInlineKeeps {
         self.entries.is_empty() && self.warnings.is_empty()
     }
 
+    pub fn suppresses_finding(
+        &self,
+        rule_id: &str,
+        rule_aliases: &[String],
+        start_line: usize,
+        end_line: usize,
+        enclosing_anchor_lines: &[usize],
+    ) -> bool {
+        self.entries.iter().any(|entry| {
+            let rule_ok = entry
+                .rule_selectors
+                .iter()
+                .any(|sel| rule_name_matches(sel, rule_id, rule_aliases));
+            if !rule_ok {
+                return false;
+            }
+            if entry.line_no >= start_line && entry.line_no <= end_line {
+                return true;
+            }
+            if self.has_only_comments_or_attrs_between(entry.line_no, start_line) {
+                return true;
+            }
+            enclosing_anchor_lines.iter().any(|&anchor_line| {
+                self.has_only_comments_or_attrs_between(entry.line_no, anchor_line)
+            })
+        })
+    }
+
     fn has_only_comments_or_attrs_between(&self, comment_line: usize, anchor_line: usize) -> bool {
         if comment_line == 0 || anchor_line <= comment_line {
             return false;
@@ -77,6 +105,17 @@ pub fn extract_file_inline_keeps(
     rel_path: &str,
     track: RuleTrack,
 ) -> FileInlineKeeps {
+    extract_file_inline_keeps_excluding(raw_text, rel_path, track, &[])
+}
+
+/// Scans `raw_text` for inline `cargo-renew: keep` directives, ignoring any occurrence whose byte
+/// offset lies inside `excluded_ranges` (e.g., Rust string literals in source/test files).
+pub fn extract_file_inline_keeps_excluding(
+    raw_text: &str,
+    rel_path: &str,
+    track: RuleTrack,
+    excluded_ranges: &[Range<usize>],
+) -> FileInlineKeeps {
     if !raw_text.contains("cargo-renew:") {
         return FileInlineKeeps::default();
     }
@@ -84,14 +123,27 @@ pub fn extract_file_inline_keeps(
     let mut entries = Vec::new();
     let mut line_kinds = Vec::new();
     let mut warnings = Vec::new();
+    let mut line_byte_start = 0usize;
 
     for (idx, raw_line) in raw_text.split('\n').enumerate() {
         let line_no = idx + 1;
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let trimmed = line.trim();
+        let cur_line_start = line_byte_start;
+        line_byte_start += raw_line.len() + 1;
 
         let kind = classify_line_trivia(trimmed, track);
         line_kinds.push(kind);
+
+        if let Some(pos) = line.find("cargo-renew:") {
+            let abs_pos = cur_line_start + pos;
+            if excluded_ranges
+                .iter()
+                .any(|r| r.start <= abs_pos && abs_pos < r.end)
+            {
+                continue;
+            }
+        }
 
         let Some(comment_body) = extract_inline_directive_tail(line, track) else {
             continue;
@@ -519,22 +571,10 @@ fn build_rule_api_tokens_map(catalog: &CatalogBundle) -> BTreeMap<String, BTreeS
 
     for r in &catalog.ast_rules {
         let mut toks = BTreeSet::new();
-        for req in &r.requires {
+        for req in &r.meta.requires {
             collect_req_tokens(inv, req, &mut toks);
         }
-        for form in &r.forms {
-            for after in &form.after {
-                for req in &after.requires {
-                    collect_req_tokens(inv, req, &mut toks);
-                }
-            }
-        }
-        for after in &r.detector_after {
-            for req in &after.requires {
-                collect_req_tokens(inv, req, &mut toks);
-            }
-        }
-        out.insert(r.id.clone(), toks);
+        out.insert(r.meta.id.clone(), toks);
     }
 
     for mr in &catalog.manifest_rules {
@@ -990,9 +1030,9 @@ fn rule_name_matches(selector: &str, rule_id: &str, aliases: &[String]) -> bool 
 fn build_canonical_rule_lookup(catalog: &CatalogBundle) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for r in &catalog.ast_rules {
-        map.insert(r.id.clone(), r.id.clone());
-        for a in &r.aliases {
-            map.insert(a.clone(), r.id.clone());
+        map.insert(r.meta.id.clone(), r.meta.id.clone());
+        for a in &r.meta.aliases {
+            map.insert(a.clone(), r.meta.id.clone());
         }
     }
     for mr in &catalog.manifest_rules {
@@ -1015,25 +1055,11 @@ fn build_rule_since_bounds_lookup(
 ) -> BTreeMap<String, (RustMinorVersion, RustMinorVersion)> {
     let mut map = BTreeMap::new();
     for r in &catalog.ast_rules {
-        let mut max_s = r.since;
-        if let Some(cs) = r.const_since {
+        let mut max_s = r.meta.since;
+        if let Some(cs) = r.meta.const_since {
             max_s = max_s.max(cs);
         }
-        for form in &r.forms {
-            for after in &form.after {
-                max_s = max_s.max(after.since);
-                if let Some(cs) = after.const_since {
-                    max_s = max_s.max(cs);
-                }
-            }
-        }
-        for after in &r.detector_after {
-            max_s = max_s.max(after.since);
-            if let Some(cs) = after.const_since {
-                max_s = max_s.max(cs);
-            }
-        }
-        map.insert(r.id.clone(), (r.since, max_s));
+        map.insert(r.meta.id.clone(), (r.meta.since, max_s));
     }
     for mr in &catalog.manifest_rules {
         map.insert(mr.id.clone(), (mr.since, mr.since));
