@@ -44,17 +44,23 @@ requires = ["1.98::lib::strip_circumfix"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `&str` or `&[T]` and prefix/suffix patterns are compatible with `strip_circumfix`"
+check = "verify receiver is `&str` or `&[T]`, patterns are compatible, and eager evaluation of the suffix pattern is acceptable"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "the receiver is a custom type implementing `strip_prefix`/`strip_suffix` without `strip_circumfix`"
+keep-when = "the receiver is a custom type without `strip_circumfix` or the suffix pattern is expensive/side-effecting and must stay lazy"
 before-example = """
 let inner = s.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
 """
 after-example = """
 let inner = s.strip_circumfix('[', ']');
 """
+[entry.behavior]
+evaluation = "evaluates both `prefix` and `suffix` eagerly (previously the second pattern was evaluated lazily only when the first matched)"
+drop-order = "both pattern arguments remain alive until `strip_circumfix` returns"
+panic-overflow = "same"
+evaluation-count = "evaluates the second pattern even when the first pattern does not match"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "bool-ok-or"
@@ -101,7 +107,7 @@ default = "on"
 check = "verify the matched scrutinee implements `Debug` (required by `assert_matches!` panic formatting)"
 verified-by = "build"
 semver = "none"
-keep-when = "the assertion inspects a negated pattern (`assert!(!matches!(...))`) or custom test macro"
+keep-when = "the scrutinee type does not implement `Debug`, or the assertion inspects a negated pattern (`assert!(!matches!(...))`) or custom test macro"
 before-example = """
 assert!(matches!(res, Ok(x) if x > 0));
 """
@@ -129,9 +135,8 @@ status = "stable"
 default = "on"
 check = "verify receiver is a slice (`&[T]`) so `array_windows` yields `&[T; N]` without bounds checks"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "window size `N` is determined at runtime or receiver is a custom type"
+keep-when = "window size `N` is determined at runtime, downstream code expects `&[T]` rather than `&[T; N]`, or receiver is a custom type"
 before-example = """
 for w in data.windows(2) {
     let diff = w[1] - w[0];
@@ -142,6 +147,13 @@ for &[a, b] in data.array_windows() {
     let diff = b - a;
 }
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "same"
+panic-overflow = "compile-time error when `N == 0` instead of runtime panic"
+evaluation-count = "same"
+type-inference = "iterator yields `&[T; N]` instead of `&[T]`, which may break downstream generics expecting `&[T]` without coercion"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "result-flatten"

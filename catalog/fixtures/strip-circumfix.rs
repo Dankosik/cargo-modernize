@@ -24,3 +24,7 @@ pub fn negative_non_propagating_try(s: &str) -> Option<&str> {
     let fallback = s.strip_prefix('[')?.strip_suffix(']').unwrap_or("");
     Some(fallback)
 }
+
+pub fn negative_escaping_try_in_lazy_suffix<'a>(s: &'a str, suffix: Option<char>) -> Option<&'a str> {
+    s.strip_prefix('[').and_then(|inner| inner.strip_suffix(suffix?))
+}

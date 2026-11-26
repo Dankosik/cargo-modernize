@@ -5,6 +5,20 @@ pub fn positive(flag: bool, make_err: impl Fn() -> &'static str) -> (Result<(), 
     (a, b, c)
 }
 
+pub fn positive_guard_negated(valid: bool) -> Result<(), &'static str> {
+    if !valid { //~ bool-ok-or
+        return Err("invalid");
+    }
+    Ok(())
+}
+
+pub fn positive_guard_neq(a: usize, b: usize) -> Result<(), &'static str> {
+    if a != b { //~ bool-ok-or
+        return Err("mismatch");
+    }
+    Ok(())
+}
+
 pub fn negative(opt: Option<i32>, flag: bool) -> (Result<i32, &'static str>, Result<i32, &'static str>) {
     let a = if let Some(v) = opt { Ok(v) } else { Err("missing") };
     let b = if flag { Ok(1) } else { Err("bad") };
@@ -23,6 +37,51 @@ pub fn negative_else_if(primary: bool, secondary: bool) -> Result<(), &'static s
         Err("primary")
     } else if secondary {
         Err("secondary")
+    } else {
+        Ok(())
+    }
+}
+
+pub fn negative_compound_and_ordering_guards(enabled: bool, local: bool, value: f64) -> Result<(), &'static str> {
+    if enabled && !local {
+        return Err("requires local dev");
+    }
+    if !value.is_finite() || value <= 0.0 {
+        return Err("must be finite positive");
+    }
+    if value > 100.0 {
+        return Err("too large");
+    }
+    Ok(())
+}
+
+pub fn negative_positive_guard_and_multi_guard_symmetry(empty: bool, valid: bool) -> Result<(), &'static str> {
+    if empty {
+        return Err("empty");
+    }
+    if !valid {
+        return Err("invalid");
+    }
+    Ok(())
+}
+
+pub fn negative_method_guard_empty(s: &str) -> Result<(), &'static str> {
+    if s.trim().is_empty() {
+        return Err("empty");
+    }
+    Ok(())
+}
+
+pub fn negative_method_guard_is_none(opt: Option<i32>) -> Result<(), &'static str> {
+    if opt.is_none() {
+        return Err("missing");
+    }
+    Ok(())
+}
+
+pub fn negative_reversed_compound_if_else(a: bool, b: bool) -> Result<(), &'static str> {
+    if a && !b {
+        Err("bad")
     } else {
         Ok(())
     }

@@ -440,6 +440,7 @@ verified-by = "build"
 behavior = "none"
 semver = "none"
 keep-when = "receiver is a custom type implementing `get_or_insert_with` without `get_or_insert_default`"
+clippy-lint = { name = "clippy::unwrap_or_default", relation = "same-fix" }
 before-example = """
 let list = opt.get_or_insert_with(Default::default);
 """
@@ -508,18 +509,24 @@ message = "use standard `core::pin::pin!` macro (stabilized in Rust 1.68) instea
 requires = ["1.68::lib::pin_macro"]
 confidence = "check"
 status = "stable"
-default = "on"
-check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place"
+default = "off"
+check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place; rewrite statement as `let mut x = core::pin::pin!(x);`"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "re-pinning multiple identifiers in one `tokio::pin!(a, b)` invocation or supporting MSRV < 1.68"
+keep-when = "in-place variable shadowing (`tokio::pin!(fut)`), multi-binding `tokio::pin!(a, b)`, or MSRV < 1.68 is preferred"
 before-example = """
 tokio::pin!(fut);
 """
 after-example = """
 let mut fut = core::pin::pin!(fut);
 """
+[entry.behavior]
+evaluation = "expression returning `Pin<&mut T>` rather than a statement shadowing `x` in place"
+drop-order = "temporary lifetime extension anchors the pinned value to the `let` binding; moving the expression into a nested scope changes drop timing"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "fs-exists"
@@ -556,7 +563,6 @@ status = "stable"
 default = "on"
 check = "verify operands are pointers or references (not integers)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
 keep-when = "comparing wide-pointer metadata (slice length or vtable) in addition to data address"
 before-example = """
@@ -565,6 +571,13 @@ if p1 as *const () == p2 as *const () {}
 after-example = """
 if core::ptr::addr_eq(p1, p2) {}
 """
+[entry.behavior]
+evaluation = "compares data addresses without exposing pointer provenance (ignores wide-pointer metadata, matching `*const ()` casts)"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "string-leak"
@@ -579,7 +592,6 @@ status = "stable"
 default = "on"
 check = "verify receiver is `String`"
 verified-by = "build"
-behavior = "none"
 semver = "none"
 keep-when = "receiver is a custom type or shrinking spare capacity before leaking is explicitly desired"
 before-example = """
@@ -588,6 +600,13 @@ let static_s: &'static mut str = Box::leak(s.into_boxed_str());
 after-example = """
 let static_s: &'static mut str = s.leak();
 """
+[entry.behavior]
+evaluation = "leaks existing buffer directly without shrinking spare capacity (unlike `into_boxed_str()`, which reallocates when `capacity > len`)"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "size-of-prelude"

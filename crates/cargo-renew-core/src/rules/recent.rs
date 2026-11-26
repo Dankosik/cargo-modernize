@@ -148,13 +148,21 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             };
             if a1.len() == 1 && a2.len() == 1 && ast_utils::path_eq_segments(&r2, &[&param]) {
-                let (p, q) = match (strip_raw_ident(m1.text()), strip_raw_ident(m2.text())) {
-                    ("strip_prefix", "strip_suffix") => (&a1[0], &a2[0]),
-                    ("strip_suffix", "strip_prefix") => (&a2[0], &a1[0]),
-                    _ => return,
-                };
+                let (p, q, lazy_arg) =
+                    match (strip_raw_ident(m1.text()), strip_raw_ident(m2.text())) {
+                        ("strip_prefix", "strip_suffix") => (&a1[0], &a2[0], &a2[0]),
+                        ("strip_suffix", "strip_prefix") => (&a2[0], &a1[0], &a2[0]),
+                        _ => return,
+                    };
                 if ast_utils::mentions_ident(q, &param) || ast_utils::mentions_ident(p, &param) {
                     ctx.reject(n, "pattern references closure parameter");
+                    return;
+                }
+                if subtree_has_escaping_control_flow(lazy_arg) {
+                    ctx.reject(
+                        n,
+                        "second pattern contains escaping control flow and cannot be lifted out of `and_then`",
+                    );
                     return;
                 }
                 let repl = format!(
@@ -187,6 +195,13 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 );
                 return;
             }
+            if subtree_has_escaping_control_flow(&args[0]) {
+                ctx.reject(
+                    n,
+                    "suffix pattern contains escaping control flow that previously ran only when `strip_prefix` matched",
+                );
+                return;
+            }
             let repl = format!(
                 "{}.strip_circumfix({}, {})",
                 sugg::recv(&s),
@@ -212,6 +227,13 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && a2.len() == 1
         && same_pure_expr(&s1, &s2)
     {
+        if subtree_has_escaping_control_flow(&a2[0]) {
+            ctx.reject(
+                n,
+                "suffix pattern contains escaping control flow that previously ran only when `starts_with` was true",
+            );
+            return;
+        }
         // `s.starts_with(p) && s.ends_with(q)` is NOT equivalent to `s.strip_circumfix(p, q).is_some()`
         // when `p` and `q` can overlap (e.g. `s = "\""` with `p = '"', q = '"'`, or `s = "aba"` with `"ab"`, `"ba"`).
         if !patterns_cannot_overlap(&a1[0], &a2[0]) {
@@ -279,6 +301,133 @@ fn extract_err_arg(expr: &SyntaxNode) -> Option<SyntaxNode> {
         .or_else(|| ast_utils::extract_call_1(&e, &["std", "result", "Result", "Err"]))
 }
 
+/// Returns `true` when negating `cond` via `sugg::negate_recv` would emit an unreadable
+/// `(!(...))` wrapper (compound `&&`/`||`, ordering comparisons `<`/`<=`/`>`/`>=` that cannot be
+/// flipped safely due to `NaN`, or other non-atomic expressions).
+fn negation_requires_compound_wrap(cond: &SyntaxNode) -> bool {
+    let stripped = ast_utils::peel_parens(cond);
+    if stripped.kind() == SyntaxKind::LITERAL {
+        return false;
+    }
+    if stripped.kind() == SyntaxKind::PREFIX_EXPR
+        && stripped
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+    {
+        return false;
+    }
+    if stripped.kind() == SyntaxKind::BIN_EXPR {
+        let is_eq_or_neq = stripped
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !crate::syntax_adapter::is_noise_kind(t.kind()))
+            .is_some_and(|op| matches!(op.kind(), SyntaxKind::EQ2 | SyntaxKind::NEQ));
+        return !is_eq_or_neq;
+    }
+    !matches!(
+        stripped.kind(),
+        SyntaxKind::PATH_EXPR
+            | SyntaxKind::CALL_EXPR
+            | SyntaxKind::METHOD_CALL_EXPR
+            | SyntaxKind::FIELD_EXPR
+            | SyntaxKind::INDEX_EXPR
+            | SyntaxKind::MACRO_EXPR
+    )
+}
+
+/// For early-return guard clauses (`if cond { return Err(e); } Ok(())`), only suggest rewriting
+/// when the condition is single-line and negating it stays clean and concise:
+/// - `!inner` (removes negation),
+/// - `a == b` / `a != b` (flips equality without introducing `!`),
+/// - a simple boolean flag/field (`flag`, `self.expired`), never calls/method chains (`!x.is_none()`,
+///   `!s.trim().is_empty()`) or compound/ordering expressions (`!(a && !b)`, `!(x > max)`).
+fn guard_cond_negates_cleanly(cond: &SyntaxNode) -> bool {
+    if cond.text().to_string().contains('\n') {
+        return false;
+    }
+    let stripped = ast_utils::peel_parens(cond);
+    if matches!(
+        stripped.kind(),
+        SyntaxKind::PATH_EXPR | SyntaxKind::FIELD_EXPR
+    ) {
+        return true;
+    }
+    if stripped.kind() == SyntaxKind::PREFIX_EXPR
+        && stripped
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+        && stripped.last_child().is_some()
+    {
+        return true;
+    }
+    if stripped.kind() == SyntaxKind::BIN_EXPR {
+        return stripped
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !crate::syntax_adapter::is_noise_kind(t.kind()))
+            .is_some_and(|op| matches!(op.kind(), SyntaxKind::EQ2 | SyntaxKind::NEQ));
+    }
+    false
+}
+
+/// Returns `true` when `stmt_list` has an earlier `if ... { return Err(...); }` guard before the
+/// final guard pair, so rewriting only the last guard would break vertical validation symmetry.
+fn has_preceding_err_return_guard(stmt_list: &SyntaxNode) -> bool {
+    let stmts: Vec<SyntaxNode> = stmt_list
+        .children()
+        .filter(|c| c.kind() != SyntaxKind::ATTR)
+        .collect();
+    if stmts.len() < 3 {
+        return false;
+    }
+    for stmt in &stmts[..stmts.len() - 2] {
+        let if_node = if stmt.kind() == SyntaxKind::EXPR_STMT {
+            let Some(first) = stmt.first_child() else {
+                continue;
+            };
+            first
+        } else {
+            stmt.clone()
+        };
+        let Some(if_expr) = ast::IfExpr::cast(if_node) else {
+            continue;
+        };
+        if if_expr.else_branch().is_some() {
+            continue;
+        }
+        let Some(then_blk) = if_expr.then_branch() else {
+            continue;
+        };
+        let Some(inner_sl) = then_blk.stmt_list() else {
+            continue;
+        };
+        let inner_stmts: Vec<SyntaxNode> = inner_sl
+            .syntax()
+            .children()
+            .filter(|c| c.kind() != SyntaxKind::ATTR)
+            .collect();
+        if inner_stmts.len() != 1 {
+            continue;
+        }
+        let only = if inner_stmts[0].kind() == SyntaxKind::EXPR_STMT {
+            let Some(first) = inner_stmts[0].first_child() else {
+                continue;
+            };
+            first
+        } else {
+            inner_stmts[0].clone()
+        };
+        if let Some(ret) = ast::ReturnExpr::cast(only)
+            && ret
+                .expr()
+                .is_some_and(|e| extract_err_arg(e.syntax()).is_some())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     // Form A: `cond.then_some(()).ok_or(e)` / `cond.then_some(()).ok_or_else(f)`
     if let Some((recv, m, args)) = ast_utils::match_method_call(n)
@@ -336,6 +485,13 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             return;
         };
+        if negate && negation_requires_compound_wrap(cond.syntax()) {
+            ctx.reject(
+                n,
+                "negating a compound or ordering condition for `bool::ok_or` produces unreadable `(!(...))`",
+            );
+            return;
+        }
         let recv = if negate {
             sugg::negate_recv(cond.syntax())
         } else {
@@ -358,7 +514,7 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
-    // Form C: Early-return pair at tail of callable: `if cond { return Err(e); } Ok(())`
+    // Form C: Early-return pair at tail of callable: `if !cond { return Err(e); } Ok(())`
     if n.kind() == SyntaxKind::STMT_LIST
         && let Some((cond, ret_val, tail_val, span)) = ast_utils::match_if_return_pair(n)
         && expr_is_tail_of_callable(&tail_val)
@@ -368,6 +524,20 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && is_ok_unit(&tail_val)
         && let Some(err_expr) = extract_err_arg(&ret_val)
     {
+        if !guard_cond_negates_cleanly(&cond) {
+            ctx.reject(
+                n,
+                "early-return guard condition does not simplify cleanly under negation (keep `if ... { return Err(...); }` for readability)",
+            );
+            return;
+        }
+        if has_preceding_err_return_guard(n) {
+            ctx.reject(
+                n,
+                "preceded by another `if ... { return Err(...); }` guard in the same block; keeping final guard preserves validation symmetry",
+            );
+            return;
+        }
         let recv = sugg::negate_recv(&cond);
         let repl = if is_pure_value_expr(&err_expr) {
             format!("{recv}.ok_or({})", err_expr.text())
@@ -452,23 +622,42 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     if let Some(m_args) = extract_matches_args(&cond_expr) {
-        let qual = sugg::qualify(ctx, n, core_m, std_m);
+        let Some(qual) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
+            return;
+        };
         let msg = rest_msg
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map_or(String::new(), |m| format!(", {m}"));
-        ctx.emit(n.text_range(), Some(format!("{qual}!({m_args}{msg})")))
+        let repl = if sugg::ends_with_line_comment(&m_args) {
+            format!("{qual}!({m_args}\n{msg})")
+        } else {
+            format!("{qual}!({m_args}{msg})")
+        };
+        ctx.emit(n.text_range(), Some(repl))
             .verified_by(VerifiedBy::Build);
-    } else {
-        let matches_count = ast_utils::flatten_bin_op(&cond_expr, SyntaxKind::AMP2)
-            .into_iter()
-            .filter(|e| extract_matches_args(&ast_utils::peel_parens(e)).is_some())
-            .count();
-        if matches_count >= 2 {
-            ctx.emit(n.text_range(), None)
-                .verified_by(VerifiedBy::Reading);
-        }
+    } else if count_all_matches_tree(&cond_expr, &extract_matches_args).is_some_and(|c| c >= 2) {
+        ctx.emit(n.text_range(), None)
+            .verified_by(VerifiedBy::Reading);
     }
+}
+
+fn count_all_matches_tree(
+    expr: &SyntaxNode,
+    extract_matches_args: &impl Fn(&SyntaxNode) -> Option<String>,
+) -> Option<usize> {
+    let e = ast_utils::peel_parens(expr);
+    if extract_matches_args(&e).is_some() {
+        return Some(1);
+    }
+    if let Some((lhs, rhs)) = ast_utils::match_bin_op(&e, SyntaxKind::AMP2)
+        .or_else(|| ast_utils::match_bin_op(&e, SyntaxKind::PIPE2))
+    {
+        let a = count_all_matches_tree(&lhs, extract_matches_args)?;
+        let b = count_all_matches_tree(&rhs, extract_matches_args)?;
+        return Some(a + b);
+    }
+    None
 }
 
 // ============================================================================
@@ -1206,35 +1395,74 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
     id: "map-or-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["map", "unwrap_or_default"]),
+    filter: DetectorFilter::any_ident(&["unwrap_or_default", "map_or_else"]),
     scans_macro_defs: false,
     check: check_map_or_default,
 };
+
+fn is_default_supplier(arg: &SyntaxNode) -> bool {
+    let a = ast_utils::peel_parens(arg);
+    let is_default_path = |p: &SyntaxNode| {
+        ast_utils::path_eq_segments(p, &["Default", "default"])
+            || ast_utils::path_eq_segments(p, &["core", "default", "Default", "default"])
+            || ast_utils::path_eq_segments(p, &["std", "default", "Default", "default"])
+    };
+    if is_default_path(&a) {
+        return true;
+    }
+    if let Some(cl) = ast::ClosureExpr::cast(a)
+        && let Some(pl) = cl.param_list()
+        && let Some(body) = cl.body()
+    {
+        let params: Vec<ast::Param> = pl.params().collect();
+        let params_ok = match params.as_slice() {
+            [] => true,
+            [only] => only
+                .pat()
+                .is_some_and(|p| p.syntax().kind() == SyntaxKind::WILDCARD_PAT),
+            _ => false,
+        };
+        if params_ok
+            && let Some((callee, c_args)) =
+                ast_utils::match_call(&ast_utils::peel_blocks_and_parens(body.syntax()))
+            && c_args.is_empty()
+            && is_default_path(&callee)
+        {
+            return true;
+        }
+    }
+    false
+}
 
 fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if strip_raw_ident(m.text()) != "unwrap_or_default" || !args.is_empty() {
-        return;
+    let m_name = strip_raw_ident(m.text());
+    if m_name == "unwrap_or_default" && args.is_empty() {
+        let Some((inner_recv, map_args, via_ufcs, _qual)) =
+            ast_utils::match_method_or_ufcs(&recv, "map")
+        else {
+            return;
+        };
+        if map_args.len() != 1 {
+            return;
+        }
+        let repl = format!(
+            "{}.map_or_default({})",
+            sugg::recv(&inner_recv),
+            map_args[0].text()
+        );
+        ctx.emit(n.text_range(), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .via_ufcs(via_ufcs)
+            .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
+    } else if m_name == "map_or_else" && args.len() == 2 && is_default_supplier(&args[0]) {
+        let repl = format!("{}.map_or_default({})", sugg::recv(&recv), args[1].text());
+        ctx.emit(n.text_range(), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
     }
-    let Some((inner_recv, map_args, via_ufcs, _qual)) =
-        ast_utils::match_method_or_ufcs(&recv, "map")
-    else {
-        return;
-    };
-    if map_args.len() != 1 {
-        return;
-    }
-    let repl = format!(
-        "{}.map_or_default({})",
-        sugg::recv(&inner_recv),
-        map_args[0].text()
-    );
-    ctx.emit(n.text_range(), Some(repl))
-        .verified_by(VerifiedBy::Build)
-        .via_ufcs(via_ufcs)
-        .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
 }
 
 // ============================================================================

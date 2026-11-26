@@ -53,7 +53,7 @@ fn wrap_parens_safely(trimmed: &str) -> String {
     }
 }
 
-fn ends_with_line_comment(s: &str) -> bool {
+pub(crate) fn ends_with_line_comment(s: &str) -> bool {
     let lexed = LexedBuffer::new(s, RustEdition::Edition2024);
     for idx in (0..lexed.len()).rev() {
         let kind = lexed.kind(idx);
