@@ -23,3 +23,13 @@ pub fn negative(v: &mut Vec<i32>) -> (Option<i32>, Option<i32>) {
     };
     (already, ref_pat)
 }
+
+pub fn negative_else_if(bypass: bool, v: &mut Vec<i32>) -> Option<i32> {
+    if bypass {
+        Some(0)
+    } else if v.last().is_some_and(|x| *x > 0) {
+        v.pop()
+    } else {
+        None
+    }
+}

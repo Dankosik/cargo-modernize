@@ -17,3 +17,13 @@ pub fn negative_escaping_try(flag: bool, make: impl Fn() -> Result<&'static str,
     }
     Ok(())
 }
+
+pub fn negative_else_if(primary: bool, secondary: bool) -> Result<(), &'static str> {
+    if primary {
+        Err("primary")
+    } else if secondary {
+        Err("secondary")
+    } else {
+        Ok(())
+    }
+}

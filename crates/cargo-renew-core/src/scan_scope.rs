@@ -160,7 +160,7 @@ pub enum RuleTrack {
     Text,
 }
 
-/// De-conflicted, fingerprinted finding ready for filtering (`T05`), reporting (`T03`), or fixing (`T14`).
+/// De-conflicted, fingerprinted finding ready for filtering (`T05`) and reporting (`T03`).
 #[derive(Debug, Clone)]
 pub struct WorkspaceFinding {
     pub track: RuleTrack,

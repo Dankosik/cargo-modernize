@@ -189,7 +189,7 @@ pub fn negate_recv(expr: &SyntaxNode) -> String {
     if neg == "true" || neg == "false" {
         return neg;
     }
-    format!("({neg})")
+    wrap_parens_safely(neg.trim())
 }
 
 /// Selects `std_path` when `std` is unconditionally active at `at`, or `core_path` in `#![no_std]` /
@@ -548,6 +548,53 @@ mod tests {
         assert_eq!(negate(&lt), "!(x < 1.0)");
         let gte = parse_snippet("x >= y", FragmentEntryPoint::Expr, ed).unwrap();
         assert_eq!(negate(&gte), "!(x >= y)");
+    }
+
+    #[test]
+    fn negate_recv_and_wrap_parens_safely_handle_trailing_line_comments() {
+        assert_eq!(
+            wrap_parens_safely("a != b // keep comment"),
+            "(a != b // keep comment\n)"
+        );
+        assert_eq!(
+            wrap_parens_safely("!flag // keep comment"),
+            "(!flag // keep comment\n)"
+        );
+        assert_eq!(
+            wrap_parens_safely("url != \"https://example.com\""),
+            "(url != \"https://example.com\")"
+        );
+
+        let ed = RustEdition::Edition2024;
+        for src in [
+            "a == b",
+            "flag",
+            "x < 1.0",
+            "url == \"https://example.com\"",
+            "a == (b // comment inside rhs\n)",
+        ] {
+            let expr = parse_snippet(src, FragmentEntryPoint::Expr, ed).unwrap();
+            let rendered = negate_recv(&expr);
+            let call = format!("{rendered}.ok_or(err)");
+            assert!(
+                parse_snippet(&call, FragmentEntryPoint::Expr, ed).is_ok(),
+                "negate_recv({src:?}) produced unparseable receiver: {call:?}"
+            );
+        }
+
+        // Also test a real `SyntaxNode` from `parse_source_file` whose text ends with a `//` comment:
+        // `negate_recv` must never swallow the closing `)` behind the comment.
+        let parsed_comment_expr = crate::syntax_adapter::parse_source_file("x // trailing", ed);
+        let rendered_comment = negate_recv(&parsed_comment_expr.root);
+        assert!(
+            parse_snippet(
+                &format!("{rendered_comment}.ok_or(err)"),
+                FragmentEntryPoint::Expr,
+                ed
+            )
+            .is_ok(),
+            "negate_recv on trailing-comment node must stay parseable: {rendered_comment:?}"
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
 };
 use crate::sugg::ReplacementKind;
-use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode, TextRange};
+use crate::syntax_adapter::{AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast};
 use std::sync::Arc;
 
 /// Declarative prefilter metadata so inactive rules cost zero AST node callbacks.
@@ -420,6 +420,18 @@ pub fn all_rule_specs() -> &'static [&'static RuleSpec] {
         .as_slice()
 }
 
+/// Returns `true` when `n` is an `IF_EXPR` standing directly as the `else if` branch of an outer
+/// `IF_EXPR`. Replacing such a branch with a bare non-`if` expression produces syntactically invalid
+/// Rust (`if a { ... } else expr`).
+pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
+    n.parent().and_then(ast::IfExpr::cast).is_some_and(|outer| {
+        matches!(
+            outer.else_branch(),
+            Some(ast::ElseBranch::IfExpr(ref inner)) if inner.syntax() == n
+        )
+    })
+}
+
 /// Looks up an executable `RuleSpec` by its canonical kebab-case rule ID.
 pub fn find_rule_spec(id: &str) -> Option<&'static RuleSpec> {
     all_rule_specs().iter().copied().find(|spec| spec.id == id)
@@ -483,5 +495,54 @@ pub fn demo(map: &BTreeMap<u32, Vec<&str>>) {
             FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
         let out = scan_file_default(src, &fc, &cat.ast_rules);
         assert!(out.findings.iter().any(|f| f.rule_id == "trim-affix"));
+    }
+
+    #[test]
+    fn supersedes_resolves_task_ready_over_let_else_and_local_key_over_cell_update() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let poll_src = r#"
+use core::task::Poll;
+pub fn poll_step(res: Poll<u32>) -> Poll<u32> {
+    let val = match res {
+        Poll::Pending => return Poll::Pending,
+        Poll::Ready(val) => val,
+    };
+    Poll::Ready(val + 1)
+}
+"#;
+        let poll_out = scan_file_default(poll_src, &fc, &cat.ast_rules);
+        let poll_ids: Vec<&str> = poll_out
+            .findings
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        assert_eq!(
+            poll_ids,
+            vec!["task-ready"],
+            "task-ready must supersede let-else on `let x = match ... {{ Poll::Pending => return Poll::Pending, Poll::Ready(x) => x }}`"
+        );
+
+        let tls_src = r#"
+use std::cell::Cell;
+fn inc(x: usize) -> usize { x + 1 }
+thread_local! { static COUNT: Cell<usize> = const { Cell::new(0) }; }
+pub fn bump() {
+    COUNT.with(|c| c.set(inc(c.get())));
+}
+"#;
+        let tls_out = scan_file_default(tls_src, &fc, &cat.ast_rules);
+        let tls_ids: Vec<&str> = tls_out
+            .findings
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        assert_eq!(
+            tls_ids,
+            vec!["local-key-cell-update"],
+            "local-key-cell-update must supersede inner cell-update"
+        );
     }
 }

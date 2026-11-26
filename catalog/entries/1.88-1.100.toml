@@ -555,6 +555,7 @@ track = "rust-ast"
 summary = "Use `KEY.update(f)` instead of `KEY.with(|c| c.set(f(c.get())))`"
 message = "use `LocalKey::<Cell<T>>::update` instead of `KEY.with(|c| c.set(f(c.get())))`"
 requires = ["1.99::lib::local_key_cell_update"]
+supersedes = ["cell-update"]
 confidence = "check"
 status = "stable"
 default = "on"

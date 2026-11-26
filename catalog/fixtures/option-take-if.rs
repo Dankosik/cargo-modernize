@@ -23,3 +23,13 @@ pub fn negative(opt: &mut Option<i32>) -> (Option<i32>, Option<i32>) {
     };
     (already, ref_pat)
 }
+
+pub fn negative_else_if(bypass: bool, opt: &mut Option<i32>) -> Option<i32> {
+    if bypass {
+        Some(0)
+    } else if opt.as_ref().is_some_and(|x| *x > 5) {
+        opt.take()
+    } else {
+        None
+    }
+}

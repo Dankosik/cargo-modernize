@@ -301,6 +301,13 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     // Form B: `if cond { Ok(()) } else { Err(e) }` and reversed
     if let Some(if_expr) = ast::IfExpr::cast(n.clone()) {
+        if super::is_else_if_branch(n) {
+            ctx.reject(
+                n,
+                "cannot replace an `else if` branch with a bare expression",
+            );
+            return;
+        }
         if ctx.is_unshadowed_prelude("Ok", n) == Tri::No
             || ctx.is_unshadowed_prelude("Err", n) == Tri::No
         {

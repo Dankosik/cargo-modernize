@@ -1179,6 +1179,13 @@ fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
+    if super::is_else_if_branch(n) {
+        ctx.reject(
+            n,
+            "cannot replace an `else if` branch with a bare expression",
+        );
+        return;
+    }
     let (Some(cond), Some(then_b)) = (if_expr.condition(), if_expr.then_branch()) else {
         return;
     };
@@ -1526,6 +1533,13 @@ fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
+    if super::is_else_if_branch(n) {
+        ctx.reject(
+            n,
+            "cannot replace an `else if` branch with a bare expression",
+        );
+        return;
+    }
     let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
         if_expr.condition(),
         if_expr.then_branch(),

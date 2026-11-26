@@ -2,7 +2,7 @@
 //!
 //! Separates CLI/argument usage rejections, `.cargo-renew.toml` configuration errors,
 //! catalog/rule compilation errors, workspace discovery failures, VCS diff errors, and I/O
-//! errors so CLI boundaries (`main.rs` and `T14` `--fix`/`--verify`/`--check`) map exit codes
+//! errors so CLI boundaries (`main.rs`, including `--check`) map exit codes
 //! (`0` / `1` / `2`) deterministically without string matching.
 
 use std::io;

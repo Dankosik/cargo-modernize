@@ -376,6 +376,7 @@ track = "rust-ast"
 summary = "Use `core::task::ready!(expr)` instead of `match expr { Poll::Ready(t) => t, Poll::Pending => return Poll::Pending }`"
 message = "use `core::task::ready!` instead of manually matching `Poll::Ready` / `Poll::Pending`"
 requires = ["1.64::lib::ready_macro"]
+supersedes = ["let-else"]
 confidence = "exact"
 status = "stable"
 default = "on"
