@@ -333,6 +333,7 @@ impl ResolveCtx<'_> {
         // 2. Glob imports: `local_globs` (`use super::super::*;`, `use crate::prelude::*;`) and `use super::*;`.
         let mut glob_hits: Vec<Res> = Vec::new();
         let mut unknown_glob = mod_scope.has_glob_other;
+        let mut unconditional_super_hit: Option<Res> = None;
 
         for glob_prefix in &mod_scope.local_globs {
             match self.lookup_via_glob_prefix(glob_prefix, segs, mod_scope, depth + 1, visited) {
@@ -347,7 +348,15 @@ impl ResolveCtx<'_> {
                 let mut branch_vis = visited.clone();
                 match self.lookup_in_module(segs, inline_par, depth + 1, &mut branch_vis) {
                     Some(Res::Unknown) => unknown_glob = true,
-                    Some(hit) => glob_hits.push(hit),
+                    Some(hit) => {
+                        if mod_scope.has_unconditional_glob_super
+                            && inline_par.bindings.contains_key(head)
+                            && !inline_par.cfg_guarded_bindings.contains(head)
+                        {
+                            unconditional_super_hit = Some(hit.clone());
+                        }
+                        glob_hits.push(hit);
+                    }
                     None => {}
                 }
             } else {
@@ -361,7 +370,17 @@ impl ResolveCtx<'_> {
                 } else {
                     match self.lookup_via_scopes(segs, &parents, depth + 1, visited) {
                         Some(Res::Unknown) => unknown_glob = true,
-                        Some(hit) => glob_hits.push(hit),
+                        Some(hit) => {
+                            let all_parents_uncond = mod_scope.has_unconditional_glob_super
+                                && parents.iter().all(|p| {
+                                    p.bindings.contains_key(head)
+                                        && !p.cfg_guarded_bindings.contains(head)
+                                });
+                            if all_parents_uncond {
+                                unconditional_super_hit = Some(hit.clone());
+                            }
+                            glob_hits.push(hit);
+                        }
                         None => {}
                     }
                 }
@@ -369,10 +388,19 @@ impl ResolveCtx<'_> {
         }
 
         if !glob_hits.is_empty() {
+            let merged = merge_branch_resolutions(&glob_hits);
             if unknown_glob {
+                // In compiling Rust code, an unconditional `use super::*;` that brings in an
+                // unconditional parent binding cannot be shadowed by an external glob (`use ext::*;`)
+                // without triggering `E0659` ambiguity, so the binding's target is definitive.
+                if let Some(definitive) = unconditional_super_hit
+                    && merged == definitive
+                {
+                    return Some(definitive);
+                }
                 return Some(Res::Unknown);
             }
-            return Some(merge_branch_resolutions(&glob_hits));
+            return Some(merged);
         }
 
         unknown_glob.then_some(Res::Unknown)

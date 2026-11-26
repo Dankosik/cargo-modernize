@@ -365,9 +365,10 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
         out.push('\n');
     }
 
-    let checks =
-        collect_distinct_check_clauses(sites.iter().filter_map(|s| s.check_condition.as_deref()));
-    if !checks.is_empty() {
+    // Show rule-level `check by ...:` in the header only for clauses shared across ALL displayed
+    // sites (never above `MachineApplicable` sites, which are already resolved and verified).
+    let header_checks = compute_shared_header_check_clauses(sites);
+    if !header_checks.is_empty() {
         let needs_build = sites
             .iter()
             .any(|s| s.verified_by == Some(VerifiedBy::Build));
@@ -377,7 +378,7 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
             "  check by reading: "
         };
         out.push_str(check_prefix);
-        out.push_str(&checks.join("; "));
+        out.push_str(&header_checks.join("; "));
         out.push('\n');
     }
 
@@ -455,6 +456,19 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
                             out.push('\n');
                         }
                     }
+                }
+            }
+
+            if bucket != ApplicabilityBucket::MachineApplicable {
+                let site_notes: Vec<&str> =
+                    collect_distinct_check_clauses(s.check_condition.as_deref())
+                        .into_iter()
+                        .filter(|c| !header_checks.contains(c))
+                        .collect();
+                if !site_notes.is_empty() {
+                    out.push_str("    note: ");
+                    out.push_str(&site_notes.join("; "));
+                    out.push('\n');
                 }
             }
         }
@@ -1035,6 +1049,35 @@ fn applicability_rustc_str(app: Applicability) -> &'static str {
     }
 }
 
+fn compute_shared_header_check_clauses<'a>(sites: &[&'a WorkspaceFinding]) -> Vec<&'a str> {
+    let items: Vec<(Option<Applicability>, Option<&'a str>)> = sites
+        .iter()
+        .map(|s| (s.applicability, s.check_condition.as_deref()))
+        .collect();
+    shared_header_check_clauses(&items)
+}
+
+fn shared_header_check_clauses<'a>(
+    sites: &[(Option<Applicability>, Option<&'a str>)],
+) -> Vec<&'a str> {
+    if sites.is_empty()
+        || sites
+            .iter()
+            .any(|(app, _)| *app == Some(Applicability::MachineApplicable))
+    {
+        return Vec::new();
+    }
+    let per_site: Vec<Vec<&'a str>> = sites
+        .iter()
+        .map(|(_, cc)| collect_distinct_check_clauses(*cc))
+        .collect();
+    per_site[0]
+        .iter()
+        .copied()
+        .filter(|clause| per_site[1..].iter().all(|cs| cs.contains(clause)))
+        .collect()
+}
+
 fn collect_distinct_check_clauses<'a>(iter: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut checks = Vec::new();
     for cc in iter {
@@ -1105,6 +1148,41 @@ mod tests {
                 "    Ok(())",
                 "}"
             ]
+        );
+    }
+
+    #[test]
+    fn shared_header_check_clauses_omits_checks_when_machine_applicable_and_keeps_common_c3_checks()
+    {
+        // All `MachineApplicable` -> empty header.
+        assert!(
+            shared_header_check_clauses(&[(Some(Applicability::MachineApplicable), None)])
+                .is_empty()
+        );
+        // Mixed `MachineApplicable` + `MaybeIncorrect` -> empty header (site shows its own `note:`).
+        assert!(
+            shared_header_check_clauses(&[
+                (Some(Applicability::MachineApplicable), None),
+                (
+                    Some(Applicability::MaybeIncorrect),
+                    Some("inside `dbg!(...)`: rewriting changes printed expression text"),
+                ),
+            ])
+            .is_empty()
+        );
+        // All `MaybeIncorrect` sharing a rule check + one extra downgrade clause -> only shared clause in header.
+        assert_eq!(
+            shared_header_check_clauses(&[
+                (
+                    Some(Applicability::MaybeIncorrect),
+                    Some("verify receiver is `Option<T>`"),
+                ),
+                (
+                    Some(Applicability::MaybeIncorrect),
+                    Some("verify receiver is `Option<T>`; under enclosing #[expect(clippy::all)]"),
+                ),
+            ]),
+            vec!["verify receiver is `Option<T>`"]
         );
     }
 }

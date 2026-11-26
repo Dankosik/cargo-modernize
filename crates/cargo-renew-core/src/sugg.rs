@@ -43,6 +43,196 @@ pub(crate) fn recv(expr: &SyntaxNode) -> String {
     }
 }
 
+/// Lexer-safe reindentation for a multi-line Rust expression moved from a line indented by
+/// `source_indent` onto a line indented by `target_indent`.
+///
+/// Rewrites **only** `SyntaxKind::WHITESPACE` tokens immediately following `\n`, preserving
+/// multi-line string literals (`"..."`, `r#"..."#`, `b"..."`, `c"..."`), block comments, and
+/// `\r\n` line endings byte-for-byte.
+pub(crate) fn reindent_multiline_expr(
+    expr_text: &str,
+    source_indent: &str,
+    target_indent: &str,
+    edition: RustEdition,
+) -> String {
+    if !expr_text.contains('\n') || source_indent == target_indent {
+        return expr_text.to_string();
+    }
+    let lexed = LexedBuffer::new(expr_text, edition);
+    let mut out = String::with_capacity(expr_text.len() + 32);
+    for idx in 0..lexed.len() {
+        let text = lexed.text(idx);
+        if lexed.kind(idx) != SyntaxKind::WHITESPACE || !text.contains('\n') {
+            out.push_str(text);
+            continue;
+        }
+        let mut segs = text.split('\n');
+        if let Some(first) = segs.next() {
+            out.push_str(first);
+        }
+        let rest: Vec<&str> = segs.collect();
+        let last_pos = rest.len().saturating_sub(1);
+        for (seg_i, seg) in rest.into_iter().enumerate() {
+            out.push('\n');
+            if seg_i < last_pos {
+                // Blank line between consecutive newlines: keep `\r` if CRLF, avoid trailing spaces.
+                if seg.ends_with('\r') {
+                    out.push('\r');
+                }
+            } else if idx + 1 < lexed.len() {
+                // Leading indentation immediately before the next Rust token on this line.
+                let stripped = strip_indent_prefix(seg, source_indent);
+                out.push_str(target_indent);
+                out.push_str(stripped);
+            } else if seg.ends_with('\r') {
+                out.push('\r');
+            }
+        }
+    }
+    out
+}
+
+/// Reindents a `SyntaxNode`'s source text from its original host line indentation to `target_indent`.
+pub(crate) fn reindent_node(node: &SyntaxNode, target_indent: &str, ctx: &RuleCtx<'_>) -> String {
+    let raw = node.text().to_string();
+    let source_indent = ctx.line_indent(node);
+    reindent_multiline_expr(&raw, source_indent, target_indent, ctx.edition())
+}
+
+/// Lexer-safe reindentation for a multi-line macro token-tree block (e.g. `assert_matches!` args),
+/// shifting all non-empty lines to `target_indent` while preserving relative indentation and never
+/// modifying contents of multi-line string/raw-string literals.
+pub(crate) fn reindent_multiline_block(
+    raw: &str,
+    target_indent: &str,
+    edition: RustEdition,
+) -> String {
+    // Trim leading/trailing blank lines at exact line boundaries so `LexedBuffer` sees valid Rust tokens.
+    let mut start_byte = 0usize;
+    for chunk in raw.split_inclusive('\n') {
+        if chunk.trim().is_empty() {
+            start_byte += chunk.len();
+        } else {
+            break;
+        }
+    }
+    let mut end_byte = raw.len();
+    while end_byte > start_byte {
+        let slice = &raw[start_byte..end_byte];
+        let last_nl = slice.rfind('\n');
+        let tail = match last_nl {
+            Some(pos) => &slice[pos + 1..],
+            None => slice,
+        };
+        if tail.trim().is_empty() {
+            end_byte = match last_nl {
+                Some(pos) => start_byte + pos,
+                None => start_byte,
+            };
+        } else {
+            break;
+        }
+    }
+    let kept = &raw[start_byte..end_byte];
+    if kept.is_empty() {
+        return String::new();
+    }
+
+    let first_line_leading = kept
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    let first_has_no_indent = first_line_leading == 0
+        && start_byte == 0
+        && !raw.starts_with(['\n', '\r'])
+        && kept.contains('\n');
+
+    let lexed = LexedBuffer::new(kept, edition);
+    let mut min_spaces: Option<usize> = if first_has_no_indent {
+        None
+    } else {
+        Some(kept.bytes().take_while(|&b| b == b' ').count())
+    };
+
+    for idx in 0..lexed.len() {
+        if lexed.kind(idx) != SyntaxKind::WHITESPACE {
+            continue;
+        }
+        let text = lexed.text(idx);
+        if !text.contains('\n') || idx + 1 >= lexed.len() {
+            continue;
+        }
+        if let Some(after_last_nl) = text.rsplit('\n').next() {
+            let sp = after_last_nl.bytes().take_while(|&b| b == b' ').count();
+            min_spaces = Some(min_spaces.map_or(sp, |cur| cur.min(sp)));
+        }
+    }
+
+    let strip_n = min_spaces.unwrap_or(0);
+    let mut out = String::with_capacity(kept.len() + target_indent.len() * 4);
+
+    // Emit line 0's reindented prefix.
+    let mut start_idx = 0usize;
+    if !lexed.is_empty() && lexed.kind(0) == SyntaxKind::WHITESPACE && !lexed.text(0).contains('\n')
+    {
+        let ws0 = lexed.text(0);
+        let stripped = strip_leading_spaces(ws0, strip_n);
+        out.push_str(target_indent);
+        out.push_str(stripped);
+        start_idx = 1;
+    } else {
+        out.push_str(target_indent);
+    }
+
+    for idx in start_idx..lexed.len() {
+        let text = lexed.text(idx);
+        if lexed.kind(idx) != SyntaxKind::WHITESPACE || !text.contains('\n') {
+            out.push_str(text);
+            continue;
+        }
+        let mut segs = text.split('\n');
+        if let Some(before_nl) = segs.next() {
+            // Trim trailing horizontal spaces before newline, preserving `\r` if CRLF.
+            if before_nl.ends_with('\r') {
+                out.push('\r');
+            }
+        }
+        let rest: Vec<&str> = segs.collect();
+        let last_pos = rest.len().saturating_sub(1);
+        for (seg_i, seg) in rest.into_iter().enumerate() {
+            out.push('\n');
+            if seg_i < last_pos {
+                if seg.ends_with('\r') {
+                    out.push('\r');
+                }
+            } else if idx + 1 < lexed.len() {
+                let stripped = strip_leading_spaces(seg, strip_n);
+                out.push_str(target_indent);
+                out.push_str(stripped);
+            }
+        }
+    }
+    out.trim_end_matches([' ', '\t']).to_string()
+}
+
+fn strip_indent_prefix<'a>(line_ws: &'a str, source_indent: &str) -> &'a str {
+    if let Some(rest) = line_ws.strip_prefix(source_indent) {
+        return rest;
+    }
+    // Strip the longest matching prefix of `source_indent` if `line_ws` is less indented.
+    let matched = line_ws
+        .bytes()
+        .zip(source_indent.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    &line_ws[matched..]
+}
+
+fn strip_leading_spaces(ws: &str, max_strip: usize) -> &str {
+    let leading = ws.bytes().take_while(|&b| b == b' ').count();
+    &ws[leading.min(max_strip)..]
+}
+
 fn wrap_parens_safely(trimmed: &str) -> String {
     if ends_with_line_comment(trimmed) {
         format!("({trimmed}\n)")
@@ -282,28 +472,36 @@ fn is_root_crate_shadowed(
 ///   and is not already parenthesized.
 /// - Reuses a plain `{ ... }` block as `else { ... };`, while wrapping `unsafe { ... }` / labeled
 ///   blocks and non-block diverging expressions in `else { ... };`.
+/// - Lexer-safely reindents multi-line `<scrut>` and `<diverge>` blocks to match `indent`.
 pub(crate) fn format_let_else(
     pat: &SyntaxNode,
     scrut: &SyntaxNode,
     diverge: &SyntaxNode,
     indent: &str,
+    scrut_indent: &str,
+    diverge_indent: &str,
+    edition: RustEdition,
 ) -> String {
     let pat_txt = pat.text().to_string();
     let scrut_raw = scrut.text().to_string();
-    let scrut_trimmed = scrut_raw.trim();
+    let scrut_reindented = reindent_multiline_expr(scrut_raw.trim(), scrut_indent, indent, edition);
     let already_parens = scrut.kind() == SyntaxKind::PAREN_EXPR;
-    let scrut_txt = if !already_parens && scrut_ends_with_brace(scrut, scrut_trimmed) {
-        wrap_parens_safely(scrut_trimmed)
+    let scrut_txt = if !already_parens && scrut_ends_with_brace(scrut, &scrut_reindented) {
+        wrap_parens_safely(&scrut_reindented)
     } else {
-        scrut_trimmed.to_string()
+        scrut_reindented
     };
 
     let div_raw = diverge.text().to_string();
     let div_trimmed = div_raw.trim();
     if is_plain_block_expr(diverge) {
-        format!("let {pat_txt} = {scrut_txt} else {div_trimmed};")
+        let div_reindented = reindent_multiline_expr(div_trimmed, diverge_indent, indent, edition);
+        format!("let {pat_txt} = {scrut_txt} else {div_reindented};")
     } else {
-        format!("let {pat_txt} = {scrut_txt} else {{\n{indent}    {div_trimmed};\n{indent}}};")
+        let body_indent = format!("{indent}    ");
+        let div_reindented =
+            reindent_multiline_expr(div_trimmed, diverge_indent, &body_indent, edition);
+        format!("let {pat_txt} = {scrut_txt} else {{\n{body_indent}{div_reindented};\n{indent}}};")
     }
 }
 
@@ -491,7 +689,15 @@ mod tests {
             ed,
         )
         .unwrap();
-        let rendered = format_let_else(&pat, &scrut_paren, &div_unsafe, "    ");
+        let rendered = format_let_else(
+            &pat,
+            &scrut_paren,
+            &div_unsafe,
+            "    ",
+            "    ",
+            "        ",
+            ed,
+        );
         assert!(
             rendered.starts_with("let Some(x) = (if flag { a } else { b }) else {"),
             "must not double-wrap scrutinee or emit `else unsafe {{ ... }}`: {rendered}"
@@ -668,5 +874,66 @@ mod tests {
         // MachineApplicable outer (60..90) beats MaybeIncorrect inner (70..80).
         assert!(!deferred[2]);
         assert!(deferred[3]);
+    }
+
+    #[test]
+    fn reindent_multiline_expr_dedents_code_without_touching_multiline_strings() {
+        let ed = RustEdition::Edition2024;
+        // Classic `bool-ok-or` extracted multi-line call (moved from 8-space indent to 4-space indent).
+        let expr = "out_of_range(\n            key,\n            display(*range.start()),\n            display(value),\n        )";
+        let got = reindent_multiline_expr(expr, "        ", "    ", ed);
+        assert_eq!(
+            got,
+            "out_of_range(\n        key,\n        display(*range.start()),\n        display(value),\n    )"
+        );
+
+        // Multi-line regular string and raw string literals MUST remain untouched byte-for-byte!
+        let with_raw = "make_err(\n            key,\n            r#\"\n        keep raw indent\n            nested raw line\n    \"#,\n            \"regular\n        multiline string\",\n        )";
+        let got_raw = reindent_multiline_expr(with_raw, "        ", "    ", ed);
+        assert_eq!(
+            got_raw,
+            "make_err(\n        key,\n        r#\"\n        keep raw indent\n            nested raw line\n    \"#,\n        \"regular\n        multiline string\",\n    )"
+        );
+        assert!(
+            parse_snippet(&got_raw, FragmentEntryPoint::Expr, ed).is_ok(),
+            "reindented expr must parse cleanly: {got_raw}"
+        );
+
+        // Blank lines stay blank (no trailing spaces) and CRLF endings are preserved.
+        let crlf_blank = "foo(\r\n            a,\r\n\r\n            // keep comment\r\n            b,\r\n        )";
+        let got_crlf = reindent_multiline_expr(crlf_blank, "        ", "    ", ed);
+        assert_eq!(
+            got_crlf,
+            "foo(\r\n        a,\r\n\r\n        // keep comment\r\n        b,\r\n    )"
+        );
+    }
+
+    #[test]
+    fn reindent_multiline_block_preserves_raw_string_indentation() {
+        let ed = RustEdition::Edition2024;
+        let raw = "\n        val,\n        Err(msg) if msg == r#\"\n    raw_line_1\n        raw_line_2\n\"#,\n    ";
+        let got = reindent_multiline_block(raw, "        ", ed);
+        assert_eq!(
+            got,
+            "        val,\n        Err(msg) if msg == r#\"\n    raw_line_1\n        raw_line_2\n\"#,"
+        );
+    }
+
+    #[test]
+    fn format_let_else_reindents_multiline_diverge_block() {
+        let ed = RustEdition::Edition2024;
+        let pat = parse_snippet("Some(val)", FragmentEntryPoint::Pattern, ed).unwrap();
+        let scrut = parse_snippet("opt", FragmentEntryPoint::Expr, ed).unwrap();
+        let div_blk = parse_snippet(
+            "{\n            log_missing();\n            return None;\n        }",
+            FragmentEntryPoint::Expr,
+            ed,
+        )
+        .unwrap();
+        let rendered = format_let_else(&pat, &scrut, &div_blk, "    ", "    ", "        ", ed);
+        assert_eq!(
+            rendered,
+            "let Some(val) = opt else {\n        log_missing();\n        return None;\n    };"
+        );
     }
 }

@@ -291,6 +291,14 @@ fn extract_from_macro_call(
             return false;
         }
         let kind = lexed.kind(i);
+        // `LexedStr` lexes `=>` as adjacent `EQ` + `R_ANGLE`; ignore the `>` half of `=>`.
+        if kind == SyntaxKind::R_ANGLE
+            && i > 0
+            && lexed.kind(i - 1) == SyntaxKind::EQ
+            && lexed.text_range(i - 1).end == lexed.text_range(i).start
+        {
+            return false;
+        }
         !kind.is_trivia()
             && !matches!(
                 kind,
@@ -495,14 +503,19 @@ fn extract_range_recursive(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth:
             if ctx.over_budget() {
                 return;
             }
-            extract_segment(ctx, seg, depth);
+            extract_segment(ctx, seg, depth, false);
         }
     } else {
-        extract_segment(ctx, lo..hi, depth);
+        extract_segment(ctx, lo..hi, depth, true);
     }
 }
 
-fn extract_segment(ctx: &mut ExtractCtx<'_>, seg: Range<usize>, depth: usize) {
+fn extract_segment(
+    ctx: &mut ExtractCtx<'_>,
+    seg: Range<usize>,
+    depth: usize,
+    already_tried_lookahead: bool,
+) {
     if depth > MAX_FRAGMENT_DEPTH || ctx.over_budget() {
         return;
     }
@@ -510,7 +523,7 @@ fn extract_segment(ctx: &mut ExtractCtx<'_>, seg: Range<usize>, depth: usize) {
         return;
     };
 
-    if try_parse_lookahead(ctx, lo..hi) {
+    if !already_tried_lookahead && try_parse_lookahead(ctx, lo..hi) {
         return;
     }
     // Support `tracing` / `slog` Debug/Display sigils (`?expr`, `%expr`) on macro arguments!
@@ -544,7 +557,7 @@ fn extract_segment(ctx: &mut ExtractCtx<'_>, seg: Range<usize>, depth: usize) {
             let Some((slo, shi)) = trim_trivia_tok_range(ctx.lexed, sub) else {
                 continue;
             };
-            // After `:`, try both `Expr` and `Type`!
+            // After `:`, try both `Expr` and (only when syntactically plausible) `Type`.
             if try_parse_lookahead(ctx, slo..shi) {
                 continue;
             }
@@ -559,7 +572,10 @@ fn extract_segment(ctx: &mut ExtractCtx<'_>, seg: Range<usize>, depth: usize) {
             {
                 continue;
             }
-            if idx > 0 && try_parse_and_record(ctx, slo..shi, FragmentEntryPoint::Type) {
+            if idx > 0
+                && can_start_rust_type(ctx.lexed, ctx.matching_close, slo, shi)
+                && try_parse_and_record(ctx, slo..shi, FragmentEntryPoint::Type)
+            {
                 continue;
             }
             descend_into_bracket_groups(ctx, slo..shi, depth + 1);
@@ -593,6 +609,120 @@ fn descend_into_bracket_groups(ctx: &mut ExtractCtx<'_>, range: Range<usize>, ne
     }
 }
 
+/// Returns `true` when `lo..hi` starts with JSON-style `"key": ...` syntax, which can never parse
+/// as a Rust expression, statement, item, or type.
+fn is_json_key_value_prefix(lexed: &LexedBuffer<'_>, lo: usize, hi: usize) -> bool {
+    let Some((first, _)) = trim_trivia_tok_range(lexed, lo..hi) else {
+        return false;
+    };
+    if lexed.kind(first) != SyntaxKind::STRING {
+        return false;
+    }
+    let Some(second) = next_non_trivia_index(lexed, first + 1, hi) else {
+        return false;
+    };
+    is_standalone_colon(lexed, second, first..hi)
+}
+
+/// Returns `true` when `lo..hi` is a JSON-style `{ "k": ... }` object or `[ { "k": ... }, ... ]`
+/// array that is guaranteed to fail Rust `Expr` / `Type` parsing, avoiding quadratic parser budget
+/// burn on nested `serde_json::json!(...)` literals.
+fn is_likely_json_container(
+    lexed: &LexedBuffer<'_>,
+    matching_close: &[Option<usize>],
+    lo: usize,
+    hi: usize,
+) -> bool {
+    if lo >= hi || matching_close[lo] != Some(hi - 1) {
+        return false;
+    }
+    match lexed.kind(lo) {
+        SyntaxKind::L_CURLY => is_json_key_value_prefix(lexed, lo + 1, hi - 1),
+        SyntaxKind::L_BRACK => {
+            let Some(inner_first) = next_non_trivia_index(lexed, lo + 1, hi - 1) else {
+                return false;
+            };
+            lexed.kind(inner_first) == SyntaxKind::L_CURLY
+                && matching_close[inner_first].is_some_and(|c| {
+                    c < hi - 1 && is_json_key_value_prefix(lexed, inner_first + 1, c)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Fast O(1) guard before attempting a fallback `FragmentEntryPoint::Type` parse after `:`.
+fn can_start_rust_type(
+    lexed: &LexedBuffer<'_>,
+    matching_close: &[Option<usize>],
+    lo: usize,
+    hi: usize,
+) -> bool {
+    if lo >= hi || is_likely_json_container(lexed, matching_close, lo, hi) {
+        return false;
+    }
+    matches!(
+        lexed.kind(lo),
+        SyntaxKind::IDENT
+            | SyntaxKind::COLON
+            | SyntaxKind::SELF_TYPE_KW
+            | SyntaxKind::SUPER_KW
+            | SyntaxKind::CRATE_KW
+            | SyntaxKind::SELF_KW
+            | SyntaxKind::AMP
+            | SyntaxKind::STAR
+            | SyntaxKind::L_PAREN
+            | SyntaxKind::L_BRACK
+            | SyntaxKind::BANG
+            | SyntaxKind::UNDERSCORE
+            | SyntaxKind::FN_KW
+            | SyntaxKind::UNSAFE_KW
+            | SyntaxKind::EXTERN_KW
+            | SyntaxKind::FOR_KW
+            | SyntaxKind::IMPL_KW
+            | SyntaxKind::DYN_KW
+            | SyntaxKind::L_ANGLE
+            | SyntaxKind::LIFETIME_IDENT
+    )
+}
+
+/// Skips leading `#![...]` inner attributes in `lo..hi`, returning `(inner_attr_bracket_ranges, rest_lo)`.
+fn skip_leading_inner_attrs(
+    lexed: &LexedBuffer<'_>,
+    matching_close: &[Option<usize>],
+    lo: usize,
+    hi: usize,
+) -> (Vec<Range<usize>>, usize) {
+    let mut inner_bracks = Vec::new();
+    let mut cur = lo;
+    while let Some(p) = next_non_trivia_index(lexed, cur, hi) {
+        if lexed.kind(p) != SyntaxKind::POUND {
+            break;
+        }
+        let Some(bang) = next_non_trivia_index(lexed, p + 1, hi) else {
+            break;
+        };
+        if lexed.kind(bang) != SyntaxKind::BANG {
+            break;
+        }
+        let Some(lbrack) = next_non_trivia_index(lexed, bang + 1, hi) else {
+            break;
+        };
+        if lexed.kind(lbrack) != SyntaxKind::L_BRACK {
+            break;
+        }
+        let Some(rbrack) = matching_close[lbrack] else {
+            break;
+        };
+        if rbrack >= hi {
+            break;
+        }
+        inner_bracks.push((lbrack + 1)..rbrack);
+        cur = rbrack + 1;
+    }
+    (inner_bracks, cur)
+}
+
 /// O(1) first-token / second-token / last-token lookahead entry-point selector.
 fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>) -> bool {
     let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
@@ -602,9 +732,38 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>) -> bool {
         return try_parse_and_record(ctx, lo..hi, FragmentEntryPoint::MetaItem);
     }
 
+    // Skip doomed full-slice Rust parses on JSON-style `"key": value`, `{ "key": ... }`, and
+    // `[ { "key": ... } ]` structures in O(1).
+    if is_json_key_value_prefix(ctx.lexed, lo, hi)
+        || is_likely_json_container(ctx.lexed, ctx.matching_close, lo, hi)
+    {
+        return false;
+    }
+
     let k0 = ctx.lexed.kind(lo);
     let k1 = next_non_trivia_kind(ctx.lexed, lo + 1, hi);
     let k_last = ctx.lexed.kind(hi - 1);
+
+    // Item-level macros with leading `#![...]` inner attributes (e.g. `proptest! { #![proptest_config(...)] ... }`):
+    // `MacroItems` rejects leading `#![...]`, so parse items after the inner attributes while still
+    // extracting expressions inside each `#![...]`.
+    if k0 == SyntaxKind::POUND && k1 == Some(SyntaxKind::BANG) {
+        let (inner_bracks, rest_lo) =
+            skip_leading_inner_attrs(ctx.lexed, ctx.matching_close, lo, hi);
+        if !inner_bracks.is_empty()
+            && rest_lo < hi
+            && try_parse_and_record(ctx, rest_lo..hi, FragmentEntryPoint::MacroItems)
+        {
+            for idx in lo..rest_lo {
+                ctx.covered_tok[idx] = true;
+            }
+            for br in inner_bracks {
+                extract_range_recursive(ctx, br, 1);
+            }
+            return true;
+        }
+        return false;
+    }
 
     let looks_like_item = matches!(
         k0,
@@ -708,6 +867,22 @@ enum SplitMode {
     ColonAndAssign,
 }
 
+/// Returns `true` when `<` at `i` is immediately preceded (ignoring trivia) by a `::` turbofish
+/// path separator (`COLON` + adjacent `COLON`). Bare `<` in `assert!(a < b, "msg")` returns `false`.
+fn is_turbofish_open(lexed: &LexedBuffer<'_>, i: usize, start: usize) -> bool {
+    if lexed.kind(i) != SyntaxKind::L_ANGLE {
+        return false;
+    }
+    let Some(c2) = prev_non_trivia_index(lexed, i, start) else {
+        return false;
+    };
+    if lexed.kind(c2) != SyntaxKind::COLON || c2 <= start {
+        return false;
+    }
+    let c1 = c2 - 1;
+    lexed.kind(c1) == SyntaxKind::COLON && lexed.text_range(c1).end == lexed.text_range(c2).start
+}
+
 fn split_top_level(
     lexed: &LexedBuffer<'_>,
     matching_close: &[Option<usize>],
@@ -717,6 +892,7 @@ fn split_top_level(
     let mut segs = Vec::new();
     let mut seg_start = range.start;
     let mut i = range.start;
+    let mut turbofish_depth = 0usize;
 
     while i < range.end {
         if let Some(close_idx) = matching_close[i]
@@ -727,8 +903,34 @@ fn split_top_level(
         }
 
         let k = lexed.kind(i);
-        // Do not suppress `,` on `<` (`assert!(a < b, "msg")` splits comparison args on `,`);
-        // only guard standalone `:` / `=` against adjacent punctuation.
+        // Track only explicit turbofish `::<...>` generic arguments so `foo::<_, i64>(...)` does
+        // not split on `,`, while bare comparisons like `assert!(a < b, "msg")` still split cleanly.
+        if turbofish_depth > 0 {
+            match k {
+                SyntaxKind::L_ANGLE => {
+                    turbofish_depth += 1;
+                    i += 1;
+                    continue;
+                }
+                SyntaxKind::R_ANGLE => {
+                    turbofish_depth -= 1;
+                    i += 1;
+                    continue;
+                }
+                SyntaxKind::SEMICOLON => {
+                    // Malformed unclosed turbofish: bail out so we do not swallow later statements.
+                    turbofish_depth = 0;
+                }
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            }
+        } else if is_turbofish_open(lexed, i, range.start) {
+            turbofish_depth = 1;
+            i += 1;
+            continue;
+        }
 
         let is_sep = match mode {
             SplitMode::CommaOnly => k == SyntaxKind::COMMA,
@@ -852,15 +1054,28 @@ fn trim_trivia_tok_range(lexed: &LexedBuffer<'_>, mut r: Range<usize>) -> Option
     (r.start < r.end).then_some((r.start, r.end))
 }
 
-fn next_non_trivia_kind(lexed: &LexedBuffer<'_>, mut i: usize, end: usize) -> Option<SyntaxKind> {
+fn next_non_trivia_index(lexed: &LexedBuffer<'_>, mut i: usize, end: usize) -> Option<usize> {
     while i < end {
-        let k = lexed.kind(i);
-        if !k.is_trivia() {
-            return Some(k);
+        if !lexed.kind(i).is_trivia() {
+            return Some(i);
         }
         i += 1;
     }
     None
+}
+
+fn prev_non_trivia_index(lexed: &LexedBuffer<'_>, mut i: usize, start: usize) -> Option<usize> {
+    while i > start {
+        i -= 1;
+        if !lexed.kind(i).is_trivia() {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn next_non_trivia_kind(lexed: &LexedBuffer<'_>, i: usize, end: usize) -> Option<SyntaxKind> {
+    next_non_trivia_index(lexed, i, end).map(|idx| lexed.kind(idx))
 }
 
 fn build_matching_close_table(lexed: &LexedBuffer<'_>) -> Vec<Option<usize>> {
@@ -939,6 +1154,103 @@ fn log_event() {
             frags
                 .iter()
                 .any(|f| f.root.text() == "std::time::Duration::from_secs(120)")
+        );
+    }
+
+    #[test]
+    fn nested_json_macro_stays_within_budget_and_extracts_deep_rust_exprs() {
+        let code = r#"
+fn make_payload() {
+    let _body = serde_json::json!({
+        "service": {
+            "meta": {
+                "nested": [
+                    {
+                        "timeout": std::time::Duration::from_secs(60).as_secs(),
+                        "flags": { "a": true, "b": false, "c": [1, 2, 3] },
+                        "deeper": {
+                            "k1": "v1",
+                            "k2": {
+                                "k3": {
+                                    "k4": core::num::NonZeroUsize::new(1).unwrap().get()
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+}
+"#;
+        let ed = RustEdition::Edition2024;
+        let parsed = parse_source_file(code, ed);
+        let mut seen = FxHashSet::default();
+        let mut stats = FragmentStats::default();
+        let frags = extract_fragments_from_tree(&parsed.root, code, 0, ed, &mut seen, &mut stats);
+        assert_eq!(
+            stats.budget_skipped_macros, 0,
+            "nested json! exceeded budget"
+        );
+        assert_eq!(stats.macros_with_unparsed_tokens, 0);
+        assert!(
+            frags.iter().any(|f| f
+                .root
+                .text()
+                .to_string()
+                .contains("Duration::from_secs(60)")),
+            "expected deep Duration expr in fragments"
+        );
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text().to_string().contains("NonZeroUsize::new(1)")),
+            "expected deepest NonZero expr in fragments"
+        );
+    }
+
+    #[test]
+    fn fat_arrow_turbofish_comparison_and_leading_inner_attr_macro_items_parse_cleanly() {
+        let code = r#"
+my_items! {
+    #![cfg_attr(test, allow(dead_code))]
+    #[test]
+    fn inner_item() {
+        let _d = std::time::Duration::from_secs(120);
+    }
+}
+
+fn demo(a: i32, b: i32) {
+    metrics::counter!("requests_total", "method" => "GET", "status" => "200");
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT 1"), 1);
+    assert!(a < b, "{}", std::time::Duration::from_secs(60).as_secs());
+}
+"#;
+        let ed = RustEdition::Edition2024;
+        let parsed = parse_source_file(code, ed);
+        let mut seen = FxHashSet::default();
+        let mut stats = FragmentStats::default();
+        let frags = extract_fragments_from_tree(&parsed.root, code, 0, ed, &mut seen, &mut stats);
+        assert_eq!(stats.budget_skipped_macros, 0);
+        assert_eq!(
+            stats.macros_with_unparsed_tokens, 0,
+            "fat-arrow / turbofish / inner-attr macro items must have 0 unparsed macros"
+        );
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text().to_string().contains("fn inner_item()")),
+            "leading `#![...]` item macro should parse item body cleanly"
+        );
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text() == r#"sqlx::query_scalar::<_, i64>("SELECT 1")"#),
+            "turbofish `::<_, i64>` must not split on inner comma"
+        );
+        assert!(
+            frags.iter().any(|f| f.root.text() == "a < b"),
+            "bare `<` comparison in `assert!(a < b, ...)` must still split on comma"
         );
     }
 }

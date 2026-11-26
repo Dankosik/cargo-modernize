@@ -29,9 +29,13 @@ pub struct ModuleScopeSummary {
     /// Unique key identifying this module scope (for cycle detection on `use super::*` chains).
     pub(crate) scope_key: String,
     pub(crate) bindings: BTreeMap<String, ScopeBinding>,
+    /// Binding names in `bindings` whose declaration(s) are `#[cfg]`/`#[rustversion]`-guarded.
+    pub(crate) cfg_guarded_bindings: BTreeSet<String>,
     /// Local module-relative glob imports (`use super::super::*;`, `use crate::prelude::*;`, `use self::sub::*;`).
     pub(crate) local_globs: Vec<Vec<String>>,
     pub(crate) has_glob_super: bool,
+    /// True iff `use super::*;` appears without an enclosing `#[cfg]`/`#[rustversion]` attribute.
+    pub(crate) has_unconditional_glob_super: bool,
     pub(crate) has_glob_other: bool,
     /// Enclosing lexical inline module (`mod outer { mod inner; }`) in the same file, if any.
     pub(crate) inline_parent: Option<Arc<ModuleScopeSummary>>,
@@ -165,8 +169,10 @@ pub(super) fn build_scope_summary_recursive(
     let base_arc = Arc::new(ModuleScopeSummary {
         scope_key: scope_key.clone(),
         bindings: raw.bindings.clone(),
+        cfg_guarded_bindings: raw.cfg_guarded_bindings.clone(),
         local_globs: raw.local_globs.clone(),
         has_glob_super: raw.has_glob_super,
+        has_unconditional_glob_super: raw.has_unconditional_glob_super,
         has_glob_other: raw.has_glob_other,
         inline_parent: inline_parent.clone(),
         external_parent_key: external_parent_key.clone(),
@@ -192,8 +198,10 @@ pub(super) fn build_scope_summary_recursive(
         Arc::new(ModuleScopeSummary {
             scope_key,
             bindings: raw.bindings,
+            cfg_guarded_bindings: raw.cfg_guarded_bindings,
             local_globs: raw.local_globs,
             has_glob_super: raw.has_glob_super,
+            has_unconditional_glob_super: raw.has_unconditional_glob_super,
             has_glob_other: raw.has_glob_other,
             inline_parent,
             external_parent_key,
@@ -205,8 +213,10 @@ pub(super) fn build_scope_summary_recursive(
 
 struct RawScannedScope {
     bindings: BTreeMap<String, ScopeBinding>,
+    cfg_guarded_bindings: BTreeSet<String>,
     local_globs: Vec<Vec<String>>,
     has_glob_super: bool,
+    has_unconditional_glob_super: bool,
     has_glob_other: bool,
     inline_mods: Vec<(String, SyntaxNode)>,
     out_of_line_mods: BTreeSet<String>,
@@ -217,6 +227,7 @@ struct ScopeCollector {
     per_name: BTreeMap<String, Vec<(bool, ScopeBinding)>>,
     local_globs: Vec<Vec<String>>,
     has_glob_super: bool,
+    has_unconditional_glob_super: bool,
     has_glob_other: bool,
     inline_mods: Vec<(String, SyntaxNode)>,
     out_of_line_mods: BTreeSet<String>,
@@ -252,6 +263,9 @@ impl ScopeCollector {
         {
             if full == ["super"] {
                 self.has_glob_super = true;
+                if !is_cfg {
+                    self.has_unconditional_glob_super = true;
+                }
             } else if !full.is_empty() && matches!(full[0], "crate" | "self" | "super") {
                 let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
                 if !self.local_globs.contains(&path_vec) {
@@ -373,16 +387,21 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         }
     }
 
-    let bindings = col
-        .per_name
-        .into_iter()
-        .map(|(name, candidates)| (name, merge_scope_candidates(candidates, reexports)))
-        .collect();
+    let mut bindings = BTreeMap::new();
+    let mut cfg_guarded_bindings = BTreeSet::new();
+    for (name, candidates) in col.per_name {
+        if candidates.iter().all(|(is_cfg, _)| *is_cfg) {
+            cfg_guarded_bindings.insert(name.clone());
+        }
+        bindings.insert(name, merge_scope_candidates(candidates, reexports));
+    }
 
     RawScannedScope {
         bindings,
+        cfg_guarded_bindings,
         local_globs: col.local_globs,
         has_glob_super: col.has_glob_super,
+        has_unconditional_glob_super: col.has_unconditional_glob_super,
         has_glob_other: col.has_glob_other,
         inline_mods: col.inline_mods,
         out_of_line_mods: col.out_of_line_mods,
@@ -647,8 +666,10 @@ fn test_fn() {
         let cyclic = Arc::new(ModuleScopeSummary {
             scope_key: "cycle_a".to_string(),
             bindings: BTreeMap::new(),
+            cfg_guarded_bindings: BTreeSet::new(),
             local_globs: Vec::new(),
             has_glob_super: true,
+            has_unconditional_glob_super: true,
             has_glob_other: false,
             inline_parent: None,
             external_parent_key: Some("cycle_a".to_string()),
@@ -871,5 +892,54 @@ fn check() {
             resolve_call(3),
             Res::Path("core::time::Duration::from_secs".to_string())
         );
+    }
+
+    #[test]
+    fn unconditional_super_glob_resolves_alongside_external_glob_while_cfg_super_stays_unknown() {
+        let src = r#"
+use std::time::Duration;
+#[cfg(unix)]
+use std::num::NonZeroU32;
+
+mod tests {
+    use proptest::prelude::*;
+    use super::*;
+
+    fn check() {
+        let _ = Duration::from_secs(60);
+        let _ = NonZeroU32::new(1);
+    }
+}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let calls: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .collect();
+        assert_eq!(calls.len(), 2);
+
+        let resolve_call = |idx: usize| {
+            let callee = calls[idx].first_child().unwrap();
+            let (lc, segs) = extract_path_segments(&callee).unwrap();
+            resolve_path_at(
+                lc,
+                &segs,
+                &callee,
+                &scope,
+                &EnvTier::Std,
+                fctx.msrv,
+                &fctx,
+                &(),
+            )
+        };
+        assert_eq!(
+            resolve_call(0),
+            Res::Path("std::time::Duration::from_secs".to_string())
+        );
+        assert_eq!(resolve_call(1), Res::Unknown);
     }
 }
