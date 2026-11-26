@@ -467,3 +467,48 @@ pub fn unlocked_by_attr() -> Duration {
         "string literal containing `// cargo-renew: keep` must not fool `why`:\n{out_str}"
     );
 }
+
+#[test]
+fn why_reports_applicability_and_downgrade_reason_under_clippy_expect() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "why-app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+"#,
+    );
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"use std::time::Duration;
+
+pub fn clean() -> Duration {
+    Duration::from_secs(120)
+}
+
+#[expect(clippy::disallowed_methods)]
+pub fn under_expect() -> Duration {
+    Duration::from_secs(120)
+}
+"#,
+    );
+
+    let (ok_clean, out_clean, err_clean) =
+        run_renew(ws, &["why", "duration-units", "src/lib.rs:4"]);
+    assert!(ok_clean, "stderr: {err_clean}");
+    assert!(
+        out_clean.contains("MATCHED on line 4:5 [MachineApplicable]"),
+        "expected MachineApplicable in clean `why` output:\n{out_clean}"
+    );
+
+    let (ok_exp, out_exp, err_exp) = run_renew(ws, &["why", "duration-units", "src/lib.rs:9"]);
+    assert!(ok_exp, "stderr: {err_exp}");
+    assert!(
+        out_exp.contains("MATCHED on line 9:5 [MaybeIncorrect]")
+            && out_exp.contains("under enclosing #[expect(clippy::...)]"),
+        "expected MaybeIncorrect and downgrade explanation in `why` output:\n{out_exp}"
+    );
+}

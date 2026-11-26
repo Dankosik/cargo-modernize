@@ -13,7 +13,7 @@ use self::runner::{
     evaluate_text_rules_on_source, run_manifest_file_scan, run_parallel_rust_scans,
     run_text_file_scan,
 };
-use crate::catalog::CatalogBundle;
+use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
 use crate::context::{FileContext, SemverPosition, TargetKind};
 use crate::engine::FindingOrigin;
@@ -261,6 +261,7 @@ pub fn scan_workspace(
     scope: &ScanScope,
 ) -> Result<WorkspaceScanReport, crate::error::RenewError> {
     let mut warnings = ws.warnings.clone();
+    validate_config_rule_ids(catalog, config, &ws.workspace_root, &mut warnings);
     let mut stats = WorkspaceScanStats::default();
 
     // 1. Canonicalize explicit scope paths relative to CWD / workspace_root.
@@ -666,4 +667,65 @@ fn build_basis_groups(
             }
         })
         .collect()
+}
+
+fn validate_config_rule_ids(
+    catalog: &CatalogBundle,
+    config: &EffectiveConfig,
+    workspace_root: &Path,
+    warnings: &mut Vec<String>,
+) {
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut check = |id: &str, source: &str, warn_guideline: bool| {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || trimmed == crate::rules::TEST_PANIC_RULE_ID {
+            return;
+        }
+        if !seen.insert((trimmed.to_string(), source.to_string())) {
+            return;
+        }
+        match catalog.find_rule(trimmed) {
+            None => {
+                warnings.push(format!(
+                    "unknown rule `{trimmed}` in {source} (ignored); run `cargo renew guidelines list` to see valid rule IDs"
+                ));
+            }
+            Some(resolved) if warn_guideline => {
+                if matches!(resolved.rule, CatalogRuleRef::Guideline(_)) {
+                    warnings.push(format!(
+                        "rule `{trimmed}` in {source} is guideline-only (C4) and has no CST scanner detector; run `cargo renew explain {trimmed}`"
+                    ));
+                }
+            }
+            Some(_) => {}
+        }
+    };
+
+    for id in &config.cli_only_rules {
+        check(id, "--rule", true);
+    }
+    for id in &config.cli_enable {
+        check(id, "--enable", true);
+    }
+    for id in &config.cli_disable {
+        check(id, "--disable", false);
+    }
+    if let Some(ref layer) = config.workspace_layer {
+        let src = to_ws_rel_unix(workspace_root, &layer.file_path);
+        for id in &layer.enable {
+            check(id, &src, true);
+        }
+        for id in &layer.disable {
+            check(id, &src, false);
+        }
+    }
+    for layer in config.package_layers.values() {
+        let src = to_ws_rel_unix(workspace_root, &layer.file_path);
+        for id in &layer.enable {
+            check(id, &src, true);
+        }
+        for id in &layer.disable {
+            check(id, &src, false);
+        }
+    }
 }

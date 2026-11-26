@@ -252,18 +252,53 @@ fn escape_github_property(s: &str) -> String {
 }
 
 fn collapse_inline_snippet(raw: &str, max_chars: usize) -> String {
-    let joined = raw
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut joined = String::new();
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !joined.is_empty() {
+            let no_space_after = joined.ends_with(['(', '[', '.']) || joined.ends_with("::");
+            let no_space_before = line.starts_with([')', ']', ',', ';', '.']);
+            if !no_space_after && !no_space_before {
+                joined.push(' ');
+            }
+        }
+        joined.push_str(line);
+    }
     if joined.chars().count() <= max_chars {
         joined
     } else {
         let truncated: String = joined.chars().take(max_chars.saturating_sub(3)).collect();
         format!("{truncated}...")
     }
+}
+
+/// Computes the common leading ASCII space count to strip from continuation lines (`lines[1..]`)
+/// when rendering multi-line `-`/`+`/`|` blocks in human-readable `text` reports (display-only;
+/// never alters JSON or replacement bytes).
+fn dedent_continuation_lines<'a>(snippet: &'a str, base_line_indent: usize) -> Vec<&'a str> {
+    let lines: Vec<&'a str> = snippet.lines().collect();
+    if lines.len() <= 1 || base_line_indent == 0 {
+        return lines;
+    }
+    let min_cont_spaces = lines[1..]
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.bytes().take_while(|&b| b == b' ').count())
+        .min()
+        .unwrap_or(0);
+    let strip = min_cont_spaces.min(base_line_indent);
+    if strip == 0 {
+        return lines;
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    out.push(lines[0]);
+    for &l in &lines[1..] {
+        if l.trim().is_empty() {
+            out.push("");
+        } else {
+            out.push(&l[strip..]);
+        }
+    }
+    out
 }
 
 fn format_basis_line(
@@ -306,9 +341,9 @@ fn render_rule_table(groups: &[(&str, Vec<&WorkspaceFinding>)], out: &mut String
             .count();
         let fixable_str = format!("{fixable_count} fixable");
         let summary = first_line_trimmed(&first.message);
+        let since_str = first.since.to_string();
         out.push_str(&format!(
-            "{rule_id:<id_width$}  since {}  {count_str:>10}  {fixable_str:>11}  {summary}\n",
-            first.since
+            "{rule_id:<id_width$}  since {since_str:<5}  {count_str:>10}  {fixable_str:>11}  {summary}\n"
         ));
     }
 }
@@ -374,6 +409,12 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
             let loc = format!("{}:{}", s.rel_path, s.start.line);
             let old_trimmed = s.matched_text.trim_end_matches(['\r', '\n']);
 
+            let base_indent = s
+                .context_lines
+                .first()
+                .map(|(_, line)| line.bytes().take_while(|&b| b == b' ').count())
+                .unwrap_or(0);
+
             match &s.suggested_replacement {
                 Some(repl) => {
                     let repl_trimmed = repl.trim_end_matches(['\r', '\n']);
@@ -389,13 +430,13 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
                         ));
                     } else {
                         out.push_str(&format!("  {fp8}  {loc}\n"));
-                        for l in old_trimmed.lines() {
+                        for l in dedent_continuation_lines(old_trimmed, base_indent) {
                             out.push_str("    - ");
                             out.push_str(l);
                             out.push('\n');
                         }
                         if !repl_trimmed.is_empty() {
-                            for l in repl_trimmed.lines() {
+                            for l in dedent_continuation_lines(repl_trimmed, base_indent) {
                                 out.push_str("    + ");
                                 out.push_str(l);
                                 out.push('\n');
@@ -411,7 +452,7 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
                         ));
                     } else {
                         out.push_str(&format!("  {fp8}  {loc}\n"));
-                        for l in old_trimmed.lines() {
+                        for l in dedent_continuation_lines(old_trimmed, base_indent) {
                             out.push_str("    | ");
                             out.push_str(l);
                             out.push('\n');
@@ -994,5 +1035,51 @@ fn applicability_rustc_str(app: Applicability) -> &'static str {
         Applicability::MaybeIncorrect => "MaybeIncorrect",
         Applicability::HasPlaceholders => "HasPlaceholders",
         Applicability::Unspecified => "Unspecified",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapse_inline_snippet_avoids_spurious_spaces_around_punctuation() {
+        let raw = "ValidationError::new(\n            key,\n            \"bad\",\n        )";
+        assert_eq!(
+            collapse_inline_snippet(raw, 120),
+            "ValidationError::new(key, \"bad\",)"
+        );
+        let chain =
+            "body\n            .strip_prefix('{')\n            .and_then(|s| s.strip_suffix('}'))";
+        assert_eq!(
+            collapse_inline_snippet(chain, 120),
+            "body.strip_prefix('{').and_then(|s| s.strip_suffix('}'))"
+        );
+    }
+
+    #[test]
+    fn dedent_continuation_lines_strips_base_indent_preserving_relative_indent() {
+        let snippet =
+            "body\n            .strip_prefix('{')\n            .and_then(|s| s.strip_suffix('}'))";
+        assert_eq!(
+            dedent_continuation_lines(snippet, 8),
+            vec![
+                "body",
+                "    .strip_prefix('{')",
+                "    .and_then(|s| s.strip_suffix('}'))",
+            ]
+        );
+        let block =
+            "if flag {\n            Err(\"bad\")\n        } else {\n            Ok(())\n        }";
+        assert_eq!(
+            dedent_continuation_lines(block, 8),
+            vec![
+                "if flag {",
+                "    Err(\"bad\")",
+                "} else {",
+                "    Ok(())",
+                "}"
+            ]
+        );
     }
 }

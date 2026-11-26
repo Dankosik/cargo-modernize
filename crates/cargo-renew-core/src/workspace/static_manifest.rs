@@ -788,11 +788,14 @@ fn collect_nested_manifests_walk(
     let mut found_set: BTreeSet<PathBuf> = BTreeSet::new();
     let mut nested_crate_roots: Vec<PathBuf> = Vec::new();
 
-    let ws_root_owned = ws_root.to_path_buf();
+    let ws_root_canon = ws_root
+        .canonicalize()
+        .unwrap_or_else(|_| ws_root.to_path_buf());
+    let ws_root_owned = ws_root_canon.clone();
     let explicit_owned = explicit_paths.to_vec();
     let exclude_clone = exclude_matcher.clone();
 
-    let mut builder = ignore::WalkBuilder::new(ws_root);
+    let mut builder = ignore::WalkBuilder::new(&ws_root_canon);
     builder
         .hidden(true)
         .git_ignore(true)
@@ -817,7 +820,13 @@ fn collect_nested_manifests_walk(
         {
             return false;
         }
-        let can_dir = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        // `ws_root_owned` is already canonical and `follow_links(false)` is set, so
+        // non-symlink paths need no per-entry `canonicalize()` syscall.
+        let can_dir = if entry.path_is_symlink() {
+            p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+        } else {
+            p.to_path_buf()
+        };
         let Ok(rel) = can_dir.strip_prefix(&ws_root_owned) else {
             return false;
         };
@@ -836,10 +845,14 @@ fn collect_nested_manifests_walk(
 
     for dent in builder.build().flatten() {
         let p = dent.path();
-        if !dent.file_type().is_some_and(|ft| ft.is_dir()) || p == ws_root {
+        if !dent.file_type().is_some_and(|ft| ft.is_dir()) || p == ws_root_canon {
             continue;
         }
-        let can_dir = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let can_dir = if dent.path_is_symlink() {
+            p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+        } else {
+            p.to_path_buf()
+        };
         if nested_crate_roots
             .iter()
             .any(|root| can_dir != *root && can_dir.starts_with(root))

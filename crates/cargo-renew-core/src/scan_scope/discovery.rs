@@ -369,9 +369,52 @@ pub(super) fn plan_workspace_files(
         } else {
             active_packages.iter().map(|p| p.pkg_dir.clone()).collect()
         };
+        let active_pkg_dirs: Vec<PathBuf> =
+            active_packages.iter().map(|p| p.pkg_dir.clone()).collect();
+        let active_nested_dirs: Vec<PathBuf> = active_packages
+            .iter()
+            .filter(|p| p.pkg_dir != ws.workspace_root)
+            .map(|p| p.pkg_dir.clone())
+            .collect();
+        let all_pkg_dirs: Vec<PathBuf> = ws.packages.iter().map(|p| p.pkg_dir.clone()).collect();
         let mut visited_disk = FxHashSet::default();
         for wroot in walk_roots {
-            for file_path in walk_non_ignored_files(&wroot) {
+            let ws_root_c = ws.workspace_root.clone();
+            let exclude_matcher_c = ws.exclude_matcher.clone();
+            let config_c = config.clone();
+            let active_pkg_dirs_c = active_pkg_dirs.clone();
+            let active_nested_dirs_c = active_nested_dirs.clone();
+            let all_pkg_dirs_c = all_pkg_dirs.clone();
+            let walked = walk_non_ignored_files_with_dir_filter(&wroot, move |dir, name| {
+                let has_active_inside = active_pkg_dirs_c.iter().any(|ap| ap.starts_with(dir));
+                if name == "vendor" && !has_active_inside {
+                    return false;
+                }
+                let is_ws_excluded = dir.strip_prefix(&ws_root_c).ok().is_some_and(|rel| {
+                    let rel_unix = rel.to_string_lossy().replace('\\', "/");
+                    exclude_matcher_c.is_excluded_rel_unix(&rel_unix)
+                });
+                if is_ws_excluded {
+                    let owned_or_contains_nested = active_nested_dirs_c
+                        .iter()
+                        .any(|np| dir.starts_with(np) || np.starts_with(dir));
+                    if !owned_or_contains_nested {
+                        return false;
+                    }
+                }
+                if !has_active_inside {
+                    let owning_dir = all_pkg_dirs_c
+                        .iter()
+                        .filter(|pd| dir.starts_with(pd.as_path()))
+                        .max_by_key(|pd| pd.components().count())
+                        .map(PathBuf::as_path);
+                    if config_c.is_path_excluded(dir, owning_dir) {
+                        return false;
+                    }
+                }
+                true
+            });
+            for file_path in walked {
                 if !visited_disk.insert(file_path.clone()) {
                     continue;
                 }
@@ -1525,21 +1568,48 @@ fn collect_explicit_candidate_files(
 }
 
 fn walk_non_ignored_files(root: &Path) -> Vec<PathBuf> {
+    walk_non_ignored_files_with_dir_filter(root, |_dir, name| name != "vendor")
+}
+
+fn walk_non_ignored_files_with_dir_filter<F>(root: &Path, allow_dir: F) -> Vec<PathBuf>
+where
+    F: Fn(&Path, &str) -> bool + Send + Sync + 'static,
+{
+    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root_for_filter = root_canon.clone();
     let mut out = Vec::new();
-    let mut builder = WalkBuilder::new(root);
+    let mut builder = WalkBuilder::new(&root_canon);
     builder
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
-        .filter_entry(|entry| {
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            let p = entry.path();
+            if p == root_for_filter {
+                return true;
+            }
             let name = entry.file_name().to_str().unwrap_or_default();
-            !matches!(name, ".git" | ".jj" | "target" | "node_modules")
+            if matches!(name, ".git" | ".jj" | "target" | "node_modules") {
+                return false;
+            }
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                return allow_dir(p, name);
+            }
+            true
         });
     for entry in builder.build().flatten() {
         if entry.file_type().is_some_and(|ft| ft.is_file()) {
+            let is_sym = entry.path_is_symlink();
             let p = entry.into_path();
-            out.push(p.canonicalize().unwrap_or(p));
+            // `root_canon` is already canonical and `follow_links(false)` is set, so
+            // non-symlink files do not need a per-file `canonicalize()` syscall.
+            out.push(if is_sym {
+                p.canonicalize().unwrap_or(p)
+            } else {
+                p
+            });
         }
     }
     out.sort();

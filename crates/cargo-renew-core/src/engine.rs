@@ -1368,6 +1368,34 @@ fn evaluate_emission(
     if !env.file_ctx.is_msrv_reliable {
         notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
     }
+    // Explain downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff) rule
+    // is downgraded to `MaybeIncorrect` by enclosing lint expectations, comments, attributes, or `&`.
+    if meta.earned == Some(Applicability::MachineApplicable) && meta.behavior.is_none() {
+        if nctx.enclosing_clippy_expect {
+            notes.push(
+                "under enclosing #[expect(clippy::...)]: verify rewriting does not leave an unfulfilled lint expectation"
+                    .to_string(),
+            );
+        }
+        if nctx.enclosing_rustdoc_expect {
+            notes.push(
+                "under enclosing #[expect(rustdoc::...)]: verify rewriting does not leave an unfulfilled lint expectation"
+                    .to_string(),
+            );
+        }
+        if skeleton_flags.has_non_hole_comments {
+            notes.push("span contains inline comments that would be dropped".to_string());
+        }
+        if skeleton_flags.has_inner_expect {
+            notes.push("span contains inner #[expect(...)] attribute".to_string());
+        }
+        if skeleton_flags.has_inner_other_attr {
+            notes.push("span contains inner attribute".to_string());
+        }
+        if skeleton_flags.under_ref_expr {
+            notes.push("matched expression is directly borrowed (`&...`)".to_string());
+        }
+    }
 
     let check_condition = (!notes.is_empty()).then(|| notes.join("; "));
     let effective_verified_by = em.verified_by_override.or(meta.verified_by);

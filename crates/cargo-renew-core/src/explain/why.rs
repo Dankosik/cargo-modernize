@@ -11,7 +11,7 @@ use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     ManifestDetector, ManifestRuleSpec, TargetManifestInput, scan_manifest_toml,
 };
-use crate::rule::{CompiledRule, RuleStatus};
+use crate::rule::{Applicability, CompiledRule, RuleStatus};
 use crate::scan_scope::{SingleFileAttachment, attach_single_file_in_workspace};
 use crate::scope::{ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{
@@ -792,15 +792,36 @@ fn trace_ast_rule_why(
                 meta.id, hit.start.line
             );
         } else {
+            let app_tag = match hit.applicability {
+                Some(Applicability::MachineApplicable) => "MachineApplicable",
+                Some(Applicability::MaybeIncorrect) => "MaybeIncorrect",
+                Some(Applicability::HasPlaceholders) => "HasPlaceholders",
+                Some(Applicability::Unspecified) => "Unspecified",
+                None => "DiagnosticOnly",
+            };
             let repl_desc = hit
                 .suggested_replacement
                 .as_deref()
                 .map_or_else(|| "(diagnostic-only)".to_string(), |r| format!("-> `{r}`"));
             let _ = writeln!(
                 out,
-                "Result: rule `{}` MATCHED on line {}:{} {repl_desc}",
+                "Result: rule `{}` MATCHED on line {}:{} [{app_tag}] {repl_desc}",
                 meta.id, hit.start.line, hit.start.column
             );
+            if let Some(ref cc) = hit.check_condition {
+                let _ = writeln!(out, "  check: {cc}");
+            }
+            if hit.needs_clippy
+                && hit
+                    .check_condition
+                    .as_deref()
+                    .is_none_or(|c| !c.contains("clippy::"))
+            {
+                let _ = writeln!(
+                    out,
+                    "  note: downgraded under enclosing #[expect(clippy::...)] attribute"
+                );
+            }
         }
         return;
     }

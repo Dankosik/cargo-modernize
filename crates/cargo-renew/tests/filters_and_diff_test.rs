@@ -1306,3 +1306,55 @@ pub fn dirty_wt() -> Duration {
         "expected shallow-clone CI hint in stderr:\n{shallow_err}"
     );
 }
+
+#[test]
+fn warns_on_unknown_enable_disable_and_guideline_only_rules_in_all_formats() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "warn-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+"#,
+    );
+    write_file_all(&ws.join("src/lib.rs"), "pub fn empty() {}\n");
+
+    for fmt in ["text", "compact", "github", "json"] {
+        let out = Command::new(cargo_renew_bin())
+            .current_dir(ws)
+            .args([
+                "--enable",
+                "does-not-exist",
+                "--disable",
+                "also-unknown",
+                "--enable",
+                "integer-sign-cast",
+                "--format",
+                fmt,
+                "--ignore-clippy-conf-dir",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "format={fmt} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.contains("unknown rule `does-not-exist` in --enable"),
+            "format={fmt} missing unknown --enable warning:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("unknown rule `also-unknown` in --disable"),
+            "format={fmt} missing unknown --disable warning:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("rule `integer-sign-cast` in --enable is guideline-only (C4)"),
+            "format={fmt} missing C4 guideline-only warning:\n{stdout}"
+        );
+    }
+}
