@@ -650,7 +650,7 @@ fn trace_ast_rule_why(
             return;
         }
         _ => {
-            // Standalone `.rs` file outside any Cargo workspace (`T09` fixture compatibility!).
+            // Standalone `.rs` file outside any Cargo workspace (e.g. single-file fixtures or scratch files).
             let msrv = opts
                 .assume_rust_version
                 .unwrap_or_else(|| catalog.triage.max_covered());

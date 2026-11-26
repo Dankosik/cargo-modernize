@@ -1,10 +1,10 @@
-//! Linear-budget macro & attribute `TOKEN_TREE` fragment extractor (`design.md §4.6`, `T02`, `Р2-6`).
+//! Linear-budget macro & attribute `TOKEN_TREE` fragment extractor.
 //!
 //! Invariants:
 //! - Skips `MACRO_RULES` and `MACRO_DEF` completely (counting `skipped_macro_defs`).
 //! - Determines `TOKEN_TREE` interior strictly from opening/closing delimiter tokens (never `start + 1 .. end - 1`).
 //! - Lexes each outer `TOKEN_TREE` interior **once** via `LexedBuffer::new(inner_src, edition)`.
-//! - Selects `FragmentEntryPoint` in $O(1)$ by first non-trivia token lookahead and checks `Output`
+//! - Selects `FragmentEntryPoint` in O(1) by first non-trivia token lookahead and checks `Output`
 //!   before `SyntaxTreeBuilder` (zero `catch_unwind`).
 //! - Enforces `MAX_FRAGMENT_DEPTH = 16`, linear budget `8 * tokens + 256` (`budget_skipped_macros`),
 //!   and `(disk_start, disk_end)` span deduplication.
@@ -16,11 +16,11 @@ use crate::syntax_adapter::{
 use rustc_hash::FxHashSet;
 use std::ops::Range;
 
-/// Maximum bracket nesting depth explored inside macro/attribute `TOKEN_TREE`s (`design.md §4.6`).
+/// Maximum bracket nesting depth explored inside macro/attribute `TOKEN_TREE`s.
 pub(crate) const MAX_FRAGMENT_DEPTH: usize = 16;
 
 /// Allowlist of standard / pure-expression macros where parsed expression arguments keep normal Rust
-/// expression evaluation semantics (`design.md §4.4`).
+/// expression evaluation semantics.
 pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
     let norm = macro_path
         .split("::")
@@ -475,7 +475,7 @@ fn extract_range_recursive(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth:
         return;
     };
 
-    // 1. Try whole range with $O(1)$ lookahead entry point!
+    // 1. Try whole range with O(1) lookahead entry point.
     if try_parse_lookahead(ctx, lo..hi) {
         return;
     }
@@ -593,7 +593,7 @@ fn descend_into_bracket_groups(ctx: &mut ExtractCtx<'_>, range: Range<usize>, ne
     }
 }
 
-/// $O(1)$ first-token / second-token / last-token lookahead entry-point selector (`design.md §4.6`, `Р2-6`).
+/// O(1) first-token / second-token / last-token lookahead entry-point selector.
 fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>) -> bool {
     let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
         return false;

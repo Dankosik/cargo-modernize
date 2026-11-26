@@ -1,18 +1,18 @@
 //! Comprehensive end-to-end integration tests for Clippy dedup, `keep`, `--diff` (Git/Jujutsu/stdin),
 //! `--since`, `--write-keep`, `--check`, and `--format compact|github` using the built-in catalog:
-//! - `--clippy-messages` deduplication in both directions (`same-fix` lint overlap, API-token
-//!   suggestion overlap from `requires`, `risk` lint preservation, unrelated lint preservation,
-//!   non-overlapping line preservation),
+//! - `--clippy-messages` deduplication (`same-fix` lint overlap across `warning`/`error` levels,
+//!   `risk` lint preservation, unrelated lint preservation even with similar text, and non-overlapping
+//!   line preservation),
 //! - `#[allow]`, `#[expect]`, `#![allow]`, `#![expect]`, and `[lints.clippy]` suppression of
 //!   `same-fix` rules vs preservation of `risk` rules and inner `#[warn]` override,
-//! - conflict-free `[keep."<path>"]` with `rule@scope`, `[[keep]]` with `contains` on `Makefile`,
+//! - conflict-free `[keep."<path>"]` with `rule@scope`, `[[keep-entry]]` with `contains` on `Makefile`,
 //!   bare-hex-hash rejection, `stale-fingerprint` diagnostics, inline `// cargo-renew: keep`
 //!   on same line (including legacy alias `duration-coarser-unit`) and above multiline `#[cfg] assert_eq!(...)`,
 //!   and scoped unused-`keep` auditing (never flagging untouched files/lines under `--diff`, `-p`, or `--rule`),
 //! - VCS `--diff`: Git `merge-base` 3-dot branch semantics, `git worktree` (`.git` regular file),
 //!   pure deletion `+c,0` hunks, untracked files (`ls-files --others`), shallow clone explicit error,
-//!   `.git/index` byte & mtime immutability, `--diff -` from stdin (`-U3` context lines +
-//!   `[workspace.package]` MSRV bump unlocked rule count), and Jujutsu `.jj` priority (`fork_point`).
+//!   `.git/index` byte & mtime immutability, `--diff -` from stdin (`-U3` context line exclusion),
+//!   and Jujutsu `.jj` priority (`fork_point`).
 
 use serde_json::json;
 use std::fs;
@@ -490,7 +490,7 @@ pub fn macro_and_inline_keeps(a: Option<u32>, c: Option<u32>) -> Duration {
 
     // Suppressed (4 total):
     // 1. `Window::scan` (`[keep."src/lib.rs"]` `option-is-some-and@Window::scan`)
-    // 2. `Makefile:2` (`[[keep]]` `contains = "KEEP_THIS_TARGET"`)
+    // 2. `Makefile:2` (`[[keep-entry]]` `contains = "KEEP_THIS_TARGET"`)
     // 3. `a.map_or(...)` inside `#[cfg(...)] assert_eq!(...)` (inline keep above attribute + multiline macro!)
     // 4. `Duration::from_secs(120)` via legacy alias `duration-coarser-unit` on same line!
     // Visible (3 total):
@@ -1048,7 +1048,7 @@ fn bare_diff_since_compact_clippy_stdin_github_write_keep_check_and_exit_code_2(
     write_file_all(
         &repo.join("Cargo.toml"),
         r#"[package]
-name = "t03b-cli-pkg"
+name = "cli-flags-pkg"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"

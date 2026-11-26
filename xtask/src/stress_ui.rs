@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB (`T02-engine.md`)
-const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024; // 16 MiB (`design.md §4.6`)
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB per-file scan cap
+const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024; // 16 MiB stack for deeply nested stress inputs
 
 pub(crate) fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut rust_repo: Option<PathBuf> = None;

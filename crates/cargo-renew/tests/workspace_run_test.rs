@@ -3,14 +3,14 @@
 //! - `RUSTUP_AUTO_INSTALL=0` & pure `toml_edit` static manifest fallback (`static-manifest`),
 //! - MSRV collision (`min(rust-version, clippy.msrv)` + `warning:`), `publish = false` numeric
 //!   `rust-toolchain.toml`, unpinned MSRV `MaybeIncorrect` cap, and newer-than-catalog `warning:`,
-//! - `ScanScope` upward $O(\text{depth})$ target attachment (`#[cfg_attr(..., path = "...")]`,
+//! - `ScanScope` upward O(depth) target attachment (`#[cfg_attr(..., path = "...")]`,
 //!   `mod` inside macro, `use super::*` across file + inline modules, without parsing unrelated siblings),
 //! - shared-module deduplication and strictest `EnvTier` intersection (`lib` `#![no_std]` + `bin` `std`,
 //!   `tests/common/mod.rs`),
 //! - structural `Cargo.toml` rules (`cargo-redundant-resolver-v2`, `cargo-workspace-dep-inherit`),
 //! - orphan `tests/ui/*.rs`, `include!("...")`, `@generated` (after BOM + license), non-UTF-8, `>2 MiB`,
 //!   and `*.stderr`/`*.snap` exclusions,
-//! - 64-bit `v1` structural $\alpha$-normalized fingerprint stability,
+//! - 64-bit `v1` structural alpha-normalized fingerprint stability,
 //! - `catch_unwind` worker panic isolation (`CatalogBundle::clone_with_test_panic_rule`),
 //! - `> 50` sites table collapse vs narrowed detailed view, `cargo_metadata::Message::parse_stream` JSON
 //!   compatibility, hierarchical `.cargo-renew.toml`, `--check` exit codes (`0`/`1`/`2`), and

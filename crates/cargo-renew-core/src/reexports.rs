@@ -203,8 +203,8 @@ mod tests {
             "core::time::Duration"
         );
         assert_eq!(table.canonicalize_path("std::vec::Vec"), "alloc::vec::Vec");
-        // Critical invariant (`design.md §4.3`, `Р2-4`):
-        // `core::panic::PanicInfo` != `std::panic::PanicInfo` / `std::panic::PanicHookInfo`.
+        // Critical invariant: `core::panic::PanicInfo` is distinct from `std::panic::PanicInfo`
+        // and `std::panic::PanicHookInfo` and must never be aliased across crate boundaries.
         assert!(!table.matches_target("core::panic::PanicInfo", "std::panic::PanicInfo"));
         assert!(!table.matches_target("std::panic::PanicInfo", "core::panic::PanicInfo"));
         assert!(table.matches_target("std::panic::Location", "core::panic::Location"));

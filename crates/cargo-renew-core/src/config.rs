@@ -1,4 +1,4 @@
-//! Hierarchical `.cargo-renew.toml` loader (`design.md §4.6`, `T03`, `T05`, `Р2-6`).
+//! Hierarchical `.cargo-renew.toml` configuration loader.
 //!
 //! Supports `.cargo-renew.toml` at the workspace root and locally in each package directory
 //! (`crates/<pkg>/.cargo-renew.toml`), resolving paths and `exclude` globs relative to the
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE_NAME: &str = ".cargo-renew.toml";
 
-/// Verdict on a `keep` suppression entry (`design.md §4.6`).
+/// Verdict on a `keep` suppression entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeepVerdict {
@@ -21,7 +21,7 @@ pub enum KeepVerdict {
     NotApplicable,
 }
 
-/// Structured table value inside `[keep."<path>"]` (`design.md §4.6`).
+/// Structured table value inside `[keep."<path>"]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct KeepMapDetailed {
@@ -504,7 +504,7 @@ impl EffectiveConfig {
     }
 }
 
-/// Finding record to persist via `cargo renew --write-keep --reason <TEXT>` (`Р5 §5.4`).
+/// Finding record to persist via `cargo renew --write-keep --reason <TEXT>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BaselineKeepEntry {
     pub path: String,
@@ -513,7 +513,7 @@ pub struct BaselineKeepEntry {
 }
 
 /// Idempotently appends `[[keep-entry]]` baseline suppressions to `.cargo-renew.toml` while
-/// preserving existing comments, `[keep."..."]` tables, and prior entries (`Р5 §5.4`).
+/// preserving existing comments, `[keep."..."]` tables, and prior entries.
 /// Returns the count of newly inserted entries.
 pub fn write_keep_entries_to_config(
     config_path: &Path,

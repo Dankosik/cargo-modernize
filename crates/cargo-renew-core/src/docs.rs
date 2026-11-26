@@ -1,6 +1,5 @@
 //! Fenced Rust doc-example extractor with `CRLF` safety, `compile_fail` exclusion,
-//! `edition20XX` fence overrides, and exact hidden-line (`# `) disk byte mapping
-//! (`design.md §4.4`, `§4.6`, `T02`, `Р2-6`).
+//! `edition20XX` fence overrides, and exact hidden-line (`# `) disk byte mapping.
 
 use crate::syntax_adapter::{
     NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, parse_source_file,
@@ -46,7 +45,7 @@ pub(crate) struct DocScanStats {
 impl ExtractedDocBlock {
     /// Maps a `TextRange` inside `self.root` (`0..self.parse_src.len()`) back to exact bytes in the
     /// outer file `body` (0-based after BOM strip), and reports whether the span crosses both visible
-    /// and hidden (`# `) lines (`design.md §4.4`).
+    /// and hidden (`# `) lines.
     pub(crate) fn map_range_to_body(&self, tree_range: TextRange) -> Option<(Range<usize>, bool)> {
         let raw_start = usize::from(tree_range.start());
         let raw_end = usize::from(tree_range.end());

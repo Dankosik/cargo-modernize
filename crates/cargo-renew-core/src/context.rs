@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-/// Cargo target kind (`design.md §4.3`, `§4.6`).
+/// Cargo target kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TargetKind {
     #[serde(rename = "lib")]
@@ -70,7 +70,7 @@ impl FromStr for TargetKind {
     }
 }
 
-/// Three-level `core` / `alloc` / `std` availability model (`design.md §4.6`, `Р2-4`).
+/// Three-level `core` / `alloc` / `std` availability model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum EnvTier {
@@ -106,7 +106,7 @@ impl EnvTier {
         matches!(self, Self::Std)
     }
 
-    /// Intersects two `EnvTier` constraints into the strictest common availability (`design.md §4.6`, `T03`):
+    /// Intersects two `EnvTier` constraints into the strictest common availability:
     /// used when a single source file is shared by multiple Cargo targets (`lib` + `bin`, `lib` + `test`).
     pub fn intersect(&self, other: &Self) -> Self {
         match (self, other) {
@@ -141,7 +141,7 @@ impl EnvTier {
     }
 }
 
-/// Position of a matched AST node relative to the crate's public SemVer contract (`design.md §4.6`, `Р2-4`).
+/// Position of a matched AST node relative to the crate's public SemVer contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SemverPosition {
@@ -154,7 +154,7 @@ pub enum SemverPosition {
     PublicSurface,
 }
 
-/// Module-edge and target-level context inherited by an out-of-line module file (`Р3-3`).
+/// Module-edge and target-level context inherited by an out-of-line module file.
 /// Accumulates `#[cfg]`, `#[cfg(test)]`, `#[rustversion::before/since]`, `#[clippy::msrv]`,
 /// `#[allow/expect(clippy::...)]`, and Cargo target `required-features` across `mod foo;` boundaries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,7 +208,7 @@ impl InheritedModContext {
     }
 }
 
-/// Input target and package context passed to `scan_file` (`T02`, `Р3-2`, `Р3-3`).
+/// Input target and package context passed to `scan_file`.
 #[derive(Debug, Clone)]
 pub struct FileContext {
     pub package_name: String,
@@ -236,9 +236,9 @@ pub struct FileContext {
     pub known_deps: Option<BTreeSet<String>>,
     /// Normalized Clippy lints (`"clippy::<snake_case>"`) allowed/expected via `[lints.clippy]` or crate-root `#![allow|expect]`.
     pub crate_allowed_clippy_lints: BTreeSet<String>,
-    /// Context inherited from ancestor `mod` declarations and Cargo target `required-features` (`Р3-3`).
+    /// Context inherited from ancestor `mod` declarations and Cargo target `required-features`.
     pub inherited: InheritedModContext,
-    /// Scope keys of enclosing crate root files (for resolving `crate::...` in `scope.rs`, `Р3-3`).
+    /// Scope keys of enclosing crate root files (for resolving `crate::...` in `scope.rs`).
     pub crate_root_keys: Vec<String>,
 }
 
@@ -266,7 +266,7 @@ impl FileContext {
 
     /// Computes the highest `effective_msrv` that any subtree in `root` can reach (accounting for
     /// `#[rustversion::since(1.MM)]` and `#[clippy::msrv = "1.MM"]` attributes), so file-level rule
-    /// prefiltering never drops a rule that becomes eligible on a guarded subtree (`Р3-3`).
+    /// prefiltering never drops a rule that becomes eligible on a guarded subtree.
     pub fn max_possible_msrv_in_tree(&self, root: &SyntaxNode) -> RustMinorVersion {
         let mut hi = self.msrv;
         if let Some(f) = self.inherited.rustversion_floor {
@@ -299,13 +299,13 @@ pub struct NodeEffectiveContext {
     pub semver_position: SemverPosition,
     /// Present when inside `pub fn -> impl Trait` or `pub async fn` body.
     pub in_opaque_pub_body: bool,
-    /// True when node is under an active `#[expect(clippy::...)]` / `#![expect(clippy::...)]` (`Р3-2`).
+    /// True when node is under an active `#[expect(clippy::...)]` / `#![expect(clippy::...)]`.
     pub enclosing_clippy_expect: bool,
-    /// True when node is under an active `#[expect(rustdoc::...)]` / `#![expect(rustdoc::...)]` (`Р3-2`).
+    /// True when node is under an active `#[expect(rustdoc::...)]` / `#![expect(rustdoc::...)]`.
     pub enclosing_rustdoc_expect: bool,
-    /// True when node lies inside an item carrying an external proc-macro attribute (`Р3-2`).
+    /// True when node lies inside an item carrying an external proc-macro attribute.
     pub under_proc_macro_attr: bool,
-    /// True when an external proc-macro attribute is gated via `#[cfg_attr(pred, attr)]` (`Р3-2`).
+    /// True when an external proc-macro attribute is gated via `#[cfg_attr(pred, attr)]`.
     pub under_cfg_proc_macro_attr: bool,
 }
 
@@ -799,7 +799,7 @@ fn parse_clippy_msrv_meta_item(item: &str) -> Option<RustMinorVersion> {
     RustMinorVersion::parse_relaxed(unquoted)
 }
 
-/// Classifies `main_node` into `Body`, `InternalItem`, or `PublicSurface` (`design.md §4.6`, `Р2-4`).
+/// Classifies `main_node` into `Body`, `InternalItem`, or `PublicSurface`.
 pub(crate) fn classify_semver_position(
     main_node: &SyntaxNode,
     is_published_api_target: bool,
@@ -923,7 +923,7 @@ fn is_trait_impl(impl_node: &SyntaxNode) -> bool {
             .any(|e| e.kind() == SyntaxKind::FOR_KW)
 }
 
-/// Evaluates whether `node` is inside a `const`-evaluated context (`design.md §4.6`, `T02`):
+/// Evaluates whether `node` is inside a `const`-evaluated context:
 /// `const fn`, `const`, `static`, `const {}`, `[T; N]` (`ARRAY_TYPE`), `[v; N]` (`ARRAY_EXPR` length),
 /// const pattern, enum discriminant (`VARIANT`), `CONST_ARG`, or `CONST_PARAM` default.
 /// Returns `None` (`Unknown`) when the tree ends before `SOURCE_FILE` (e.g. inside a macro fragment)

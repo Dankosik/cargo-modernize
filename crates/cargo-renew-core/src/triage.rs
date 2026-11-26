@@ -1,4 +1,4 @@
-//! Schema and loader for `catalog/triage.toml` (`design.md §4.2`, `T03`, `T09`, `T11`).
+//! Schema and loader for `catalog/triage.toml`.
 
 use crate::inventory::RustMinorVersion;
 use serde::{Deserialize, Serialize};

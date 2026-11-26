@@ -1,6 +1,5 @@
 //! Thread-safe `OnceLock<Option<Arc<ModuleScopeSummary>>>` cache implementing `ParentScopeLoader`
-//! across workspace files, child out-of-line modules, crate roots, and nested inline module chains
-//! (`design.md §4.6`, `T03`, `Р2-6`, `Р3-3`).
+//! across workspace files, child out-of-line modules, crate roots, and nested inline module chains.
 
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
@@ -15,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 pub(crate) struct ParentAttachment {
     pub parent_display_path: String,
     pub inline_module_chain: Vec<String>,
-    /// Rust identifier of the `mod <name>;` declaration in the parent scope (`Р3-3`).
+    /// Rust identifier of the `mod <name>;` declaration in the parent scope.
     pub child_mod_name: String,
 }
 
@@ -48,7 +47,7 @@ pub(crate) struct WorkspaceScopeCache {
     /// Keyed by child `display_path` -> parent attachments (empty/absent for crate roots;
     /// multiple entries when a file is shared across multiple crate roots/parents).
     parents: HashMap<String, Vec<ParentAttachment>>,
-    /// Reverse index `(parent_scope_key, child_mod_name) -> Vec<child_display_path>` (`Р3-3`).
+    /// Reverse index `(parent_scope_key, child_mod_name) -> Vec<child_display_path>`.
     children: HashMap<(String, String), Vec<String>>,
 }
 
@@ -94,7 +93,7 @@ impl WorkspaceScopeCache {
         }
     }
 
-    /// Seeds `display_path`'s root scope summary when a worker has already built it (`Р5 §3.2`).
+    /// Seeds `display_path`'s root scope summary when a worker has already built it, avoiding a redundant parse.
     pub(crate) fn seed_file_root_scope(&self, display_path: &str, scope: Arc<ModuleScopeSummary>) {
         if let Some(entry) = self.files.get(display_path) {
             let _ = entry.cell.set(Some(scope));

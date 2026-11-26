@@ -1,5 +1,5 @@
 //! Non-Rust text modernization rules (`catalog/text-rules.toml`) with hard safety exclusions for
-//! `Cargo.toml`, `.rs` outside module trees, and snapshot/reference outputs (`design.md §4.2`, `T03`, `Р2-4`).
+//! `Cargo.toml`, `.rs` outside module trees, and snapshot/reference outputs.
 
 use crate::inventory::RustMinorVersion;
 use crate::rule::{Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, VerifiedBy};
@@ -83,7 +83,7 @@ impl CompiledTextRule {
                 spec.id
             ));
         }
-        // Forbid targeting `Cargo.toml` in `text-rules.toml` (`design.md §4.2`).
+        // `Cargo.toml` must be handled by structured `manifest-rules.toml` rules, never regex text rules.
         if spec
             .files
             .iter()
@@ -140,7 +140,7 @@ fn build_file_globset(patterns: &[String], rule_id: &str) -> Result<GlobSet, Str
         .map_err(|e| format!("failed to build globset in text rule `{rule_id}`: {e}"))
 }
 
-/// Hard safety exclusions (`design.md §4.2`, `04-workspaces-nostd-manifests-semver.md §2.3`):
+/// Hard safety exclusions that text rules can never match or suggest edits in:
 /// - `Cargo.toml` / `Cargo.lock`
 /// - `trybuild` / `ui_test` / `insta` snapshot & reference outputs:
 ///   `*.stderr`, `*.stdout`, `*.snap`, `*.snap.new`, `*.expect`
@@ -169,7 +169,7 @@ pub(crate) struct TextFinding {
     pub check_condition: Option<String>,
     pub verified_by: Option<VerifiedBy>,
     pub behavior: BehaviorSpec,
-    /// Per `design.md §4.4`, text rule replacements are always capped at `MaybeIncorrect`.
+    /// Text rule replacements are always capped at `MaybeIncorrect` because regex matches lack full syntax context.
     pub applicability: Option<Applicability>,
     pub byte_range: Range<usize>,
     pub start: LineCol,

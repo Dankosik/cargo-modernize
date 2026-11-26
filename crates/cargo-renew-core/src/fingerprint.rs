@@ -1,9 +1,9 @@
-//! 64-bit structural $\alpha$-normalized `v1` finding fingerprint (`design.md §4.6`, `T03`, `Р2-6`).
+//! 64-bit structural alpha-normalized `v1` finding fingerprint.
 //!
 //! Computes `SHA-256` (truncated to 64 bits / 16 lowercase hex chars; 8-char short display) over:
 //! `("v1", canonical_rule_id, package_name, pkg_rel_path_unix, scope_chain, structural_sketch, local_ordinal)`
 //! where `scope_chain` captures enclosing named AST items (`mod:..::impl:..::fn:..`) and
-//! `structural_sketch` extracts terminal expressions of compound blocks and $\alpha$-normalizes
+//! `structural_sketch` extracts terminal expressions of compound blocks and alpha-normalizes
 //! local variables to De Bruijn indices (`v0`, `v1`, ...).
 
 use crate::syntax_adapter::plain_single_tail_expr;
@@ -218,7 +218,7 @@ fn extract_type_head_name(ty_node: &SyntaxNode) -> String {
     }
 }
 
-/// Builds the $\alpha$-normalized structural sketch of a matched AST node.
+/// Builds the alpha-normalized structural sketch of a matched AST node.
 ///
 /// - Unwraps outer and inner plain `(expr)` and `{ expr }` wrappers.
 /// - Inside compound `BLOCK_EXPR` branches, keeps only the terminal/exiting expression, ignoring logs and debug `let`s.

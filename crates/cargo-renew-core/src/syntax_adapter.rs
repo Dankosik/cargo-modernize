@@ -143,7 +143,7 @@ impl<'a> Utf8BomText<'a> {
 }
 
 /// 1-based line and 1-based Unicode scalar (`char`) column (excluding trailing `\r`),
-/// paired with exact 0-based disk byte offset (`design.md §4.7`).
+/// paired with exact 0-based disk byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineCol {
     pub byte_offset: usize,
@@ -297,7 +297,7 @@ pub(crate) fn parse_snippet(
         .ok_or_else(|| format!("failed to parse snippet as {entry:?}"))
 }
 
-/// Single-lex token buffer over a `&str` (`LexedStr`), supporting $O(1)$-sliced fragment parsing
+/// Single-lex token buffer over a `&str` (`LexedStr`), supporting O(1)-sliced fragment parsing
 /// that checks `Output` errors BEFORE allocating `SyntaxTreeBuilder`.
 pub(crate) struct LexedBuffer<'a> {
     raw: &'a str,
@@ -1029,7 +1029,7 @@ pub(crate) mod ast_utils {
 
     /// Returns `true` when evaluating `expr` unconditionally diverges from the enclosing block/function
     /// (`return`, `become`, unscoped `break`/`continue`, or standard diverging panic macro), while
-    /// treating nested `CLOSURE_EXPR`, `FN`, and `async`/`try`/`const`/`gen` `BLOCK_EXPR`s as boundaries (`Р5 §2.2`).
+    /// treating nested `CLOSURE_EXPR`, `FN`, and `async`/`try`/`const`/`gen` `BLOCK_EXPR`s as boundaries.
     pub(crate) fn expr_diverges(expr: &SyntaxNode) -> bool {
         let stripped = strip_plain_parens(expr);
         if is_callable_or_isolated_block(&stripped) {

@@ -1,4 +1,4 @@
-//! `ScanScope` planner, top-down and upward $O(\text{depth})$ module-tree discovery,
+//! `ScanScope` planner, top-down and upward O(depth) module-tree discovery,
 //! shared-file target constraint intersection, and workspace filesystem helpers.
 
 use super::{MAX_FILE_BYTES, WorkspaceScanStats};
@@ -175,7 +175,7 @@ pub(super) fn plan_workspace_files(
     let mut included_files: BTreeSet<PathBuf> = BTreeSet::new();
 
     // Always register target crate roots in `all_known_mod_files` so `crate::...` resolution
-    // works even in restricted (`--diff` / single-file) mode (`Р3-3`)!
+    // works even in restricted (`--diff` / single-file) mode.
     for pkg in active_packages {
         for t in &pkg.targets {
             if t.src_path.is_file() {
@@ -320,8 +320,8 @@ pub(super) fn plan_workspace_files(
         }
     }
 
-    // Remove any `included!("...")` file from standalone `file_targets` (unless it is literally a target root)
-    // and count it in `stats.included_via_include_files` (`design.md §4.6` line 645).
+    // Remove any `include!("...")` file from standalone `file_targets` (unless it is literally a target root)
+    // and count it in `stats.included_via_include_files`.
     for inc_path in &included_files {
         let is_any_target_root = active_packages
             .iter()
@@ -377,7 +377,7 @@ pub(super) fn plan_workspace_files(
                 }
                 let owning = find_owning_any_package(&ws.packages, &file_path);
                 // Respect `[workspace].exclude` globs (`examples/*`, `fuzz`), unless an active standalone
-                // nested package (`pkg_dir != ws.workspace_root`) explicitly owns `file_path` (`Р3-3`)!
+                // nested package (`pkg_dir != ws.workspace_root`) explicitly owns `file_path`.
                 let owned_by_nested_active = owning.is_some_and(|op| {
                     op.pkg_dir != ws.workspace_root
                         && active_packages
@@ -454,7 +454,7 @@ pub(super) fn plan_workspace_files(
         .map(|(p, d)| (p, d.raw_text))
         .collect();
 
-    // Intersect target constraints for every discovered Rust module file (`design.md §4.6` line 634)!
+    // Intersect target constraints for every discovered Rust module file shared across targets.
     let mut rust_files = Vec::with_capacity(file_targets.len());
     for (disk_path, t_infos) in file_targets {
         if let Some(mut planned) =
@@ -735,8 +735,8 @@ fn inspect_target_root(
     }
 }
 
-/// Upward $O(\text{depth})$ attachment of a single `.rs` file `cand_file` to all `Target`s of `pkg`
-/// (`06-diff-config-and-stress-testing.md §1.1`, `Р3-3`).
+/// Upward O(depth) attachment of a single `.rs` file `cand_file` to all matching `Target`s of `pkg`
+/// without parsing unrelated sibling modules.
 #[allow(clippy::too_many_arguments)]
 fn attach_file_bottom_up(
     ws: &WorkspaceModel,
@@ -982,7 +982,7 @@ fn parse_discovery_file(
     is_crate_root: bool,
 ) -> (ParsedDiscoveryFile, bool) {
     let bom = Utf8BomText::new(&raw_arc);
-    // Leaf `.rs` files without `mod` or `include` cannot declare child modules or `include!` edges (`Р5 §3.2.2`)!
+    // Leaf `.rs` files without `mod` or `include` cannot declare child modules or `include!` edges.
     if !is_crate_root && !bom.body.contains("mod") && !bom.body.contains("include") {
         return (
             ParsedDiscoveryFile {
@@ -1234,7 +1234,7 @@ fn collect_mod_and_include_from_tree(
 
                         if !explicit_paths.is_empty() {
                             // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
-                            // platform `cfg_attr` attributes attach EVERY target file with its `cfg` guard (`Р3-3`)!
+                            // platform `cfg_attr` attributes attach every target file with its `cfg` guard.
                             for (opt_cfg_pred, rel) in explicit_paths {
                                 let mut cands = vec![curr_dir.join(&rel)];
                                 if curr_dir != file_dir {

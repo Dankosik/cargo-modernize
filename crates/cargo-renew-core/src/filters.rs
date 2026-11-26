@@ -23,7 +23,7 @@ use std::ops::Range;
 use std::path::Path;
 
 // ============================================================================
-// Inline `// cargo-renew: keep <id> — <reason>` Extraction (`T05`)
+// Inline `// cargo-renew: keep <id> — <reason>` Extraction
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,7 @@ impl FileInlineKeeps {
 }
 
 /// Scans `raw_text` for `cargo-renew: keep <rule> — <reason>` inline directives.
-/// Uses an $O(N)$ substring prefilter so files without `"cargo-renew:"` allocate nothing.
+/// Uses an O(N) substring prefilter so files without `"cargo-renew:"` allocate nothing.
 pub(crate) fn extract_file_inline_keeps(
     raw_text: &str,
     rel_path: &str,
@@ -728,7 +728,7 @@ pub fn apply_post_scan_filters(
             {
                 continue;
             }
-            // Under `--diff`, do not flag inline `keep` comments on untouched lines (`T05`).
+            // Under `--diff`, do not flag inline `keep` comments on untouched lines.
             let line_relevant = resolved_diff.is_none_or(|d| {
                 d.matches_finding(rel_path, entry.line_no, entry.line_no.saturating_add(2))
             });
@@ -758,7 +758,7 @@ pub fn apply_post_scan_filters(
     }
 
     // ------------------------------------------------------------------------
-    // Stage 4: Final `--since` and `--diff` slices (`T05`/`Р3-6`: strictly AFTER conflict resolution & `keep`!)
+    // Stage 4: Final `--since` and `--diff` slices (strictly after conflict resolution & `keep`).
     // ------------------------------------------------------------------------
     if let Some(min_since) = since_filter {
         after_keep.retain(|f| f.since >= min_since);

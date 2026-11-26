@@ -1,5 +1,5 @@
-//! Human-readable `format 1` text report and Cargo `compiler-message` JSON stream
-//! (`design.md §4.7`, `§6`, `§9`, `T03`, `Р2-1`).
+//! Human-readable `format 1` text report, compact/GitHub Actions formatters,
+//! and Cargo `compiler-message` JSON stream.
 
 use cargo_renew_core::inventory::CrateTier;
 use cargo_renew_core::{
@@ -63,7 +63,7 @@ pub(crate) fn render_text_report(
 ) -> String {
     let mut out = String::new();
 
-    // 1. Strict header order (`design.md §4.7`):
+    // 1. Strict header order:
     //    Line 1: `format 1`
     //    Lines 2..: `basis:` (one per package group)
     //    Next lines: `warning:`
@@ -89,7 +89,7 @@ pub(crate) fn render_text_report(
         by_rule.entry(f.rule_id.as_str()).or_default().push(f);
     }
     let mut ordered_groups: Vec<(&str, Vec<&WorkspaceFinding>)> = by_rule.into_iter().collect();
-    // Order rules by descending site count, tie-breaking deterministically by `rule_id` (`design.md §4.7`).
+    // Order rules by descending site count, tie-breaking deterministically by `rule_id`.
     ordered_groups.sort_by(|(id_a, sites_a), (id_b, sites_b)| {
         sites_b
             .len()
@@ -134,7 +134,7 @@ pub(crate) fn render_text_report(
 }
 
 /// Renders one non-collapsing line per site (`path:line:col: rule-id [since 1.NN, Applicability, fp8] old -> new`)
-/// plus `warning:` lines and the `summary:` footer (`--format compact`, `design.md §4.7`, `Р3-6`).
+/// plus `warning:` lines and the `summary:` footer (`--format compact`).
 pub(crate) fn render_compact_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
@@ -192,7 +192,7 @@ pub(crate) fn render_compact_report(
     out
 }
 
-/// Renders non-collapsing native GitHub Actions workflow commands (`--format github`, `Р5 §5.3`).
+/// Renders non-collapsing native GitHub Actions workflow commands (`--format github`).
 pub(crate) fn render_github_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
@@ -597,7 +597,7 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
 }
 
 // ============================================================================
-// Cargo `compiler-message` JSON Stream (`--format json`, `design.md §4.7`, `§9`)
+// Cargo `compiler-message` JSON Stream (`--format json`)
 // ============================================================================
 
 #[derive(Serialize)]
@@ -893,9 +893,8 @@ fn build_compiler_message_envelope<'a>(
         is_primary: true,
         text: span_lines,
         label: None,
-        // CRITICAL INVARIANT (`design.md §4.7`, `Р2-1`):
-        // Keep `suggested_replacement = None` on top-level `message.spans` and place the replacement
-        // inside `message.children` (`level: "help"`), matching `rustc` and `rustfix::collect_suggestions`!
+        // Critical invariant: keep `suggested_replacement = None` on top-level `message.spans` and place
+        // the replacement inside `message.children` (`level: "help"`), matching `rustc` and `rustfix::collect_suggestions`.
         suggested_replacement: None,
         suggestion_applicability: None,
         expansion: None,

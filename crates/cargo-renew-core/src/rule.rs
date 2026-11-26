@@ -50,7 +50,7 @@ impl FromStr for Applicability {
     }
 }
 
-/// Detection class from the Type-Wall architectural classification (`01-type-wall-audit.md`).
+/// Detection class distinguishing syntax-decidable rules from type-dependent guidelines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleClass {

@@ -1,4 +1,4 @@
-//! Typed error taxonomy for `cargo-renew-core` (`rust-errors`, `Р4`).
+//! Typed error taxonomy for `cargo-renew-core`.
 //!
 //! Separates CLI/argument usage rejections, `.cargo-renew.toml` configuration errors,
 //! catalog/rule compilation errors, workspace discovery failures, VCS diff errors, and I/O

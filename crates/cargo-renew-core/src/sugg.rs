@@ -1,6 +1,6 @@
 //! Compact, lossless replacement formatting and safety-validation SDK (`sugg`) for Rust rules.
 //!
-//! Replaces the multi-thousand-line template renderer (`T04`) with explicit, composable Rust helpers:
+//! Explicit, composable helpers for generating and validating syntax-safe replacements:
 //! - Precedence-aware receiver parenthesization (`recv`, including float literals ending in `.`).
 //! - `NaN`-safe boolean negation (`negate`, `negate_recv` — never flips `<`/`>`/`<=`/`>=`).
 //! - Environment- and scope-aware `core::`/`std::` path qualification (`qualify`, `qualify_root_mod`).

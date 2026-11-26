@@ -39,7 +39,7 @@ pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 // ============================================================================
-// Silent `catch_unwind` panic hook (opt-in from CLI binary only, `Р4`)
+// Silent `catch_unwind` panic hook (opt-in from CLI binary only)
 // ============================================================================
 
 thread_local! {
@@ -65,7 +65,7 @@ impl Drop for SilentPanicScope {
 
 /// Installs a panic-hook wrapper that suppresses default `stderr` output while a scan worker's
 /// `catch_unwind` scope is active. Must only be called by the CLI binary (`crates/cargo-renew/src/main.rs`),
-/// never implicitly inside library calls (`Р4`).
+/// never implicitly inside library calls.
 pub fn install_cli_silent_panic_hook() {
     INSTALL_PANIC_HOOK.call_once(|| {
         let prev = std::panic::take_hook();
@@ -99,7 +99,7 @@ where
 // Public ScanScope & Unified WorkspaceFinding types
 // ============================================================================
 
-/// Scope of packages and paths to scan (`design.md §4.6`, `Р2-6`).
+/// Scope of packages and paths to scan.
 #[derive(Debug, Clone, Default)]
 pub struct ScanScope {
     /// Optional `-p <pkg>` package names.
@@ -117,7 +117,7 @@ impl ScanScope {
 }
 
 /// Diagnostic emitted when a configured `fingerprint` in `.cargo-renew.toml` no longer matches
-/// the unique finding in `(path, rule, scope)` (`design.md §4.6`, `T05`).
+/// the unique finding in `(path, rule, scope)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleFingerprintNotice {
     pub config_file: String,
@@ -139,7 +139,7 @@ pub enum RuleTrack {
     Text,
 }
 
-/// De-conflicted, fingerprinted finding ready for filtering (`T05`) and reporting (`T03`).
+/// De-conflicted, fingerprinted finding ready for post-scan filtering and reporting.
 #[derive(Debug, Clone)]
 pub struct WorkspaceFinding {
     pub track: RuleTrack,
@@ -187,13 +187,13 @@ pub struct WorkspaceFinding {
     pub msrv_reliable: bool,
 }
 
-/// Aggregated workspace scan statistics and failure signals (`design.md §6`).
+/// Aggregated workspace scan statistics and failure signals.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceScanStats {
     pub rust_files_scanned: usize,
     pub manifest_files_scanned: usize,
     pub text_files_scanned: usize,
-    /// Number of `.rs` files parsed during `ScanScope` module-tree discovery (observable for $O(\text{depth})$ tests).
+    /// Number of `.rs` files parsed during `ScanScope` module-tree discovery (observable for O(depth) tests).
     pub discovery_rs_files_parsed: usize,
     pub outside_module_tree_files: usize,
     pub outside_module_tree_dirs: BTreeMap<String, usize>,
@@ -211,13 +211,13 @@ pub struct WorkspaceScanStats {
     pub hidden_by_env_tier: usize,
     pub has_placeholders_count: usize,
     pub panicked_locations: Vec<String>,
-    /// Rules with `default = "off"` that were not enabled, mapped to their suppressed site count (`design.md §4.7`).
+    /// Rules with `default = "off"` that were not enabled, mapped to their suppressed site count.
     pub off_by_default_rule_sites: BTreeMap<String, usize>,
-    /// Total findings suppressed by Clippy (`--clippy-messages` + `same-fix` `allow`/`expect`) (`T05`).
+    /// Total findings suppressed by Clippy (`--clippy-messages` + `same-fix` `allow`/`expect`).
     pub suppressed_by_clippy: usize,
     pub suppressed_by_clippy_messages: usize,
     pub suppressed_by_clippy_allow: usize,
-    /// Total findings suppressed by owner `keep` entries or inline `// cargo-renew: keep` (`T05`).
+    /// Total findings suppressed by owner `keep` entries or inline `// cargo-renew: keep`.
     pub suppressed_by_keep: usize,
     pub unused_keep_count: usize,
     pub unused_keeps: Vec<String>,
@@ -242,11 +242,11 @@ pub struct WorkspaceScanReport {
     pub warnings: Vec<String>,
     pub findings: Vec<WorkspaceFinding>,
     pub stats: WorkspaceScanStats,
-    /// Set of workspace-relative `/` paths actually scanned in this run (used by `T05` unused-`keep` audit).
+    /// Set of workspace-relative `/` paths actually scanned in this run (used for unused-`keep` auditing).
     pub scanned_rel_paths: BTreeSet<String>,
-    /// Set of `(rel_path, canonical_rule_id)` pairs actually scanned in this run (`T05`).
+    /// Set of `(rel_path, canonical_rule_id)` pairs actually scanned in this run.
     pub scanned_file_rules: BTreeSet<(String, String)>,
-    /// Extracted inline `// cargo-renew: keep` directives per scanned file (`T05`).
+    /// Extracted inline `// cargo-renew: keep` directives per scanned file.
     pub inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
 }
 
@@ -277,7 +277,7 @@ pub fn scan_workspace(
         })
         .collect();
 
-    // 2. Prefix-filter packages BEFORE reading any `.rs` files (`design.md §4.6`, `Р2-6`)!
+    // 2. Prefix-filter packages before reading any `.rs` files.
     let active_packages: Vec<&PackageModel> = ws
         .packages
         .iter()
@@ -308,7 +308,7 @@ pub fn scan_workspace(
         }
     }
 
-    // Fast-path exit when `--diff` is empty (0 changed files), avoiding module discovery & worker pool (`Р5 §3.3`)!
+    // Fast-path exit when `--diff` is empty (0 changed files), avoiding module discovery & worker pool.
     if scope.paths_are_exhaustive && explicit_paths.is_empty() {
         return Ok(WorkspaceScanReport {
             covers: [min_cov, max_cov],
@@ -513,7 +513,7 @@ pub(crate) enum SingleFileAttachment {
     },
 }
 
-/// Attaches a single canonicalized file path to its Cargo package/target context inside `ws` (`T06` `why`).
+/// Attaches a single canonicalized file path to its Cargo package/target context inside `ws` (used by `why`).
 pub(crate) fn attach_single_file_in_workspace(
     ws: &WorkspaceModel,
     config: &EffectiveConfig,

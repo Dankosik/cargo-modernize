@@ -108,12 +108,12 @@ fn execute_single_rust_file(
     };
     let raw_text: &str = &raw_arc;
 
-    // Check `@generated` / `DO NOT EDIT` / `rust-bindgen` in first 30 lines AFTER stripping UTF-8 BOM (`design.md §4.6` line 648)!
+    // Check `@generated` / `DO NOT EDIT` / `rust-bindgen` in the first 30 lines after stripping UTF-8 BOM.
     if has_generated_marker_in_first_30_lines(raw_text) {
         return RustTaskResult::SkippedGenerated;
     }
 
-    // Partition rules into `&CompiledRule` slices (zero `CompiledRule::clone()` per file, `Р3-5`)!
+    // Partition rules into `&CompiledRule` slices to avoid cloning compiled rules per file.
     let mut active_rules: Vec<&CompiledRule> = Vec::new();
     let mut off_rules: Vec<&CompiledRule> = Vec::new();
     for r in all_ast_rules {
@@ -299,8 +299,7 @@ fn execute_single_rust_file(
     }))
 }
 
-/// Checks the first 30 lines (after stripping UTF-8 BOM) for `@generated`, `DO NOT EDIT`, or `rust-bindgen`
-/// (`design.md §4.6` line 648).
+/// Checks the first 30 lines (after stripping UTF-8 BOM) for `@generated`, `DO NOT EDIT`, or `rust-bindgen`.
 fn has_generated_marker_in_first_30_lines(raw_text: &str) -> bool {
     let bom = Utf8BomText::new(raw_text);
     for line in bom.body.lines().take(30) {
