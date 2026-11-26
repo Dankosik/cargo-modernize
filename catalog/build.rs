@@ -175,15 +175,8 @@ fn main() {
     let mut release_entries_code = String::with_capacity(384 * 1024);
     let mut edition_entries_code = String::with_capacity(16 * 1024);
 
-    code.push_str("pub const EMBEDDED_INVENTORIES: &[(&str, &str)] = &[\n");
     for p in &inv_files {
         let fname = p.file_name().unwrap().to_string_lossy();
-        let rel = to_manifest_rel_unix(&manifest_dir, p);
-        let _ = writeln!(
-            code,
-            "    ({fname:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {rel:?}))),",
-            fname = fname.as_ref(),
-        );
 
         let raw = fs::read_to_string(p).expect("read inventory file");
         if fname.starts_with("edition-") {
@@ -264,7 +257,6 @@ fn main() {
             }
         }
     }
-    code.push_str("];\n\n");
 
     let _ = writeln!(
         code,
