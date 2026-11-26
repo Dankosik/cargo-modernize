@@ -5,15 +5,18 @@
 //! in `catalog/entries/` for `guidelines list`, `explain`, and `export-clippy-candidates`, and do
 //! not register a CST `RuleSpec`.
 
-pub(crate) mod earlier;
-pub(crate) mod recent;
+pub(crate) mod collections;
+pub(crate) mod control_flow;
+pub(crate) mod io_fs_path;
+pub(crate) mod lazy_lock;
+pub(crate) mod mem_sync_ffi;
+pub(crate) mod num_time;
+pub(crate) mod option_result;
+pub(crate) mod str_bytes;
+pub(crate) mod syntax_macros;
 
-use crate::context::{
-    EnvTier, FileContext, InheritedModContext, NodeEffectiveContext, TargetKind,
-    apply_compact_attr_to_mod_ctx, check_in_const, compact_attr_tokens,
-    compute_node_effective_context,
-};
-use crate::inventory::RustMinorVersion;
+use crate::context::{EnvTier, FileContext, NodeEffectiveContext, TargetKind};
+use crate::engine::CoordMapper;
 use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
@@ -21,7 +24,10 @@ use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
 };
 use crate::sugg::ReplacementKind;
-use crate::syntax_adapter::{AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast};
+use crate::syntax_adapter::ast::HasName;
+use crate::syntax_adapter::{
+    AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
+};
 use std::sync::Arc;
 
 /// Declarative prefilter metadata so inactive rules cost zero AST node callbacks.
@@ -182,10 +188,8 @@ pub(crate) struct RuleCtx<'a> {
     pub parent_loader: &'a dyn ParentScopeLoader,
     pub edition: RustEdition,
     pub tree_text: &'a str,
-    /// Enclosing host AST node in the main syntax tree when scanning a macro/attribute/doc fragment.
-    pub host_main_node: Option<&'a SyntaxNode>,
-    /// Optional override node in `file_scope`'s tree for lexical scope queries (e.g. doctests).
-    pub scope_anchor_override: Option<&'a SyntaxNode>,
+    /// Coordinate and host-context mapper shared with the scan engine.
+    pub coord: &'a CoordMapper<'a>,
     /// Collected findings for the current node visit.
     pub emissions: Vec<RawEmission>,
     /// Optional collector for `why` rejection explanations (`None` during normal workspace scans -> zero overhead).
@@ -228,15 +232,8 @@ impl<'a> RuleCtx<'a> {
     }
 
     #[inline]
-    pub(crate) fn main_node_for<'b>(&'b self, node: &'b SyntaxNode) -> &'b SyntaxNode {
-        self.host_main_node.unwrap_or(node)
-    }
-
-    #[inline]
     pub(crate) fn scope_anchor_for<'b>(&'b self, node: &'b SyntaxNode) -> &'b SyntaxNode {
-        self.scope_anchor_override
-            .or(self.host_main_node)
-            .unwrap_or(node)
+        self.coord.scope_anchor_for(node)
     }
 
     #[inline]
@@ -246,28 +243,7 @@ impl<'a> RuleCtx<'a> {
 
     /// Computes effective MSRV, environment tier, `#[cfg]`, and lint expectation context at `node`.
     pub(crate) fn node_ctx(&self, node: &SyntaxNode) -> NodeEffectiveContext {
-        let mut nctx = compute_node_effective_context(self.main_node_for(node), self.file_ctx);
-        if self.host_main_node.is_some() {
-            let mut local_mod_ctx = InheritedModContext::default();
-            let local_ancs: Vec<SyntaxNode> = node.ancestors().collect();
-            for anc in local_ancs.into_iter().rev() {
-                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                    apply_compact_attr_to_mod_ctx(
-                        &compact_attr_tokens(&attr),
-                        None,
-                        &mut local_mod_ctx,
-                    );
-                }
-            }
-            nctx.enclosing_clippy_expect |= local_mod_ctx.enclosing_clippy_expect;
-            nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
-        }
-        nctx
-    }
-
-    /// Effective MSRV at `node` (incorporating `#[rustversion::since(...)]` and `#[clippy::msrv]`).
-    pub(crate) fn msrv_at(&self, node: &SyntaxNode) -> RustMinorVersion {
-        self.node_ctx(node).effective_msrv
+        self.coord.compute_effective_context(node, self.file_ctx)
     }
 
     /// Returns `true` when `std` is available at `node`.
@@ -277,23 +253,16 @@ impl<'a> RuleCtx<'a> {
 
     /// Returns `Some(true)` in const context, `Some(false)` outside const, or `None` when uncertain.
     pub(crate) fn in_const(&self, node: &SyntaxNode) -> Option<bool> {
-        let main_c = check_in_const(self.main_node_for(node));
-        if main_c == Some(true) {
-            return Some(true);
-        }
-        if self.host_main_node.is_some() {
-            let local_c = check_in_const(node);
-            if local_c == Some(true) {
-                return Some(true);
-            }
-            return None;
-        }
-        main_c
+        self.coord.compute_in_const(node)
     }
 
     /// Leading whitespace indentation on the line where `node` starts.
     pub(crate) fn line_indent(&self, node: &SyntaxNode) -> &str {
-        let start: usize = node.text_range().start().into();
+        self.line_indent_at(node.text_range().start().into())
+    }
+
+    /// Leading whitespace indentation on the line containing byte offset `start` in `self.tree_text`.
+    pub(crate) fn line_indent_at(&self, start: usize) -> &str {
         let before = self.tree_text.get(..start).unwrap_or("");
         let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
         let prefix = &before[line_start..];
@@ -363,9 +332,22 @@ pub fn all_rule_specs() -> &'static [&'static RuleSpec] {
     static SPECS: std::sync::OnceLock<Vec<&'static RuleSpec>> = std::sync::OnceLock::new();
     SPECS
         .get_or_init(|| {
-            let mut out = Vec::with_capacity(recent::RULES.len() + earlier::RULES.len());
-            out.extend(recent::RULES.iter());
-            out.extend(earlier::RULES.iter());
+            const GROUPS: &[&[RuleSpec]] = &[
+                control_flow::RULES,
+                option_result::RULES,
+                collections::RULES,
+                str_bytes::RULES,
+                io_fs_path::RULES,
+                num_time::RULES,
+                lazy_lock::RULES,
+                mem_sync_ffi::RULES,
+                syntax_macros::RULES,
+            ];
+            let total: usize = GROUPS.iter().map(|g| g.len()).sum();
+            let mut out = Vec::with_capacity(total);
+            for group in GROUPS {
+                out.extend(group.iter());
+            }
             out
         })
         .as_slice()
@@ -381,6 +363,71 @@ pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
             Some(ast::ElseBranch::IfExpr(ref inner)) if inner.syntax() == n
         )
     })
+}
+
+/// Returns `true` when `pat` binds `ident` as an identifier pattern anywhere within it.
+pub(crate) fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
+    pat.descendants()
+        .filter(|n| n.kind() == SyntaxKind::IDENT_PAT)
+        .any(|ip| {
+            ast::IdentPat::cast(ip)
+                .and_then(|p| p.name())
+                .and_then(|nm| nm.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == ident)
+        })
+}
+
+/// Adapts a predicate passed to `Option::<&T>::is_some_and(pred)` so it compiles with
+/// `Vec::pop_if` / `Option::take_if` (which pass `&mut T` rather than `&T`):
+/// - Rejects `|&x|` (ref-pattern cannot match `&mut T`) and explicit `|x: &T|` annotations.
+/// - Wraps bare function paths (`String::is_empty`) in `|x| f(x)` so `&mut T` auto-derefs to `&T`.
+pub(crate) fn adapt_ref_pred_for_mut_ref(pred: &SyntaxNode) -> Option<String> {
+    let p = ast_utils::peel_parens(pred);
+    if let Some(cl) = ast::ClosureExpr::cast(p.clone()) {
+        let param_list = cl.param_list()?;
+        let mut params = param_list.params();
+        let only = params.next()?;
+        if params.next().is_some() {
+            return None;
+        }
+        let pat = only.pat()?;
+        if matches!(pat, ast::Pat::RefPat(_)) {
+            return None;
+        }
+        if let Some(ty) = only.ty() {
+            let ty_txt: String = ty
+                .syntax()
+                .text()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if !ty_txt.starts_with("&mut") {
+                return None;
+            }
+        }
+        return Some(pred.text().to_string());
+    }
+    if p.kind() == SyntaxKind::PATH_EXPR {
+        let param = ["x", "v", "item"]
+            .into_iter()
+            .find(|&cand| !ast_utils::mentions_ident(&p, cand))?;
+        return Some(format!("|{param}| {}({param})", p.text()));
+    }
+    None
+}
+
+/// Returns `true` when `path` refers to `Result::{variant}` (`Ok`/`Err`, `Result::Ok`/`Err`, or
+/// `core`/`std::result::Result::...`) without shadowing in the current lexical scope.
+pub(crate) fn is_result_variant_path(path: &SyntaxNode, variant: &str, ctx: &RuleCtx<'_>) -> bool {
+    if ast_utils::path_eq_segments(path, &[variant]) {
+        return ctx.is_unshadowed_prelude(variant, path) != Tri::No;
+    }
+    if ast_utils::path_eq_segments(path, &["Result", variant]) {
+        return ctx.is_unshadowed_prelude("Result", path) != Tri::No;
+    }
+    ast_utils::path_eq_segments(path, &["core", "result", "Result", variant])
+        || ast_utils::path_eq_segments(path, &["std", "result", "Result", variant])
 }
 
 /// Looks up an executable `RuleSpec` by its canonical kebab-case rule ID.
@@ -405,6 +452,7 @@ mod tests {
     use super::*;
     use crate::catalog::CatalogBundle;
     use crate::engine::scan_file_default;
+    use crate::inventory::RustMinorVersion;
 
     #[test]
     fn cfg_boolean_literals_matches_all_and_any() {
@@ -770,5 +818,167 @@ pub fn f<'a>(s: &'a str, r: Result<Result<i32, &'a str>, &'a str>, p: Poll<i32>)
                 f.rule_id
             );
         }
+    }
+
+    #[test]
+    fn std_lazy_lock_rejects_nongeneric_impl_self_record_expr_owner_shadow_and_local_items() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "std-lazy-lock")
+            .expect("std-lazy-lock rule exists");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let src = r#"
+use std::sync::OnceLock;
+
+pub struct Plain {
+    pub x: i32,
+}
+
+impl Plain {
+    fn make() -> i32 { 1 }
+
+    pub fn bad_self_record() -> &'static Self {
+        static S1: OnceLock<Plain> = OnceLock::new();
+        S1.get_or_init(|| Self { x: 1 })
+    }
+
+    pub fn bad_self_assoc_fn() -> &'static i32 {
+        static S2: OnceLock<i32> = OnceLock::new();
+        S2.get_or_init(|| Self::make())
+    }
+
+    pub fn ok_nested_impl_self() -> &'static i32 {
+        static OK_NESTED: OnceLock<i32> = OnceLock::new();
+        OK_NESTED.get_or_init(|| {
+            struct Inner(i32);
+            impl Inner {
+                fn v() -> Self { Self(1) }
+            }
+            Inner::v().0
+        })
+    }
+}
+
+pub fn bad_owner_scope_let_shadow(other: &OnceLock<i32>) -> i32 {
+    static S3: OnceLock<i32> = OnceLock::new();
+    #[allow(non_snake_case)]
+    let S3 = other;
+    *S3.get_or_init(|| 1)
+}
+
+static S4: OnceLock<i32> = OnceLock::new();
+#[allow(non_snake_case)]
+pub fn bad_param_shadow(S4: &OnceLock<i32>) -> i32 {
+    *S4.get_or_init(|| 1)
+}
+
+static S5: OnceLock<i32> = OnceLock::new();
+pub fn bad_local_fn_item() -> i32 {
+    fn local_make() -> i32 { 42 }
+    *S5.get_or_init(|| local_make())
+}
+
+static S6: OnceLock<i32> = OnceLock::new();
+pub fn bad_local_struct_item() -> i32 {
+    struct LocalHelper;
+    impl LocalHelper {
+        fn val() -> i32 { 7 }
+    }
+    *S6.get_or_init(|| LocalHelper::val())
+}
+"#;
+        let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
+        let matched_texts: Vec<&str> = out
+            .findings
+            .iter()
+            .map(|f| &src[f.byte_range.clone()])
+            .collect();
+        assert_eq!(
+            matched_texts.len(),
+            1,
+            "only OK_NESTED should fire; got: {matched_texts:?}"
+        );
+        assert!(
+            matched_texts[0].contains("OK_NESTED"),
+            "expected OK_NESTED, got: {:?}",
+            matched_texts[0]
+        );
+    }
+
+    #[test]
+    fn iter_repeat_n_and_nonzero_rules_preserve_outer_attrs_comments_and_iterator_count() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rules: Vec<_> = cat
+            .ast_rules
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.id(),
+                    "iter-repeat-n" | "nonzero-min-max" | "nonzero-const-block"
+                )
+            })
+            .cloned()
+            .collect();
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let src = r#"
+use std::num::NonZeroU32;
+
+pub fn demo(v: u8, n: usize, it: std::slice::Iter<'_, u8>) {
+    let _a = std::iter::repeat(
+        v // trailing comment
+    ).take(n);
+    let _b = (0..it.count()).map(|_| v);
+    let _c = #[allow(clippy::manual_repeat_n)]
+        std::iter::repeat(1u8).take(n);
+    let _d = #[allow(clippy::manual_repeat_n)]
+        (0..n).map(|_| 1u8);
+    let _e = #[allow(clippy::unwrap_used)]
+        NonZeroU32::new(1).unwrap();
+    let _f = #[allow(clippy::unwrap_used)]
+        NonZeroU32::new(42).unwrap();
+}
+"#;
+        let out = scan_file_default(src, &fc, &rules);
+        // `_b` (`it.count()`) must NOT fire because `Iterator::count` consumes/mutates `it`.
+        assert_eq!(
+            out.findings.len(),
+            5,
+            "expected 5 findings (_a, _c, _d, _e, _f), got: {:?}",
+            out.findings
+        );
+        assert_eq!(
+            out.findings[0].suggested_replacement.as_deref(),
+            Some("std::iter::repeat_n(v, n)")
+        );
+        assert_eq!(
+            out.findings[0].applicability,
+            Some(crate::rule::Applicability::MaybeIncorrect),
+            "trailing comment inside repeat(...) must downgrade to MaybeIncorrect"
+        );
+        for f in &out.findings[1..] {
+            let matched = &src[f.byte_range.clone()];
+            assert!(
+                !matched.contains("#[allow"),
+                "rule `{}` clobbered outer attr: {matched:?}",
+                f.rule_id
+            );
+            if let Some(repl) = &f.suggested_replacement {
+                assert!(
+                    !repl.contains("#[allow"),
+                    "rule `{}` duplicated outer attr inside replacement: {repl:?}",
+                    f.rule_id
+                );
+            }
+        }
+        assert_eq!(
+            out.findings[4].suggested_replacement.as_deref(),
+            Some("const { NonZeroU32::new(42).unwrap() }")
+        );
     }
 }

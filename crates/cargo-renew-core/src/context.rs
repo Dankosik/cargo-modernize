@@ -42,7 +42,7 @@ impl TargetKind {
         }
     }
 
-    pub const fn is_library_like(self) -> bool {
+    pub(crate) const fn is_library_like(self) -> bool {
         matches!(self, Self::Lib | Self::ProcMacro)
     }
 }
@@ -89,7 +89,7 @@ pub enum EnvTier {
 
 impl EnvTier {
     /// Checks whether an item requiring `required` crate tier is available in this effective tier.
-    pub fn supports(&self, required: CrateTier, target_kind: TargetKind) -> bool {
+    pub(crate) fn supports(&self, required: CrateTier, target_kind: TargetKind) -> bool {
         match required {
             CrateTier::Core => true,
             CrateTier::Alloc => match self {
@@ -102,13 +102,13 @@ impl EnvTier {
     }
 
     /// True if `std::prelude` (`Vec`, `String`, `Box`, `ToString`, `ToOwned`) is in scope unconditionally.
-    pub const fn has_std_prelude(&self) -> bool {
+    pub(crate) const fn has_std_prelude(&self) -> bool {
         matches!(self, Self::Std)
     }
 
     /// Intersects two `EnvTier` constraints into the strictest common availability:
     /// used when a single source file is shared by multiple Cargo targets (`lib` + `bin`, `lib` + `test`).
-    pub fn intersect(&self, other: &Self) -> Self {
+    pub(crate) fn intersect(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::Std, Self::Std) => Self::Std,
             (Self::NoStd { alloc: a }, Self::NoStd { alloc: b }) => Self::NoStd { alloc: *a && *b },
@@ -166,14 +166,14 @@ pub struct InheritedModContext {
     pub rustversion_floor: Option<RustMinorVersion>,
     pub clippy_msrv: Option<RustMinorVersion>,
     pub allowed_clippy_lints: BTreeSet<String>,
-    pub enclosing_clippy_expect: bool,
+    pub enclosing_clippy_expects: BTreeSet<String>,
     pub enclosing_rustdoc_expect: bool,
 }
 
 impl InheritedModContext {
     /// Intersects two inherited module contexts when a single file is included by multiple
     /// module paths or Cargo targets (`scan_scope/` deduplication invariant).
-    pub fn intersect(&self, other: &Self) -> Self {
+    pub(crate) fn intersect(&self, other: &Self) -> Self {
         let rustversion_ceiling = match (self.rustversion_ceiling, other.rustversion_ceiling) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) | (None, Some(a)) => Some(a),
@@ -193,6 +193,11 @@ impl InheritedModContext {
             .intersection(&other.allowed_clippy_lints)
             .cloned()
             .collect();
+        let enclosing_clippy_expects = self
+            .enclosing_clippy_expects
+            .union(&other.enclosing_clippy_expects)
+            .cloned()
+            .collect();
         Self {
             cfg_guarded: self.cfg_guarded || other.cfg_guarded,
             under_cfg_test: self.under_cfg_test && other.under_cfg_test,
@@ -201,7 +206,7 @@ impl InheritedModContext {
             rustversion_floor,
             clippy_msrv,
             allowed_clippy_lints,
-            enclosing_clippy_expect: self.enclosing_clippy_expect || other.enclosing_clippy_expect,
+            enclosing_clippy_expects,
             enclosing_rustdoc_expect: self.enclosing_rustdoc_expect
                 || other.enclosing_rustdoc_expect,
         }
@@ -267,7 +272,7 @@ impl FileContext {
     /// Computes the highest `effective_msrv` that any subtree in `root` can reach (accounting for
     /// `#[rustversion::since(1.MM)]` and `#[clippy::msrv = "1.MM"]` attributes), so file-level rule
     /// prefiltering never drops a rule that becomes eligible on a guarded subtree.
-    pub fn max_possible_msrv_in_tree(&self, root: &SyntaxNode) -> RustMinorVersion {
+    pub(crate) fn max_possible_msrv_in_tree(&self, root: &SyntaxNode) -> RustMinorVersion {
         let mut hi = self.msrv;
         if let Some(f) = self.inherited.rustversion_floor {
             hi = hi.max(f);
@@ -299,8 +304,8 @@ pub(crate) struct NodeEffectiveContext {
     pub semver_position: SemverPosition,
     /// Present when inside `pub fn -> impl Trait` or `pub async fn` body.
     pub in_opaque_pub_body: bool,
-    /// True when node is under an active `#[expect(clippy::...)]` / `#![expect(clippy::...)]`.
-    pub enclosing_clippy_expect: bool,
+    /// Normalized `clippy::<snake_case>` lints active under enclosing `#[expect(clippy::...)]` / `#![expect(clippy::...)]`.
+    pub enclosing_clippy_expects: BTreeSet<String>,
     /// True when node is under an active `#[expect(rustdoc::...)]` / `#![expect(rustdoc::...)]`.
     pub enclosing_rustdoc_expect: bool,
     /// True when node lies inside an item carrying an external proc-macro attribute.
@@ -549,8 +554,11 @@ fn record_expect_tool_namespaces(compact: &str, ctx: &mut InheritedModContext) {
         if item.contains('=') {
             continue;
         }
-        if item.starts_with("clippy::") {
-            ctx.enclosing_clippy_expect = true;
+        if let Some(lint_tail) = item.strip_prefix("clippy::")
+            && !lint_tail.is_empty()
+        {
+            ctx.enclosing_clippy_expects
+                .insert(normalize_clippy_lint_name(lint_tail));
         } else if item.starts_with("rustdoc::") {
             ctx.enclosing_rustdoc_expect = true;
         }
@@ -647,7 +655,7 @@ pub(crate) fn compute_node_effective_context(
         effective_env_tier,
         semver_position,
         in_opaque_pub_body,
-        enclosing_clippy_expect: ctx.enclosing_clippy_expect,
+        enclosing_clippy_expects: ctx.enclosing_clippy_expects,
         enclosing_rustdoc_expect: ctx.enclosing_rustdoc_expect,
         under_proc_macro_attr,
         under_cfg_proc_macro_attr,
@@ -1249,7 +1257,11 @@ mod tests {
 
         let modern_ctx = compute_node_effective_context(&fns[0], &fctx);
         assert_eq!(modern_ctx.effective_msrv, RustMinorVersion::new(1, 85));
-        assert!(modern_ctx.enclosing_clippy_expect);
+        assert!(
+            modern_ctx
+                .enclosing_clippy_expects
+                .contains("clippy::manual_is_variant_and")
+        );
         assert!(modern_ctx.under_proc_macro_attr);
         assert!(!modern_ctx.under_cfg_proc_macro_attr);
 

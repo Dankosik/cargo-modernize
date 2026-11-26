@@ -1,10 +1,10 @@
 # Open Knowledge Catalog: Rust 1.88..=1.100
-# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `rules/recent.rs`)
+# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `crates/cargo-renew-core/src/rules/`)
 # and C4 (type-wall) guideline-only passports for `guidelines list`, `explain`,
 # and `xtask export-clippy-candidates`.
 
 # ============================================================================
-# Executable Rust CST Rules (22 rules in `rules/recent.rs`)
+# Executable Rust CST Rules (22 rules for 1.88..=1.100)
 # ============================================================================
 
 [[entry]]

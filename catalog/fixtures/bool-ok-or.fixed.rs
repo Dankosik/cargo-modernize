@@ -13,6 +13,19 @@ pub fn positive_guard_neq(a: usize, b: usize) -> Result<(), &'static str> {
     (a == b).ok_or("mismatch")
 }
 
+fn fmt_err(_k: &str, _detail: &str) -> String {
+    String::new()
+}
+
+pub fn positive_guard_multiline_reindent(ok: bool, key: &str) -> Result<(), String> {
+    ok.ok_or_else(|| fmt_err(
+        key,
+        r#"
+        keep raw indent
+    "#,
+    ))
+}
+
 pub fn negative(opt: Option<i32>, flag: bool) -> (Result<i32, &'static str>, Result<i32, &'static str>) {
     let a = if let Some(v) = opt { Ok(v) } else { Err("missing") };
     let b = if flag { Ok(1) } else { Err("bad") };

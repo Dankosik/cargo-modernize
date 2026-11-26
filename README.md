@@ -4,8 +4,8 @@
 
 ## What It Does
 
-1. **Open Knowledge Catalog (`cargo-renew-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.100`), 100% triage coverage (`1.64`–`1.100`), and **92 modernization passports** across all detection classes:
-   - **`C1` / `C3` executable rules (53 total)**: 46 Rust CST rules (`rules/recent.rs` for `1.88`–`1.100`, `rules/earlier.rs` for `1.64`–`1.87`), 6 structural `Cargo.toml` manifest rules (outside Cargo 1.100's native `[lints.cargo]`), and 1 non-Rust text rule (`libtest-no-capture`).
+1. **Open Knowledge Catalog (`cargo-renew-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.100`), 100% triage coverage (`1.64`–`1.100`), and **93 modernization passports** across all detection classes:
+   - **`C1` / `C3` executable rules (54 total)**: 47 Rust CST rules (`crates/cargo-renew-core/src/rules/` grouped by domain for `1.64`–`1.100`), 6 structural `Cargo.toml` manifest rules (outside Cargo 1.100's native `[lints.cargo]`), and 1 non-Rust text rule (`libtest-no-capture`).
    - **`C4` type-wall guidelines (39 total)**: rich before/after examples, edge-case notes, and `rust-clippy` candidate tracking for type-dependent idioms (`DropGuard`, `extract_if`, `as_chunks`, `let` chains, `div_ceil`, `midpoint`, `strict_provenance`, `async fn` in traits, `core::error::Error`, etc.).
 2. **Two-Step AI Agent Workflow (`guidelines list` -> `explain`)** — Progressive disclosure that keeps context lean while covering 100% of `C1 + C3 + C4` idioms:
    ```sh

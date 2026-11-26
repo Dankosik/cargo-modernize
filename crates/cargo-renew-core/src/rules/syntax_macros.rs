@@ -1,0 +1,411 @@
+//! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
+
+use crate::context::TargetKind;
+use crate::rule::VerifiedBy;
+use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
+use crate::sugg::{self, ReplacementKind};
+use crate::syntax_adapter::{
+    AstNode, FragmentEntryPoint, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode,
+    SyntaxToken, TextRange, ast, ast_utils, is_noise_kind, non_noise_tokens, parse_snippet,
+    parse_string_token_value, strip_raw_ident,
+};
+
+pub(crate) const RULES: &[RuleSpec] = &[
+    ASSERT_MATCHES,
+    BUILD_SCRIPT_CARGO_DIRECTIVES,
+    CFG_BOOLEAN_LITERALS,
+    PIN_MACRO,
+    UNSAFE_EXTERN,
+    CFG_SELECT,
+];
+
+// ============================================================================
+// 4. `assert-matches` (1.96::lib::assert_matches, C3)
+// ============================================================================
+
+pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
+    id: "assert-matches",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::any_ident(&["assert", "debug_assert"]),
+    check: check_assert_matches,
+};
+
+fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.in_const(n) == Some(true) {
+        ctx.reject(n, "`assert_matches!` is not usable in `const` context");
+        return;
+    }
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    let (core_m, std_m) = if ast_utils::path_eq_segments(path.syntax(), &["assert"])
+        || ast_utils::path_eq_segments(path.syntax(), &["core", "assert"])
+        || ast_utils::path_eq_segments(path.syntax(), &["std", "assert"])
+    {
+        ("core::assert_matches", "std::assert_matches")
+    } else if ast_utils::path_eq_segments(path.syntax(), &["debug_assert"])
+        || ast_utils::path_eq_segments(path.syntax(), &["core", "debug_assert"])
+        || ast_utils::path_eq_segments(path.syntax(), &["std", "debug_assert"])
+    {
+        ("core::debug_assert_matches", "std::debug_assert_matches")
+    } else {
+        return;
+    };
+
+    let Some(tt) = mc.token_tree() else { return };
+    let tt_text = tt.syntax().text().to_string();
+    let Some(inner) = tt_text.get(1..tt_text.len().saturating_sub(1)) else {
+        return;
+    };
+    let (cond_src, rest_msg) = ast_utils::split_first_top_comma(inner, ctx.edition());
+    let Ok(cond_expr) = parse_snippet(cond_src, FragmentEntryPoint::Expr, ctx.edition()) else {
+        return;
+    };
+    let cond_expr = ast_utils::peel_parens(&cond_expr);
+
+    let edition = ctx.edition();
+    let extract_matches_args = |e: &SyntaxNode| -> Option<String> {
+        let mac = ast::MacroExpr::cast(e.clone()).and_then(|me| me.macro_call())?;
+        let mp = mac.path()?;
+        let is_m = ast_utils::path_eq_segments(mp.syntax(), &["matches"])
+            || ast_utils::path_eq_segments(mp.syntax(), &["core", "matches"])
+            || ast_utils::path_eq_segments(mp.syntax(), &["std", "matches"]);
+        if !is_m {
+            return None;
+        }
+        let mtt = mac.token_tree()?.syntax().text().to_string();
+        let inner_raw = mtt.get(1..mtt.len().saturating_sub(1))?;
+        Some(strip_trailing_comma_before_comments(inner_raw, edition))
+    };
+
+    if let Some(m_args_raw) = extract_matches_args(&cond_expr) {
+        let Some(qual) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
+            return;
+        };
+        let indent = ctx.line_indent(n);
+        let msg_raw = rest_msg.filter(|m| !m.trim().is_empty());
+        let is_multiline = m_args_raw.contains('\n') || msg_raw.is_some_and(|m| m.contains('\n'));
+        let repl = if is_multiline {
+            let arg_indent = format!("{indent}    ");
+            let args_block = sugg::reindent_multiline_block(&m_args_raw, &arg_indent, edition);
+            match msg_raw {
+                Some(m) => {
+                    let msg_block = sugg::reindent_multiline_block(m, &arg_indent, edition);
+                    if sugg::ends_with_line_comment(&args_block) {
+                        format!(
+                            "{qual}!(\n{args_block}\n{arg_indent}, {}\n{indent})",
+                            msg_block.trim_start()
+                        )
+                    } else {
+                        format!("{qual}!(\n{args_block},\n{msg_block}\n{indent})")
+                    }
+                }
+                None => format!("{qual}!(\n{args_block}\n{indent})"),
+            }
+        } else {
+            let m_args = m_args_raw.trim();
+            match msg_raw.map(str::trim) {
+                Some(m) => {
+                    let tail = if sugg::ends_with_line_comment(m) {
+                        format!("\n{indent})")
+                    } else {
+                        ")".to_string()
+                    };
+                    if sugg::ends_with_line_comment(m_args) {
+                        format!("{qual}!({m_args}\n{indent}    , {m}{tail}")
+                    } else {
+                        format!("{qual}!({m_args}, {m}{tail}")
+                    }
+                }
+                None => {
+                    if sugg::ends_with_line_comment(m_args) {
+                        format!("{qual}!({m_args}\n{indent})")
+                    } else {
+                        format!("{qual}!({m_args})")
+                    }
+                }
+            }
+        };
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+            .verified_by(VerifiedBy::Build);
+    } else if count_all_matches_tree(&cond_expr, &extract_matches_args).is_some_and(|c| c >= 2) {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading);
+    }
+}
+
+/// Removes a trailing comma before any trailing whitespace/comments inside macro arguments,
+/// preventing double commas when appending a format message to `assert_matches!`.
+fn strip_trailing_comma_before_comments(raw: &str, edition: RustEdition) -> String {
+    let lexed = LexedBuffer::new(raw, edition);
+    for idx in (0..lexed.len()).rev() {
+        let kind = lexed.kind(idx);
+        if is_noise_kind(kind) {
+            continue;
+        }
+        if kind == SyntaxKind::COMMA {
+            let range = lexed.text_range(idx);
+            let mut out = String::with_capacity(raw.len().saturating_sub(range.len()));
+            out.push_str(&raw[..range.start]);
+            out.push_str(&raw[range.end..]);
+            return out;
+        }
+        break;
+    }
+    raw.to_string()
+}
+
+fn count_all_matches_tree(
+    expr: &SyntaxNode,
+    extract_matches_args: &impl Fn(&SyntaxNode) -> Option<String>,
+) -> Option<usize> {
+    let e = ast_utils::peel_parens(expr);
+    if extract_matches_args(&e).is_some() {
+        return Some(1);
+    }
+    if let Some((lhs, rhs)) = ast_utils::match_bin_op(&e, SyntaxKind::AMP2)
+        .or_else(|| ast_utils::match_bin_op(&e, SyntaxKind::PIPE2))
+    {
+        let a = count_all_matches_tree(&lhs, extract_matches_args)?;
+        let b = count_all_matches_tree(&rhs, extract_matches_args)?;
+        return Some(a + b);
+    }
+    None
+}
+
+// ============================================================================
+// 2. `build-script-cargo-directives` (1.77::note::cargo::pr12201, C1)
+// ============================================================================
+
+pub(crate) const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
+    "rerun-if-changed",
+    "rerun-if-env-changed",
+    "rustc-link-arg",
+    "rustc-link-arg-bin",
+    "rustc-link-arg-bins",
+    "rustc-link-arg-tests",
+    "rustc-link-arg-benches",
+    "rustc-link-arg-examples",
+    "rustc-cdylib-link-arg",
+    "rustc-link-lib",
+    "rustc-link-search",
+    "rustc-flags",
+    "rustc-cfg",
+    "rustc-check-cfg",
+    "rustc-env",
+    "warning",
+];
+
+pub(crate) const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
+    id: "build-script-cargo-directives",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::custom_build(&["println", "writeln"]),
+    check: check_cargo_directives,
+};
+
+fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.file_ctx.target_kind != TargetKind::CustomBuild {
+        return;
+    }
+    let Some(path) = n.children().find(|c| c.kind() == SyntaxKind::PATH) else {
+        return;
+    };
+    let is_println = ast_utils::path_eq_segments(&path, &["println"])
+        || ast_utils::path_eq_segments(&path, &["std", "println"]);
+    let is_writeln = ast_utils::path_eq_segments(&path, &["writeln"])
+        || ast_utils::path_eq_segments(&path, &["std", "writeln"]);
+    if !is_println && !is_writeln {
+        return;
+    }
+
+    let Some(tt) = n.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE) else {
+        return;
+    };
+    let Some(fmt_tok) = find_format_string_token_in_tt(&tt, is_writeln) else {
+        return;
+    };
+    let Some(unescaped) = parse_string_token_value(&fmt_tok) else {
+        return;
+    };
+    let Some(rest) = unescaped.strip_prefix("cargo:") else {
+        return;
+    };
+    if rest.starts_with(':') {
+        return;
+    }
+    let Some((key, _val)) = rest.split_once('=') else {
+        return;
+    };
+
+    let is_standard_instruction = CARGO_177_BUILD_INSTRUCTIONS.contains(&key);
+    let is_links_metadata = !is_standard_instruction
+        && ctx.file_ctx.has_links
+        && !key.is_empty()
+        && !key.contains(':')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+
+    if !is_standard_instruction && !is_links_metadata {
+        return;
+    }
+    if let Some(rewritten) = rewrite_cargo_literal_token_text(fmt_tok.text(), is_links_metadata) {
+        ctx.emit(fmt_tok.text_range(), Some(rewritten))
+            .replacement_kind(ReplacementKind::Expr);
+    }
+}
+
+fn find_format_string_token_in_tt(tt: &SyntaxNode, is_writeln: bool) -> Option<SyntaxToken> {
+    let all: Vec<_> = tt.children_with_tokens().collect();
+    if all.len() < 2 {
+        return None;
+    }
+    let interior: Vec<_> = all[1..all.len() - 1]
+        .iter()
+        .filter(|e| !is_noise_kind(e.kind()))
+        .collect();
+    if interior.is_empty() {
+        return None;
+    }
+    if !is_writeln {
+        return match interior.first()? {
+            NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some(t.clone()),
+            _ => None,
+        };
+    }
+    let comma_pos = interior
+        .iter()
+        .position(|e| e.kind() == SyntaxKind::COMMA)?;
+    let writer_mentions_stdout = interior[..comma_pos].iter().any(|el| match el {
+        NodeOrToken::Token(t) => strip_raw_ident(t.text()) == "stdout",
+        NodeOrToken::Node(sub) => {
+            non_noise_tokens(sub).any(|t| strip_raw_ident(t.text()) == "stdout")
+        }
+    });
+    if !writer_mentions_stdout {
+        return None;
+    }
+    match interior.get(comma_pos + 1)? {
+        NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some(t.clone()),
+        _ => None,
+    }
+}
+
+fn rewrite_cargo_literal_token_text(raw_lit: &str, is_links_metadata: bool) -> Option<String> {
+    let open_quote = raw_lit.find('"')?;
+    let after_quote = &raw_lit[open_quote + 1..];
+    let after_cargo_colon = after_quote.strip_prefix("cargo:")?;
+    let replacement_prefix = if is_links_metadata {
+        "cargo::metadata="
+    } else {
+        "cargo::"
+    };
+    let mut out = String::with_capacity(raw_lit.len() + 10);
+    out.push_str(&raw_lit[..=open_quote]);
+    out.push_str(replacement_prefix);
+    out.push_str(after_cargo_colon);
+    Some(out)
+}
+
+// ============================================================================
+// 13. `cfg-boolean-literals` (1.88::lang::cfg_boolean_literals, C1)
+// ============================================================================
+
+pub(crate) const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
+    id: "cfg-boolean-literals",
+    root_kinds: &[SyntaxKind::ATTR],
+    filter: DetectorFilter::any_ident(&["cfg", "cfg_attr"]),
+    check: check_cfg_boolean_literals,
+};
+
+fn check_cfg_boolean_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let toks: Vec<_> = non_noise_tokens(n).collect();
+    let (Some(first), Some(last)) = (toks.first(), toks.last()) else {
+        return;
+    };
+    let compact: String = toks.iter().map(|t| t.text()).collect();
+    let span = TextRange::new(first.text_range().start(), last.text_range().end());
+    if compact == "#[cfg(all())]" {
+        ctx.emit(span, Some("#[cfg(true)]".to_string()))
+            .replacement_kind(ReplacementKind::Attr);
+    } else if compact == "#[cfg(any())]" {
+        ctx.emit(span, Some("#[cfg(false)]".to_string()))
+            .replacement_kind(ReplacementKind::Attr);
+    }
+}
+
+// ============================================================================
+// 20. `pin-macro` (1.68::lib::pin_macro, C1)
+// ============================================================================
+
+pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
+    id: "pin-macro",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
+    check: check_pin_macro,
+};
+
+fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    if ast_utils::path_eq_segments(path.syntax(), &["futures", "pin_mut"])
+        || ast_utils::path_eq_segments(path.syntax(), &["futures_util", "pin_mut"])
+        || ast_utils::path_eq_segments(path.syntax(), &["pin_utils", "pin_mut"])
+        || ast_utils::path_eq_segments(path.syntax(), &["tokio", "pin"])
+    {
+        ctx.emit(n.text_range(), None)
+            .verified_by(VerifiedBy::Reading);
+    }
+}
+
+// ============================================================================
+// 5. `unsafe-extern` (1.82::lang::unsafe_extern_blocks, C1)
+// ============================================================================
+
+pub(crate) const UNSAFE_EXTERN: RuleSpec = RuleSpec {
+    id: "unsafe-extern",
+    root_kinds: &[SyntaxKind::EXTERN_BLOCK],
+    filter: DetectorFilter::tokens(&[SyntaxKind::EXTERN_KW]),
+    check: check_unsafe_extern,
+};
+
+fn check_unsafe_extern(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(eb) = ast::ExternBlock::cast(n.clone()) else {
+        return;
+    };
+    if eb.unsafe_token().is_some() {
+        return;
+    }
+    let Some(extern_tok) = eb.abi().and_then(|a| a.extern_token()) else {
+        return;
+    };
+    ctx.emit(extern_tok.text_range(), Some("unsafe extern".to_string()))
+        .replacement_kind(ReplacementKind::RawTokens);
+}
+
+// ============================================================================
+// 21. `cfg-select` (1.95::lang::cfg_select, C1)
+// ============================================================================
+
+pub(crate) const CFG_SELECT: RuleSpec = RuleSpec {
+    id: "cfg-select",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::all_idents(&["cfg_if"]),
+    check: check_cfg_select,
+};
+
+fn check_cfg_select(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    if ast_utils::path_eq_segments(path.syntax(), &["cfg_if"])
+        || ast_utils::path_eq_segments(path.syntax(), &["cfg_if", "cfg_if"])
+    {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading);
+    }
+}

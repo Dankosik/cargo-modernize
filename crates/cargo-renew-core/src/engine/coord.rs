@@ -112,20 +112,10 @@ impl CoordMapper<'_> {
         }
     }
 
-    pub(crate) fn host_main_node_opt(&self) -> Option<&SyntaxNode> {
+    pub(crate) fn scope_anchor_for<'b>(&'b self, node_in_tree: &'b SyntaxNode) -> &'b SyntaxNode {
         match self {
-            Self::Main { .. } => None,
-            Self::Fragment { host_main_node, .. } => Some(host_main_node),
-            Self::Doc { doc_block, .. } => Some(&doc_block.host_node),
-        }
-    }
-
-    pub(crate) fn scope_anchor_override_for<'b>(
-        &'b self,
-        node_in_tree: &'b SyntaxNode,
-    ) -> Option<&'b SyntaxNode> {
-        match self {
-            Self::Main { .. } | Self::Fragment { .. } => None,
+            Self::Main { .. } => node_in_tree,
+            Self::Fragment { host_main_node, .. } => host_main_node,
             Self::Doc {
                 doc_block,
                 extra_tree_offset,
@@ -133,11 +123,11 @@ impl CoordMapper<'_> {
                 ..
             } => {
                 if *extra_tree_offset == 0 {
-                    Some(node_in_tree)
+                    node_in_tree
                 } else if let Some(host) = frag_host_in_doc {
-                    Some(host)
+                    host
                 } else {
-                    Some(&doc_block.root)
+                    &doc_block.root
                 }
             }
         }
@@ -161,7 +151,8 @@ impl CoordMapper<'_> {
                     );
                 }
             }
-            nctx.enclosing_clippy_expect |= local_mod_ctx.enclosing_clippy_expect;
+            nctx.enclosing_clippy_expects
+                .extend(local_mod_ctx.enclosing_clippy_expects);
             nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
         }
         if let Self::Doc { doc_block, .. } = self {

@@ -1,0 +1,33 @@
+use core::num::{NonZeroI32, NonZeroU8, NonZeroU32, NonZeroUsize};
+
+pub const ONE: NonZeroUsize = NonZeroUsize::new(1).unwrap(); //~ nonzero-min-max
+pub const ONE_EXPECT: NonZeroU32 = NonZeroU32::new(1).expect("non-zero"); //~ nonzero-min-max
+pub const U32_MAX: NonZeroU32 = NonZeroU32::new(u32::MAX).unwrap(); //~ nonzero-min-max
+pub const I32_MIN: NonZeroI32 = NonZeroI32::new(i32::MIN).unwrap(); //~ nonzero-min-max
+pub const I32_MAX: NonZeroI32 = NonZeroI32::new(i32::MAX).expect("non-zero"); //~ nonzero-min-max
+
+pub fn positive() -> (NonZeroUsize, NonZeroU32, NonZeroU8, NonZeroI32) {
+    let a = NonZeroUsize::new(1).unwrap(); //~ nonzero-min-max
+    let b = NonZeroU32::new(1).expect("1 is non-zero"); //~ nonzero-min-max
+    let c = NonZeroU8::new(u8::MAX).unwrap(); //~ nonzero-min-max
+    let d = NonZeroI32::new(i32::MIN).expect("min is non-zero"); //~ nonzero-min-max
+    (a, b, c, d)
+}
+
+pub fn negative(
+    n: usize,
+    msg: &str,
+) -> (
+    Option<NonZeroUsize>,
+    NonZeroU32,
+    NonZeroU32,
+    NonZeroI32,
+    NonZeroU8,
+) {
+    let a = NonZeroUsize::new(n);
+    let b = NonZeroU32::new(16).expect("non-zero");
+    let c = NonZeroU32::new(1).expect(msg);
+    let d = NonZeroI32::new(1).unwrap();
+    let e = NonZeroU8::new(!255u8).unwrap();
+    (a, b, c, d, e)
+}

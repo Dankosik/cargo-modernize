@@ -490,7 +490,12 @@ pub fn clean() -> Duration {
 }
 
 #[expect(clippy::disallowed_methods)]
-pub fn under_expect() -> Duration {
+pub fn under_unrelated_expect() -> Duration {
+    Duration::from_secs(120)
+}
+
+#[expect(clippy::all)]
+pub fn under_broad_expect() -> Duration {
     Duration::from_secs(120)
 }
 "#,
@@ -504,11 +509,20 @@ pub fn under_expect() -> Duration {
         "expected MachineApplicable in clean `why` output:\n{out_clean}"
     );
 
-    let (ok_exp, out_exp, err_exp) = run_renew(ws, &["why", "duration-units", "src/lib.rs:9"]);
+    // Unrelated #[expect(clippy::disallowed_methods)] must not downgrade `duration-units`.
+    let (ok_unrel, out_unrel, err_unrel) =
+        run_renew(ws, &["why", "duration-units", "src/lib.rs:9"]);
+    assert!(ok_unrel, "stderr: {err_unrel}");
+    assert!(
+        out_unrel.contains("MATCHED on line 9:5 [MachineApplicable]"),
+        "unrelated #[expect(clippy::disallowed_methods)] should stay MachineApplicable:\n{out_unrel}"
+    );
+
+    let (ok_exp, out_exp, err_exp) = run_renew(ws, &["why", "duration-units", "src/lib.rs:14"]);
     assert!(ok_exp, "stderr: {err_exp}");
     assert!(
-        out_exp.contains("MATCHED on line 9:5 [MaybeIncorrect]")
-            && out_exp.contains("under enclosing #[expect(clippy::...)]"),
+        out_exp.contains("MATCHED on line 14:5 [MaybeIncorrect]")
+            && out_exp.contains("under enclosing #[expect(clippy::all)]"),
         "expected MaybeIncorrect and downgrade explanation in `why` output:\n{out_exp}"
     );
 
@@ -522,13 +536,13 @@ pub fn under_expect() -> Duration {
             &manifest_arg,
             "why",
             "duration-units",
-            "src/lib.rs:9",
+            "src/lib.rs:14",
         ],
     );
     assert!(ok_ext, "stderr: {err_ext}");
     assert!(
-        out_ext.contains("MATCHED on line 9:5 [MaybeIncorrect]")
-            && out_ext.contains("under enclosing #[expect(clippy::...)]"),
+        out_ext.contains("MATCHED on line 14:5 [MaybeIncorrect]")
+            && out_ext.contains("under enclosing #[expect(clippy::all)]"),
         "expected `--manifest-path` relative file resolution in `why`:\n{out_ext}"
     );
 }

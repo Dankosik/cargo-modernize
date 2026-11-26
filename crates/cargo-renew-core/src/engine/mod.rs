@@ -774,7 +774,9 @@ mod tests {
         let unsafe_ext_rule = builtin_rule("unsafe-extern");
 
         // 1. Pure exact C1 rule with resolved `Duration` -> `MachineApplicable` in normal code,
-        //    downgraded to `MaybeIncorrect` inside `dbg!(...)` and under `#[expect(clippy::...)]`.
+        //    inside allowlisted std macros (`assert_eq!`), and under UNRELATED `#[expect(clippy::...)]`,
+        //    while downgrading to `MaybeIncorrect` inside `dbg!(...)`, custom macros, and RELATED
+        //    `#[expect(clippy::duration_suboptimal_units)]` / broad `#[expect(clippy::all)]`.
         let src = r#"
 use std::time::Duration;
 
@@ -787,14 +789,29 @@ pub fn dbg_site() -> Duration {
 }
 
 #[expect(clippy::duration_suboptimal_units)]
-pub fn expect_site() -> Duration {
+pub fn expect_related_site() -> Duration {
     Duration::from_secs(120)
+}
+
+#[expect(clippy::too_many_lines, clippy::disallowed_methods)]
+pub fn expect_unrelated_site() -> Duration {
+    assert_eq!(Duration::from_secs(60), Duration::ZERO);
+    Duration::from_secs(120)
+}
+
+#[expect(clippy::all)]
+pub fn expect_group_site() -> Duration {
+    Duration::from_secs(120)
+}
+
+pub fn custom_macro_site() {
+    my_custom_macro!(Duration::from_secs(120));
 }
 "#;
         let fc =
             FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
         let out = scan_file_default(src, &fc, std::slice::from_ref(&dur_rule));
-        assert_eq!(out.findings.len(), 3, "findings: {:?}", out.findings);
+        assert_eq!(out.findings.len(), 7, "findings: {:?}", out.findings);
         assert_eq!(
             out.findings[0].applicability,
             Some(Applicability::MachineApplicable)
@@ -803,11 +820,57 @@ pub fn expect_site() -> Duration {
             out.findings[1].applicability,
             Some(Applicability::MaybeIncorrect)
         );
+        assert!(
+            out.findings[1]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("dbg!"))
+        );
         assert_eq!(
             out.findings[2].applicability,
             Some(Applicability::MaybeIncorrect)
         );
         assert!(out.findings[2].needs_clippy);
+        assert!(
+            out.findings[2]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("clippy::duration_suboptimal_units"))
+        );
+        // `expect_unrelated_site`: both `assert_eq!` arg and body call stay `MachineApplicable`!
+        assert_eq!(
+            out.findings[3].applicability,
+            Some(Applicability::MachineApplicable),
+            "assert_eq! arg under unrelated #[expect(clippy::too_many_lines)] must stay MachineApplicable: {:?}",
+            out.findings[3]
+        );
+        assert!(!out.findings[3].needs_clippy);
+        assert_eq!(
+            out.findings[4].applicability,
+            Some(Applicability::MachineApplicable),
+            "body under unrelated #[expect(clippy::disallowed_methods)] must stay MachineApplicable: {:?}",
+            out.findings[4]
+        );
+        assert!(!out.findings[4].needs_clippy);
+        // `#[expect(clippy::all)]`: broad group still downgrades!
+        assert_eq!(
+            out.findings[5].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(out.findings[5].needs_clippy);
+        // Non-allowlisted custom macro downgrades with explicit reason!
+        assert_eq!(
+            out.findings[6].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(
+            out.findings[6]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("my_custom_macro!")),
+            "custom macro downgrade must explain why: {:?}",
+            out.findings[6].check_condition
+        );
 
         // 2. Any rule with `verified-by = "reading"` or `"build"` MUST NOT be `MachineApplicable`.
         let let_else_rule = builtin_rule("let-else");
@@ -850,7 +913,8 @@ pub fn unlocked() -> Duration { Duration::from_secs(120) }
             builtin_rule("core-ffi-c-types"),
             builtin_rule("char-max-len"),
             builtin_rule("size-of-prelude"),
-            builtin_rule("nonzero-const-min"),
+            builtin_rule("nonzero-min-max"),
+            builtin_rule("nonzero-const-block"),
             builtin_rule("bool-ok-or"),
         ];
         let src = r#"
@@ -858,6 +922,7 @@ use core::num::NonZeroU32;
 pub const C: std::os::raw::c_int = 0;
 pub const SZ: usize = std::mem::size_of::<u64>();
 pub const ONE: NonZeroU32 = NonZeroU32::new(1).unwrap();
+pub const TEN: NonZeroU32 = NonZeroU32::new(10).unwrap();
 pub const fn check(ok: bool) -> Result<(), ()> {
     if ok { Ok(()) } else { Err(()) }
 }
@@ -866,7 +931,11 @@ pub const fn check(ok: bool) -> Result<(), ()> {
         let ids: Vec<&str> = out.findings.iter().map(|f| f.rule_id.as_str()).collect();
         assert!(ids.contains(&"core-ffi-c-types"), "ids={ids:?}");
         assert!(ids.contains(&"size-of-prelude"), "ids={ids:?}");
-        assert!(ids.contains(&"nonzero-const-min"), "ids={ids:?}");
+        assert!(ids.contains(&"nonzero-min-max"), "ids={ids:?}");
+        assert!(
+            !ids.contains(&"nonzero-const-block"),
+            "already-const `NonZeroU32::new(10).unwrap()` must not match `nonzero-const-block`: {ids:?}"
+        );
         assert!(
             !ids.contains(&"bool-ok-or"),
             "non-const `bool-ok-or` must not fire inside `const fn`: {ids:?}"
@@ -998,6 +1067,224 @@ fn never() {}
         assert_ne!(
             out_cfg.findings[0].structural_sketch,
             out_cfg.findings[1].structural_sketch
+        );
+    }
+
+    #[test]
+    fn doctest_uses_own_const_context_and_std_env_tier_even_on_nostd_const_fn() {
+        let rules = vec![
+            builtin_rule("const-option-unwrap"),
+            builtin_rule("nonzero-min-max"),
+            builtin_rule("nonzero-const-block"),
+            builtin_rule("iter-repeat-n"),
+        ];
+        let src = r#"
+#![no_std]
+
+/// ```
+/// use std::iter;
+/// use std::num::NonZeroU32;
+///
+/// // Non-const code in a doctest on a `const fn`:
+/// let x = Some(1);
+/// let _ = match x { Some(v) => v, None => panic!() };
+/// let _ = NonZeroU32::new(5).unwrap();
+/// let _ = iter::repeat(1u8).take(4);
+///
+/// // Explicit `const fn` inside the doctest IS in const context:
+/// const fn inner(o: Option<u32>) -> u32 {
+///     match o { Some(v) => v, None => panic!() }
+/// }
+/// ```
+pub const fn documented_const_fn() {}
+"#;
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.env_tier = crate::context::EnvTier::NoStd { alloc: false };
+        let out = scan_file_default(src, &fc, &rules);
+
+        let const_unwrap_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "const-option-unwrap")
+            .collect();
+        assert_eq!(
+            const_unwrap_hits.len(),
+            1,
+            "only `const fn inner` inside the doctest should match `const-option-unwrap`, not top-level non-const doctest code: {const_unwrap_hits:?}"
+        );
+        assert_eq!(
+            const_unwrap_hits[0].suggested_replacement.as_deref(),
+            Some("o.unwrap()")
+        );
+
+        let nz_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "nonzero-const-block")
+            .collect();
+        assert_eq!(
+            nz_hits.len(),
+            1,
+            "non-const `NonZeroU32::new(5).unwrap()` in doctest on `const fn` must match `nonzero-const-block`: {nz_hits:?}"
+        );
+        assert_eq!(
+            nz_hits[0].suggested_replacement.as_deref(),
+            Some("const { NonZeroU32::new(5).unwrap() }")
+        );
+
+        let repeat_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "iter-repeat-n")
+            .collect();
+        assert_eq!(repeat_hits.len(), 1, "repeat hits: {repeat_hits:?}");
+        assert_eq!(
+            repeat_hits[0].suggested_replacement.as_deref(),
+            Some("std::iter::repeat_n(1u8, 4)"),
+            "doctest without `#![no_std]` in a `#![no_std]` crate should use `std::` tier"
+        );
+    }
+
+    #[test]
+    fn nonzero_split_enforces_msrv_1_70_vs_1_83_alias_and_applicability() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        assert!(
+            cat.has_rule("nonzero-const-min"),
+            "legacy alias `nonzero-const-min` must still resolve"
+        );
+        let min_max = builtin_rule("nonzero-min-max");
+        let const_blk = builtin_rule("nonzero-const-block");
+        assert_eq!(min_max.meta.since, RustMinorVersion::new(1, 70));
+        assert_eq!(const_blk.meta.since, RustMinorVersion::new(1, 83));
+        assert!(
+            min_max
+                .meta
+                .aliases
+                .iter()
+                .any(|a| a == "nonzero-const-min")
+        );
+
+        let src = r#"
+use core::num::{NonZeroI32, NonZeroU32, NonZeroUsize};
+
+struct Limits;
+impl Limits {
+    const MAX_PERMITS: usize = 64;
+}
+
+pub fn demo() -> Result<(), &'static str> {
+    let _a = NonZeroUsize::new(1).unwrap();
+    let _b = NonZeroU32::new(u32::MAX).expect("max");
+    let _c = NonZeroU32::new(16).expect("nz");
+    let _d = NonZeroUsize::new(64 * 1024).unwrap();
+    let _e = NonZeroUsize::new(Limits::MAX_PERMITS + 1).unwrap();
+    let _f = NonZeroU32::new(8).ok_or("bad")?;
+    let _g = NonZeroI32::new(i32::MIN).unwrap();
+    Ok(())
+}
+
+#[expect(clippy::too_many_lines)]
+pub fn unrelated_expect() -> NonZeroU32 {
+    NonZeroU32::new(42).unwrap()
+}
+
+#[expect(clippy::unwrap_used)]
+pub fn related_expect() -> NonZeroU32 {
+    NonZeroU32::new(42).unwrap()
+}
+"#;
+        let rules = vec![min_max, const_blk];
+
+        // At MSRV 1.75: only `nonzero-min-max` (1.70) fires; `nonzero-const-block` (1.83) is silent.
+        let fc_175 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 75), RustEdition::Edition2021);
+        let out_175 = scan_file_default(src, &fc_175, &rules);
+        assert!(
+            out_175
+                .findings
+                .iter()
+                .all(|f| f.rule_id == "nonzero-min-max"),
+            "MSRV 1.75 must only emit nonzero-min-max: {:?}",
+            out_175.findings
+        );
+        assert_eq!(out_175.findings.len(), 3);
+        assert!(
+            out_175
+                .findings
+                .iter()
+                .all(|f| f.applicability == Some(Applicability::MachineApplicable))
+        );
+
+        // At MSRV 1.83: both fire; literal/pure-arith are MachineApplicable, const-path/.ok_or/expect(unwrap_used) are MaybeIncorrect.
+        let fc_183 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 83), RustEdition::Edition2021);
+        let out_183 = scan_file_default(src, &fc_183, &rules);
+        let by_line = |line: usize| {
+            out_183
+                .findings
+                .iter()
+                .find(|f| f.start.line == line)
+                .unwrap_or_else(|| panic!("missing finding on line {line}: {:?}", out_183.findings))
+        };
+        assert_eq!(by_line(10).rule_id, "nonzero-min-max");
+        assert_eq!(
+            by_line(10).applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(by_line(11).rule_id, "nonzero-min-max");
+        assert_eq!(
+            by_line(11).suggested_replacement.as_deref(),
+            Some("NonZeroU32::MAX")
+        );
+        assert_eq!(by_line(12).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(12).applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(by_line(13).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(13).applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(by_line(14).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(14).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert_eq!(by_line(15).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(15).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert_eq!(
+            by_line(15).suggested_replacement.as_deref(),
+            Some("const { NonZeroU32::new(8).unwrap() }")
+        );
+        assert_eq!(by_line(16).rule_id, "nonzero-min-max");
+        assert_eq!(
+            by_line(16).suggested_replacement.as_deref(),
+            Some("NonZeroI32::MIN")
+        );
+        assert_eq!(by_line(22).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(22).applicability,
+            Some(Applicability::MachineApplicable),
+            "unrelated #[expect(clippy::too_many_lines)] must not downgrade nonzero-const-block"
+        );
+        assert_eq!(by_line(27).rule_id, "nonzero-const-block");
+        assert_eq!(
+            by_line(27).applicability,
+            Some(Applicability::MaybeIncorrect),
+            "related #[expect(clippy::unwrap_used)] must downgrade nonzero-const-block"
+        );
+        assert!(
+            by_line(27)
+                .check_condition
+                .as_deref()
+                .is_some_and(|n| n.contains("clippy::unwrap_used")),
+            "check_condition: {:?}",
+            by_line(27).check_condition
         );
     }
 }

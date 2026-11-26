@@ -1,10 +1,10 @@
 # Open Knowledge Catalog: Rust 1.64..=1.87
-# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `rules/earlier.rs`)
+# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `crates/cargo-renew-core/src/rules/`)
 # and C4 (type-wall) guideline-only passports for `guidelines list`, `explain`,
 # and `xtask export-clippy-candidates`.
 
 # ============================================================================
-# Executable Rust CST Rules (24 rules in `rules/earlier.rs`)
+# Executable Rust CST Rules (25 rules for 1.64..=1.87)
 # ============================================================================
 
 [[entry]]
@@ -354,26 +354,60 @@ let top = stack.pop_if(|v| *v > 0);
 """
 
 [[entry]]
-id = "nonzero-const-min"
+id = "nonzero-min-max"
+aliases = ["nonzero-const-min"]
 class = "c1"
 impact = "medium"
 track = "rust-ast"
-summary = "Use `NonZero*::MIN` (1.70) or `const { NonZero*::new(N).unwrap() / .expect(...) }` (1.83) for constant non-zero integers"
-message = "use `NonZero*::MIN` or `const { NonZero*::new(N).unwrap() }` for compile-time non-zero integers"
+summary = "Use `NonZero*::MIN` / `NonZero*::MAX` (1.70) instead of unwrapping a constant boundary in `NonZero*::new(...)`"
+message = "use `NonZero*::MIN` or `NonZero*::MAX` instead of unwrapping a constant boundary in `NonZero*::new(...)`"
 requires = ["1.70::lib::nonzero_min_max"]
+const = true
+supersedes = ["nonzero-const-block"]
 confidence = "exact"
 status = "stable"
 default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.70 (or < 1.83 for inline `const { ... }` blocks) or constructing from a runtime value"
+keep-when = "supporting MSRV < 1.70 or constructing from a runtime value"
+clippy-lint = [
+  { name = "clippy::unwrap_used", relation = "risk" },
+  { name = "clippy::expect_used", relation = "risk" },
+]
 before-example = """
 let one = core::num::NonZeroUsize::new(1).unwrap();
-let limit = core::num::NonZeroU32::new(16).expect("non-zero");
+let max = core::num::NonZeroU32::new(u32::MAX).expect("non-zero");
 """
 after-example = """
 let one = core::num::NonZeroUsize::MIN;
+let max = core::num::NonZeroU32::MAX;
+"""
+
+[[entry]]
+id = "nonzero-const-block"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Wrap constant `NonZero*::new(N).unwrap()` / `.expect(...)` in `const { ... }` (1.83) to prove non-zero at compile time"
+message = "wrap constant `NonZero*::new(...).unwrap()` / `.expect(...)` in `const { ... }` to verify non-zero at compile time"
+requires = ["1.79::lang::inline_const", "1.83::const::const_option"]
+const = false
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.83, already inside a `const` context, or constructing from a runtime or generic value"
+clippy-lint = [
+  { name = "clippy::unwrap_used", relation = "risk" },
+  { name = "clippy::expect_used", relation = "risk" },
+]
+before-example = """
+let limit = core::num::NonZeroU32::new(16).expect("non-zero");
+"""
+after-example = """
 let limit = const { core::num::NonZeroU32::new(16).expect("non-zero") };
 """
 
@@ -500,7 +534,11 @@ earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
 keep-when = "supporting MSRV < 1.77 or building non-UTF-8 C strings from raw byte escapes"
-clippy-lint = { name = "clippy::manual_c_str_literals", relation = "same-fix" }
+clippy-lint = [
+  { name = "clippy::manual_c_str_literals", relation = "same-fix" },
+  { name = "clippy::unwrap_used", relation = "risk" },
+  { name = "clippy::expect_used", relation = "risk" },
+]
 before-example = """
 let name = core::ffi::CStr::from_bytes_with_nul(b"hello\\0").unwrap();
 """

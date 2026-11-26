@@ -1513,7 +1513,7 @@ checked-sources = ["catalog/inventory/1.70.toml"]
 key = "1.70::lib::nonzero_min_max"
 since = "1.70"
 outcome = "rule"
-rules = ["nonzero-const-min"]
+rules = ["nonzero-min-max"]
 checked-sources = ["catalog/inventory/1.70.toml"]
 
 [[entry]]
@@ -4221,8 +4221,8 @@ checked-sources = ["catalog/inventory/1.79.toml"]
 [[entry]]
 key = "1.79::lang::inline_const"
 since = "1.79"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "rule"
+rules = ["nonzero-const-block"]
 checked-sources = ["catalog/inventory/1.79.toml"]
 
 [[entry]]
@@ -5807,7 +5807,7 @@ checked-sources = ["catalog/inventory/1.83.toml"]
 key = "1.83::const::const_option"
 since = "1.83"
 outcome = "rule"
-rules = ["const-option-unwrap"]
+rules = ["const-option-unwrap", "nonzero-const-block"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]

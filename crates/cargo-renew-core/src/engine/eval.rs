@@ -2,10 +2,14 @@
 //! escaping control-flow checks, and `Applicability` classification.
 
 use super::{CoordMapper, DispatchEntry, DispatchTable, Finding, FindingOrigin};
-use crate::context::{FileContext, NodeEffectiveContext, SemverPosition};
+use crate::context::{
+    FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
+};
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
 use crate::fragments::is_allowlisted_pure_macro;
-use crate::rule::{Applicability, CompiledRule, Confidence, SemverImpact, VerifiedBy};
+use crate::rule::{
+    Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
+};
 use crate::rules::{RawEmission, RuleCtx, WhyReject};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::sugg::validate_replacement;
@@ -13,6 +17,7 @@ use crate::syntax_adapter::{
     LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, WalkEvent,
     non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
 };
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -85,8 +90,7 @@ fn run_rule_on_node(
         parent_loader: env.parent_loader,
         edition: env.edition,
         tree_text: env.tree_text,
-        host_main_node: env.coord.host_main_node_opt(),
-        scope_anchor_override: env.coord.scope_anchor_override_for(node),
+        coord: env.coord,
         emissions: Vec::new(),
         why_rejects: None,
     };
@@ -129,8 +133,7 @@ pub(crate) fn run_rule_on_node_for_why(
         parent_loader: wctx.parent_loader,
         edition: wctx.edition,
         tree_text: wctx.tree_text,
-        host_main_node: wctx.coord.host_main_node_opt(),
-        scope_anchor_override: wctx.coord.scope_anchor_override_for(node),
+        coord: wctx.coord,
         emissions: Vec::new(),
         why_rejects: Some(&mut rejects),
     };
@@ -312,8 +315,13 @@ fn evaluate_emission(
     if !env.file_ctx.is_msrv_reliable {
         notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
     }
+    let matched_clippy_expects =
+        matching_enclosing_clippy_expects(&nctx.enclosing_clippy_expects, &meta.clippy_lints);
+    let has_related_clippy_expect = !matched_clippy_expects.is_empty();
+
     // Explain downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff) rule
-    // with a replacement is downgraded by enclosing lint expectations, comments, attributes, or `&`.
+    // with a replacement is downgraded by enclosing lint expectations, macro/attr/doc origins,
+    // comments, attributes, or `&`.
     if suggested_replacement.is_some()
         && meta.earned == Some(Applicability::MachineApplicable)
         && meta.behavior.is_none()
@@ -321,17 +329,45 @@ fn evaluate_emission(
         if skeleton_flags.has_inner_cfg {
             notes.push("span contains inner #[cfg(...)] attribute (HasPlaceholders)".to_string());
         }
-        if nctx.enclosing_clippy_expect {
-            notes.push(
-                "under enclosing #[expect(clippy::...)]: verify rewriting does not leave an unfulfilled lint expectation"
-                    .to_string(),
-            );
+        if has_related_clippy_expect {
+            notes.push(format!(
+                "under enclosing #[expect({})]: verify rewriting does not leave an unfulfilled lint expectation",
+                matched_clippy_expects.join(", ")
+            ));
         }
         if nctx.enclosing_rustdoc_expect {
             notes.push(
                 "under enclosing #[expect(rustdoc::...)]: verify rewriting does not leave an unfulfilled lint expectation"
                     .to_string(),
             );
+        }
+        match &origin {
+            FindingOrigin::MacroArg {
+                macro_name,
+                allowlisted_pure_macro: false,
+            } if !in_dbg_macro => {
+                notes.push(format!(
+                    "inside `{macro_name}!` macro argument: verify macro accepts the rewritten expression"
+                ));
+            }
+            FindingOrigin::AttrArg { attr_name } => {
+                notes.push(format!("inside `#[{attr_name}(...)]` attribute argument"));
+            }
+            FindingOrigin::DocExample {
+                crosses_hidden_line: true,
+                ..
+            } => {
+                notes.push(
+                    "span crosses hidden `# ` doc-example line (HasPlaceholders)".to_string(),
+                );
+            }
+            FindingOrigin::DocExample {
+                crosses_hidden_line: false,
+                ..
+            } => {
+                notes.push("inside rustdoc code example".to_string());
+            }
+            _ => {}
         }
         if skeleton_flags.has_non_hole_comments {
             notes.push("span contains inline comments that would be dropped".to_string());
@@ -344,6 +380,9 @@ fn evaluate_emission(
         }
         if skeleton_flags.under_ref_expr {
             notes.push("matched expression is directly borrowed (`&...`)".to_string());
+        }
+        if em.via_ufcs {
+            notes.push("matched via UFCS call syntax".to_string());
         }
     }
 
@@ -366,7 +405,7 @@ fn evaluate_emission(
             &origin,
             em.via_ufcs,
             &skeleton_flags,
-            proc_macro_syn_risk || in_dbg_macro,
+            proc_macro_syn_risk || in_dbg_macro || has_related_clippy_expect,
         )
     });
 
@@ -416,7 +455,7 @@ fn evaluate_emission(
         structural_sketch,
         allowed_clippy_lints,
         enclosing_anchor_lines,
-        needs_clippy: nctx.enclosing_clippy_expect,
+        needs_clippy: has_related_clippy_expect,
     })
 }
 
@@ -505,6 +544,41 @@ fn token_tree_has_control_flow_tokens(tt: &SyntaxNode) -> bool {
     false
 }
 
+/// Returns enclosing `#[expect(clippy::...)]` lints that could become unfulfilled when applying
+/// a rule: broad Clippy lint groups (`clippy::all`, `clippy::pedantic`, etc.) or lints explicitly
+/// associated with the rule in `meta.clippy_lints` (`same-fix` or `risk`).
+fn matching_enclosing_clippy_expects<'a>(
+    expected: &'a BTreeSet<String>,
+    rule_lints: &[ClippyLintSpec],
+) -> Vec<&'a str> {
+    if expected.is_empty() {
+        return Vec::new();
+    }
+    let rule_norm: Vec<String> = rule_lints
+        .iter()
+        .map(|cl| normalize_clippy_lint_name(&cl.name))
+        .collect();
+    expected
+        .iter()
+        .filter(|exp| {
+            matches!(
+                exp.as_str(),
+                "clippy::all"
+                    | "clippy::pedantic"
+                    | "clippy::complexity"
+                    | "clippy::style"
+                    | "clippy::perf"
+                    | "clippy::nursery"
+                    | "clippy::correctness"
+                    | "clippy::suspicious"
+                    | "clippy::restriction"
+                    | "clippy::cargo"
+            ) || rule_norm.iter().any(|rl| rl == *exp)
+        })
+        .map(String::as_str)
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_applicability(
     rule: &CompiledRule,
@@ -548,7 +622,6 @@ fn compute_applicability(
         && !flags.has_inner_other_attr
         && !flags.has_non_hole_comments
         && !flags.under_ref_expr
-        && !node_ctx.enclosing_clippy_expect
         && !node_ctx.enclosing_rustdoc_expect
         && !force_maybe_incorrect;
 

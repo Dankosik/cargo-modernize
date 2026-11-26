@@ -1,0 +1,924 @@
+//! Control-flow and branching modernization rules (`let-else`, `bool-ok-or`, `task-ready`, `if-let-guard`, `const-option-unwrap`, `bool-toggle`).
+
+use crate::engine::subtree_has_escaping_control_flow;
+use crate::preds::{
+    Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_let_condition, is_place_expr,
+    is_pure_value_expr, is_unused_after_stmt_slice, same_pure_expr,
+};
+use crate::rule::VerifiedBy;
+use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, pat_introduces_ident};
+use crate::sugg::{self, ReplacementKind};
+use crate::syntax_adapter::ast::HasName;
+use crate::syntax_adapter::{
+    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, non_noise_tokens,
+    parse_snippet, parse_string_literal_value, strip_raw_ident,
+};
+
+pub(crate) const RULES: &[RuleSpec] = &[
+    LET_ELSE,
+    BOOL_OK_OR,
+    TASK_READY,
+    IF_LET_GUARD,
+    CONST_OPTION_UNWRAP,
+    BOOL_TOGGLE,
+];
+
+// ============================================================================
+// 1. `let-else` (1.65::lang::let_else, C1)
+// ============================================================================
+
+pub(crate) const LET_ELSE: RuleSpec = RuleSpec {
+    id: "let-else",
+    root_kinds: &[SyntaxKind::LET_STMT],
+    filter: DetectorFilter::tokens(&[SyntaxKind::LET_KW, SyntaxKind::MATCH_KW]),
+    check: check_let_else,
+};
+
+fn check_let_else(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(let_s) = ast::LetStmt::cast(n.clone()) else {
+        return;
+    };
+    if let_s.let_else().is_some() || let_s.ty().is_some() {
+        return;
+    }
+    let (Some(lhs), Some(ast::Expr::MatchExpr(m))) = (let_s.pat(), let_s.initializer()) else {
+        return;
+    };
+    let Some(scrut) = m.expr() else { return };
+    let Some(arms) = ast_utils::unguarded_match_arms(m.syntax()) else {
+        return;
+    };
+    if arms.len() != 2 {
+        return;
+    }
+
+    let is_var = |e: &SyntaxNode| extract_binding_ident_str(e).is_some();
+    let (ok, div) = if empty_or_discard_pat(&arms[1].0)
+        && ast_utils::expr_diverges(&arms[1].1)
+        && is_var(&arms[0].1)
+    {
+        (&arms[0], &arms[1].1)
+    } else if empty_or_discard_pat(&arms[0].0)
+        && ast_utils::expr_diverges(&arms[0].1)
+        && is_var(&arms[1].1)
+    {
+        (&arms[1], &arms[0].1)
+    } else {
+        return;
+    };
+
+    let peeled_ok_pat = ast_utils::peel_parens(&ok.0);
+    if peeled_ok_pat.kind() == SyntaxKind::WILDCARD_PAT
+        || ast::IdentPat::cast(peeled_ok_pat).is_some_and(|ip| ip.pat().is_none())
+    {
+        ctx.reject(
+            n,
+            "non-diverging match arm pattern is irrefutable and cannot become `let ... else`",
+        );
+        return;
+    }
+    let Some(ok_val_id) = extract_binding_ident_str(&ok.1) else {
+        return;
+    };
+    // Ensure `ok.1` is actually bound by `ok.0` (avoid rewriting `match flag { Flag::Yes => outer, ... }`).
+    if !pat_introduces_ident(&ok.0, &ok_val_id) {
+        ctx.reject(
+            n,
+            "ok arm expression is not a binding introduced by the arm pattern",
+        );
+        return;
+    }
+
+    let lhs_has_mut = matches!(&lhs, ast::Pat::IdentPat(ip) if ip.mut_token().is_some());
+    let same =
+        !lhs_has_mut && extract_binding_ident_str(lhs.syntax()).is_some_and(|a| a == ok_val_id);
+
+    let target_indent = ctx.line_indent(n);
+    let scrut_indent = ctx.line_indent(scrut.syntax());
+    let div_indent = ctx.line_indent(div);
+    let ed = ctx.edition();
+
+    let repl = if same {
+        sugg::format_let_else(
+            &ok.0,
+            scrut.syntax(),
+            div,
+            target_indent,
+            scrut_indent,
+            div_indent,
+            ed,
+        )
+    } else if let Some(renamed_pat) = try_rename_single_binding_in_pat(&ok.0, &ok_val_id, &lhs) {
+        let parsed_pat =
+            parse_snippet(&renamed_pat, FragmentEntryPoint::Pattern, ctx.edition()).ok();
+        if let Some(new_pat_node) = parsed_pat {
+            sugg::format_let_else(
+                &new_pat_node,
+                scrut.syntax(),
+                div,
+                target_indent,
+                scrut_indent,
+                div_indent,
+                ed,
+            )
+        } else {
+            return;
+        }
+    } else {
+        // Fallback `let <pat> = <scrut> else { ... }; let <lhs> = <ok_val>;` leaks `<ok_val>` into the
+        // enclosing scope, so ONLY allow it when `<ok_val>` is never referenced after this statement!
+        if !is_unused_after_stmt_slice(&ok_val_id, n) {
+            ctx.reject(
+                n,
+                format!(
+                    "arm binding `{ok_val_id}` would shadow a binding used later in this block"
+                ),
+            );
+            return;
+        }
+        let mut r = sugg::format_let_else(
+            &ok.0,
+            scrut.syntax(),
+            div,
+            target_indent,
+            scrut_indent,
+            div_indent,
+            ed,
+        );
+        r.push_str(&format!(" let {} = {};", lhs.syntax().text(), ok.1.text()));
+        r
+    };
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .replacement_kind(ReplacementKind::Stmts)
+        .verified_by(VerifiedBy::Reading)
+        .preserved_holes(vec![
+            ok.0.text_range(),
+            scrut.syntax().text_range(),
+            div.text_range(),
+        ]);
+}
+
+/// Returns `true` when `pat` is a simple irrefutable destructuring pattern (`x`, `mut x`, `_`,
+/// `(a, b)`, `(mut a, _)`) that can be substituted directly into an outer pattern without altering
+/// match refutability or introducing `ref`/`@` conflicts.
+fn is_substitutable_lhs_pat(pat: &ast::Pat) -> bool {
+    match pat {
+        ast::Pat::IdentPat(ip) => ip.ref_token().is_none() && ip.pat().is_none(),
+        ast::Pat::WildcardPat(_) => true,
+        ast::Pat::TuplePat(tp) => tp.fields().all(|f| is_substitutable_lhs_pat(&f)),
+        _ => false,
+    }
+}
+
+/// If `lhs` is a simple irrefutable pattern (`x`, `mut x`, `_`, `(a, b)`) and `pat` contains
+/// exactly one simple `IdentPat` binding `old_ident` (without `ref`/`mut`/`@`), returns `pat`'s
+/// source text with that binding replaced by `lhs`.
+///
+/// Preserves struct-pattern field names when `old_ident` is a shorthand `RecordPatField`
+/// (`Pair { x, .. }` + `let y` -> `Pair { x: y, .. }`, never `Pair { y, .. }`).
+fn try_rename_single_binding_in_pat(
+    pat: &SyntaxNode,
+    old_ident: &str,
+    lhs: &ast::Pat,
+) -> Option<String> {
+    if !is_substitutable_lhs_pat(lhs) {
+        return None;
+    }
+    let matches: Vec<ast::IdentPat> = pat
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|ip| {
+            ip.name()
+                .and_then(|nm| nm.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == old_ident)
+        })
+        .collect();
+    if matches.len() != 1 {
+        return None;
+    }
+    let target = &matches[0];
+    if target.ref_token().is_some() || target.pat().is_some() || target.mut_token().is_some() {
+        return None;
+    }
+    let is_record_shorthand = target
+        .syntax()
+        .parent()
+        .and_then(ast::RecordPatField::cast)
+        .is_some_and(|rpf| rpf.name_ref().is_none());
+    let replacement = if is_record_shorthand {
+        let same_field_ident = match lhs {
+            ast::Pat::IdentPat(ip) => ip
+                .name()
+                .and_then(|nm| nm.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == old_ident),
+            _ => false,
+        };
+        if same_field_ident {
+            lhs.syntax().text().to_string()
+        } else {
+            let field_tok = target.name()?.ident_token()?;
+            format!("{}: {}", field_tok.text(), lhs.syntax().text())
+        }
+    } else {
+        lhs.syntax().text().to_string()
+    };
+    let pat_start: usize = pat.text_range().start().into();
+    let rel_start: usize = usize::from(target.syntax().text_range().start()) - pat_start;
+    let rel_end: usize = usize::from(target.syntax().text_range().end()) - pat_start;
+    let raw = pat.text().to_string();
+    let mut out = String::with_capacity(raw.len() + replacement.len());
+    out.push_str(raw.get(..rel_start)?);
+    out.push_str(&replacement);
+    out.push_str(raw.get(rel_end..)?);
+    Some(out)
+}
+
+fn empty_or_discard_pat(pat: &SyntaxNode) -> bool {
+    let mut compact = String::new();
+    for t in non_noise_tokens(pat) {
+        if t.kind() == SyntaxKind::IDENT {
+            compact.push_str(strip_raw_ident(t.text()));
+        } else {
+            compact.push_str(t.text());
+        }
+    }
+    if compact == "_" {
+        return true;
+    }
+    let head = compact
+        .strip_suffix("(())")
+        .or_else(|| compact.strip_suffix("(_)"))
+        .or_else(|| compact.strip_suffix("(..)"))
+        .unwrap_or(&compact);
+    head.starts_with(|c: char| c.is_ascii_uppercase())
+        && head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+}
+
+// ============================================================================
+// 3. `bool-ok-or` (1.98::lib::bool_to_result, C1/C3)
+// ============================================================================
+
+pub(crate) const BOOL_OK_OR: RuleSpec = RuleSpec {
+    id: "bool-ok-or",
+    root_kinds: &[
+        SyntaxKind::IF_EXPR,
+        SyntaxKind::METHOD_CALL_EXPR,
+        SyntaxKind::STMT_LIST,
+    ],
+    filter: DetectorFilter::any_ident(&["Ok", "Err", "then_some"]),
+    check: check_bool_ok_or,
+};
+
+fn is_ok_unit(expr: &SyntaxNode) -> bool {
+    let e = ast_utils::peel_blocks_and_parens(expr);
+    ast_utils::extract_call_1(&e, &["Ok"])
+        .or_else(|| ast_utils::extract_call_1(&e, &["core", "result", "Result", "Ok"]))
+        .or_else(|| ast_utils::extract_call_1(&e, &["std", "result", "Result", "Ok"]))
+        .is_some_and(|arg| ast_utils::peel_parens(&arg).text() == "()")
+}
+
+fn extract_err_arg(expr: &SyntaxNode) -> Option<SyntaxNode> {
+    let e = ast_utils::peel_blocks_and_parens(expr);
+    ast_utils::extract_call_1(&e, &["Err"])
+        .or_else(|| ast_utils::extract_call_1(&e, &["core", "result", "Result", "Err"]))
+        .or_else(|| ast_utils::extract_call_1(&e, &["std", "result", "Result", "Err"]))
+}
+
+/// Returns `true` when inverting `cond` (for reversed `if cond { Err(e) } else { Ok(()) }` or
+/// early-return `if cond { return Err(e); } Ok(())`) stays concise and readable:
+/// - `!inner` (removes negation),
+/// - `a == b` / `a != b` (flips equality without introducing `!`),
+/// - a simple boolean flag/field (`flag`, `self.expired`), never calls/method chains (`!x.is_none()`,
+///   `!s.trim().is_empty()`, `!matches!(...)`) or compound/ordering expressions (`!(a && !b)`, `!(x > max)`).
+fn cond_negates_cleanly(cond: &SyntaxNode) -> bool {
+    if cond.text().to_string().contains('\n') {
+        return false;
+    }
+    let stripped = ast_utils::peel_parens(cond);
+    if matches!(
+        stripped.kind(),
+        SyntaxKind::PATH_EXPR | SyntaxKind::FIELD_EXPR
+    ) {
+        return true;
+    }
+    if stripped.kind() == SyntaxKind::PREFIX_EXPR
+        && stripped
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+        && stripped.last_child().is_some()
+    {
+        return true;
+    }
+    if stripped.kind() == SyntaxKind::BIN_EXPR {
+        return stripped
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !crate::syntax_adapter::is_noise_kind(t.kind()))
+            .is_some_and(|op| matches!(op.kind(), SyntaxKind::EQ2 | SyntaxKind::NEQ));
+    }
+    false
+}
+
+/// Returns `true` when `stmt_list` has an earlier `if ... { return Err(...); }` guard before the
+/// final guard pair, so rewriting only the last guard would break vertical validation symmetry.
+fn has_preceding_err_return_guard(stmt_list: &SyntaxNode) -> bool {
+    let stmts: Vec<SyntaxNode> = stmt_list
+        .children()
+        .filter(|c| c.kind() != SyntaxKind::ATTR)
+        .collect();
+    if stmts.len() < 3 {
+        return false;
+    }
+    for stmt in &stmts[..stmts.len() - 2] {
+        let if_node = if stmt.kind() == SyntaxKind::EXPR_STMT {
+            let Some(first) = stmt.first_child() else {
+                continue;
+            };
+            first
+        } else {
+            stmt.clone()
+        };
+        let Some(if_expr) = ast::IfExpr::cast(if_node) else {
+            continue;
+        };
+        if if_expr.else_branch().is_some() {
+            continue;
+        }
+        let Some(then_blk) = if_expr.then_branch() else {
+            continue;
+        };
+        let Some(inner_sl) = then_blk.stmt_list() else {
+            continue;
+        };
+        let inner_stmts: Vec<SyntaxNode> = inner_sl
+            .syntax()
+            .children()
+            .filter(|c| c.kind() != SyntaxKind::ATTR)
+            .collect();
+        let Some(last_stmt) = inner_stmts.last() else {
+            continue;
+        };
+        let only = if last_stmt.kind() == SyntaxKind::EXPR_STMT {
+            let Some(first) = last_stmt.first_child() else {
+                continue;
+            };
+            first
+        } else {
+            last_stmt.clone()
+        };
+        if let Some(ret) = ast::ReturnExpr::cast(only)
+            && ret
+                .expr()
+                .is_some_and(|e| extract_err_arg(e.syntax()).is_some())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    // Form A: `cond.then_some(()).ok_or(e)` / `cond.then_some(()).ok_or_else(f)`
+    if let Some((recv, m, args)) = ast_utils::match_method_call(n)
+        && args.len() == 1
+    {
+        let m_name = strip_raw_ident(m.text());
+        if matches!(m_name, "ok_or" | "ok_or_else")
+            && let Some((cond, m1, a1)) = ast_utils::match_method_call(&recv)
+            && strip_raw_ident(m1.text()) == "then_some"
+            && a1.len() == 1
+            && ast_utils::peel_parens(&a1[0]).text() == "()"
+        {
+            let target_indent = ctx.line_indent(n);
+            let repl = format!(
+                "{}.{m_name}({})",
+                sugg::recv(&cond),
+                sugg::reindent_node(&args[0], target_indent, ctx)
+            );
+            ctx.emit(n.text_range(), Some(repl))
+                .verified_by(VerifiedBy::Build)
+                .preserved_holes(vec![cond.text_range(), args[0].text_range()]);
+        }
+        return;
+    }
+
+    // Form B: `if cond { Ok(()) } else { Err(e) }` and reversed
+    if let Some(if_expr) = ast::IfExpr::cast(n.clone()) {
+        if super::is_else_if_branch(n) {
+            ctx.reject(
+                n,
+                "cannot replace an `else if` branch with a bare expression",
+            );
+            return;
+        }
+        if ctx.is_unshadowed_prelude("Ok", n) == Tri::No
+            || ctx.is_unshadowed_prelude("Err", n) == Tri::No
+        {
+            ctx.reject(n, "`Ok` or `Err` is shadowed in scope");
+            return;
+        }
+        let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
+            if_expr.condition(),
+            if_expr.then_branch(),
+            if_expr.else_branch(),
+        ) else {
+            return;
+        };
+        if is_let_condition(cond.syntax()) {
+            ctx.reject(n, "`if let` condition cannot use `bool::ok_or`");
+            return;
+        }
+        let (negate, err_expr) = if is_ok_unit(then_b.syntax())
+            && let Some(e) = extract_err_arg(else_b.syntax())
+        {
+            (false, e)
+        } else if is_ok_unit(else_b.syntax())
+            && let Some(e) = extract_err_arg(then_b.syntax())
+        {
+            (true, e)
+        } else {
+            return;
+        };
+        if negate && !cond_negates_cleanly(cond.syntax()) {
+            ctx.reject(
+                n,
+                "negating condition for `bool::ok_or` produces less readable `(!(...))`",
+            );
+            return;
+        }
+        let recv = if negate {
+            sugg::negate_recv(cond.syntax())
+        } else {
+            sugg::recv(cond.syntax())
+        };
+        let target_indent = ctx.line_indent(n);
+        let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
+        let repl = if is_pure_value_expr(&err_expr) {
+            format!("{recv}.ok_or({err_txt})")
+        } else if subtree_has_escaping_control_flow(&err_expr) {
+            ctx.reject(
+                n,
+                "error expression contains escaping control flow (`?`/`.await`/`return`/`break`) and cannot be wrapped in `ok_or_else(|| ...)`",
+            );
+            return;
+        } else {
+            format!("{recv}.ok_or_else(|| {err_txt})")
+        };
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![cond.syntax().text_range(), err_expr.text_range()]);
+        return;
+    }
+
+    // Form C: Early-return pair at tail of callable: `if !cond { return Err(e); } Ok(())`
+    if n.kind() == SyntaxKind::STMT_LIST
+        && let Some((cond, ret_val, tail_val, span)) = ast_utils::match_if_return_pair(n)
+        && expr_is_tail_of_callable(&tail_val)
+        && !is_let_condition(&cond)
+        && ctx.is_unshadowed_prelude("Ok", n) != Tri::No
+        && ctx.is_unshadowed_prelude("Err", n) != Tri::No
+        && is_ok_unit(&tail_val)
+        && let Some(err_expr) = extract_err_arg(&ret_val)
+    {
+        if !cond_negates_cleanly(&cond) {
+            ctx.reject(
+                n,
+                "early-return guard condition does not simplify cleanly under negation (keep `if ... { return Err(...); }` for readability)",
+            );
+            return;
+        }
+        if has_preceding_err_return_guard(n) {
+            ctx.reject(
+                n,
+                "preceded by another `if ... { return Err(...); }` guard in the same block; keeping final guard preserves validation symmetry",
+            );
+            return;
+        }
+        let recv = sugg::negate_recv(&cond);
+        let target_indent = ctx.line_indent_at(span.start().into());
+        let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
+        let repl = if is_pure_value_expr(&err_expr) {
+            format!("{recv}.ok_or({err_txt})")
+        } else if subtree_has_escaping_control_flow(&err_expr) {
+            ctx.reject(
+                n,
+                "error expression contains escaping control flow (`?`/`.await`/`return`/`break`) and cannot be wrapped in `ok_or_else(|| ...)`",
+            );
+            return;
+        } else {
+            format!("{recv}.ok_or_else(|| {err_txt})")
+        };
+        ctx.emit(span, Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .via_return_pair(true)
+            .preserved_holes(vec![cond.text_range(), err_expr.text_range()]);
+    }
+}
+
+// ============================================================================
+// 15. `task-ready` (1.64::lib::ready_macro, C1)
+// ============================================================================
+
+pub(crate) const TASK_READY: RuleSpec = RuleSpec {
+    id: "task-ready",
+    root_kinds: &[SyntaxKind::MATCH_EXPR],
+    filter: DetectorFilter::all_idents(&["Ready", "Pending"]),
+    check: check_task_ready,
+};
+
+fn is_pending_return_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
+    let pat_ok = ast_utils::path_eq_segments(pat, &["Poll", "Pending"])
+        || ast_utils::path_eq_segments(pat, &["Pending"])
+        || ast_utils::path_eq_segments(pat, &["core", "task", "Poll", "Pending"])
+        || ast_utils::path_eq_segments(pat, &["std", "task", "Poll", "Pending"]);
+    if !pat_ok {
+        return false;
+    }
+    let v = ast_utils::peel_blocks_and_parens(val);
+    let Some(ret) = ast::ReturnExpr::cast(v) else {
+        return false;
+    };
+    let Some(re) = ret.expr() else { return false };
+    let rs = re.syntax();
+    ast_utils::path_eq_segments(rs, &["Poll", "Pending"])
+        || ast_utils::path_eq_segments(rs, &["Pending"])
+        || ast_utils::path_eq_segments(rs, &["core", "task", "Poll", "Pending"])
+        || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
+}
+
+fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(me) = ast::MatchExpr::cast(n.clone()) else {
+        return;
+    };
+    let Some(scrut) = me.expr() else { return };
+    if ast::RefExpr::cast(ast_utils::peel_parens(scrut.syntax())).is_some() {
+        ctx.reject(n, "`ready!` requires owned `Poll<T>`, not `&Poll<T>`");
+        return;
+    }
+
+    // Form 1: 2-arm unwrap `match expr { Poll::Ready(t) => t, Poll::Pending => return Poll::Pending }`
+    if let Some(arms) = ast_utils::unguarded_match_arms(n)
+        && arms.len() == 2
+    {
+        let is_ready_id = |(pat, val): &(SyntaxNode, SyntaxNode)| -> bool {
+            let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat, "Ready") else {
+                return false;
+            };
+            let Some(p_id) = extract_binding_ident_str(&inner_p) else {
+                return false;
+            };
+            ast_utils::path_eq_segments(&ast_utils::peel_blocks_and_parens(val), &[&p_id])
+        };
+        let pending_arm = if is_ready_id(&arms[0]) && is_pending_return_arm(&arms[1].0, &arms[1].1)
+        {
+            Some(&arms[1].0)
+        } else if is_ready_id(&arms[1]) && is_pending_return_arm(&arms[0].0, &arms[0].1) {
+            Some(&arms[0].0)
+        } else {
+            None
+        };
+        if let Some(pending_pat) = pending_arm {
+            let res = ctx.resolves_to(
+                pending_pat,
+                &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+            );
+            if res == Tri::No {
+                ctx.reject(
+                    n,
+                    "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+                );
+                return;
+            }
+            let Some(qual) =
+                sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")
+            else {
+                return;
+            };
+            let repl = format!("{qual}!({})", scrut.syntax().text());
+            let mut eb = ctx
+                .emit(ast_utils::non_attr_range(n), Some(repl))
+                .preserved_holes(vec![scrut.syntax().text_range()]);
+            if res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
+            return;
+        }
+    }
+
+    // Form 2: Multi-arm `match expr { Poll::Ready(p1) => e1, ..., Poll::Pending => return Poll::Pending }`
+    // -> `match core::task::ready!(expr) { p1 => e1, ... }`
+    let Some(arm_list) = me.match_arm_list() else {
+        return;
+    };
+    let raw_arms: Vec<ast::MatchArm> = arm_list.arms().collect();
+    if raw_arms.len() < 3 {
+        return;
+    }
+    let mut pending_pat: Option<SyntaxNode> = None;
+    let mut ready_arms: Vec<(SyntaxNode, Option<SyntaxNode>, SyntaxNode)> = Vec::new();
+    for arm in &raw_arms {
+        if arm
+            .syntax()
+            .children()
+            .any(|c| c.kind() == SyntaxKind::ATTR)
+        {
+            return;
+        }
+        let (Some(pat), Some(expr)) = (arm.pat(), arm.expr()) else {
+            return;
+        };
+        if arm.guard().is_none() && is_pending_return_arm(pat.syntax(), expr.syntax()) {
+            if pending_pat.is_some() {
+                return;
+            }
+            pending_pat = Some(pat.syntax().clone());
+        } else if let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat.syntax(), "Ready") {
+            let guard = arm.guard().map(|g| g.syntax().clone());
+            ready_arms.push((inner_p, guard, expr.syntax().clone()));
+        } else {
+            return;
+        }
+    }
+    let Some(pending_pat) = pending_pat else {
+        return;
+    };
+    if ready_arms.len() < 2 {
+        return;
+    }
+    let res = ctx.resolves_to(
+        &pending_pat,
+        &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+    );
+    if res == Tri::No {
+        ctx.reject(
+            n,
+            "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+        );
+        return;
+    }
+    let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready") else {
+        return;
+    };
+    let indent = ctx.line_indent(n);
+    let mut repl = format!("match {qual}!({}) {{\n", scrut.syntax().text());
+    let mut holes = vec![scrut.syntax().text_range()];
+    for (inner_p, guard, body) in &ready_arms {
+        holes.push(inner_p.text_range());
+        if let Some(g_node) = guard {
+            holes.push(g_node.text_range());
+        }
+        holes.push(body.text_range());
+        let g = guard
+            .as_ref()
+            .map_or_else(String::new, |gn| format!(" {}", gn.text()));
+        let body_txt = body.text().to_string();
+        let comma = if body.kind() == SyntaxKind::BLOCK_EXPR {
+            ""
+        } else {
+            ","
+        };
+        repl.push_str(&format!(
+            "{indent}    {}{g} => {body_txt}{comma}\n",
+            inner_p.text()
+        ));
+    }
+    repl.push_str(&format!("{indent}}}"));
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(holes);
+    if res != Tri::Yes {
+        eb = eb.downgrade_to_check("verify `Poll` resolves to `core::task::Poll`");
+    }
+    let _ = eb;
+}
+
+// ============================================================================
+// 8. `if-let-guard` (1.95::lang::if_let_guard, C3 with fallthrough safety gate)
+// ============================================================================
+
+pub(crate) const IF_LET_GUARD: RuleSpec = RuleSpec {
+    id: "if-let-guard",
+    root_kinds: &[SyntaxKind::MATCH_ARM],
+    filter: DetectorFilter::tokens(&[SyntaxKind::MATCH_KW, SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
+    check: check_if_let_guard,
+};
+
+fn is_irrefutable_catch_all_pat(pat: &SyntaxNode) -> bool {
+    let p = ast_utils::peel_parens(pat);
+    if p.kind() == SyntaxKind::WILDCARD_PAT {
+        return true;
+    }
+    if let Some(ip) = ast::IdentPat::cast(p) {
+        // Plain identifier binding like `other => {}` without `@ subpat` is irrefutable catch-all,
+        // provided it isn't a capitalized enum variant or constant (`None`, `Foo`).
+        if ip.pat().is_none()
+            && let Some(tok) = ip.name().and_then(|nm| nm.ident_token())
+        {
+            let name = strip_raw_ident(tok.text());
+            return name == "_" || name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+        }
+    }
+    false
+}
+
+fn check_if_let_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(arm) = ast::MatchArm::cast(n.clone()) else {
+        return;
+    };
+    if arm.guard().is_some() {
+        ctx.reject(n, "match arm already has a guard");
+        return;
+    }
+    let Some(body) = arm.expr() else { return };
+    let body_peeled = ast_utils::peel_blocks_and_parens(body.syntax());
+    let Some(if_expr) = ast::IfExpr::cast(body_peeled) else {
+        return;
+    };
+    let Some(cond) = if_expr.condition() else {
+        return;
+    };
+    if !is_let_condition(cond.syntax()) {
+        return;
+    }
+    // Only suggest lifting `if let` into a match guard when:
+    // 1. There is NO `else` branch.
+    // 2. There is a subsequent unguarded irrefutable catch-all arm (`_ => {}` / `_ => ()`)
+    //    so failing the guard remains exhaustive (avoiding E0004 non-exhaustive match!).
+    // 3. Every subsequent arm up to that catch-all has an empty body (`{}` / `()`), preventing
+    //    silent fallthrough behavior changes!
+    if if_expr.else_branch().is_some() {
+        ctx.reject(n, "`if let` has an `else` branch");
+        return;
+    }
+    let mut has_catch_all_wildcard = false;
+    let mut next = n.next_sibling();
+    while let Some(sib) = next {
+        if let Some(sib_arm) = ast::MatchArm::cast(sib.clone())
+            && let Some(sib_body) = sib_arm.expr()
+        {
+            let compact: String = sib_body
+                .syntax()
+                .text()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if compact != "()" && compact != "{}" {
+                ctx.reject(
+                    n,
+                    "subsequent match arm has non-empty body; lifting `if let` into a guard would change fallthrough semantics",
+                );
+                return;
+            }
+            if sib_arm.guard().is_none()
+                && sib_arm
+                    .pat()
+                    .is_some_and(|p| is_irrefutable_catch_all_pat(p.syntax()))
+            {
+                has_catch_all_wildcard = true;
+                break;
+            }
+        }
+        next = sib.next_sibling();
+    }
+    if !has_catch_all_wildcard {
+        ctx.reject(
+            n,
+            "no subsequent unguarded wildcard arm (`_ => {}`); lifting `if let` into a guard would make the match non-exhaustive (E0004)",
+        );
+        return;
+    }
+    // Emit diagnostic-only (check with `cargo check` for `E0507` move out of borrowed binding).
+    ctx.emit(ast_utils::non_attr_range(n), None)
+        .verified_by(VerifiedBy::Build);
+}
+
+// ============================================================================
+// 4. `const-option-unwrap` (1.83::const::const_option, C1)
+// ============================================================================
+
+pub(crate) const CONST_OPTION_UNWRAP: RuleSpec = RuleSpec {
+    id: "const-option-unwrap",
+    root_kinds: &[SyntaxKind::MATCH_EXPR],
+    filter: DetectorFilter::all_idents(&["Some", "None", "panic"]),
+    check: check_const_option_unwrap,
+};
+
+fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.in_const(n) != Some(true)
+        || ctx.is_unshadowed_prelude("Some", n) == Tri::No
+        || ctx.is_unshadowed_prelude("None", n) == Tri::No
+    {
+        return;
+    }
+    let Some(scrut) = ast::MatchExpr::cast(n.clone()).and_then(|m| m.expr()) else {
+        return;
+    };
+    if ast::RefExpr::cast(ast_utils::peel_parens(scrut.syntax())).is_some() {
+        return;
+    }
+    let Some(arms) = ast_utils::unguarded_match_arms(n) else {
+        return;
+    };
+    if arms.len() != 2 {
+        return;
+    }
+
+    let is_some_id = |(pat, val): &(SyntaxNode, SyntaxNode)| -> bool {
+        let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat, "Some") else {
+            return false;
+        };
+        let Some(p_id) = extract_binding_ident_str(&inner_p) else {
+            return false;
+        };
+        ast_utils::path_eq_segments(&ast_utils::peel_blocks_and_parens(val), &[&p_id])
+    };
+    let extract_none_panic = |(pat, val): &(SyntaxNode, SyntaxNode)| -> Option<Option<String>> {
+        if !ast_utils::path_eq_segments(pat, &["None"]) {
+            return None;
+        }
+        let body = ast_utils::peel_blocks_and_parens(val);
+        let mac = ast::MacroExpr::cast(body).and_then(|me| me.macro_call())?;
+        let mp = mac.path()?;
+        if !(ast_utils::path_eq_segments(mp.syntax(), &["panic"])
+            || ast_utils::path_eq_segments(mp.syntax(), &["core", "panic"])
+            || ast_utils::path_eq_segments(mp.syntax(), &["std", "panic"]))
+        {
+            return None;
+        }
+        let raw_tt = mac.token_tree()?.syntax().text().to_string();
+        let inner = raw_tt
+            .get(1..raw_tt.len().saturating_sub(1))?
+            .trim()
+            .trim_end_matches(',')
+            .trim_end();
+        if inner.is_empty() {
+            return Some(None);
+        }
+        let lit = parse_snippet(inner, FragmentEntryPoint::Expr, ctx.edition()).ok()?;
+        let unescaped = parse_string_literal_value(&lit)?;
+        // Reject both `{var}` and escaped `{{`/`}}` (`expect` prints braces literally, `panic!` formats them!).
+        (!unescaped.contains(['{', '}'])).then(|| Some(inner.to_string()))
+    };
+
+    let msg_opt = if is_some_id(&arms[0]) {
+        extract_none_panic(&arms[1])
+    } else if is_some_id(&arms[1]) {
+        extract_none_panic(&arms[0])
+    } else {
+        None
+    };
+    let Some(msg) = msg_opt else { return };
+    let recv = sugg::recv(scrut.syntax());
+    let repl = match msg {
+        None => format!("{recv}.unwrap()"),
+        Some(m) => format!("{recv}.expect({m})"),
+    };
+    ctx.emit(n.text_range(), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![scrut.syntax().text_range()]);
+}
+
+// ============================================================================
+// 10. `bool-toggle` (1.100::lib::bool_toggle, C3)
+// ============================================================================
+
+pub(crate) const BOOL_TOGGLE: RuleSpec = RuleSpec {
+    id: "bool-toggle",
+    root_kinds: &[SyntaxKind::BIN_EXPR],
+    filter: DetectorFilter::tokens(&[SyntaxKind::EQ, SyntaxKind::BANG]),
+    check: check_bool_toggle,
+};
+
+fn check_bool_toggle(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some((lhs, rhs)) = ast_utils::match_bin_op(n, SyntaxKind::EQ) else {
+        return;
+    };
+    if !is_place_expr(&lhs) {
+        return;
+    }
+    let rhs = ast_utils::peel_parens(&rhs);
+    if rhs.kind() != SyntaxKind::PREFIX_EXPR
+        || !rhs
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+    {
+        return;
+    }
+    let Some(inner) = rhs.last_child() else {
+        return;
+    };
+    if !same_pure_expr(&lhs, &inner) {
+        return;
+    }
+    let repl = format!("{}.toggle()", sugg::recv(&lhs));
+    ctx.emit(n.text_range(), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![lhs.text_range()]);
+}
