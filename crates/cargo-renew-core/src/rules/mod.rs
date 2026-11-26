@@ -10,10 +10,10 @@ pub mod recent;
 
 use crate::context::{
     EnvTier, FileContext, InheritedModContext, NodeEffectiveContext, TargetKind,
-    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, check_in_const,
-    compact_attr_tokens, compute_node_effective_context, normalize_clippy_lint_name,
+    apply_compact_attr_to_mod_ctx, check_in_const, compact_attr_tokens,
+    compute_node_effective_context,
 };
-use crate::inventory::{CrateTier, RustMinorVersion};
+use crate::inventory::RustMinorVersion;
 use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
@@ -127,8 +127,6 @@ pub struct RawEmission {
     pub specificity: usize,
     pub via_ufcs: bool,
     pub via_return_pair: bool,
-    pub msrv_ambiguous: bool,
-    pub has_expect_risk_lint: bool,
     /// Optional diagnostic message override (defaults to `RuleMeta::message`).
     pub message_override: Option<String>,
 }
@@ -186,11 +184,6 @@ impl<'a> EmitBuilder<'a> {
         self
     }
 
-    pub fn msrv_ambiguous(self, yes: bool) -> Self {
-        self.emission.msrv_ambiguous = yes;
-        self
-    }
-
     pub fn message(self, msg: impl Into<String>) -> Self {
         self.emission.message_override = Some(msg.into());
         self
@@ -228,8 +221,6 @@ impl<'a> RuleCtx<'a> {
             specificity: 20,
             via_ufcs: false,
             via_return_pair: false,
-            msrv_ambiguous: false,
-            has_expect_risk_lint: false,
             message_override: None,
         });
         EmitBuilder {
@@ -295,13 +286,6 @@ impl<'a> RuleCtx<'a> {
         self.node_ctx(node).effective_env_tier == EnvTier::Std
     }
 
-    /// Returns `true` when `alloc` (or `std`) is available at `node`.
-    pub fn supports_alloc(&self, node: &SyntaxNode) -> bool {
-        self.node_ctx(node)
-            .effective_env_tier
-            .supports(CrateTier::Alloc, self.file_ctx.target_kind)
-    }
-
     /// Returns `Some(true)` in const context, `Some(false)` outside const, or `None` when uncertain.
     pub fn in_const(&self, node: &SyntaxNode) -> Option<bool> {
         let main_c = check_in_const(self.main_node_for(node));
@@ -329,27 +313,6 @@ impl<'a> RuleCtx<'a> {
             .take_while(|b| *b == b' ' || *b == b'\t')
             .count();
         &prefix[..indent_len]
-    }
-
-    /// Returns `true` when `lint_name` (`"clippy::..."` or short name) is allowed/expected at `node`.
-    pub fn is_lint_allowed(&self, node: &SyntaxNode, lint_name: &str) -> bool {
-        let norm = normalize_clippy_lint_name(lint_name);
-        let mut allowed = self.file_ctx.crate_allowed_clippy_lints.clone();
-        let main_ancs: Vec<SyntaxNode> = self.main_node_for(node).ancestors().collect();
-        for anc in main_ancs.into_iter().rev() {
-            for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
-            }
-        }
-        if self.host_main_node.is_some() {
-            let local_ancs: Vec<SyntaxNode> = node.ancestors().collect();
-            for anc in local_ancs.into_iter().rev() {
-                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                    apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), &mut allowed);
-                }
-            }
-        }
-        allowed.contains(&norm)
     }
 
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
@@ -464,18 +427,37 @@ mod tests {
             .iter()
             .find(|r| r.id() == "cfg-boolean-literals")
             .expect("cfg-boolean-literals rule exists");
-        let src = "#[cfg(all())]\npub fn a() {}\n#[cfg(any())]\npub fn b() {}\n";
+        let src = "#[cfg(all())]\npub fn a() {}\n#[cfg(any())]\npub fn b() {}\n#[cfg(/* keep */ any())]\npub fn c() {}\n";
         let fc =
             FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
         let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
-        assert_eq!(out.findings.len(), 2, "findings: {:?}", out.findings);
+        assert_eq!(out.findings.len(), 3, "findings: {:?}", out.findings);
         assert_eq!(
             out.findings[0].suggested_replacement.as_deref(),
             Some("#[cfg(true)]")
         );
         assert_eq!(
+            out.findings[0].applicability,
+            Some(crate::rule::Applicability::MachineApplicable),
+            "clean #[cfg(all())] must be MachineApplicable, not HasPlaceholders"
+        );
+        assert_eq!(
             out.findings[1].suggested_replacement.as_deref(),
             Some("#[cfg(false)]")
+        );
+        assert_eq!(
+            out.findings[1].applicability,
+            Some(crate::rule::Applicability::MachineApplicable),
+            "clean #[cfg(any())] must be MachineApplicable, not HasPlaceholders"
+        );
+        assert_eq!(
+            out.findings[2].suggested_replacement.as_deref(),
+            Some("#[cfg(false)]")
+        );
+        assert_eq!(
+            out.findings[2].applicability,
+            Some(crate::rule::Applicability::MaybeIncorrect),
+            "comment inside #[cfg(/* keep */ any())] must downgrade to MaybeIncorrect"
         );
     }
 

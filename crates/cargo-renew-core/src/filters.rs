@@ -528,16 +528,6 @@ pub fn apply_post_scan_filters(
     let resolved_diff = opts.resolved_diff;
     let since_filter = opts.since_filter;
 
-    // Merge MSRV delta notices & warnings from `--diff` if present.
-    if let Some(diff) = resolved_diff {
-        for w in &diff.warnings {
-            if !report.warnings.contains(w) {
-                report.warnings.push(w.clone());
-            }
-        }
-        report.stats.msrv_deltas = diff.msrv_deltas.clone();
-    }
-
     // Emit any malformed inline `cargo-renew: keep` warnings from scanned files.
     for fk in report.inline_keeps_by_file.values() {
         for w in &fk.warnings {

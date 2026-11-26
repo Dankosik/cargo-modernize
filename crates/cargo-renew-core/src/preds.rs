@@ -245,29 +245,6 @@ pub fn same_pure_expr(a: &SyntaxNode, b: &SyntaxNode) -> bool {
     (is_pure_value_expr(a) || is_place_expr(a)) && ast_utils::same_tokens(a, b)
 }
 
-/// Syntactic constant expression (`LITERAL`, `SCREAMING_SNAKE_CASE` const path, arithmetic/bitwise
-/// operators over constant expressions, or primitive `as` casts thereof).
-pub fn is_const_expr_shape(node: &SyntaxNode) -> bool {
-    let n = strip_plain_parens(node);
-    match n.kind() {
-        SyntaxKind::LITERAL => true,
-        SyntaxKind::PATH_EXPR => n.last_token().is_some_and(|tok| {
-            let ident = strip_raw_ident(tok.text());
-            !ident.is_empty()
-                && ident.chars().any(|c| c.is_ascii_uppercase())
-                && ident
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        }),
-        SyntaxKind::BIN_EXPR | SyntaxKind::PREFIX_EXPR => n
-            .children()
-            .filter(|c| ast::Expr::can_cast(c.kind()))
-            .all(|c| is_const_expr_shape(&c)),
-        SyntaxKind::CAST_EXPR => n.first_child().is_some_and(|e| is_const_expr_shape(&e)),
-        _ => false,
-    }
-}
-
 /// `let pat = expr` or `&&` conjunction containing a `LET_EXPR` outside nested blocks/closures.
 pub fn is_let_condition(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
@@ -284,62 +261,6 @@ pub fn is_let_condition(node: &SyntaxNode) -> bool {
             .any(|c| is_let_condition(&c));
     }
     false
-}
-
-/// Checks if `pat_node` is a genuine variable `IDENT_PAT` (rejecting `PATH_PAT`, `LITERAL_PAT`,
-/// `@` subpatterns, `ref`, uppercase unit variants/consts, and scope-resolved consts/variants).
-pub fn is_valid_binding_ident_pat(
-    pat_node: &SyntaxNode,
-    allow_mut: bool,
-    ctx: &PredEvalContext<'_>,
-) -> bool {
-    if pat_node.kind() != SyntaxKind::IDENT_PAT {
-        return false;
-    }
-    let has_ref = pat_node
-        .children_with_tokens()
-        .any(|e| e.kind() == SyntaxKind::REF_KW);
-    let has_mut = pat_node
-        .children_with_tokens()
-        .any(|e| e.kind() == SyntaxKind::MUT_KW);
-    let has_at = pat_node
-        .children_with_tokens()
-        .any(|e| e.kind() == SyntaxKind::AT)
-        || pat_node.children().any(|c| ast::Pat::can_cast(c.kind()));
-
-    if has_ref || has_at || (!allow_mut && has_mut) {
-        return false;
-    }
-
-    let Some(name_node) = pat_node.children().find(|c| c.kind() == SyntaxKind::NAME) else {
-        return false;
-    };
-    let Some(tok) = name_node.first_token() else {
-        return false;
-    };
-    let ident = strip_raw_ident(tok.text());
-    if ident.is_empty() || ident == "_" {
-        return false;
-    }
-
-    if !has_mut {
-        if ident.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return false;
-        }
-        let main_at = (ctx.to_main_node)(pat_node);
-        if crate::scope::resolves_to_pat_const_or_variant(
-            ident,
-            &main_at,
-            ctx.file_scope,
-            ctx.effective_env_tier,
-            ctx.effective_msrv,
-            ctx.file_ctx,
-            ctx.parent_loader,
-        ) {
-            return false;
-        }
-    }
-    true
 }
 
 /// Extracts bare variable name from `IDENT_PAT` (`x` or `mut x` -> `Some("x")`) or single-segment

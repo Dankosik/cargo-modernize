@@ -75,9 +75,9 @@ pub use rules::{
     DetectorFilter, RuleCtx, RuleSpec, TEST_PANIC_RULE_ID, all_rule_specs, find_rule_spec,
 };
 pub use scan_scope::{
-    BasisGroup, MAX_FILE_BYTES, MsrvDeltaNotice, RuleTrack, ScanScope, StaleFingerprintNotice,
-    WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats,
-    install_cli_silent_panic_hook, scan_workspace,
+    BasisGroup, MAX_FILE_BYTES, RuleTrack, ScanScope, StaleFingerprintNotice, WORKER_STACK_BYTES,
+    WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats, install_cli_silent_panic_hook,
+    scan_workspace,
 };
 pub use scope::{ModuleScopeSummary, ParentScopeLoader, Res, summarize_source_file_scopes};
 pub use scope_cache::{ParentAttachment, WorkspaceScopeCache};

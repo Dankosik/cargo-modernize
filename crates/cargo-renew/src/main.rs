@@ -216,9 +216,6 @@ fn run(args: CliArgs) -> Result<ExitCode, RenewError> {
             if raw_rev.is_empty() {
                 Some(resolve_diff(
                     &ws,
-                    catalog,
-                    &config,
-                    &pkg_set,
                     &DiffSpec::WorkingTree,
                     &VcsOptions::default(),
                 )?)
@@ -229,18 +226,12 @@ fn run(args: CliArgs) -> Result<ExitCode, RenewError> {
                     .map_err(|e| RenewError::io("failed to read unified diff from stdin", e))?;
                 Some(resolve_diff(
                     &ws,
-                    catalog,
-                    &config,
-                    &pkg_set,
                     &DiffSpec::Stdin(buf),
                     &VcsOptions::default(),
                 )?)
             } else {
                 match resolve_diff(
                     &ws,
-                    catalog,
-                    &config,
-                    &pkg_set,
                     &DiffSpec::Revision(raw_rev.clone()),
                     &VcsOptions::default(),
                 ) {
@@ -253,9 +244,6 @@ fn run(args: CliArgs) -> Result<ExitCode, RenewError> {
                             resolved_paths.push(disambig_path);
                             Some(resolve_diff(
                                 &ws,
-                                catalog,
-                                &config,
-                                &pkg_set,
                                 &DiffSpec::WorkingTree,
                                 &VcsOptions::default(),
                             )?)

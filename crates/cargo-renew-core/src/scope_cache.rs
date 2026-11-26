@@ -53,27 +53,6 @@ pub struct WorkspaceScopeCache {
 }
 
 impl WorkspaceScopeCache {
-    pub fn new(
-        file_entries: impl IntoIterator<Item = (String, PathBuf, RustEdition)>,
-        single_parents: HashMap<String, ParentAttachment>,
-    ) -> Self {
-        let multi = single_parents
-            .into_iter()
-            .map(|(k, v)| (k, vec![v]))
-            .collect();
-        Self::with_multi_parents(file_entries, multi)
-    }
-
-    pub fn with_multi_parents(
-        file_entries: impl IntoIterator<Item = (String, PathBuf, RustEdition)>,
-        parents: HashMap<String, Vec<ParentAttachment>>,
-    ) -> Self {
-        Self::with_multi_parents_and_buffers(
-            file_entries.into_iter().map(|(d, p, e)| (d, p, e, None)),
-            parents,
-        )
-    }
-
     pub fn with_multi_parents_and_buffers(
         file_entries: impl IntoIterator<Item = (String, PathBuf, RustEdition, Option<Arc<str>>)>,
         parents: HashMap<String, Vec<ParentAttachment>>,

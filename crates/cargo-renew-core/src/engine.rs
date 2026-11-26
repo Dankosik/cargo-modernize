@@ -98,8 +98,6 @@ pub struct Finding {
     pub allowed_clippy_lints: std::collections::BTreeSet<String>,
     /// 1-based disk start lines of enclosing statement / `MACRO_CALL` / `ATTR` / signature item.
     pub enclosing_anchor_lines: Vec<usize>,
-    /// True when the matched call has an unproven receiver with a younger std namesake.
-    pub msrv_ambiguous: bool,
     /// True when the finding sits under `#[expect(clippy::...)]`, requiring `cargo clippy` verification.
     pub needs_clippy: bool,
 }
@@ -1327,8 +1325,7 @@ fn evaluate_emission(
         .collect();
 
     // 7. Scan skeleton flags (inner `#[cfg]`, `#[expect]`, comments, `&expr`)
-    let mut skeleton_flags = scan_skeleton_flags(node, em.tree_range, &em.preserved_hole_ranges);
-    skeleton_flags.has_expect_risk_lint |= em.has_expect_risk_lint;
+    let skeleton_flags = scan_skeleton_flags(node, em.tree_range, &em.preserved_hole_ranges);
 
     // 8. 2-step syntax post-validation for rendered replacement
     let enclosing_macro_range = env.coord.enclosing_macro_disk_range(env.raw_text);
@@ -1391,7 +1388,6 @@ fn evaluate_emission(
             &origin,
             em.via_ufcs,
             &skeleton_flags,
-            em.msrv_ambiguous,
             proc_macro_syn_risk || in_dbg_macro,
         )
     });
@@ -1442,7 +1438,6 @@ fn evaluate_emission(
         structural_sketch,
         allowed_clippy_lints,
         enclosing_anchor_lines,
-        msrv_ambiguous: em.msrv_ambiguous,
         needs_clippy: nctx.enclosing_clippy_expect,
     })
 }
@@ -1543,7 +1538,6 @@ fn compute_applicability(
     origin: &FindingOrigin,
     via_ufcs: bool,
     flags: &SkeletonFlags,
-    msrv_ambiguous: bool,
     force_maybe_incorrect: bool,
 ) -> Applicability {
     let meta = &rule.meta;
@@ -1575,11 +1569,9 @@ fn compute_applicability(
     let skeleton_clean = !flags.has_inner_expect
         && !flags.has_inner_other_attr
         && !flags.has_non_hole_comments
-        && !flags.has_expect_risk_lint
         && !flags.under_ref_expr
         && !node_ctx.enclosing_clippy_expect
         && !node_ctx.enclosing_rustdoc_expect
-        && !msrv_ambiguous
         && !force_maybe_incorrect;
 
     if effective_confidence == Confidence::Exact

@@ -497,19 +497,6 @@ fn format_summary_line(
         ));
     }
 
-    if !stats.msrv_deltas.is_empty() {
-        let total_unlocked: usize = stats
-            .msrv_deltas
-            .iter()
-            .map(|d| d.unlocked_rules_count)
-            .sum();
-        parts.push(format!(
-            "MSRV/edition delta unlocked: {}",
-            pluralize(total_unlocked, "rule", "rules")
-        ));
-    }
-
-    // Failure & skip signals (`design.md §6`):
     if stats.outside_module_tree_files > 0 {
         let dirs_desc: Vec<String> = stats
             .outside_module_tree_dirs

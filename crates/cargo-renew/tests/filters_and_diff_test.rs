@@ -845,9 +845,9 @@ rust-version = "1.85"
 }
 
 #[test]
-fn stdin_diff_and_msrv_bump_unlocked_rules_notice() {
+fn stdin_diff_excludes_u3_context_and_includes_changed_lines() {
     let tmp = TempDir::new().unwrap();
-    let repo = tmp.path().join("ws_msrv");
+    let repo = tmp.path().join("ws_stdin_diff");
     fs::create_dir_all(&repo).unwrap();
     run_git(&repo, &["init", "-b", "main"]);
 
@@ -859,11 +859,8 @@ resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
-authors = ["Team"]
-license = "MIT OR Apache-2.0"
-repository = "https://example.com/repo"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.85"
 "#,
     );
     write_file_all(
@@ -880,36 +877,21 @@ rust-version.workspace = true
         r#"pub fn context_untouched(a: Option<u32>) -> bool {
     a.map_or(false, |x| x > 1)
 }
-pub fn marker() -> u32 {
-    10
+pub fn marker(b: Option<u32>) -> bool {
+    b.is_some()
 }
 "#,
     );
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "initial 1.70"]);
+    run_git(&repo, &["commit", "-m", "initial"]);
 
-    write_file_all(
-        &repo.join("Cargo.toml"),
-        r#"[workspace]
-members = ["crates/core-lib"]
-resolver = "2"
-
-[workspace.package]
-version = "0.1.0"
-authors = ["Team"]
-license = "MIT OR Apache-2.0"
-repository = "https://example.com/repo"
-edition = "2021"
-rust-version = "1.85"
-"#,
-    );
     write_file_all(
         &repo.join("crates/core-lib/src/lib.rs"),
         r#"pub fn context_untouched(a: Option<u32>) -> bool {
     a.map_or(false, |x| x > 1)
 }
-pub fn marker() -> u32 {
-    20
+pub fn marker(b: Option<u32>) -> bool {
+    b.map_or(false, |x| x > 2)
 }
 "#,
     );
@@ -939,18 +921,11 @@ pub fn marker() -> u32 {
     let txt = String::from_utf8_lossy(&out.stdout);
 
     assert!(
-        txt.contains("warning: MSRV/edition raised for `core-lib` (Rust 1.70 -> 1.85):")
-            && txt.contains("newly unlocked across existing code; run `cargo renew --since 1.71`"),
-        "expected MSRV bump unlocked rule warning:\n{txt}"
+        txt.contains("summary: 1 site in 1 rule"),
+        "changed line must be reported while untouched `-U3` context line is excluded:\n{txt}"
     );
-    assert!(
-        txt.contains("summary: 0 sites in 0 rules"),
-        "context lines in `-U3` patch must not produce findings:\n{txt}"
-    );
-    assert!(
-        txt.contains("MSRV/edition delta unlocked:"),
-        "expected MSRV delta count in summary:\n{txt}"
-    );
+    assert!(txt.contains("crates/core-lib/src/lib.rs:5"));
+    assert!(!txt.contains("crates/core-lib/src/lib.rs:2"));
 }
 
 #[cfg(unix)]
@@ -1058,12 +1033,10 @@ exit 1
         "expected `fork_point(<rev> | @)` revset in jj call:\n{logged_calls}"
     );
     assert!(logged_calls.contains("--ignore-working-copy"));
-    assert!(logged_calls.contains("file show -r fork_point(trunk() | @) Cargo.toml"));
 
     assert!(txt.contains("summary: 1 site in 1 rule"));
     assert!(txt.contains("src/lib.rs:5"));
     assert!(!txt.contains("src/lib.rs:2"));
-    assert!(txt.contains("newly unlocked across existing code"));
 }
 
 #[test]

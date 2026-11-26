@@ -786,8 +786,6 @@ pub struct InventoryIndex {
     pub by_id: BTreeMap<String, InventoryEntry>,
     pub by_feature: BTreeMap<String, Vec<InventoryEntry>>,
     pub path_const_since: BTreeMap<String, RustMinorVersion>,
-    pub method_max_since: BTreeMap<String, RustMinorVersion>,
-    pub method_max_const_since: BTreeMap<String, RustMinorVersion>,
     pub edition_by_id: BTreeMap<String, (RustEdition, RustMinorVersion, EditionChangeEntry)>,
     pub max_rust_version: RustMinorVersion,
 }
@@ -832,8 +830,6 @@ impl InventoryIndex {
             by_id: BTreeMap::new(),
             by_feature: BTreeMap::new(),
             path_const_since: BTreeMap::new(),
-            method_max_since: BTreeMap::new(),
-            method_max_const_since: BTreeMap::new(),
             edition_by_id: BTreeMap::new(),
             max_rust_version: RustMinorVersion::new(1, 56),
         }
@@ -880,10 +876,6 @@ impl InventoryIndex {
         }
         if let Some(cs) = entry.const_since {
             for item in &entry.items {
-                let is_recv_method = item
-                    .signature
-                    .as_deref()
-                    .is_some_and(|sig| sig.contains("self"));
                 for p in &item.paths {
                     self.path_const_since
                         .entry(p.clone())
@@ -893,38 +885,6 @@ impl InventoryIndex {
                             }
                         })
                         .or_insert(cs);
-                    if entry.kind != EntryKind::Deprecated && is_recv_method {
-                        let leaf = p.rsplit("::").next().unwrap_or(p);
-                        self.method_max_const_since
-                            .entry(leaf.to_string())
-                            .and_modify(|prev| {
-                                if cs > *prev {
-                                    *prev = cs;
-                                }
-                            })
-                            .or_insert(cs);
-                    }
-                }
-            }
-        }
-        if entry.kind == EntryKind::Lib {
-            for item in &entry.items {
-                if item
-                    .signature
-                    .as_deref()
-                    .is_some_and(|sig| sig.contains("self"))
-                {
-                    for p in &item.paths {
-                        let leaf = p.rsplit("::").next().unwrap_or(p);
-                        self.method_max_since
-                            .entry(leaf.to_string())
-                            .and_modify(|prev| {
-                                if entry.since > *prev {
-                                    *prev = entry.since;
-                                }
-                            })
-                            .or_insert(entry.since);
-                    }
                 }
             }
         }

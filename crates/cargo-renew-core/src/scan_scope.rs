@@ -9,7 +9,7 @@ use crate::context::{
     apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, compact_attr_tokens,
     detect_crate_root_env_tier, normalize_clippy_lint_name,
 };
-use crate::engine::{FileScanStats, Finding, FindingOrigin, ScanFileOptions, scan_file_dual};
+use crate::engine::{FileScanStats, FindingOrigin, ScanFileOptions, scan_file_dual};
 use crate::filters::{
     FileInlineKeeps, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
 };
@@ -139,18 +139,6 @@ pub struct StaleFingerprintNotice {
     pub line: usize,
 }
 
-/// Notice emitted by `--diff` when `Cargo.toml`, `clippy.toml`, or `rust-toolchain[.toml]` raised
-/// MSRV or edition, unlocking additional catalog rules across untouched code (`design.md §4.6`, `T05`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MsrvDeltaNotice {
-    pub packages: Vec<String>,
-    pub old_msrv: Option<RustMinorVersion>,
-    pub new_msrv: RustMinorVersion,
-    pub old_edition: Option<RustEdition>,
-    pub new_edition: RustEdition,
-    pub unlocked_rules_count: usize,
-}
-
 /// Provenance track of a workspace finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,7 +194,6 @@ pub struct WorkspaceFinding {
     pub allowed_clippy_lints: BTreeSet<String>,
     pub enclosing_anchor_lines: Vec<usize>,
     pub msrv_reliable: bool,
-    pub ast_detail: Option<Finding>,
 }
 
 /// Aggregated workspace scan statistics and failure signals (`design.md §6`).
@@ -245,7 +232,6 @@ pub struct WorkspaceScanStats {
     pub unused_keeps: Vec<String>,
     pub stale_fingerprint_count: usize,
     pub stale_fingerprints: Vec<StaleFingerprintNotice>,
-    pub msrv_deltas: Vec<MsrvDeltaNotice>,
 }
 
 /// Group of packages sharing an identical `(VersionBasis, RustEdition)` for `basis:` header lines.
@@ -356,66 +342,68 @@ pub fn scan_workspace(
     );
 
     // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`).
-    let scope_cache = Arc::new(WorkspaceScopeCache::with_multi_parents_and_buffers(
-        plan.all_known_mod_files.iter().map(|(disp, (path, ed))| {
-            (
-                disp.clone(),
-                path.clone(),
-                *ed,
-                plan.preloaded_buffers.get(path).cloned(),
-            )
-        }),
+    let scope_cache = build_scope_cache(
+        &plan.all_known_mod_files,
+        &plan.preloaded_buffers,
         plan.parent_attachments,
-    ));
+    );
 
-    // 5. Execute AST scans across `plan.rust_files` on a 16 MiB `rayon` worker pool with `catch_unwind`!
+    // 5. Execute AST scans across `plan.rust_files` on a 16 MiB `rayon` worker pool with `catch_unwind`.
     let ast_outcomes =
         run_parallel_rust_scans(&plan.rust_files, &catalog.ast_rules, config, &scope_cache)?;
 
-    let mut all_findings: Vec<WorkspaceFinding> = Vec::new();
-    let mut scanned_rel_paths: BTreeSet<String> = BTreeSet::new();
-    let mut scanned_file_rules: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut inline_keeps_by_file: BTreeMap<String, FileInlineKeeps> = BTreeMap::new();
+    let mut acc = ScanAccumulator {
+        stats,
+        scanned_rel_paths: BTreeSet::new(),
+        scanned_file_rules: BTreeSet::new(),
+        inline_keeps_by_file: BTreeMap::new(),
+        findings: Vec::new(),
+    };
     let mut crate_root_unconditional_lints: HashMap<PathBuf, Vec<String>> = HashMap::new();
 
     for outcome in ast_outcomes {
         match outcome {
             RustTaskResult::SkippedLarge { rel_path } => {
-                stats.skipped_large_files.push(rel_path);
+                acc.stats.skipped_large_files.push(rel_path);
             }
             RustTaskResult::SkippedNonUtf8 => {
-                stats.skipped_non_utf8_files += 1;
+                acc.stats.skipped_non_utf8_files += 1;
             }
             RustTaskResult::SkippedGenerated => {
-                stats.skipped_generated_files += 1;
+                acc.stats.skipped_generated_files += 1;
             }
             RustTaskResult::Panicked { rel_path, reason } => {
-                stats
+                acc.stats
                     .panicked_locations
                     .push(format!("{rel_path} ({reason})"));
             }
             RustTaskResult::Scanned(done) => {
-                stats.rust_files_scanned += 1;
-                scanned_rel_paths.insert(done.planned.rel_path.clone());
+                acc.stats.rust_files_scanned += 1;
+                acc.scanned_rel_paths.insert(done.planned.rel_path.clone());
                 for rid in done.scanned_rules {
-                    scanned_file_rules.insert((done.planned.rel_path.clone(), rid));
+                    acc.scanned_file_rules
+                        .insert((done.planned.rel_path.clone(), rid));
                 }
                 if !done.inline_keeps.is_empty() {
-                    inline_keeps_by_file.insert(done.planned.rel_path.clone(), done.inline_keeps);
+                    acc.inline_keeps_by_file
+                        .insert(done.planned.rel_path.clone(), done.inline_keeps);
                 }
                 if done.file_stats.parse_errors > 0 {
-                    stats.files_with_parse_errors += 1;
+                    acc.stats.files_with_parse_errors += 1;
                 }
-                stats.skipped_deep_subtrees += done.file_stats.skipped_deep_subtrees;
-                stats.skipped_macro_defs += done.file_stats.skipped_macro_defs;
-                stats.budget_skipped_macros += done.file_stats.budget_skipped_macros;
-                stats.macro_calls_seen += done.file_stats.macro_calls_seen;
-                stats.macro_fragments_parsed += done.file_stats.macro_fragments_parsed;
-                stats.unparsed_macro_fragments += done.file_stats.macros_with_unparsed_tokens;
-                stats.hidden_by_env_tier += done.file_stats.hidden_by_env_tier;
+                acc.stats.skipped_deep_subtrees += done.file_stats.skipped_deep_subtrees;
+                acc.stats.skipped_macro_defs += done.file_stats.skipped_macro_defs;
+                acc.stats.budget_skipped_macros += done.file_stats.budget_skipped_macros;
+                acc.stats.macro_calls_seen += done.file_stats.macro_calls_seen;
+                acc.stats.macro_fragments_parsed += done.file_stats.macro_fragments_parsed;
+                acc.stats.unparsed_macro_fragments += done.file_stats.macros_with_unparsed_tokens;
+                acc.stats.hidden_by_env_tier += done.file_stats.hidden_by_env_tier;
 
                 for (off_id, cnt) in done.off_by_default_counts {
-                    *stats.off_by_default_rule_sites.entry(off_id).or_insert(0) += cnt;
+                    *acc.stats
+                        .off_by_default_rule_sites
+                        .entry(off_id)
+                        .or_insert(0) += cnt;
                 }
                 if !done.unconditional_root_lints.is_empty() {
                     crate_root_unconditional_lints
@@ -425,23 +413,35 @@ pub fn scan_workspace(
                 }
                 for wf in done.findings {
                     if wf.applicability == Some(Applicability::HasPlaceholders) {
-                        stats.has_placeholders_count += 1;
+                        acc.stats.has_placeholders_count += 1;
                     }
-                    all_findings.push(wf);
+                    acc.findings.push(wf);
                 }
 
-                // Also run `text-rules.toml` across attached module-tree `.rs` files (`design.md §4.10`, `§6`),
-                // restricting `.rs` matches to string literal tokens (`Р5 §2.5`) while reusing `done.raw_text`!
+                // Also run `text-rules.toml` across attached `.rs` files, restricted to string literals.
                 if !catalog.text_rules.is_empty() {
-                    run_text_rules_on_attached_rust_file(
-                        &done.planned,
+                    let meta = TextTargetMeta {
+                        disk_path: &done.planned.disk_path,
+                        rel_path: &done.planned.rel_path,
+                        pkg_rel_path: &done.planned.pkg_rel_path,
+                        pkg_dir: Some(done.planned.pkg_dir.as_path()),
+                        package_id: Some(done.planned.package_id.as_str()),
+                        package_name: &done.planned.package_name,
+                        manifest_path: &done.planned.manifest_path,
+                        target_name: Some(done.planned.primary_target_name.as_str()),
+                        target_kind: Some(done.planned.primary_target_kind),
+                        target_src_path: Some(done.planned.primary_target_src_path.as_path()),
+                        effective_msrv: done.planned.file_ctx.msrv,
+                        msrv_reliable: done.planned.file_ctx.is_msrv_reliable,
+                        effective_edition: Some(done.planned.file_ctx.edition),
+                    };
+                    evaluate_text_rules_on_source(
+                        &meta,
                         &done.raw_text,
-                        &done.string_literal_disk_ranges,
+                        Some(&done.string_literal_disk_ranges),
                         &catalog.text_rules,
                         config,
-                        &mut stats,
-                        &mut scanned_file_rules,
-                        &mut all_findings,
+                        &mut acc,
                     );
                 }
             }
@@ -456,32 +456,19 @@ pub fn scan_workspace(
             &catalog.manifest_rules,
             config,
             &crate_root_unconditional_lints,
-            &mut stats,
-            &mut scanned_rel_paths,
-            &mut scanned_file_rules,
-            &mut inline_keeps_by_file,
-            &mut all_findings,
+            &mut acc,
         );
     }
 
     // 7. Execute non-Rust text rules (`catalog/text-rules.toml`).
     if !catalog.text_rules.is_empty() {
         for tf_task in &plan.text_files {
-            run_text_file_scan(
-                tf_task,
-                &catalog.text_rules,
-                config,
-                &mut stats,
-                &mut scanned_rel_paths,
-                &mut scanned_file_rules,
-                &mut inline_keeps_by_file,
-                &mut all_findings,
-            );
+            run_text_file_scan(tf_task, &catalog.text_rules, config, &mut acc);
         }
     }
 
     // Sort deterministically by `(rel_path, byte_range.start, byte_range.end, rule_id)`.
-    all_findings.sort_by(|a, b| {
+    acc.findings.sort_by(|a, b| {
         a.rel_path
             .cmp(&b.rel_path)
             .then_with(|| a.byte_range.start.cmp(&b.byte_range.start))
@@ -493,11 +480,11 @@ pub fn scan_workspace(
         covers: catalog.triage.covers,
         basis_groups,
         warnings,
-        findings: all_findings,
-        stats,
-        scanned_rel_paths,
-        scanned_file_rules,
-        inline_keeps_by_file,
+        findings: acc.findings,
+        stats: acc.stats,
+        scanned_rel_paths: acc.scanned_rel_paths,
+        scanned_file_rules: acc.scanned_file_rules,
+        inline_keeps_by_file: acc.inline_keeps_by_file,
     })
 }
 
@@ -573,7 +560,7 @@ pub fn attach_single_file_in_workspace(
         .unwrap_or_default();
 
     if fname == "Cargo.toml" {
-        let mf = make_manifest_task(ws, canon_file, &active_packages);
+        let mf = make_manifest_task(ws, canon_file);
         let mut root_lints = Vec::new();
         if let Some(pkg) = ws.packages.iter().find(|p| p.manifest_path == canon_file) {
             let mut dummy_cache = HashMap::new();
@@ -638,17 +625,11 @@ pub fn attach_single_file_in_workspace(
                     reliable: rf.file_ctx.is_msrv_reliable,
                     source_label: "workspace".to_string(),
                 });
-            let scope_cache = Arc::new(WorkspaceScopeCache::with_multi_parents_and_buffers(
-                plan.all_known_mod_files.iter().map(|(disp, (path, ed))| {
-                    (
-                        disp.clone(),
-                        path.clone(),
-                        *ed,
-                        plan.preloaded_buffers.get(path).cloned(),
-                    )
-                }),
+            let scope_cache = build_scope_cache(
+                &plan.all_known_mod_files,
+                &plan.preloaded_buffers,
                 plan.parent_attachments,
-            ));
+            );
             return SingleFileAttachment::RustModule {
                 package_name: rf.package_name,
                 pkg_dir: rf.pkg_dir,
@@ -898,6 +879,11 @@ fn plan_workspace_files(
     }
 
     let restricted_mode = paths_are_exhaustive || !explicit_paths.is_empty();
+    let explicit_candidates = if restricted_mode {
+        collect_explicit_candidate_files(ws, explicit_paths, config)
+    } else {
+        Vec::new()
+    };
 
     if !restricted_mode {
         // Full mode: top-down module tree discovery from every `Target.src_path` in active packages.
@@ -986,12 +972,10 @@ fn plan_workspace_files(
         }
     } else {
         // Restricted mode (`--diff` or positional `<paths>`):
-        // Expand candidate files inside `explicit_paths` and attach `.rs` files bottom-up in O(depth)!
-        let candidate_files = collect_explicit_candidate_files(ws, explicit_paths, config);
-        // Lazy per-package `.rs` list used ONLY if upward O(depth) attachment needs byte-search `"path"` fallback.
+        // Attach candidate `.rs` files bottom-up in O(depth).
         let mut pkg_rs_index_cache: HashMap<usize, Vec<PathBuf>> = HashMap::new();
 
-        for cand_file in &candidate_files {
+        for cand_file in &explicit_candidates {
             if cand_file.extension().and_then(|s| s.to_str()) != Some("rs") {
                 continue;
             }
@@ -1060,18 +1044,14 @@ fn plan_workspace_files(
             && !config.is_path_excluded(&ws.root_manifest_path, None)
             && seen_manifests.insert(ws.root_manifest_path.clone())
         {
-            manifest_files.push(make_manifest_task(
-                ws,
-                &ws.root_manifest_path,
-                active_packages,
-            ));
+            manifest_files.push(make_manifest_task(ws, &ws.root_manifest_path));
         }
         for pkg in active_packages {
             if pkg.manifest_path.is_file()
                 && !config.is_path_excluded(&pkg.manifest_path, Some(&pkg.pkg_dir))
                 && seen_manifests.insert(pkg.manifest_path.clone())
             {
-                manifest_files.push(make_manifest_task(ws, &pkg.manifest_path, active_packages));
+                manifest_files.push(make_manifest_task(ws, &pkg.manifest_path));
             }
         }
 
@@ -1133,10 +1113,10 @@ fn plan_workspace_files(
             }
         }
     } else {
-        for cand_file in collect_explicit_candidate_files(ws, explicit_paths, config) {
-            let owning = find_owning_any_package(&ws.packages, &cand_file);
+        for cand_file in &explicit_candidates {
+            let owning = find_owning_any_package(&ws.packages, cand_file);
             let pkg_dir = owning.map(|p| p.pkg_dir.as_path());
-            if config.is_path_excluded(&cand_file, pkg_dir) {
+            if config.is_path_excluded(cand_file, pkg_dir) {
                 continue;
             }
             let fname = cand_file
@@ -1145,18 +1125,18 @@ fn plan_workspace_files(
                 .unwrap_or_default();
             if fname == "Cargo.toml" {
                 if seen_manifests.insert(cand_file.clone()) {
-                    manifest_files.push(make_manifest_task(ws, &cand_file, active_packages));
+                    manifest_files.push(make_manifest_task(ws, cand_file));
                 }
                 continue;
             }
             if cand_file.extension().and_then(|s| s.to_str()) == Some("rs") {
                 continue;
             }
-            let rel_unix = to_ws_rel_unix(&ws.workspace_root, &cand_file);
+            let rel_unix = to_ws_rel_unix(&ws.workspace_root, cand_file);
             if is_hard_excluded_from_text_rules(&rel_unix, fname) {
                 continue;
             }
-            text_files.push(make_text_task(ws, &cand_file, owning));
+            text_files.push(make_text_task(ws, cand_file, owning));
         }
     }
 
@@ -1193,11 +1173,7 @@ fn scope_allows_root_manifest(ws: &WorkspaceModel, active_packages: &[&PackageMo
             .any(|p| p.manifest_path == ws.root_manifest_path)
 }
 
-fn make_manifest_task(
-    ws: &WorkspaceModel,
-    manifest_path: &Path,
-    active_packages: &[&PackageModel],
-) -> PlannedManifestFile {
+fn make_manifest_task(ws: &WorkspaceModel, manifest_path: &Path) -> PlannedManifestFile {
     let is_workspace_root = manifest_path == ws.root_manifest_path;
     let rel_path = to_ws_rel_unix(&ws.workspace_root, manifest_path);
     if let Some(pkg) = ws
@@ -1220,7 +1196,6 @@ fn make_manifest_task(
             effective_edition: Some(pkg.edition),
         }
     } else {
-        let _ = active_packages;
         PlannedManifestFile {
             disk_path: manifest_path.to_path_buf(),
             rel_path,
@@ -1505,29 +1480,23 @@ fn attach_file_bottom_up(
             continue;
         }
 
-        // 2. Enumerate standard $O(1)$ parent module file candidates along the directory chain!
-        let mut std_parents = standard_parent_candidates(&curr, pkg);
-        std_parents.retain(|p| p.is_file() && p != &curr);
-
-        let mut attached_curr = false;
-        for par_cand in &std_parents {
-            let par_can = par_cand.canonicalize().unwrap_or_else(|_| par_cand.clone());
+        let mut attach_from_parent = |par_can: &Path| -> bool {
             let par_is_root = pkg.targets.iter().any(|t| t.src_path == par_can);
             let Some(disc) =
-                get_or_parse_discovery_file(&par_can, pkg.edition, par_is_root, parse_cache, stats)
+                get_or_parse_discovery_file(par_can, pkg.edition, par_is_root, parse_cache, stats)
             else {
-                continue;
+                return false;
             };
             for inc in &disc.included_paths {
                 included_files.insert(inc.clone());
             }
             if included_files.contains(&curr) {
-                attached_curr = true;
-                continue;
+                return true;
             }
+            let mut attached = false;
             for matched_edge in disc_claiming_edges(disc, &curr) {
-                attached_curr = true;
-                let par_disp = to_ws_rel_unix(&ws.workspace_root, &par_can);
+                attached = true;
+                let par_disp = to_ws_rel_unix(&ws.workspace_root, par_can);
                 push_parent_attachment(
                     parent_attachments,
                     curr_disp.clone(),
@@ -1539,14 +1508,25 @@ fn attach_file_bottom_up(
                 );
                 let mut combined = matched_edge.attr_compacts.clone();
                 combined.extend(suffix_attrs.iter().cloned());
-                if visited_upward.insert((par_can.clone(), combined.clone())) {
-                    queue.push_back((par_can.clone(), combined));
+                if visited_upward.insert((par_can.to_path_buf(), combined.clone())) {
+                    queue.push_back((par_can.to_path_buf(), combined));
                 }
             }
+            attached
+        };
+
+        // 2. Enumerate standard O(1) parent module file candidates along the directory chain.
+        let mut std_parents = standard_parent_candidates(&curr, pkg);
+        std_parents.retain(|p| p.is_file() && p != &curr);
+
+        let mut attached_curr = false;
+        for par_cand in &std_parents {
+            let par_can = par_cand.canonicalize().unwrap_or_else(|_| par_cand.clone());
+            attached_curr |= attach_from_parent(&par_can);
         }
 
         // 3. Fast byte-prefilter fallback for non-standard `#[path = "../other/foo.rs"]` or `include!("...")`:
-        // ONLY executed when `curr` is not a target root and standard $O(1)$ parent candidates did not attach it!
+        // only executed when `curr` is not a target root and standard parent candidates did not attach it.
         if !attached_curr && !is_any_root {
             let needle_fname = curr
                 .file_name()
@@ -1574,45 +1554,13 @@ fn attach_file_bottom_up(
                     if !has_path_or_inc || !contains_subslice(&raw_bytes, &needle_fname) {
                         continue;
                     }
-                    let other_is_root = pkg.targets.iter().any(|t| t.src_path == other_rs);
-                    let Some(disc) = get_or_parse_discovery_file(
-                        &other_rs,
-                        pkg.edition,
-                        other_is_root,
-                        parse_cache,
-                        stats,
-                    ) else {
-                        continue;
-                    };
-                    for inc in &disc.included_paths {
-                        included_files.insert(inc.clone());
-                    }
-                    if included_files.contains(&curr) {
-                        continue;
-                    }
-                    for matched_edge in disc_claiming_edges(disc, &curr) {
-                        let par_disp = to_ws_rel_unix(&ws.workspace_root, &other_rs);
-                        push_parent_attachment(
-                            parent_attachments,
-                            curr_disp.clone(),
-                            ParentAttachment {
-                                parent_display_path: par_disp,
-                                inline_module_chain: matched_edge.inline_chain.clone(),
-                                child_mod_name: matched_edge.mod_name.clone(),
-                            },
-                        );
-                        let mut combined = matched_edge.attr_compacts.clone();
-                        combined.extend(suffix_attrs.iter().cloned());
-                        if visited_upward.insert((other_rs.clone(), combined.clone())) {
-                            queue.push_back((other_rs.clone(), combined));
-                        }
-                    }
+                    let _ = attach_from_parent(&other_rs);
                 }
             }
         }
     }
 
-    // Merge duplicate `(pkg_idx, target_idx)` paths by intersecting their `InheritedModContext`!
+    // Merge duplicate `(pkg_idx, target_idx)` paths by intersecting their `InheritedModContext`.
     let mut merged: BTreeMap<(usize, usize), FileAttachmentInstance> = BTreeMap::new();
     for inst in matched_targets {
         let key = (inst.target_info.pkg_idx, inst.target_info.target_idx);
@@ -1634,66 +1582,38 @@ fn standard_parent_candidates(curr: &Path, pkg: &PackageModel) -> Vec<PathBuf> {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
 
-    if fname == "mod.rs" {
-        // `.../a/b/mod.rs` can be declared as `mod b;` inside `.../a/mod.rs`, `.../a.rs`, or any target root in `.../a/` (`src/lib.rs`, `tests/*.rs`)!
-        if let Some(parent_dir) = dir.parent() {
-            out.push(parent_dir.join("mod.rs"));
-            if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) {
-                out.push(parent_dir.with_file_name(format!("{dir_name}.rs")));
-                out.push(parent_dir.join(format!("{dir_name}.rs")));
-            }
-            for t in &pkg.targets {
-                if t.src_path.parent() == Some(parent_dir) {
-                    out.push(t.src_path.clone());
-                }
-            }
-            // Also handle `mod inner { mod b; }` where `inner` was inline in `parent_dir.parent()`!
-            let mut anc = parent_dir.parent();
-            while let Some(a) = anc {
-                if !a.starts_with(&pkg.pkg_dir) {
-                    break;
-                }
-                out.push(a.join("mod.rs"));
-                for t in &pkg.targets {
-                    if t.src_path.parent() == Some(a) {
-                        out.push(t.src_path.clone());
-                    }
-                }
-                anc = a.parent();
-            }
-        }
-    } else {
-        // `.../a/foo.rs` can be declared as `mod foo;` inside `.../a/mod.rs`, `.../a.rs`, or any target root in `.../a/`!
-        out.push(dir.join("mod.rs"));
-        if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str())
-            && let Some(parent_dir) = dir.parent()
-        {
+    let start_dir = if fname == "mod.rs" {
+        let Some(parent_dir) = dir.parent() else {
+            return out;
+        };
+        if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) {
+            out.push(parent_dir.with_file_name(format!("{dir_name}.rs")));
             out.push(parent_dir.join(format!("{dir_name}.rs")));
         }
+        parent_dir
+    } else {
+        dir
+    };
+
+    // Walk `start_dir` and its ancestors inside `pkg.pkg_dir` for `<dir>/mod.rs`, `<dir>.rs`,
+    // and any Cargo target root (`src/lib.rs`, `tests/*.rs`, etc.) that may declare `mod ...`.
+    let mut cur = Some(start_dir);
+    while let Some(a) = cur {
+        if !a.starts_with(&pkg.pkg_dir) {
+            break;
+        }
+        out.push(a.join("mod.rs"));
+        if let Some(aname) = a.file_name().and_then(|s| s.to_str())
+            && let Some(ap) = a.parent()
+        {
+            out.push(ap.join(format!("{aname}.rs")));
+        }
         for t in &pkg.targets {
-            if t.src_path.parent() == Some(dir) {
+            if t.src_path.parent() == Some(a) {
                 out.push(t.src_path.clone());
             }
         }
-        // Also walk ancestor `mod.rs` / target roots for inline `mod inner { mod foo; }` (`.../a/inner/foo.rs` -> `.../a/lib.rs`)!
-        let mut anc = dir.parent();
-        while let Some(a) = anc {
-            if !a.starts_with(&pkg.pkg_dir) {
-                break;
-            }
-            out.push(a.join("mod.rs"));
-            if let Some(aname) = a.file_name().and_then(|s| s.to_str())
-                && let Some(ap) = a.parent()
-            {
-                out.push(ap.join(format!("{aname}.rs")));
-            }
-            for t in &pkg.targets {
-                if t.src_path.parent() == Some(a) {
-                    out.push(t.src_path.clone());
-                }
-            }
-            anc = a.parent();
-        }
+        cur = a.parent();
     }
 
     out
@@ -2488,10 +2408,9 @@ fn execute_single_rust_file(
             scope_chain: f.scope_chain.clone(),
             structural_sketch: f.structural_sketch.clone(),
             clippy_lints: f.clippy_lints.clone(),
-            allowed_clippy_lints: f.allowed_clippy_lints.clone(),
-            enclosing_anchor_lines: f.enclosing_anchor_lines.clone(),
+            allowed_clippy_lints: f.allowed_clippy_lints,
+            enclosing_anchor_lines: f.enclosing_anchor_lines,
             msrv_reliable: planned.file_ctx.is_msrv_reliable,
-            ast_detail: Some(f),
         });
     }
 
@@ -2534,36 +2453,74 @@ pub fn has_generated_marker_in_first_30_lines(raw_text: &str) -> bool {
 // Manifest (`Cargo.toml`) & Text Rule Execution
 // ============================================================================
 
-#[allow(clippy::too_many_arguments)]
+struct ScanAccumulator {
+    stats: WorkspaceScanStats,
+    scanned_rel_paths: BTreeSet<String>,
+    scanned_file_rules: BTreeSet<(String, String)>,
+    inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
+    findings: Vec<WorkspaceFinding>,
+}
+
+struct TextTargetMeta<'a> {
+    disk_path: &'a Path,
+    rel_path: &'a str,
+    pkg_rel_path: &'a str,
+    pkg_dir: Option<&'a Path>,
+    package_id: Option<&'a str>,
+    package_name: &'a str,
+    manifest_path: &'a Path,
+    target_name: Option<&'a str>,
+    target_kind: Option<TargetKind>,
+    target_src_path: Option<&'a Path>,
+    effective_msrv: RustMinorVersion,
+    msrv_reliable: bool,
+    effective_edition: Option<RustEdition>,
+}
+
+fn build_scope_cache(
+    all_known_mod_files: &HashMap<String, (PathBuf, RustEdition)>,
+    preloaded_buffers: &HashMap<PathBuf, Arc<str>>,
+    parent_attachments: HashMap<String, Vec<ParentAttachment>>,
+) -> Arc<WorkspaceScopeCache> {
+    Arc::new(WorkspaceScopeCache::with_multi_parents_and_buffers(
+        all_known_mod_files.iter().map(|(disp, (path, ed))| {
+            (
+                disp.clone(),
+                path.clone(),
+                *ed,
+                preloaded_buffers.get(path).cloned(),
+            )
+        }),
+        parent_attachments,
+    ))
+}
+
 fn run_manifest_file_scan(
     task: &PlannedManifestFile,
     ws: &WorkspaceModel,
     all_manifest_rules: &[ManifestRuleSpec],
     config: &EffectiveConfig,
     crate_root_lints: &HashMap<PathBuf, Vec<String>>,
-    stats: &mut WorkspaceScanStats,
-    scanned_rel_paths: &mut BTreeSet<String>,
-    scanned_file_rules: &mut BTreeSet<(String, String)>,
-    inline_keeps_by_file: &mut BTreeMap<String, FileInlineKeeps>,
-    out_findings: &mut Vec<WorkspaceFinding>,
+    acc: &mut ScanAccumulator,
 ) {
     let Ok(bytes) = fs::read(&task.disk_path) else {
         return;
     };
     if bytes.len() > MAX_FILE_BYTES {
-        stats.skipped_large_files.push(task.rel_path.clone());
+        acc.stats.skipped_large_files.push(task.rel_path.clone());
         return;
     }
     let Ok(raw_text) = std::str::from_utf8(&bytes) else {
-        stats.skipped_non_utf8_files += 1;
+        acc.stats.skipped_non_utf8_files += 1;
         return;
     };
 
-    stats.manifest_files_scanned += 1;
-    scanned_rel_paths.insert(task.rel_path.clone());
+    acc.stats.manifest_files_scanned += 1;
+    acc.scanned_rel_paths.insert(task.rel_path.clone());
     let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Manifest);
     if !inline_keeps.is_empty() {
-        inline_keeps_by_file.insert(task.rel_path.clone(), inline_keeps);
+        acc.inline_keeps_by_file
+            .insert(task.rel_path.clone(), inline_keeps);
     }
 
     let mut active = Vec::new();
@@ -2576,7 +2533,8 @@ fn run_manifest_file_scan(
                 && r.edition
                     .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
             {
-                scanned_file_rules.insert((task.rel_path.clone(), r.id.clone()));
+                acc.scanned_file_rules
+                    .insert((task.rel_path.clone(), r.id.clone()));
             }
             active.push(r.clone());
         } else if only_off {
@@ -2599,7 +2557,7 @@ fn run_manifest_file_scan(
 
     if !off_rules.is_empty() {
         for f in scan_manifest_toml(raw_text, &target_in, &ws.manifest_ctx, &off_rules) {
-            *stats
+            *acc.stats
                 .off_by_default_rule_sites
                 .entry(f.rule_id)
                 .or_insert(0) += 1;
@@ -2635,7 +2593,7 @@ fn run_manifest_file_scan(
             .to_string();
         let context_lines = extract_span_lines(raw_text, h.start.line, h.end.line);
 
-        out_findings.push(WorkspaceFinding {
+        acc.findings.push(WorkspaceFinding {
             track: RuleTrack::Manifest,
             fingerprint: fp,
             rule_id: h.rule_id,
@@ -2676,28 +2634,20 @@ fn run_manifest_file_scan(
             allowed_clippy_lints: BTreeSet::new(),
             enclosing_anchor_lines: vec![h.start.line],
             msrv_reliable: task.msrv_reliable,
-            ast_detail: None,
         });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_text_file_scan(
     task: &PlannedTextFile,
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
-    stats: &mut WorkspaceScanStats,
-    scanned_rel_paths: &mut BTreeSet<String>,
-    scanned_file_rules: &mut BTreeSet<(String, String)>,
-    inline_keeps_by_file: &mut BTreeMap<String, FileInlineKeeps>,
-    out_findings: &mut Vec<WorkspaceFinding>,
+    acc: &mut ScanAccumulator,
 ) {
-    // Pre-check if ANY rule matches `task.rel_path` before reading disk bytes!
-    let matching_path_rules: Vec<&CompiledTextRule> = all_text_rules
+    if !all_text_rules
         .iter()
-        .filter(|r| r.matches_rel_path(&task.rel_path))
-        .collect();
-    if matching_path_rules.is_empty() {
+        .any(|r| r.matches_rel_path(&task.rel_path))
+    {
         return;
     }
 
@@ -2705,182 +2655,73 @@ fn run_text_file_scan(
         return;
     };
     if bytes.len() > MAX_FILE_BYTES {
-        stats.skipped_large_files.push(task.rel_path.clone());
+        acc.stats.skipped_large_files.push(task.rel_path.clone());
         return;
     }
     let Ok(raw_text) = std::str::from_utf8(&bytes) else {
-        stats.skipped_non_utf8_files += 1;
+        acc.stats.skipped_non_utf8_files += 1;
         return;
     };
     if has_generated_marker_in_first_30_lines(raw_text) {
-        stats.skipped_generated_files += 1;
+        acc.stats.skipped_generated_files += 1;
         return;
     }
 
-    stats.text_files_scanned += 1;
-    scanned_rel_paths.insert(task.rel_path.clone());
+    acc.stats.text_files_scanned += 1;
+    acc.scanned_rel_paths.insert(task.rel_path.clone());
     let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Text);
     if !inline_keeps.is_empty() {
-        inline_keeps_by_file.insert(task.rel_path.clone(), inline_keeps);
+        acc.inline_keeps_by_file
+            .insert(task.rel_path.clone(), inline_keeps);
     }
 
-    let mut active = Vec::new();
-    let mut off_rules = Vec::new();
-    for r in matching_path_rules {
-        let (en, only_off) = config.is_rule_enabled(
-            &r.spec.id,
-            &r.spec.aliases,
-            r.spec.status,
-            r.spec.default,
-            task.pkg_dir.as_deref(),
-        );
-        if en {
-            if task.effective_msrv >= r.spec.since
-                && r.spec
-                    .edition
-                    .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
-            {
-                scanned_file_rules.insert((task.rel_path.clone(), r.spec.id.clone()));
-            }
-            active.push(r.clone());
-        } else if only_off {
-            off_rules.push(r.clone());
-        }
-    }
-
-    if !off_rules.is_empty() {
-        for f in scan_text_file(
-            raw_text,
-            &task.rel_path,
-            task.effective_msrv,
-            task.effective_edition,
-            task.msrv_reliable,
-            &off_rules,
-        ) {
-            *stats
-                .off_by_default_rule_sites
-                .entry(f.rule_id)
-                .or_insert(0) += 1;
-        }
-    }
-    if active.is_empty() {
-        return;
-    }
-
-    let hits: Vec<TextFinding> = scan_text_file(
-        raw_text,
-        &task.rel_path,
-        task.effective_msrv,
-        task.effective_edition,
-        task.msrv_reliable,
-        &active,
-    );
-    let pkg_rel_unix = normalize_pkg_rel_path_unix(&task.pkg_rel_path);
-    let mut ordinals: HashMap<(String, String), u32> = HashMap::new();
-
-    for h in hits {
-        let ord_key = (h.rule_id.clone(), h.structural_sketch.clone());
-        let ord = *ordinals.entry(ord_key).and_modify(|c| *c += 1).or_insert(0);
-        let fp = FingerprintV1::compute(
-            &h.rule_id,
-            &task.package_name,
-            &pkg_rel_unix,
-            "",
-            &h.structural_sketch,
-            ord,
-        );
-        let matched_text = raw_text
-            .get(h.byte_range.clone())
-            .unwrap_or_default()
-            .to_string();
-        let context_lines = extract_span_lines(raw_text, h.start.line, h.end.line);
-
-        out_findings.push(WorkspaceFinding {
-            track: RuleTrack::Text,
-            fingerprint: fp,
-            rule_id: h.rule_id,
-            rule_aliases: h.rule_aliases,
-            since: h.since,
-            confidence: h.confidence,
-            status: h.status,
-            default: h.default,
-            message: h.message,
-            keep_when: h.keep_when,
-            check_condition: h.check_condition,
-            verified_by: h.verified_by,
-            behavior: h.behavior,
-            semver: SemverImpact::None,
-            semver_position: SemverPosition::InternalItem,
-            cfg_guarded: false,
-            origin: FindingOrigin::Ast,
-            applicability: h.applicability,
-            suggested_replacement: h.suggested_replacement,
-            package_id: task.package_id.clone(),
-            package_name: task.package_name.clone(),
-            manifest_path: task.manifest_path.clone(),
-            target_name: None,
-            target_kind: None,
-            target_src_path: None,
-            target_edition: task.effective_edition,
-            disk_path: task.disk_path.clone(),
-            rel_path: task.rel_path.clone(),
-            pkg_rel_path: pkg_rel_unix.clone(),
-            byte_range: h.byte_range,
-            start: h.start,
-            end: h.end,
-            matched_text,
-            context_lines,
-            scope_chain: String::new(),
-            structural_sketch: h.structural_sketch,
-            clippy_lints: Vec::new(),
-            allowed_clippy_lints: BTreeSet::new(),
-            enclosing_anchor_lines: vec![h.start.line],
-            msrv_reliable: task.msrv_reliable,
-            ast_detail: None,
-        });
-    }
+    let meta = TextTargetMeta {
+        disk_path: &task.disk_path,
+        rel_path: &task.rel_path,
+        pkg_rel_path: &task.pkg_rel_path,
+        pkg_dir: task.pkg_dir.as_deref(),
+        package_id: task.package_id.as_deref(),
+        package_name: &task.package_name,
+        manifest_path: &task.manifest_path,
+        target_name: None,
+        target_kind: None,
+        target_src_path: None,
+        effective_msrv: task.effective_msrv,
+        msrv_reliable: task.msrv_reliable,
+        effective_edition: task.effective_edition,
+    };
+    evaluate_text_rules_on_source(&meta, raw_text, None, all_text_rules, config, acc);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_text_rules_on_attached_rust_file(
-    planned: &PlannedRustFile,
+fn evaluate_text_rules_on_source(
+    meta: &TextTargetMeta<'_>,
     raw_text: &str,
-    string_literal_ranges: &[std::ops::Range<usize>],
+    restrict_to_ranges: Option<&[Range<usize>]>,
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
-    stats: &mut WorkspaceScanStats,
-    scanned_file_rules: &mut BTreeSet<(String, String)>,
-    out_findings: &mut Vec<WorkspaceFinding>,
+    acc: &mut ScanAccumulator,
 ) {
-    let matching_path_rules: Vec<&CompiledTextRule> = all_text_rules
-        .iter()
-        .filter(|r| r.matches_rel_path(&planned.rel_path))
-        .collect();
-    if matching_path_rules.is_empty() {
-        return;
-    }
-
-    let effective_msrv = planned.file_ctx.msrv;
-    let effective_edition = Some(planned.file_ctx.edition);
-    let msrv_reliable = planned.file_ctx.is_msrv_reliable;
-
     let mut active = Vec::new();
     let mut off_rules = Vec::new();
-    for r in matching_path_rules {
+    for r in all_text_rules
+        .iter()
+        .filter(|r| r.matches_rel_path(meta.rel_path))
+    {
         let (en, only_off) = config.is_rule_enabled(
             &r.spec.id,
             &r.spec.aliases,
             r.spec.status,
             r.spec.default,
-            Some(&planned.pkg_dir),
+            meta.pkg_dir,
         );
         if en {
-            if effective_msrv >= r.spec.since
+            if meta.effective_msrv >= r.spec.since
                 && r.spec
                     .edition
-                    .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
+                    .is_none_or(|min_ed| meta.effective_edition.is_none_or(|ed| ed >= min_ed))
             {
-                scanned_file_rules.insert((planned.rel_path.clone(), r.spec.id.clone()));
+                acc.scanned_file_rules
+                    .insert((meta.rel_path.to_string(), r.spec.id.clone()));
             }
             active.push(r.clone());
         } else if only_off {
@@ -2888,26 +2729,28 @@ fn run_text_rules_on_attached_rust_file(
         }
     }
 
-    // Text rules on `.rs` files only match inside Rust string literal tokens (`Р5 §2.5`)!
-    if string_literal_ranges.is_empty() {
+    if restrict_to_ranges.is_some_and(|r| r.is_empty()) {
         return;
     }
-    let inside_rust_string_lit = |byte_range: &std::ops::Range<usize>| -> bool {
-        let idx = string_literal_ranges.partition_point(|lit| lit.start <= byte_range.start);
-        idx > 0 && byte_range.end <= string_literal_ranges[idx - 1].end
+    let range_allowed = |byte_range: &Range<usize>| -> bool {
+        let Some(allowed) = restrict_to_ranges else {
+            return true;
+        };
+        let idx = allowed.partition_point(|lit| lit.start <= byte_range.start);
+        idx > 0 && byte_range.end <= allowed[idx - 1].end
     };
 
     if !off_rules.is_empty() {
         for f in scan_text_file(
             raw_text,
-            &planned.rel_path,
-            effective_msrv,
-            effective_edition,
-            msrv_reliable,
+            meta.rel_path,
+            meta.effective_msrv,
+            meta.effective_edition,
+            meta.msrv_reliable,
             &off_rules,
         ) {
-            if inside_rust_string_lit(&f.byte_range) {
-                *stats
+            if range_allowed(&f.byte_range) {
+                *acc.stats
                     .off_by_default_rule_sites
                     .entry(f.rule_id)
                     .or_insert(0) += 1;
@@ -2920,16 +2763,17 @@ fn run_text_rules_on_attached_rust_file(
 
     let hits: Vec<TextFinding> = scan_text_file(
         raw_text,
-        &planned.rel_path,
-        effective_msrv,
-        effective_edition,
-        msrv_reliable,
+        meta.rel_path,
+        meta.effective_msrv,
+        meta.effective_edition,
+        meta.msrv_reliable,
         &active,
     )
     .into_iter()
-    .filter(|h| inside_rust_string_lit(&h.byte_range))
+    .filter(|h| range_allowed(&h.byte_range))
     .collect();
-    let pkg_rel_unix = normalize_pkg_rel_path_unix(&planned.pkg_rel_path);
+
+    let pkg_rel_unix = normalize_pkg_rel_path_unix(meta.pkg_rel_path);
     let mut ordinals: HashMap<(String, String), u32> = HashMap::new();
 
     for h in hits {
@@ -2937,7 +2781,7 @@ fn run_text_rules_on_attached_rust_file(
         let ord = *ordinals.entry(ord_key).and_modify(|c| *c += 1).or_insert(0);
         let fp = FingerprintV1::compute(
             &h.rule_id,
-            &planned.package_name,
+            meta.package_name,
             &pkg_rel_unix,
             "",
             &h.structural_sketch,
@@ -2949,7 +2793,7 @@ fn run_text_rules_on_attached_rust_file(
             .to_string();
         let context_lines = extract_span_lines(raw_text, h.start.line, h.end.line);
 
-        out_findings.push(WorkspaceFinding {
+        acc.findings.push(WorkspaceFinding {
             track: RuleTrack::Text,
             fingerprint: fp,
             rule_id: h.rule_id,
@@ -2969,15 +2813,15 @@ fn run_text_rules_on_attached_rust_file(
             origin: FindingOrigin::Ast,
             applicability: h.applicability,
             suggested_replacement: h.suggested_replacement,
-            package_id: Some(planned.package_id.clone()),
-            package_name: planned.package_name.clone(),
-            manifest_path: planned.manifest_path.clone(),
-            target_name: Some(planned.primary_target_name.clone()),
-            target_kind: Some(planned.primary_target_kind),
-            target_src_path: Some(planned.primary_target_src_path.clone()),
-            target_edition: effective_edition,
-            disk_path: planned.disk_path.clone(),
-            rel_path: planned.rel_path.clone(),
+            package_id: meta.package_id.map(str::to_string),
+            package_name: meta.package_name.to_string(),
+            manifest_path: meta.manifest_path.to_path_buf(),
+            target_name: meta.target_name.map(str::to_string),
+            target_kind: meta.target_kind,
+            target_src_path: meta.target_src_path.map(Path::to_path_buf),
+            target_edition: meta.effective_edition,
+            disk_path: meta.disk_path.to_path_buf(),
+            rel_path: meta.rel_path.to_string(),
             pkg_rel_path: pkg_rel_unix.clone(),
             byte_range: h.byte_range,
             start: h.start,
@@ -2989,8 +2833,7 @@ fn run_text_rules_on_attached_rust_file(
             clippy_lints: Vec::new(),
             allowed_clippy_lints: BTreeSet::new(),
             enclosing_anchor_lines: vec![h.start.line],
-            msrv_reliable,
-            ast_detail: None,
+            msrv_reliable: meta.msrv_reliable,
         });
     }
 }

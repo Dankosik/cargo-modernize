@@ -897,12 +897,8 @@ pub struct SkeletonFlags {
     pub has_inner_other_attr: bool,
     /// `//` or `/* ... */` comment inside the rewritten span outside preserved holes.
     pub has_non_hole_comments: bool,
-    /// Preserved leading item `VISIBILITY` (`pub`, `pub(crate)`, etc.) excluded from `tree_range`.
-    pub preserved_visibility: Option<String>,
     /// Matched node sits directly beneath `&expr` or `&mut expr` (`REF_EXPR`), risking loss of rvalue static promotion.
     pub under_ref_expr: bool,
-    /// Enclosing `#[expect(...)]` on a risk lint (populated by rules/engine when applicable).
-    pub has_expect_risk_lint: bool,
 }
 
 /// Iterates over all non-whitespace, non-comment tokens in `node`.
@@ -1006,7 +1002,7 @@ pub fn scan_skeleton_flags(
             break;
         }
         match el {
-            NodeOrToken::Node(ref n) if n.kind() == SyntaxKind::ATTR => {
+            NodeOrToken::Node(ref n) if !is_root && n.kind() == SyntaxKind::ATTR => {
                 let compact: String = non_noise_tokens(n).map(|t| t.text().to_string()).collect();
                 if compact.starts_with("#[cfg(")
                     || compact.starts_with("#![cfg(")
