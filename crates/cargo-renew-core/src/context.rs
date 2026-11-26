@@ -238,7 +238,7 @@ pub struct FileContext {
     pub crate_allowed_clippy_lints: BTreeSet<String>,
     /// Context inherited from ancestor `mod` declarations and Cargo target `required-features`.
     pub inherited: InheritedModContext,
-    /// Scope keys of enclosing crate root files (for resolving `crate::...` in `scope.rs`).
+    /// Scope keys of enclosing crate root files (for resolving `crate::...` in `scope/`).
     pub crate_root_keys: Vec<String>,
 }
 
