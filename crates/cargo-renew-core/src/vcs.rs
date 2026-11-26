@@ -445,10 +445,17 @@ fn unquote_c_escaped_path(s: &str) -> String {
                     out.push(b'\t');
                     i += 2;
                 }
-                c if (b'0'..=b'7').contains(&c) && i + 3 < bytes.len() => {
-                    let oct = &inner[i + 1..i + 4];
-                    if let Ok(val) = u8::from_str_radix(oct, 8) {
-                        out.push(val);
+                c if (b'0'..=b'7').contains(&c)
+                    && i + 3 < bytes.len()
+                    && bytes[i + 2..=i + 3]
+                        .iter()
+                        .all(|b| (b'0'..=b'7').contains(b)) =>
+                {
+                    let val = u16::from(bytes[i + 1] - b'0') * 64
+                        + u16::from(bytes[i + 2] - b'0') * 8
+                        + u16::from(bytes[i + 3] - b'0');
+                    if let Ok(byte) = u8::try_from(val) {
+                        out.push(byte);
                         i += 4;
                     } else {
                         out.push(bytes[i + 1]);
@@ -965,5 +972,17 @@ index 1111111..2222222 100644
         assert!(!cl.intersects(10, 11));
         assert!(cl.intersects(12, 12));
         assert!(!cl.intersects(13, 14));
+    }
+
+    #[test]
+    fn unquote_c_escaped_path_handles_octal_utf8_and_non_ascii_safely() {
+        assert_eq!(
+            unquote_c_escaped_path(r#""src/caf\303\251.rs""#),
+            "src/café.rs"
+        );
+        // Must not panic when `\0..7` is followed by multi-byte UTF-8 rather than 3 octal digits.
+        assert_eq!(unquote_c_escaped_path("\"src/\\1🦀.rs\""), "src/1🦀.rs");
+        // Octal > 255 (`\777`) falls back without panicking.
+        assert_eq!(unquote_c_escaped_path(r#""src/\777.rs""#), "src/777.rs");
     }
 }

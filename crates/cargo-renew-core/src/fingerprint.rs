@@ -6,10 +6,9 @@
 //! `structural_sketch` extracts terminal expressions of compound blocks and alpha-normalizes
 //! local variables to De Bruijn indices (`v0`, `v1`, ...).
 
-use crate::syntax_adapter::plain_single_tail_expr;
 use crate::syntax_adapter::{
-    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast, is_noise_kind,
-    strip_plain_parens, strip_raw_ident,
+    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, is_noise_kind,
+    plain_single_tail_expr, strip_plain_parens, strip_raw_ident,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -218,17 +217,29 @@ fn extract_type_head_name(ty_node: &SyntaxNode) -> String {
     }
 }
 
-/// Builds the alpha-normalized structural sketch of a matched AST node.
+/// Builds the alpha-normalized structural sketch of a matched AST node within `tree_range`.
 ///
+/// - For `STMT_LIST`-rooted multi-statement rules (e.g., `bool-ok-or` early-return pairs and
+///   `io-read-to-string`), sketches only the child statements intersecting `tree_range` so
+///   unrelated edits elsewhere in the enclosing function body do not churn fingerprints.
 /// - Unwraps outer and inner plain `(expr)` and `{ expr }` wrappers.
 /// - Inside compound `BLOCK_EXPR` branches, keeps only the terminal/exiting expression, ignoring logs and debug `let`s.
 /// - Replaces local variables with De Bruijn indices (`v0`, `v1`, ...) while preserving numbers, keywords,
 ///   types/variants, and method/function names.
-pub(crate) fn compute_structural_sketch(cand_node: &SyntaxNode) -> String {
+pub(crate) fn compute_structural_sketch(cand_node: &SyntaxNode, tree_range: TextRange) -> String {
     let mut state = SketchState {
         alpha: BTreeMap::new(),
         out: Vec::new(),
     };
+    if cand_node.kind() == SyntaxKind::STMT_LIST {
+        for child in cand_node.children() {
+            let cr = child.text_range();
+            if cr.start() < tree_range.end() && tree_range.start() < cr.end() {
+                state.emit_node(&child, false);
+            }
+        }
+        return state.out.join(" ");
+    }
     let root = unwrap_equiv_expr(cand_node);
     state.emit_node(&root, true);
     state.out.join(" ")
@@ -284,7 +295,7 @@ struct SketchState {
 
 impl SketchState {
     fn emit_node(&mut self, node: &SyntaxNode, is_root: bool) {
-        if node.kind() == SyntaxKind::ATTR {
+        if node.kind() == SyntaxKind::ATTR && !is_root {
             return;
         }
         let target = if ast::Expr::can_cast(node.kind()) {
@@ -397,6 +408,10 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
     }
     // 2. `UpperCamelCase` / `SCREAMING_SNAKE_CASE` types, enum variants, and constants (`Ok`, `Err`, `Duration`, `MAX`).
     if ident.starts_with(|c: char| c.is_uppercase()) {
+        return true;
+    }
+    // 3. Attribute identifiers (`#[cfg(all())]`, `#[cfg(any())]`) are symbolic predicates, not local variables.
+    if tok.parent_ancestors().any(|a| a.kind() == SyntaxKind::ATTR) {
         return true;
     }
 
@@ -526,8 +541,8 @@ mod delivery {
         assert!(scope_chain_matches_selector(&sc1, "complete"));
         assert!(!scope_chain_matches_selector(&sc1, "other_complete"));
 
-        let sk1 = compute_structural_sketch(&if1);
-        let sk2 = compute_structural_sketch(if2);
+        let sk1 = compute_structural_sketch(&if1, if1.text_range());
+        let sk2 = compute_structural_sketch(if2, if2.text_range());
         assert_eq!(sk1, sk2);
 
         let fp1 = FingerprintV1::compute("bool-ok-or", "infra-jobs", "src/kind.rs", &sc1, &sk1, 0);

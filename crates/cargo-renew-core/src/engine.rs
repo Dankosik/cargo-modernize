@@ -1424,7 +1424,7 @@ fn evaluate_emission(
         env.coord.main_node_for(node),
         matches!(origin, FindingOrigin::DocExample { .. }),
     );
-    let structural_sketch = compute_structural_sketch(node);
+    let structural_sketch = compute_structural_sketch(node, em.tree_range);
     let allowed_clippy_lints = env.coord.compute_allowed_clippy_lints(node, env.file_ctx);
     let enclosing_anchor_lines =
         env.coord
@@ -1756,5 +1756,114 @@ pub fn f(valid: bool) -> Result<(), Duration> {
         let ids: Vec<&str> = out.findings.iter().map(|f| f.rule_id.as_str()).collect();
         assert!(ids.contains(&"bool-ok-or"), "ids={ids:?}");
         assert!(ids.contains(&"duration-units"), "ids={ids:?}");
+    }
+
+    #[test]
+    fn stmt_list_and_attr_structural_sketches_are_scoped_and_non_empty() {
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let rules = vec![
+            builtin_rule("bool-ok-or"),
+            builtin_rule("io-read-to-string"),
+            builtin_rule("cfg-boolean-literals"),
+        ];
+
+        // 1. `bool-ok-or` early-return pair (`STMT_LIST`-rooted) must ignore unrelated
+        // statements added earlier in the same function and survive local variable renames.
+        let ret_before = r#"
+fn validate(ready: bool, err_code: u32) -> Result<(), u32> {
+    if !ready {
+        return Err(err_code);
+    }
+    Ok(())
+}
+"#;
+        let ret_after = r#"
+fn validate(is_ok: bool, code: u32) -> Result<(), u32> {
+    let unrelated = 1 + 2;
+    eprintln!("checking {unrelated}");
+    if !is_ok {
+        return Err(code);
+    }
+    Ok(())
+}
+"#;
+        let out_ret_a = scan_file_default(ret_before, &fc, &rules);
+        let out_ret_b = scan_file_default(ret_after, &fc, &rules);
+        assert_eq!(out_ret_a.findings.len(), 1);
+        assert_eq!(out_ret_b.findings.len(), 1);
+        assert!(out_ret_a.findings[0].via_return_pair);
+        assert_eq!(
+            out_ret_a.findings[0].structural_sketch, out_ret_b.findings[0].structural_sketch,
+            "STMT_LIST early-return sketch must not include unrelated statements in the function"
+        );
+        assert!(
+            !out_ret_a.findings[0]
+                .structural_sketch
+                .contains("unrelated")
+        );
+
+        // 2. `io-read-to-string` (`STMT_LIST`-rooted) must sketch only its matched 2-statement
+        // pair, surviving unrelated statements and distinguishing distinct reader expressions.
+        let io_before = r#"
+use std::io::Read;
+fn load(mut reader: impl Read) -> std::io::Result<String> {
+    let mut buf = String::new();
+    reader.read_to_string(&mut buf)?;
+    Ok(buf)
+}
+"#;
+        let io_after = r#"
+use std::io::Read;
+fn load(mut src: impl Read) -> std::io::Result<String> {
+    let setup = 99usize;
+    let _ = setup;
+    let mut out = String::new();
+    src.read_to_string(&mut out)?;
+    let _extra = out.len();
+    Ok(out)
+}
+"#;
+        let out_io_a = scan_file_default(io_before, &fc, &rules);
+        let out_io_b = scan_file_default(io_after, &fc, &rules);
+        assert_eq!(out_io_a.findings.len(), 1);
+        assert_eq!(out_io_b.findings.len(), 1);
+        assert_eq!(
+            out_io_a.findings[0].structural_sketch,
+            out_io_b.findings[0].structural_sketch
+        );
+
+        let io_two = r#"
+use std::io::Read;
+fn load_two(mut a: impl Read, mut b: impl Read) -> std::io::Result<(String, String)> {
+    let mut s1 = String::new();
+    a.read_to_string(&mut s1)?;
+    let mut s2 = String::new();
+    b.by_ref().read_to_string(&mut s2)?;
+    Ok((s1, s2))
+}
+"#;
+        let out_io_two = scan_file_default(io_two, &fc, &rules);
+        assert_eq!(out_io_two.findings.len(), 2);
+        assert_ne!(
+            out_io_two.findings[0].structural_sketch, out_io_two.findings[1].structural_sketch,
+            "distinct io-read-to-string pairs in one function must produce distinct sketches"
+        );
+
+        // 3. `cfg-boolean-literals` (`ATTR`-rooted) must produce non-empty distinct sketches.
+        let cfg_src = r#"
+#[cfg(all())]
+fn always() {}
+#[cfg(any())]
+fn never() {}
+"#;
+        let out_cfg = scan_file_default(cfg_src, &fc, &rules);
+        assert_eq!(out_cfg.findings.len(), 2);
+        assert!(!out_cfg.findings[0].structural_sketch.is_empty());
+        assert!(!out_cfg.findings[1].structural_sketch.is_empty());
+        assert_ne!(
+            out_cfg.findings[0].structural_sketch,
+            out_cfg.findings[1].structural_sketch
+        );
     }
 }

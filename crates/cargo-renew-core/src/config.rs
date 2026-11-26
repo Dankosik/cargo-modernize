@@ -230,7 +230,7 @@ impl ConfigLayer {
                         cfg_path.display()
                     ));
                 }
-                if looks_like_bare_hex_hash(&rule_id) {
+                if is_valid_fingerprint_hex(&rule_id) {
                     return Err(format!(
                         "{}: bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`",
                         cfg_path.display()
@@ -302,7 +302,7 @@ fn push_keep_table_entry(
             cfg_path.display()
         ));
     }
-    if looks_like_bare_hex_hash(rule_trimmed) {
+    if is_valid_fingerprint_hex(rule_trimmed) {
         return Err(format!(
             "{}: bare fingerprint hash `{rule_trimmed}` is not allowed as `rule` in `[[keep-entry]]`",
             cfg_path.display()
@@ -341,14 +341,13 @@ fn push_keep_table_entry(
     Ok(())
 }
 
-fn looks_like_bare_hex_hash(s: &str) -> bool {
+fn is_valid_fingerprint_hex(s: &str) -> bool {
     let t = s.trim();
     (8..=16).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn validate_fingerprint_prefix(fp: &str, cfg_path: &Path) -> Result<(), String> {
-    let t = fp.trim();
-    if !(8..=16).contains(&t.len()) || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_valid_fingerprint_hex(fp) {
         return Err(format!(
             "{}: fingerprint `{fp}` must be 8 to 16 hexadecimal characters",
             cfg_path.display()
@@ -474,11 +473,9 @@ impl EffectiveConfig {
                 .is_some_and(|l| matches_name(&l.enable));
 
         let preview_enabled = self.cli_preview
-            || pkg_layer.and_then(|l| l.preview).unwrap_or(false)
-            || self
-                .workspace_layer
-                .as_ref()
+            || pkg_layer
                 .and_then(|l| l.preview)
+                .or_else(|| self.workspace_layer.as_ref().and_then(|l| l.preview))
                 .unwrap_or(false);
 
         if status == crate::rule::RuleStatus::Preview && !preview_enabled && !explicitly_enabled {
@@ -556,7 +553,7 @@ pub fn write_keep_entries_to_config(
                 tbl.get("fingerprint").and_then(toml_edit::Item::as_str),
             ) {
                 existing_triples.insert((
-                    p.replace('\\', "/"),
+                    crate::fingerprint::normalize_pkg_rel_path_unix(p),
                     r.trim().to_string(),
                     fp.trim().to_string(),
                 ));
@@ -566,7 +563,7 @@ pub fn write_keep_entries_to_config(
 
     let mut sorted_unique: BTreeSet<BaselineKeepEntry> = BTreeSet::new();
     for e in entries {
-        let norm_path = e.path.replace('\\', "/");
+        let norm_path = crate::fingerprint::normalize_pkg_rel_path_unix(&e.path);
         if !existing_triples.contains(&(
             norm_path.clone(),
             e.rule_id.clone(),
@@ -612,4 +609,113 @@ pub fn write_keep_entries_to_config(
         crate::error::RenewError::Config(format!("failed to write {}: {e}", config_path.display()))
     })?;
     Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rule::{RuleDefault, RuleStatus};
+
+    #[test]
+    fn package_preview_false_overrides_workspace_preview_true_unless_cli_preview() {
+        let ws_dir = PathBuf::from("/tmp/ws");
+        let pkg_dir = ws_dir.join("crates/pkg");
+        let ws_layer = ConfigLayer::from_toml_str(
+            "preview = true\n",
+            &ws_dir.join(CONFIG_FILE_NAME),
+            &ws_dir,
+            "0.1.0",
+        )
+        .expect("ws layer");
+        let pkg_layer = ConfigLayer::from_toml_str(
+            "preview = false\n",
+            &pkg_dir.join(CONFIG_FILE_NAME),
+            &pkg_dir,
+            "0.1.0",
+        )
+        .expect("pkg layer");
+
+        let mut package_layers = BTreeMap::new();
+        package_layers.insert(pkg_dir.clone(), pkg_layer);
+
+        let cfg_no_cli = EffectiveConfig {
+            workspace_layer: Some(ws_layer.clone()),
+            package_layers: package_layers.clone(),
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: false,
+        };
+        assert_eq!(
+            cfg_no_cli.is_rule_enabled(
+                "demo-preview",
+                &[],
+                RuleStatus::Preview,
+                RuleDefault::On,
+                Some(&pkg_dir),
+            ),
+            (false, false),
+            "package `preview = false` must override workspace `preview = true`"
+        );
+        assert_eq!(
+            cfg_no_cli.is_rule_enabled(
+                "demo-preview",
+                &[],
+                RuleStatus::Preview,
+                RuleDefault::On,
+                None,
+            ),
+            (true, false),
+            "workspace `preview = true` applies when package does not override"
+        );
+
+        let cfg_cli = EffectiveConfig {
+            workspace_layer: Some(ws_layer),
+            package_layers,
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: true,
+        };
+        assert_eq!(
+            cfg_cli.is_rule_enabled(
+                "demo-preview",
+                &[],
+                RuleStatus::Preview,
+                RuleDefault::On,
+                Some(&pkg_dir),
+            ),
+            (true, false),
+            "CLI `--preview` must override package `preview = false`"
+        );
+    }
+
+    #[test]
+    fn write_keep_entries_deduplicates_leading_dot_slash_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "cargo_renew_write_keep_norm_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = dir.join(CONFIG_FILE_NAME);
+        fs::write(
+            &cfg,
+            "[[keep-entry]]\nrule = \"bool-ok-or\"\npath = \"./src/lib.rs\"\nfingerprint = \"0123456789abcdef\"\nreason = \"existing\"\n",
+        )
+        .expect("write initial config");
+
+        let added = write_keep_entries_to_config(
+            &cfg,
+            &[BaselineKeepEntry {
+                path: "src/lib.rs".to_string(),
+                rule_id: "bool-ok-or".to_string(),
+                fingerprint: "0123456789abcdef".to_string(),
+            }],
+            "baseline",
+        )
+        .expect("write_keep_entries_to_config");
+        assert_eq!(added, 0, "existing `./src/lib.rs` must match `src/lib.rs`");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
