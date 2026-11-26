@@ -2,12 +2,14 @@
 //! and unified `WorkspaceFinding` / `WorkspaceScanReport` output types.
 
 mod discovery;
+mod mod_tree;
 mod runner;
 
 use self::discovery::{
-    find_owning_any_package, get_or_parse_discovery_file, make_manifest_task, make_text_task,
-    plan_workspace_files, to_ws_rel_unix,
+    find_owning_any_package, make_manifest_task, make_text_task, plan_workspace_files,
+    to_ws_rel_unix,
 };
+use self::mod_tree::get_or_parse_discovery_file;
 use self::runner::{
     RustTaskResult, ScanAccumulator, TextTargetMeta, build_scope_cache,
     evaluate_text_rules_on_source, run_manifest_file_scan, run_parallel_rust_scans,
