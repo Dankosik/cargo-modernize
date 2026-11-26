@@ -665,6 +665,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let indent = ctx.line_indent(n);
+    let arm_indent = format!("{indent}{}", sugg::indent_step(indent));
     let mut repl = format!("match {qual}!({}) {{\n", scrut.syntax().text());
     let mut holes = vec![scrut.syntax().text_range()];
     for (inner_p, guard, body) in &ready_arms {
@@ -676,14 +677,14 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let g = guard
             .as_ref()
             .map_or_else(String::new, |gn| format!(" {}", gn.text()));
-        let body_txt = body.text().to_string();
+        let body_txt = sugg::reindent_node(body, &arm_indent, ctx);
         let comma = if body.kind() == SyntaxKind::BLOCK_EXPR {
             ""
         } else {
             ","
         };
         repl.push_str(&format!(
-            "{indent}    {}{g} => {body_txt}{comma}\n",
+            "{arm_indent}{}{g} => {body_txt}{comma}\n",
             inner_p.text()
         ));
     }

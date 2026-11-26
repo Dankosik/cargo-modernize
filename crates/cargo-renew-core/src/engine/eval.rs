@@ -319,15 +319,20 @@ fn evaluate_emission(
         matching_enclosing_clippy_expects(&nctx.enclosing_clippy_expects, &meta.clippy_lints);
     let has_related_clippy_expect = !matched_clippy_expects.is_empty();
 
-    // Explain downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff) rule
-    // with a replacement is downgraded by enclosing lint expectations, macro/attr/doc origins,
-    // comments, attributes, or `&`.
-    if suggested_replacement.is_some()
-        && meta.earned == Some(Applicability::MachineApplicable)
-        && meta.behavior.is_none()
-    {
+    // Always surface lint-expectation and HasPlaceholders hazards on replacement suggestions
+    // (both C1 and C3 rules) so `text`/`why`/`json` reports never hide an unfulfilled `#[expect]`.
+    if suggested_replacement.is_some() {
         if skeleton_flags.has_inner_cfg {
             notes.push("span contains inner #[cfg(...)] attribute (HasPlaceholders)".to_string());
+        }
+        if matches!(
+            origin,
+            FindingOrigin::DocExample {
+                crosses_hidden_line: true,
+                ..
+            }
+        ) {
+            notes.push("span crosses hidden `# ` doc-example line (HasPlaceholders)".to_string());
         }
         if has_related_clippy_expect {
             notes.push(format!(
@@ -341,6 +346,14 @@ fn evaluate_emission(
                     .to_string(),
             );
         }
+    }
+
+    // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
+    // rule with a replacement is downgraded by macro/attr/doc origins, comments, attributes, or `&`.
+    if suggested_replacement.is_some()
+        && meta.earned == Some(Applicability::MachineApplicable)
+        && meta.behavior.is_none()
+    {
         match &origin {
             FindingOrigin::MacroArg {
                 macro_name,
@@ -352,14 +365,6 @@ fn evaluate_emission(
             }
             FindingOrigin::AttrArg { attr_name } => {
                 notes.push(format!("inside `#[{attr_name}(...)]` attribute argument"));
-            }
-            FindingOrigin::DocExample {
-                crosses_hidden_line: true,
-                ..
-            } => {
-                notes.push(
-                    "span crosses hidden `# ` doc-example line (HasPlaceholders)".to_string(),
-                );
             }
             FindingOrigin::DocExample {
                 crosses_hidden_line: false,

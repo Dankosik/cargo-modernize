@@ -31,6 +31,20 @@ pub fn positive() -> Result<
     Ok((a, b, c, d, e, f, g))
 }
 
+pub fn positive_block_terminating_positions(x: NonZeroU32) -> (bool, bool, core::ops::Range<NonZeroU32>) {
+    let tail_cmp = {
+        (const { NonZeroU32::new(16).unwrap() }) == x //~ nonzero-const-block
+    };
+    let arm_cmp = match x.get() {
+        1 => (const { NonZeroU32::new(16).unwrap() }) == x, //~ nonzero-const-block
+        _ => false,
+    };
+    let rng = {
+        (const { NonZeroU32::new(16).unwrap() })..NonZeroU32::MAX //~ nonzero-const-block
+    };
+    (tail_cmp, arm_cmp, rng)
+}
+
 pub fn negative(
     n: usize,
     msg: &str,

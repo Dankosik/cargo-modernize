@@ -99,9 +99,18 @@ pub(crate) fn reindent_node(node: &SyntaxNode, target_indent: &str, ctx: &RuleCt
     reindent_multiline_expr(&raw, source_indent, target_indent, ctx.edition())
 }
 
+/// One indentation level matching the host line's indentation style (tab vs 4 spaces).
+pub(crate) fn indent_step(base_indent: &str) -> &'static str {
+    if base_indent.starts_with('\t') {
+        "\t"
+    } else {
+        "    "
+    }
+}
+
 /// Lexer-safe reindentation for a multi-line macro token-tree block (e.g. `assert_matches!` args),
-/// shifting all non-empty lines to `target_indent` while preserving relative indentation and never
-/// modifying contents of multi-line string/raw-string literals.
+/// shifting all non-empty lines to `target_indent` while preserving relative indentation (spaces or
+/// tabs) and never modifying contents of multi-line string/raw-string literals.
 pub(crate) fn reindent_multiline_block(
     raw: &str,
     target_indent: &str,
@@ -138,20 +147,17 @@ pub(crate) fn reindent_multiline_block(
         return String::new();
     }
 
-    let first_line_leading = kept
-        .bytes()
-        .take_while(|&b| b == b' ' || b == b'\t')
-        .count();
-    let first_has_no_indent = first_line_leading == 0
+    let first_line_ws = leading_indent(kept);
+    let first_has_no_indent = first_line_ws.is_empty()
         && start_byte == 0
         && !raw.starts_with(['\n', '\r'])
         && kept.contains('\n');
 
     let lexed = LexedBuffer::new(kept, edition);
-    let mut min_spaces: Option<usize> = if first_has_no_indent {
+    let mut common_indent: Option<&str> = if first_has_no_indent {
         None
     } else {
-        Some(kept.bytes().take_while(|&b| b == b' ').count())
+        Some(first_line_ws)
     };
 
     for idx in 0..lexed.len() {
@@ -163,12 +169,12 @@ pub(crate) fn reindent_multiline_block(
             continue;
         }
         if let Some(after_last_nl) = text.rsplit('\n').next() {
-            let sp = after_last_nl.bytes().take_while(|&b| b == b' ').count();
-            min_spaces = Some(min_spaces.map_or(sp, |cur| cur.min(sp)));
+            let ind = leading_indent(after_last_nl);
+            common_indent = Some(common_indent.map_or(ind, |cur| common_ws_prefix(cur, ind)));
         }
     }
 
-    let strip_n = min_spaces.unwrap_or(0);
+    let strip_prefix = common_indent.unwrap_or("");
     let mut out = String::with_capacity(kept.len() + target_indent.len() * 4);
 
     // Emit line 0's reindented prefix.
@@ -176,7 +182,7 @@ pub(crate) fn reindent_multiline_block(
     if !lexed.is_empty() && lexed.kind(0) == SyntaxKind::WHITESPACE && !lexed.text(0).contains('\n')
     {
         let ws0 = lexed.text(0);
-        let stripped = strip_leading_spaces(ws0, strip_n);
+        let stripped = strip_indent_prefix(ws0, strip_prefix);
         out.push_str(target_indent);
         out.push_str(stripped);
         start_idx = 1;
@@ -206,13 +212,23 @@ pub(crate) fn reindent_multiline_block(
                     out.push('\r');
                 }
             } else if idx + 1 < lexed.len() {
-                let stripped = strip_leading_spaces(seg, strip_n);
+                let stripped = strip_indent_prefix(seg, strip_prefix);
                 out.push_str(target_indent);
                 out.push_str(stripped);
             }
         }
     }
     out.trim_end_matches([' ', '\t']).to_string()
+}
+
+fn leading_indent(s: &str) -> &str {
+    let n = s.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+    &s[..n]
+}
+
+fn common_ws_prefix<'a>(a: &'a str, b: &str) -> &'a str {
+    let n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    &a[..n]
 }
 
 fn strip_indent_prefix<'a>(line_ws: &'a str, source_indent: &str) -> &'a str {
@@ -226,11 +242,6 @@ fn strip_indent_prefix<'a>(line_ws: &'a str, source_indent: &str) -> &'a str {
         .take_while(|(a, b)| a == b)
         .count();
     &line_ws[matched..]
-}
-
-fn strip_leading_spaces(ws: &str, max_strip: usize) -> &str {
-    let leading = ws.bytes().take_while(|&b| b == b' ').count();
-    &ws[leading.min(max_strip)..]
 }
 
 fn wrap_parens_safely(trimmed: &str) -> String {
@@ -498,7 +509,7 @@ pub(crate) fn format_let_else(
         let div_reindented = reindent_multiline_expr(div_trimmed, diverge_indent, indent, edition);
         format!("let {pat_txt} = {scrut_txt} else {div_reindented};")
     } else {
-        let body_indent = format!("{indent}    ");
+        let body_indent = format!("{indent}{}", indent_step(indent));
         let div_reindented =
             reindent_multiline_expr(div_trimmed, diverge_indent, &body_indent, edition);
         format!("let {pat_txt} = {scrut_txt} else {{\n{body_indent}{div_reindented};\n{indent}}};")
@@ -916,6 +927,16 @@ mod tests {
         assert_eq!(
             got,
             "        val,\n        Err(msg) if msg == r#\"\n    raw_line_1\n        raw_line_2\n\"#,"
+        );
+
+        // Tab-indented multi-line macro block MUST strip shared tab prefix instead of doubling tabs/spaces,
+        // while preserving relative nested tab indentation and raw-string contents byte-for-byte.
+        let tab_raw =
+            "\n\t\tval,\n\t\tErr(Inner {\n\t\t\tmsg: r#\"\n\tkeep_raw_tab\n\"#,\n\t\t}),\n\t";
+        let got_tab = reindent_multiline_block(tab_raw, "\t\t", ed);
+        assert_eq!(
+            got_tab,
+            "\t\tval,\n\t\tErr(Inner {\n\t\t\tmsg: r#\"\n\tkeep_raw_tab\n\"#,\n\t\t}),"
         );
     }
 

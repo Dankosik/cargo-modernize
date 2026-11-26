@@ -305,7 +305,12 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && args.len() == 2
         && ast_utils::peel_blocks_and_parens(&args[0]).text() == "true"
     {
-        let repl = format!("{}.is_none_or({})", sugg::recv(&recv), args[1].text());
+        let target_indent = ctx.line_indent(n);
+        let repl = format!(
+            "{}.is_none_or({})",
+            sugg::recv(&recv),
+            sugg::reindent_node(&args[1], target_indent, ctx)
+        );
         ctx.emit(n.text_range(), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
@@ -316,10 +321,11 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ast_utils::match_method_or_ufcs(&recv, "map")
         && map_args.len() == 1
     {
+        let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.is_none_or({})",
             sugg::recv(&inner_recv),
-            map_args[0].text()
+            sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
         ctx.emit(n.text_range(), Some(repl))
             .verified_by(VerifiedBy::Build)
@@ -345,7 +351,12 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let m_name = strip_raw_ident(m.text());
     if m_name == "map_or" && args.len() == 2 && ast_utils::peel_parens(&args[0]).text() == "false" {
-        let repl = format!("{}.is_some_and({})", sugg::recv(&recv), args[1].text());
+        let target_indent = ctx.line_indent(n);
+        let repl = format!(
+            "{}.is_some_and({})",
+            sugg::recv(&recv),
+            sugg::reindent_node(&args[1], target_indent, ctx)
+        );
         ctx.emit(n.text_range(), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
@@ -356,10 +367,11 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ast_utils::match_method_or_ufcs(&recv, "map")
         && map_args.len() == 1
     {
+        let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.is_some_and({})",
             sugg::recv(&inner_recv),
-            map_args[0].text()
+            sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
         ctx.emit(n.text_range(), Some(repl))
             .verified_by(VerifiedBy::Build)

@@ -14,7 +14,6 @@ use crate::syntax_adapter::{
     WalkEvent, ast, strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// Maximum bracket nesting depth explored inside macro/attribute `TOKEN_TREE`s.
@@ -113,13 +112,11 @@ pub(crate) struct ExtractedFragment {
     pub body_offset: usize,
     /// Enclosing AST node in the parent syntax tree (`MACRO_CALL` or `ATTR`) for scope/`cfg`/`const` queries.
     pub host_node: SyntaxNode,
+    /// Outer-to-inner intermediate `MACRO_CALL`/`ATTR` host nodes from parent fragments (empty for depth-0 fragments).
+    pub intermediate_hosts: Vec<SyntaxNode>,
     pub source_kind: FragmentSourceKind,
     /// Const-context hint inherited from intermediate parent fragments (e.g. `const fn` inside `proptest!`).
     pub inherited_in_const: Option<bool>,
-    /// `#[expect(clippy::...)]` lints inherited from intermediate parent fragments.
-    pub inherited_clippy_expects: BTreeSet<String>,
-    /// `#[expect(rustdoc::...)]` inherited from intermediate parent fragments.
-    pub inherited_rustdoc_expect: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -889,10 +886,9 @@ fn try_parse_and_record(
         root: node,
         body_offset: ctx.inner_body_base + rel_byte_start,
         host_node: ctx.host_node.clone(),
+        intermediate_hosts: Vec::new(),
         source_kind: ctx.source_kind.clone(),
         inherited_in_const: None,
-        inherited_clippy_expects: BTreeSet::new(),
-        inherited_rustdoc_expect: false,
     });
     true
 }

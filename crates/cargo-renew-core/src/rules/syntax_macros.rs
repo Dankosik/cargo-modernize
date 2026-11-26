@@ -84,10 +84,11 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         };
         let indent = ctx.line_indent(n);
+        let step = sugg::indent_step(indent);
         let msg_raw = rest_msg.filter(|m| !m.trim().is_empty());
         let is_multiline = m_args_raw.contains('\n') || msg_raw.is_some_and(|m| m.contains('\n'));
         let repl = if is_multiline {
-            let arg_indent = format!("{indent}    ");
+            let arg_indent = format!("{indent}{step}");
             let args_block = sugg::reindent_multiline_block(&m_args_raw, &arg_indent, edition);
             match msg_raw {
                 Some(m) => {
@@ -113,7 +114,7 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         ")".to_string()
                     };
                     if sugg::ends_with_line_comment(m_args) {
-                        format!("{qual}!({m_args}\n{indent}    , {m}{tail}")
+                        format!("{qual}!({m_args}\n{indent}{step}, {m}{tail}")
                     } else {
                         format!("{qual}!({m_args}, {m}{tail}")
                     }

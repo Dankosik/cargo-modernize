@@ -300,7 +300,7 @@ fn execute_single_rust_file(
 }
 
 /// Checks the first 30 lines (after stripping UTF-8 BOM) for `@generated`, `DO NOT EDIT`, or `rust-bindgen`.
-fn has_generated_marker_in_first_30_lines(raw_text: &str) -> bool {
+pub(crate) fn has_generated_marker_in_first_30_lines(raw_text: &str) -> bool {
     let bom = Utf8BomText::new(raw_text);
     for line in bom.body.lines().take(30) {
         if line.contains("@generated") || line.contains("DO NOT EDIT") {

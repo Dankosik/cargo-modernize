@@ -549,10 +549,11 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         segs.join("::")
     };
+    let target_indent = ctx.line_indent(n);
     let repl = format!(
         "{vec_prefix}{elem_suffix}::from_fn({}, {})",
         end.syntax().text(),
-        a1[0].text()
+        sugg::reindent_node(&a1[0], target_indent, ctx)
     );
     ctx.emit(n.text_range(), Some(repl))
         .verified_by(VerifiedBy::Build)

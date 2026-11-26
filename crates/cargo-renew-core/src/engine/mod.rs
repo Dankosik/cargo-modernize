@@ -11,10 +11,7 @@ pub(crate) use eval::{WhyEvalCtx, run_rule_on_node_for_why, subtree_has_escaping
 use eval::{TreeScanEnv, scan_syntax_tree};
 
 use crate::conflicts::resolve_file_conflicts;
-use crate::context::{
-    FileContext, InheritedModContext, SemverPosition, TargetKind, apply_compact_attr_to_mod_ctx,
-    check_in_const, compact_attr_tokens,
-};
+use crate::context::{FileContext, SemverPosition, TargetKind, check_in_const};
 use crate::docs::{DocScanStats, extract_doc_blocks};
 use crate::fragments::{
     ExtractedFragment, FragmentSourceKind, FragmentStats, MAX_FRAGMENT_DEPTH,
@@ -400,10 +397,9 @@ pub(crate) fn scan_file_dual(
                 bom,
                 body_offset: frag.body_offset,
                 host_main_node: frag.host_node.clone(),
+                intermediate_hosts: &frag.intermediate_hosts,
                 origin,
                 inherited_in_const: frag.inherited_in_const,
-                inherited_clippy_expects: &frag.inherited_clippy_expects,
-                inherited_rustdoc_expect: frag.inherited_rustdoc_expect,
             };
             let frag_src = bom.body.get(frag.body_offset..).unwrap_or("");
             let env = TreeScanEnv {
@@ -453,6 +449,7 @@ pub(crate) fn scan_file_dual(
             doc_block,
             extra_tree_offset: 0,
             frag_host_in_doc: None,
+            intermediate_hosts: &[],
             inherited_in_const: None,
         };
         let env = TreeScanEnv {
@@ -491,6 +488,7 @@ pub(crate) fn scan_file_dual(
                     doc_block,
                     extra_tree_offset: dfrag.body_offset,
                     frag_host_in_doc: Some(dfrag.host_node.clone()),
+                    intermediate_hosts: &dfrag.intermediate_hosts,
                     inherited_in_const: dfrag.inherited_in_const,
                 };
                 let frag_src = doc_block.parse_src.get(dfrag.body_offset..).unwrap_or("");
@@ -583,31 +581,8 @@ pub(crate) fn extract_all_nested_fragments(
                         None
                     };
 
-                if !parent.inherited_clippy_expects.is_empty() {
-                    nf.inherited_clippy_expects = parent.inherited_clippy_expects.clone();
-                }
-                nf.inherited_rustdoc_expect = parent.inherited_rustdoc_expect;
-                if nf
-                    .host_node
-                    .ancestors()
-                    .any(|anc| anc.children().any(|c| c.kind() == SyntaxKind::ATTR))
-                {
-                    let mut local_expects = InheritedModContext::default();
-                    let host_ancs: Vec<SyntaxNode> = nf.host_node.ancestors().collect();
-                    for anc in host_ancs.into_iter().rev() {
-                        for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                            apply_compact_attr_to_mod_ctx(
-                                &compact_attr_tokens(&attr),
-                                None,
-                                &mut local_expects,
-                            );
-                        }
-                    }
-                    nf.inherited_clippy_expects
-                        .extend(local_expects.enclosing_clippy_expects);
-                    nf.inherited_rustdoc_expect |= local_expects.enclosing_rustdoc_expect;
-                }
-
+                nf.intermediate_hosts = parent.intermediate_hosts.clone();
+                nf.intermediate_hosts.push(nf.host_node.clone());
                 nf.source_kind = propagate_nested_source_kind(&parent.source_kind, &nf.source_kind);
                 nf.host_node = parent.host_node.clone();
                 queue.push((nf, depth + 1));
@@ -1501,5 +1476,158 @@ proptest! {
             "const fn macro args must not emit nonzero-const-block: {:?}",
             out.findings
         );
+    }
+
+    #[test]
+    fn nested_macro_context_const_block_parens_fragment_reindent_and_c3_expect_notes() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = |id: &str| {
+            cat.ast_rules
+                .iter()
+                .find(|r| r.meta.id == id)
+                .unwrap()
+                .clone()
+        };
+        let rules = vec![
+            rule("nonzero-const-block"),
+            rule("bool-ok-or"),
+            rule("option-is-some-and"),
+            rule("duration-units"),
+        ];
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let src = r#"
+use core::num::NonZeroU32;
+use std::time::Duration;
+
+// 1. Non-const `bool-ok-or` MUST be blocked inside custom macro inside `const fn`.
+pub const fn const_custom_macro(ok: bool) -> Result<(), u32> {
+    my_macro!(if ok { Ok(()) } else { Err(1) })
+}
+
+// 2. Nested item-macro (`proptest!` / `cfg_if!`) MUST preserve:
+//    - local `SCREAMING_SNAKE_CASE` bindings into nested `vec![...]`
+//    - `#[rustversion::before(1.80)]` MSRV cap
+//    - `#[tokio::test]` proc-macro attribute -> `introduces_new_syntax` note on nested `vec![...]`
+proptest! {
+    fn outer_local_shadow() {
+        let MAX_CAP = 5u32;
+        let _ = vec![NonZeroU32::new(MAX_CAP).unwrap()];
+    }
+
+    #[rustversion::before(1.80)]
+    fn legacy_msrv_in_macro() {
+        let _ = Duration::from_secs(60);
+    }
+
+    #[tokio::test]
+    async fn proc_macro_nested_vec() {
+        let _ = vec![NonZeroU32::new(16).unwrap()];
+    }
+}
+
+// 3. `bool-ok-or` starting on line 0 of a macro fragment MUST use the real host line indent!
+pub fn fragment_line0_reindent(ok: bool) {
+    assert_eq!(
+        if !ok {
+            Err(make_err(
+                1,
+                2,
+            ))
+        } else {
+            Ok(())
+        },
+        Ok(()),
+    );
+}
+
+// 4. `C3` rule (`option-is-some-and`) under related `#[expect(clippy::unnecessary_map_or)]`
+//    MUST surface the exact lint-expectation warning in `check_condition`.
+#[expect(clippy::unnecessary_map_or)]
+pub fn c3_related_expect(opt: Option<u32>) -> bool {
+    opt.map_or(false, |v| v > 0)
+}
+
+// 5. `nonzero-const-block` in block-terminating infix position MUST emit `(const { ... })`.
+pub fn infix_tail(x: NonZeroU32) -> bool {
+    NonZeroU32::new(16).unwrap() == x
+}
+"#;
+        let out = scan_file_default(src, &fc, &rules);
+
+        // 1. Line 7 (`my_macro!(if ok ...)` in `const fn`): NO `bool-ok-or`!
+        assert!(
+            out.findings.iter().all(|f| f.start.line != 7),
+            "non-const bool-ok-or must not fire inside custom macro inside const fn: {:?}",
+            out.findings
+        );
+
+        // 2a. Line 17 (`let MAX_CAP = 5u32; vec![NonZeroU32::new(MAX_CAP).unwrap()]` inside `proptest!`): NO hit!
+        assert!(
+            out.findings.iter().all(|f| f.start.line != 17),
+            "SCREAMING_SNAKE_CASE local inside outer proptest! must block nested vec! nonzero-const-block: {:?}",
+            out.findings
+        );
+
+        // 2b. Line 22 (`#[rustversion::before(1.80)]` inside `proptest!`): NO `duration-units` (1.91)!
+        assert!(
+            out.findings.iter().all(|f| f.start.line != 22),
+            "#[rustversion::before(1.80)] inside proptest! must suppress 1.91 duration-units: {:?}",
+            out.findings
+        );
+
+        // 2c. Line 27 (`#[tokio::test]` inside `proptest!` -> nested `vec!`): MUST report proc-macro note!
+        let f27 = out
+            .findings
+            .iter()
+            .find(|f| f.start.line == 27)
+            .expect("expected finding on line 27");
+        assert!(
+            f27.check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("proc-macro attribute")),
+            "expected proc-macro attribute note propagated from intermediate fragment host: {:?}",
+            f27.check_condition
+        );
+
+        // 3. Line 34 (`if !ok` at byte 0 of `assert_eq!` fragment): continuation lines keep 8-space base indent!
+        let f34 = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "bool-ok-or" && f.start.line == 34)
+            .expect("expected bool-ok-or on line 34");
+        assert_eq!(
+            f34.suggested_replacement.as_deref(),
+            Some("ok.ok_or_else(|| make_err(\n            1,\n            2,\n        ))"),
+            "macro fragment line-0 reindent must preserve real 8-space host indent"
+        );
+
+        // 4. Line 50 (`C3` `option-is-some-and` under `#[expect(clippy::unnecessary_map_or)]`):
+        let f50 = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "option-is-some-and" && f.start.line == 50)
+            .expect("expected option-is-some-and on line 50");
+        assert!(f50.needs_clippy);
+        assert!(
+            f50.check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("clippy::unnecessary_map_or")),
+            "C3 rule under related #[expect] must expose exact lint name in check_condition: {:?}",
+            f50.check_condition
+        );
+
+        // 5. Line 55 (`NonZeroU32::new(16).unwrap() == x` as tail expr): parenthesized `(const { ... })`!
+        let f55 = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "nonzero-const-block" && f.start.line == 55)
+            .expect("expected nonzero-const-block on line 55");
+        assert_eq!(
+            f55.suggested_replacement.as_deref(),
+            Some("(const { NonZeroU32::new(16).unwrap() })")
+        );
+        assert_eq!(f55.applicability, Some(Applicability::MachineApplicable));
     }
 }

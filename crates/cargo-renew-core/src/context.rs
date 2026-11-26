@@ -570,6 +570,16 @@ pub(crate) fn compute_node_effective_context(
     main_node: &SyntaxNode,
     file_ctx: &FileContext,
 ) -> NodeEffectiveContext {
+    compute_node_effective_context_with_extras(main_node, &[], file_ctx)
+}
+
+/// Computes `NodeEffectiveContext` starting at `main_node` in the main file's syntax tree and then
+/// applying attributes from any nested fragment ancestor chains (`extra_nodes_top_down`, outer-to-inner).
+pub(crate) fn compute_node_effective_context_with_extras(
+    main_node: &SyntaxNode,
+    extra_nodes_top_down: &[&SyntaxNode],
+    file_ctx: &FileContext,
+) -> NodeEffectiveContext {
     let expected_std_cfg = match &file_ctx.env_tier {
         EnvTier::ConditionalNoStd { std_cfg, .. } => std_cfg.as_deref(),
         _ => None,
@@ -579,31 +589,38 @@ pub(crate) fn compute_node_effective_context(
     let mut under_proc_macro_attr = false;
     let mut under_cfg_proc_macro_attr = false;
 
-    // Walk top-down (`SOURCE_FILE -> ... -> main_node`) so inner `#[clippy::msrv]` overrides outer `#![clippy::msrv]`.
-    let mut ancestors: Vec<SyntaxNode> = main_node.ancestors().collect();
-    ancestors.reverse();
+    let mut apply_tree_ancestors = |target: &SyntaxNode| {
+        // Walk top-down (`root -> ... -> target`) so inner `#[clippy::msrv]` overrides outer `#![clippy::msrv]`.
+        let mut ancestors: Vec<SyntaxNode> = target.ancestors().collect();
+        ancestors.reverse();
 
-    for anc in &ancestors {
-        let is_item_like = matches!(
-            anc.kind(),
-            SyntaxKind::FN
-                | SyntaxKind::IMPL
-                | SyntaxKind::TRAIT
-                | SyntaxKind::STRUCT
-                | SyntaxKind::ENUM
-                | SyntaxKind::UNION
-                | SyntaxKind::MODULE
-                | SyntaxKind::EXTERN_BLOCK
-        );
-        for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-            let compact = compact_attr_tokens(&attr);
-            apply_compact_attr_to_mod_ctx(&compact, expected_std_cfg, &mut ctx);
-            if is_item_like && !compact.starts_with("#![") {
-                let (pm, cfg_pm) = inspect_outer_proc_macro_attr(&compact);
-                under_proc_macro_attr |= pm;
-                under_cfg_proc_macro_attr |= cfg_pm;
+        for anc in &ancestors {
+            let is_item_like = matches!(
+                anc.kind(),
+                SyntaxKind::FN
+                    | SyntaxKind::IMPL
+                    | SyntaxKind::TRAIT
+                    | SyntaxKind::STRUCT
+                    | SyntaxKind::ENUM
+                    | SyntaxKind::UNION
+                    | SyntaxKind::MODULE
+                    | SyntaxKind::EXTERN_BLOCK
+            );
+            for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                let compact = compact_attr_tokens(&attr);
+                apply_compact_attr_to_mod_ctx(&compact, expected_std_cfg, &mut ctx);
+                if is_item_like && !compact.starts_with("#![") {
+                    let (pm, cfg_pm) = inspect_outer_proc_macro_attr(&compact);
+                    under_proc_macro_attr |= pm;
+                    under_cfg_proc_macro_attr |= cfg_pm;
+                }
             }
         }
+    };
+
+    apply_tree_ancestors(main_node);
+    for &extra in extra_nodes_top_down {
+        apply_tree_ancestors(extra);
     }
 
     // Start from `file_ctx.msrv`:

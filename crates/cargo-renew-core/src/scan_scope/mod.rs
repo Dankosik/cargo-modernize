@@ -10,6 +10,7 @@ use self::discovery::{
     to_ws_rel_unix,
 };
 use self::mod_tree::get_or_parse_discovery_file;
+pub(crate) use self::runner::has_generated_marker_in_first_30_lines;
 use self::runner::{
     RustTaskResult, ScanAccumulator, TextTargetMeta, build_scope_cache,
     evaluate_text_rules_on_source, run_manifest_file_scan, run_parallel_rust_scans,

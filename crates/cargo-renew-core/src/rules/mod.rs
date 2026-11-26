@@ -237,6 +237,11 @@ impl<'a> RuleCtx<'a> {
     }
 
     #[inline]
+    pub(crate) fn intermediate_hosts(&self) -> &[SyntaxNode] {
+        self.coord.intermediate_hosts()
+    }
+
+    #[inline]
     pub(crate) fn edition(&self) -> RustEdition {
         self.edition
     }
@@ -261,16 +266,9 @@ impl<'a> RuleCtx<'a> {
         self.line_indent_at(node.text_range().start().into())
     }
 
-    /// Leading whitespace indentation on the line containing byte offset `start` in `self.tree_text`.
+    /// Leading whitespace indentation on the line containing byte offset `start` in the scanned tree.
     pub(crate) fn line_indent_at(&self, start: usize) -> &str {
-        let before = self.tree_text.get(..start).unwrap_or("");
-        let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
-        let prefix = &before[line_start..];
-        let indent_len = prefix
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
-        &prefix[..indent_len]
+        self.coord.line_indent_at(start)
     }
 
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).

@@ -182,10 +182,10 @@ fn nonzero_min_max_assoc(spec: NonZeroSpec, arg: &SyntaxNode) -> Option<&'static
     }
     if let Some(pe) = ast::PathExpr::cast(peeled)
         && let Some(path) = pe.path()
-        && let Some((_lc, segs)) = extract_path_segments(path.syntax())
+        && let Some((lc, segs)) = extract_path_segments(path.syntax())
     {
         let prim_and_assoc = match segs.as_slice() {
-            [prim, assoc] => Some((prim.as_str(), assoc.as_str())),
+            [prim, assoc] if !lc => Some((prim.as_str(), assoc.as_str())),
             [root, prim_mod, prim, assoc]
                 if matches!(root.as_str(), "core" | "std") && prim_mod == "primitive" =>
             {
@@ -376,7 +376,11 @@ fn collect_non_const_path_idents_from_tree(
                 collect_pat_name_tokens(pat.syntax(), disallowed);
             }
         } else if anc.kind() == SyntaxKind::STMT_LIST {
+            let cur_stmt_start = prev.as_ref().map(|p| p.text_range().start());
             for stmt in anc.children() {
+                if cur_stmt_start.is_some_and(|cs| stmt.text_range().end() > cs) {
+                    continue;
+                }
                 if let Some(ls) = ast::LetStmt::cast(stmt)
                     && let Some(pat) = ls.pat()
                 {
@@ -398,11 +402,53 @@ fn collect_non_const_path_idents_from_tree(
 fn collect_non_const_path_idents(node: &SyntaxNode, ctx: &RuleCtx<'_>) -> FxHashSet<String> {
     let mut disallowed = FxHashSet::default();
     collect_non_const_path_idents_from_tree(node, &mut disallowed);
+    for ih in ctx.intermediate_hosts() {
+        collect_non_const_path_idents_from_tree(ih, &mut disallowed);
+    }
     let host_anchor = ctx.scope_anchor_for(node);
     if host_anchor != node {
         collect_non_const_path_idents_from_tree(host_anchor, &mut disallowed);
     }
     disallowed
+}
+
+/// Returns `true` when replacing `n` with a block expression `const { ... }` requires surrounding
+/// parentheses `(const { ... })` because `n` stands at the leftmost position of an infix expression
+/// (`BIN_EXPR`, `RANGE_EXPR`, `CAST_EXPR`) directly inside a statement (`STMT_LIST` / `EXPR_STMT`)
+/// or `MATCH_ARM` body, where Rust's parser terminates an `ExpressionWithBlock` before infix ops.
+fn const_block_needs_parens(n: &SyntaxNode) -> bool {
+    let mut cur = n.clone();
+    let mut crossed_infix = false;
+    while let Some(parent) = cur.parent() {
+        match parent.kind() {
+            SyntaxKind::BIN_EXPR | SyntaxKind::RANGE_EXPR | SyntaxKind::CAST_EXPR => {
+                let first_expr = parent.children().find(|c| ast::Expr::can_cast(c.kind()));
+                if first_expr.as_ref() == Some(&cur) {
+                    crossed_infix = true;
+                    cur = parent;
+                } else {
+                    return false;
+                }
+            }
+            SyntaxKind::STMT_LIST | SyntaxKind::EXPR_STMT => return crossed_infix,
+            SyntaxKind::MATCH_ARM => {
+                return crossed_infix
+                    && ast::MatchArm::cast(parent)
+                        .and_then(|arm| arm.expr())
+                        .is_some_and(|e| e.syntax() == &cur);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn format_const_block(inner: &str, needs_parens: bool) -> String {
+    if needs_parens {
+        format!("(const {{ {inner} }})")
+    } else {
+        format!("const {{ {inner} }}")
+    }
 }
 
 /// Returns `(all_valid, has_const_path)` for an expression composed strictly of integer literals,
@@ -532,6 +578,8 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
+    let needs_parens = const_block_needs_parens(n);
+
     // Form C: `NonZero*::new(<proven_nonzero_lit>).ok_or("<lit>")?` -> `const { NonZero*::new(<arg>).unwrap() }`
     if n.kind() == SyntaxKind::TRY_EXPR {
         let Some((qual, spec, arg)) = match_nonzero_ok_or_try(n) else {
@@ -540,6 +588,10 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         // Defer boundary forms (`1` -> `::MIN`, `<prim>::MAX` -> `::MAX`, `<signed>::MIN` -> `::MIN`)
         // to `nonzero-min-max` (Rust 1.70).
         if nonzero_min_max_assoc(spec, &arg).is_some() {
+            ctx.reject(
+                n,
+                "constant boundary is handled by `nonzero-min-max` (Rust 1.70)",
+            );
             return;
         }
         let Some(eval) = eval_const_int_typed(&arg, spec.int_ty) else {
@@ -555,11 +607,8 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if res == Tri::No {
             return;
         }
-        let repl = format!(
-            "const {{ {}::new({}).unwrap() }}",
-            qual.syntax().text(),
-            arg.text()
-        );
+        let inner = format!("{}::new({}).unwrap()", qual.syntax().text(), arg.text());
+        let repl = format_const_block(&inner, needs_parens);
         let note = if res == Tri::Yes {
             "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
         } else {
@@ -586,6 +635,10 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     // Defer boundary forms (`1` -> `::MIN`, `<prim>::MAX` -> `::MAX`, `<signed>::MIN` -> `::MIN`)
     // to `nonzero-min-max` (Rust 1.70), even when `nonzero-const-block` is queried on its own.
     if nonzero_min_max_assoc(spec, &arg).is_some() {
+        ctx.reject(
+            n,
+            "constant boundary is handled by `nonzero-min-max` (Rust 1.70)",
+        );
         return;
     }
     let res = ctx.resolves_to(
@@ -604,7 +657,7 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if eval.value.is_zero() {
             return;
         }
-        let repl = format!("const {{ {expr_text} }}");
+        let repl = format_const_block(expr_text, needs_parens);
         let mut eb = ctx.emit(range, Some(repl));
         if res != Tri::Yes {
             eb = eb
@@ -623,7 +676,7 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let disallowed = collect_non_const_path_idents(n, ctx);
     let (all_valid, has_const_path) = inspect_const_path_expr(&arg, &disallowed);
     if all_valid && has_const_path {
-        let repl = format!("const {{ {expr_text} }}");
+        let repl = format_const_block(expr_text, needs_parens);
         let note = if res == Tri::Yes {
             "verify constant expression is non-zero and valid in a `const` block"
         } else {

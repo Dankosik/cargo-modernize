@@ -3,9 +3,10 @@
 
 use super::FindingOrigin;
 use crate::context::{
-    FileContext, InheritedModContext, NodeEffectiveContext, SemverPosition, TargetKind,
-    apply_compact_attr_to_mod_ctx, apply_lint_attr_to_allowed_clippy, check_in_const,
-    compact_attr_tokens, compute_node_effective_context, detect_crate_root_env_tier,
+    FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
+    apply_lint_attr_to_allowed_clippy, check_in_const, compact_attr_tokens,
+    compute_node_effective_context, compute_node_effective_context_with_extras,
+    detect_crate_root_env_tier,
 };
 use crate::docs::ExtractedDocBlock;
 use crate::syntax_adapter::{LineIndex, SyntaxKind, SyntaxNode, TextRange, Utf8BomText};
@@ -20,16 +21,16 @@ pub(crate) enum CoordMapper<'a> {
         bom: Utf8BomText<'a>,
         body_offset: usize,
         host_main_node: SyntaxNode,
+        intermediate_hosts: &'a [SyntaxNode],
         origin: FindingOrigin,
         inherited_in_const: Option<bool>,
-        inherited_clippy_expects: &'a BTreeSet<String>,
-        inherited_rustdoc_expect: bool,
     },
     Doc {
         bom: Utf8BomText<'a>,
         doc_block: &'a ExtractedDocBlock,
         extra_tree_offset: usize,
         frag_host_in_doc: Option<SyntaxNode>,
+        intermediate_hosts: &'a [SyntaxNode],
         inherited_in_const: Option<bool>,
     },
 }
@@ -137,45 +138,91 @@ impl CoordMapper<'_> {
         }
     }
 
+    pub(crate) fn intermediate_hosts(&self) -> &[SyntaxNode] {
+        match self {
+            Self::Main { .. } => &[],
+            Self::Fragment {
+                intermediate_hosts, ..
+            }
+            | Self::Doc {
+                intermediate_hosts, ..
+            } => intermediate_hosts,
+        }
+    }
+
+    /// Leading horizontal whitespace indentation on the line containing byte offset `start` in the
+    /// scanned tree, resolved against the full enclosing buffer (`bom.body` or `doc_block.parse_src`)
+    /// so nodes starting at byte 0 of a macro fragment see their real host line indentation.
+    pub(crate) fn line_indent_at(&self, start: usize) -> &str {
+        let (buf, abs_start) = match self {
+            Self::Main { bom } => (bom.body, start),
+            Self::Fragment {
+                bom, body_offset, ..
+            } => (bom.body, body_offset.saturating_add(start)),
+            Self::Doc {
+                doc_block,
+                extra_tree_offset,
+                ..
+            } => (
+                doc_block.parse_src.as_str(),
+                extra_tree_offset.saturating_add(start),
+            ),
+        };
+        let clamped = abs_start.min(buf.len());
+        if !buf.is_char_boundary(clamped) {
+            return "";
+        }
+        let before = &buf[..clamped];
+        let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
+        let prefix = &before[line_start..];
+        let indent_len = prefix
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        &prefix[..indent_len]
+    }
+
     pub(crate) fn compute_effective_context(
         &self,
         node_in_tree: &SyntaxNode,
         file_ctx: &FileContext,
     ) -> NodeEffectiveContext {
-        let mut nctx = compute_node_effective_context(self.main_node_for(node_in_tree), file_ctx);
-        if !matches!(self, Self::Main { .. }) {
-            let mut local_mod_ctx = InheritedModContext::default();
-            let local_ancs: Vec<SyntaxNode> = node_in_tree.ancestors().collect();
-            for anc in local_ancs.into_iter().rev() {
-                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                    apply_compact_attr_to_mod_ctx(
-                        &compact_attr_tokens(&attr),
-                        None,
-                        &mut local_mod_ctx,
-                    );
-                }
-            }
-            nctx.enclosing_clippy_expects
-                .extend(local_mod_ctx.enclosing_clippy_expects);
-            nctx.enclosing_rustdoc_expect |= local_mod_ctx.enclosing_rustdoc_expect;
-            if let Self::Fragment {
-                inherited_clippy_expects,
-                inherited_rustdoc_expect,
+        match self {
+            Self::Main { .. } => compute_node_effective_context(node_in_tree, file_ctx),
+            Self::Fragment {
+                host_main_node,
+                intermediate_hosts,
                 ..
-            } = self
-            {
-                nctx.enclosing_clippy_expects
-                    .extend(inherited_clippy_expects.iter().cloned());
-                nctx.enclosing_rustdoc_expect |= *inherited_rustdoc_expect;
+            } => {
+                let mut extras: Vec<&SyntaxNode> = Vec::with_capacity(intermediate_hosts.len() + 1);
+                extras.extend(intermediate_hosts.iter());
+                extras.push(node_in_tree);
+                compute_node_effective_context_with_extras(host_main_node, &extras, file_ctx)
+            }
+            Self::Doc {
+                doc_block,
+                frag_host_in_doc,
+                intermediate_hosts,
+                ..
+            } => {
+                let mut extras: Vec<&SyntaxNode> = Vec::with_capacity(intermediate_hosts.len() + 2);
+                if let Some(host) = frag_host_in_doc {
+                    extras.push(host);
+                }
+                extras.extend(intermediate_hosts.iter());
+                extras.push(node_in_tree);
+                let mut nctx = compute_node_effective_context_with_extras(
+                    &doc_block.host_node,
+                    &extras,
+                    file_ctx,
+                );
+                let (doc_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
+                nctx.effective_env_tier = doc_tier;
+                nctx.semver_position = SemverPosition::InternalItem;
+                nctx.in_opaque_pub_body = false;
+                nctx
             }
         }
-        if let Self::Doc { doc_block, .. } = self {
-            let (doc_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
-            nctx.effective_env_tier = doc_tier;
-            nctx.semver_position = SemverPosition::InternalItem;
-            nctx.in_opaque_pub_body = false;
-        }
-        nctx
     }
 
     pub(crate) fn compute_in_const(&self, node: &SyntaxNode) -> Option<bool> {
@@ -204,11 +251,18 @@ impl CoordMapper<'_> {
                 if *allowlisted_pure_macro {
                     return check_in_const(host_main_node);
                 }
-                None
+                // Even for custom macros, if the outer call site is inside a `const` context and
+                // the fragment did not enter a runtime `fn`/closure, preserve `Some(true)` so
+                // non-const rules never fire inside `const fn`.
+                check_in_const(host_main_node).filter(|&ic| ic)
             }
             Self::Fragment {
-                inherited_in_const, ..
-            } => check_in_const(node).or(*inherited_in_const),
+                host_main_node,
+                inherited_in_const,
+                ..
+            } => check_in_const(node)
+                .or(*inherited_in_const)
+                .or_else(|| check_in_const(host_main_node).filter(|&ic| ic)),
             Self::Doc {
                 frag_host_in_doc,
                 inherited_in_const,
@@ -229,6 +283,16 @@ impl CoordMapper<'_> {
     ) -> BTreeSet<String> {
         let mut allowed = file_ctx.crate_allowed_clippy_lints.clone();
         apply_ancestor_clippy_attrs(self.main_node_for(node_in_tree), &mut allowed);
+        if let Self::Doc {
+            frag_host_in_doc: Some(host),
+            ..
+        } = self
+        {
+            apply_ancestor_clippy_attrs(host, &mut allowed);
+        }
+        for ih in self.intermediate_hosts() {
+            apply_ancestor_clippy_attrs(ih, &mut allowed);
+        }
         if !matches!(self, Self::Main { .. }) {
             apply_ancestor_clippy_attrs(node_in_tree, &mut allowed);
         }
