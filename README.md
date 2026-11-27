@@ -1,12 +1,29 @@
-# cargo-modernize
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/.github/assets/logo.png" alt="cargo-modernize logo" width="180" />
+</p>
 
-[![CI](https://github.com/Dankosik/cargo-modernize/actions/workflows/ci.yml/badge.svg)](https://github.com/Dankosik/cargo-modernize/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/cargo-modernize.svg)](https://crates.io/crates/cargo-modernize)
-[![docs.rs](https://docs.rs/cargo-modernize-catalog/badge.svg)](https://docs.rs/cargo-modernize-catalog)
-[![GitHub Release](https://img.shields.io/github/v/release/Dankosik/cargo-modernize)](https://github.com/Dankosik/cargo-modernize/releases)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+<h1 align="center">cargo-modernize</h1>
 
-**Modernize Rust workspaces with version-accurate idioms across Rust `1.64`–`1.100` and Edition `2021` / `2024`.**
+<p align="center">
+  <strong>Modernize Rust workspaces with version-accurate idioms across Rust <code>1.64</code>–<code>1.100</code> and Edition <code>2021</code> / <code>2024</code>.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Dankosik/cargo-modernize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Dankosik/cargo-modernize/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="https://crates.io/crates/cargo-modernize"><img alt="crates.io" src="https://img.shields.io/crates/v/cargo-modernize.svg" /></a>
+  <a href="https://docs.rs/cargo-modernize-catalog"><img alt="docs.rs" src="https://docs.rs/cargo-modernize-catalog/badge.svg" /></a>
+  <a href="https://github.com/Dankosik/cargo-modernize/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/Dankosik/cargo-modernize" /></a>
+  <a href="https://github.com/Dankosik/cargo-modernize/blob/main/LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" /></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#why-cargo-modernize">Why</a> ·
+  <a href="#whats-inside-the-catalog">Catalog</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#ci-integration-github-actions">CI</a>
+</p>
 
 `cargo-modernize` combines three tools in one fast, read-only Cargo subcommand:
 1. An **embedded Open Knowledge Catalog** (`132` curated entries backed by upstream `rust-lang/rust` release inventories `1.56`–`1.100` and `1,837` triage records).
