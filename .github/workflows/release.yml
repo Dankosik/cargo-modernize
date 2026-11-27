@@ -35,7 +35,7 @@ jobs:
             archive: zip
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -57,7 +57,7 @@ jobs:
           mkdir -p "${stage}" dist
           cp "target/${TARGET}/release/cargo-modernize" "${stage}/"
           cp README.md LICENSE-MIT LICENSE-APACHE "${stage}/"
-          tar -C staging -czf "dist/${pkg}.tar.gz" "${pkg}"
+          COPYFILE_DISABLE=1 tar -C staging -czf "dist/${pkg}.tar.gz" "${pkg}"
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
           else
@@ -75,15 +75,15 @@ jobs:
           $stage = Join-Path "staging" $pkg
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Copy-Item "target/$env:TARGET/release/cargo-modernize.exe" "$stage/"
-          Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" "$stage/"
+          Copy-Item -Path "target/$env:TARGET/release/cargo-modernize.exe" -Destination $stage
+          Copy-Item -Path @("README.md", "LICENSE-MIT", "LICENSE-APACHE") -Destination $stage
           $zipPath = "dist/$pkg.zip"
-          Compress-Archive -Path $stage -DestinationPath $zipPath
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
           $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
           $shaPath = Join-Path (Get-Location) "$zipPath.sha256"
           [System.IO.File]::WriteAllText($shaPath, "$hash  $pkg.zip`n")
       - name: Upload release asset
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: dist/*
@@ -97,7 +97,7 @@ jobs:
       contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: dist
@@ -105,10 +105,13 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          ls -la dist
           gh release create "${RELEASE_TAG}" dist/* \
+            --repo "${GH_REPO}" \
             --verify-tag \
             --title "${RELEASE_TAG}" \
             --generate-notes
