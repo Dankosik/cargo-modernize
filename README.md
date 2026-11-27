@@ -32,6 +32,14 @@ Works on any project regardless of your locally installed Rust toolchain:
 cargo binstall cargo-modernize
 ```
 
+### Prebuilt Binary via Shell Installer (macOS / Linux)
+
+Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.1.0`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/install.sh | sh
+```
+
 ### GitHub Releases
 
 Download a prebuilt archive for Linux (`x86_64`, `aarch64`), macOS (`aarch64`, `x86_64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/Dankosik/cargo-modernize/releases).
@@ -46,7 +54,11 @@ cargo install cargo-modernize --locked
 
 ### AI Coding-Agent Skill
 
-Copy [`.agents/skills/rust-modern-guidelines/SKILL.md`](https://github.com/Dankosik/cargo-modernize/blob/main/.agents/skills/rust-modern-guidelines/SKILL.md) into your repository's `.agents/skills/rust-modern-guidelines/` (or `.claude/skills/rust-modern-guidelines/`) directory so coding agents consult `cargo modernize guidelines list` -> `explain` before writing Rust code and verify diffs with `cargo modernize --diff --format compact`.
+Install the bundled skill with [`skills`](https://skills.sh) or copy [`.agents/skills/rust-modern-guidelines/SKILL.md`](https://github.com/Dankosik/cargo-modernize/blob/main/.agents/skills/rust-modern-guidelines/SKILL.md) into your repository's `.agents/skills/rust-modern-guidelines/` (or `.claude/skills/rust-modern-guidelines/`) directory so coding agents consult `cargo modernize guidelines list` -> `explain` before writing Rust code and verify diffs with `cargo modernize --diff --format compact`:
+
+```sh
+npx skills add Dankosik/cargo-modernize
+```
 
 ## Usage
 
