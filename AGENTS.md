@@ -42,7 +42,7 @@ cargo xtask check-catalog
 
 ## Agent Skills
 
-Engineering skills live in `.agents/skills/` (`.claude/skills` is a symlink to it). They include the user-facing `rust-modern-guidelines` skill plus maintainer skills adapted from [`Dankosik/rust-service-template-rest`](https://github.com/Dankosik/rust-service-template-rest/tree/main/.agents/skills) under the MIT license kept in each skill directory:
+Engineering skills live in `.agents/skills/` (`.claude/skills` is a symlink to it). The canonical user-facing `rust-modern-guidelines` skill lives in `skills/rust-modern-guidelines/SKILL.md` (symlinked into `.agents/skills/rust-modern-guidelines` for local development and packaged via `.claude-plugin/`, `.agents/plugins/`, and `plugin.json`). Maintainer skills in `.agents/skills/` are adapted from [`Dankosik/rust-service-template-rest`](https://github.com/Dankosik/rust-service-template-rest/tree/main/.agents/skills) under the MIT license kept in each skill directory:
 
 - `rust-modern-guidelines` — two-step `cargo modernize guidelines list` -> `explain` + `--diff` modernization workflow.
 - `rust-coder` — writing or changing Rust code.

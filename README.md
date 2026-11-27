@@ -18,32 +18,27 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#why-cargo-modernize">Why</a> ·
+  <a href="#what-it-changes">What It Changes</a> ·
+  <a href="#install">Install</a> ·
   <a href="#whats-inside-the-catalog">Catalog</a> ·
-  <a href="#installation">Install</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#ci-integration-github-actions">CI</a>
 </p>
 
 `cargo-modernize` combines three tools in one fast, read-only Cargo subcommand:
-1. An **embedded Open Knowledge Catalog** (`132` curated entries backed by upstream `rust-lang/rust` release inventories `1.56`–`1.100` and `1,837` triage records).
-2. A **two-step AI coding-agent skill** (`guidelines list` -> `explain`) designed for Claude Code, Codex, Cursor, and Antigravity so agents write modern Rust without blowing up context windows.
-3. A **sub-second, read-only workspace scanner** that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries.
+
+1. An **embedded Open Knowledge Catalog** (`132` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.100`, `1,837` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with compilable positive and negative fixtures for every executable rule).
+2. A **progressive-disclosure AI coding-agent skill & plugin** (`guidelines list` → `explain` → `--diff`) for Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI, and Antigravity — so agents write modern Rust without bloating context windows.
+3. A **sub-second, read-only workspace scanner** (~250–300 ms on large workspaces, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries.
 
 ---
 
 ## Quick Start
 
-Install a prebuilt binary (works on any local Rust toolchain):
+Install the prebuilt CLI binary (works on any local Rust toolchain):
 
 ```sh
 cargo binstall cargo-modernize
-```
-
-Or install on macOS / Linux without `cargo-binstall`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/install.sh | sh
 ```
 
 Scan your workspace (strictly read-only — never edits files or `.git/index`):
@@ -61,9 +56,62 @@ cargo modernize guidelines list
 
 ---
 
-## Why `cargo-modernize`?
+## What It Changes
 
-When you bump a workspace's `rust-version` (MSRV) or migrate to **Rust Edition 2024**, dozens of cleaner, safer, and zero-dependency standard-library idioms become available — but both humans and AI coding agents tend to keep writing older patterns from memory:
+When you bump a workspace's `rust-version` (MSRV) or migrate to **Rust Edition 2024**, dozens of cleaner, safer, zero-dependency standard-library idioms become available — yet both humans and AI coding agents keep writing 2022-era Rust from muscle memory or training-cutoff defaults.
+
+On a crate targeting Rust `1.91` / Edition `2024`, `cargo modernize` catches all five legacy idioms below in milliseconds without running `rustc`:
+
+```rust
+// Before (legacy patterns written from muscle memory or LLM defaults)
+use std::ffi::CStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use once_cell::sync::Lazy;
+
+pub const RETRY_WINDOW: Duration = Duration::from_secs(300);
+static AGENT_NAME: Lazy<String> = Lazy::new(|| String::from("worker"));
+
+pub fn active_tag(name: Option<&str>) -> Option<&'static CStr> {
+    if let Some(name) = name {
+        if !name.is_empty() && name != AGENT_NAME.as_str() {
+            return Some(CStr::from_bytes_with_nul(b"ok\0").unwrap());
+        }
+    }
+    None
+}
+
+pub fn into_unique<T>(handle: Arc<T>) -> Option<T> {
+    Arc::try_unwrap(handle).ok()
+}
+```
+
+```rust
+// After (modernized for Rust 1.91 / Edition 2024 — drops `once_cell` and `.unwrap()`)
+use std::ffi::CStr;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+pub const RETRY_WINDOW: Duration = Duration::from_mins(5);
+static AGENT_NAME: LazyLock<String> = LazyLock::new(|| String::from("worker"));
+
+pub fn active_tag(name: Option<&str>) -> Option<&'static CStr> {
+    if let Some(name) = name
+        && !name.is_empty()
+        && name != AGENT_NAME.as_str()
+    {
+        return Some(c"ok");
+    }
+    None
+}
+
+pub fn into_unique<T>(handle: Arc<T>) -> Option<T> {
+    Arc::into_inner(handle)
+}
+```
+
+More examples across Rust `1.64`–`1.100`:
 
 | Legacy pattern | Modern Rust idiom | Stabilized |
 |---|---|---|
@@ -80,9 +128,119 @@ When you bump a workspace's `rust-version` (MSRV) or migrate to **Rust Edition 2
 
 Beyond syntax-detectable rules, `cargo-modernize` also ships **`57` `C4` type-wall guidelines** for high-leverage features that require type information (`!` `never-type`, `core::alloc::Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, `div_ceil`, `midpoint`, strict provenance, `async fn` in traits, `core::error::Error`, `RwLockWriteGuard::downgrade`, `Box::new_uninit` / `Box::write`, and more).
 
-### How It Compares to Clippy & `cargo fix`
+---
 
-`cargo-modernize` is built to **complement** `cargo clippy` and `cargo fix`, not replace them:
+## Install
+
+### 1. CLI Binary
+
+#### Prebuilt binary via `cargo-binstall` (recommended)
+
+Works on any project regardless of your locally installed Rust toolchain:
+
+```sh
+cargo binstall cargo-modernize
+```
+
+#### Prebuilt binary via shell installer (macOS / Linux)
+
+Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.1.0`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/install.sh | sh
+```
+
+#### GitHub Releases
+
+Download a prebuilt archive + `.sha256` checksum for Linux (`x86_64`, `aarch64`), macOS (`aarch64`, `x86_64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/Dankosik/cargo-modernize/releases).
+
+#### From source via `cargo install`
+
+Building `cargo-modernize` from source requires **Rust `1.98+`** (`edition = "2024"`). Once built, the binary analyzes workspaces targeting **any Rust version (`1.56+`)** and **any edition (`2015`–`2024`)**:
+
+```sh
+cargo install cargo-modernize --locked
+```
+
+---
+
+### 2. AI Coding-Agent Skill & Plugin
+
+The user-facing [`rust-modern-guidelines`](skills/rust-modern-guidelines/SKILL.md) skill follows the open [Agent Skills](https://agentskills.io) format and teaches coding agents a lean three-step loop:
+
+1. `cargo modernize guidelines list` — load the compact index for the repo's exact MSRV & edition.
+2. `cargo modernize explain <id>...` — pull full before/after examples and edge cases only for relevant idioms (`C1`, `C3`, and `C4`).
+3. `cargo modernize --diff --format compact` — verify changed lines after editing.
+
+#### Any agent, one command (`skills`)
+
+```sh
+npx skills add Dankosik/cargo-modernize --skill rust-modern-guidelines
+```
+
+Add `-g` to install for your user instead of the current project, or `-a <agent>` to target a specific tool (e.g., `-a claude-code`, `-a codex`, `-a cursor`).
+
+#### Claude Code
+
+Install as a plugin from the built-in marketplace:
+
+```sh
+claude plugin install cargo-modernize --marketplace Dankosik/cargo-modernize
+```
+
+Or inside an active Claude Code session (Claude Code `2.1.275+`):
+
+```text
+/plugin install cargo-modernize --marketplace Dankosik/cargo-modernize
+```
+
+*(On earlier Claude Code versions: `/plugin marketplace add Dankosik/cargo-modernize` followed by `/plugin install cargo-modernize@cargo-modernize`.)*
+
+#### OpenAI Codex
+
+Install as a plugin from the built-in marketplace:
+
+```sh
+codex plugin marketplace add Dankosik/cargo-modernize
+codex plugin add cargo-modernize@cargo-modernize
+```
+
+#### GitHub Copilot
+
+With GitHub CLI `2.90+`:
+
+```sh
+gh skill install Dankosik/cargo-modernize rust-modern-guidelines
+```
+
+#### Gemini CLI
+
+```sh
+gemini skills install https://github.com/Dankosik/cargo-modernize --path skills/rust-modern-guidelines
+```
+
+#### Cursor, Antigravity, or manual copy
+
+Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) into your agent's skills directory:
+
+| Agent | User directory | Project directory |
+|---|---|---|
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| OpenAI Codex | `~/.agents/skills/` | `.agents/skills/` |
+| GitHub Copilot | `~/.copilot/skills/` or `~/.agents/skills/` | `.github/skills/` or `.agents/skills/` |
+| Cursor | `~/.cursor/skills/` or `~/.agents/skills/` | `.cursor/skills/` or `.agents/skills/` |
+| Gemini CLI | `~/.gemini/skills/` or `~/.agents/skills/` | `.gemini/skills/` or `.agents/skills/` |
+| Antigravity | `~/.gemini/antigravity/skills/` | `.agents/skills/` |
+
+---
+
+## How It Compares to Clippy & Rust Style Guides
+
+`cargo-modernize` is built to **complement** both `cargo clippy` and architectural style guides/skills (such as the Rust API Guidelines, Google Rust Style Guide, or `BeautifulRust`), not replace them:
+
+- **Style guides & style skills** cover timeless Rust architecture (API design, encapsulation, error types, testing).
+- **`cargo clippy`** runs compiler-backed, type-checked lints during builds.
+- **`cargo-modernize`** focuses specifically on **version-accurate Rust `1.64`–`1.100` & Edition `2024` modernization** — keeping both humans and agents current across every Rust release without breaking MSRV, `#![no_std]`, `const`, or SemVer.
 
 | Capability | `cargo clippy` | `cargo-modernize` |
 |---|---|---|
@@ -99,58 +257,12 @@ Beyond syntax-detectable rules, `cargo-modernize` also ships **`57` `C4` type-wa
 
 1. **Open Knowledge Catalog (`cargo-modernize-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.100`), 100% triage coverage (`1.64`–`1.100`, `1,837` records), and **`132` modernization entries**:
    - **`C1` / `C3` executable rules (`75` total)**: `67` Rust CST rules (`32` `C1` + `35` `C3` across `1.64`–`1.100`), `6` structural `Cargo.toml` manifest rules (complementary to Cargo 1.100's native `[lints.cargo]`), and `2` non-Rust text rules (`libtest-no-capture`, `cargo-build-warnings`).
-   - **`C4` type-wall guidelines (`57` total)**: rich before/after examples, behavioral edge cases, `const`/edition/`#![no_std]` metadata, upstream rustdoc links, and `rust-clippy` candidate notes.
+   - **`C4` type-wall guidelines (`57` total)**: rich before/after examples, behavioral edge cases, `const`/edition/`#![no_std]` metadata, upstream rustdoc links, and `rust-clippy` candidate notes (`cargo xtask export-clippy-candidates`).
 2. **Progressive-Disclosure AI Agent Workflow** — Compact index (`guidelines list`) + on-demand multi-ID deep dive (`explain`) + diff verification (`--diff`), keeping context lean while covering 100% of `C1 + C3 + C4` idioms.
 3. **Fast Read-Only Workspace Scanner** — Respects per-package `rust-version`, `clippy.toml` `msrv`, `rust-toolchain.toml`, `#![no_std]` (`core` / `alloc` / `std`), `const` contexts, `#[rustversion::since]`, `#[allow]` / `#[expect]` / `[lints.clippy]`, and public SemVer boundaries.
    - Zero working-tree or `.git/index` mutation by default (`--write-keep` is the only file-writing flag).
    - Diff-scoped scanning (`--diff [rev]` for Git `merge-base`, Jujutsu `fork_point`, or unified patch via `--diff -`), `--since <1.NN>`, `--clippy-messages <path|->`, and `--check` CI exit codes (`0` clean, `1` findings, `2` error).
    - Reports in `text`, `compact`, `github` (GitHub Actions annotations), and `json` (`cargo_metadata::Message` / `rustfix`-compatible JSONL).
-
----
-
-## Installation
-
-### Prebuilt Binary via `cargo-binstall` (Recommended)
-
-Works on any project regardless of your locally installed Rust toolchain:
-
-```sh
-cargo binstall cargo-modernize
-```
-
-### Prebuilt Binary via Shell Installer (macOS / Linux)
-
-Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.1.0`):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/install.sh | sh
-```
-
-### GitHub Releases
-
-Download a prebuilt archive + `.sha256` checksum for Linux (`x86_64`, `aarch64`), macOS (`aarch64`, `x86_64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/Dankosik/cargo-modernize/releases).
-
-### From Source via `cargo install`
-
-Building `cargo-modernize` from source requires **Rust `1.98+`** (`edition = "2024"`). Once built, the binary analyzes workspaces targeting **any Rust version (`1.56+`)** and **any edition (`2015`–`2024`)**:
-
-```sh
-cargo install cargo-modernize --locked
-```
-
-### AI Coding-Agent Skill (Claude Code, Codex, Cursor, Antigravity)
-
-Install the bundled `rust-modern-guidelines` skill with [`skills`](https://skills.sh):
-
-```sh
-npx skills add Dankosik/cargo-modernize
-```
-
-Or copy [`.agents/skills/rust-modern-guidelines/SKILL.md`](https://github.com/Dankosik/cargo-modernize/blob/main/.agents/skills/rust-modern-guidelines/SKILL.md) into your repository's `.agents/skills/rust-modern-guidelines/` (or `.claude/skills/rust-modern-guidelines/`) directory. Agents will automatically follow the three-step loop:
-
-1. `cargo modernize guidelines list` — load the compact index for the repo's exact MSRV & edition.
-2. `cargo modernize explain <id>...` — pull full before/after examples and edge cases only for relevant idioms.
-3. `cargo modernize --diff --format compact` — verify changed lines after editing.
 
 ---
 

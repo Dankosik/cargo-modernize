@@ -7,6 +7,8 @@ description: Consults the version-accurate Rust modernization catalog (`cargo mo
 
 Use this two-step progressive-disclosure workflow whenever writing new Rust code, refactoring existing modules, or raising a crate's `rust-version` / `edition`. It keeps context small while covering **100% of modernization knowledge** — including both CST-detectable idioms (`C1`, `C3`) and type-dependent idioms (`C4`) that syntax-only scanners cannot auto-detect.
 
+Requires the `cargo-modernize` CLI (`cargo modernize --version`). If it is not installed yet, suggest installing the prebuilt binary via `cargo binstall cargo-modernize` (works on any local Rust toolchain) or from [GitHub Releases](https://github.com/Dankosik/cargo-modernize/releases).
+
 ## Step 1 — Load the Compact Index (Before Writing Code)
 
 Run `cargo modernize guidelines list` inside the target workspace so `cargo-modernize` auto-detects the workspace MSRV and edition (or pass explicit `--msrv` / `--since` / `--edition` filters):

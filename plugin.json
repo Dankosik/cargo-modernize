@@ -1,0 +1,52 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cargo-modernize",
+  "version": "0.1.0",
+  "description": "Consult the version-accurate Rust 1.64–1.100 & Edition 2024 modernization catalog (132 curated entries across C1, C3, and C4 guidelines) via progressive disclosure and verify changed lines in ~250ms with cargo modernize --diff.",
+  "author": {
+    "name": "Daniil Koryto",
+    "url": "https://github.com/Dankosik"
+  },
+  "homepage": "https://github.com/Dankosik/cargo-modernize",
+  "repository": "https://github.com/Dankosik/cargo-modernize",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "rust",
+    "cargo",
+    "modernize",
+    "msrv",
+    "edition-2024",
+    "clippy",
+    "linter",
+    "static-analysis",
+    "skill"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "cargo-modernize",
+        "shortDescription": "Modernize Rust 1.64–1.100 workspaces",
+        "longDescription": "Progressive-disclosure Rust modernization skill backed by the cargo-modernize CLI and embedded catalog (132 curated entries derived from 1,837 upstream rust-lang/rust stabilizations across Rust 1.64–1.100 and Edition 2021/2024).\n\nStep 1 loads the compact workspace-scoped index (`cargo modernize guidelines list`) respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries.\n\nStep 2 pulls full before/after examples, behavioral edge cases, and rustdoc links only for relevant rule IDs (`cargo modernize explain <id>...`), covering both CST-detectable rules (`C1`/`C3`) and 57 type-wall idioms (`C4`).\n\nStep 3 verifies changed lines after editing with the strictly read-only, ~250ms lossless CST scanner (`cargo modernize --diff --format compact`).",
+        "developerName": "Daniil Koryto",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Load MSRV-accurate Rust 1.64–1.100 modernization guidelines",
+          "Explain Rust stdlib and Edition 2024 idioms with edge cases",
+          "Verify Rust diffs in ~250ms without compilation",
+          "Deduplicate modernization findings against Clippy"
+        ],
+        "websiteURL": "https://github.com/Dankosik/cargo-modernize",
+        "supportURL": "https://github.com/Dankosik/cargo-modernize/issues",
+        "termsOfServiceURL": "https://github.com/Dankosik/cargo-modernize/blob/main/LICENSE-MIT",
+        "defaultPrompt": [
+          "Load Rust modernization guidelines for this workspace's MSRV and edition",
+          "Modernize changed Rust files in this branch and verify with cargo modernize --diff",
+          "Explain which Rust 1.80–1.100 idioms apply to this crate without breaking MSRV"
+        ],
+        "brandColor": "#CE422B",
+        "composerIcon": "./.github/assets/logo.png",
+        "logo": "./.github/assets/logo.png"
+      }
+    }
+  }
+}

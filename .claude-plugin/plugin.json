@@ -1,0 +1,23 @@
+{
+  "name": "cargo-modernize",
+  "version": "0.1.0",
+  "description": "Consult the version-accurate Rust 1.64–1.100 & Edition 2024 modernization catalog (132 curated entries across C1, C3, and C4 guidelines) via progressive disclosure and verify changed lines in ~250ms with cargo modernize --diff.",
+  "license": "MIT OR Apache-2.0",
+  "author": {
+    "name": "Daniil Koryto",
+    "url": "https://github.com/Dankosik"
+  },
+  "homepage": "https://github.com/Dankosik/cargo-modernize",
+  "repository": "https://github.com/Dankosik/cargo-modernize",
+  "keywords": [
+    "rust",
+    "cargo",
+    "modernize",
+    "msrv",
+    "edition-2024",
+    "clippy",
+    "linter",
+    "static-analysis",
+    "skill"
+  ]
+}

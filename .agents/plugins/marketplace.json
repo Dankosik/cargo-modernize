@@ -1,0 +1,20 @@
+{
+  "name": "cargo-modernize",
+  "interface": {
+    "displayName": "cargo-modernize"
+  },
+  "plugins": [
+    {
+      "name": "cargo-modernize",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
