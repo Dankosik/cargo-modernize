@@ -37,3 +37,13 @@ pub fn negative(
     let f = NonZeroU32::new(8).ok_or("handled by nonzero-const-block")?;
     Ok((a, b, c, d, e, f))
 }
+
+pub mod generic_nonzero_cases {
+    use core::num::NonZero;
+
+    pub fn generic_min_max() -> (NonZero<u32>, NonZero<i32>) {
+        let a = NonZero::<u32>::new(1).unwrap(); //~ nonzero-min-max
+        let b = core::num::NonZero::<i32>::new(i32::MAX).unwrap(); //~ nonzero-min-max
+        (a, b)
+    }
+}

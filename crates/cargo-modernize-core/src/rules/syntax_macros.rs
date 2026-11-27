@@ -1,6 +1,7 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
 use crate::context::TargetKind;
+use crate::preds::Tri;
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::sugg::{self, ReplacementKind};
@@ -16,6 +17,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     CFG_BOOLEAN_LITERALS,
     PIN_MACRO,
     UNSAFE_EXTERN,
+    UNSAFE_ATTRIBUTES,
     CFG_SELECT,
 ];
 
@@ -26,19 +28,37 @@ pub(crate) const RULES: &[RuleSpec] = &[
 pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
     id: "assert-matches",
     root_kinds: &[SyntaxKind::MACRO_CALL],
-    filter: DetectorFilter::any_ident(&["assert", "debug_assert"]),
+    filter: DetectorFilter::any_ident(&[
+        "assert",
+        "debug_assert",
+        "assert_matches",
+        "debug_assert_matches",
+    ]),
     check: check_assert_matches,
 };
 
 fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) == Some(true) {
-        ctx.reject(n, "`assert_matches!` is not usable in `const` context");
-        return;
-    }
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
         return;
     };
     let Some(path) = mc.path() else { return };
+    if ctx.file_ctx.has_dependency("assert_matches")
+        && ctx.resolves_to(
+            path.syntax(),
+            &[
+                "assert_matches::assert_matches",
+                "assert_matches::debug_assert_matches",
+            ],
+        ) == Tri::Yes
+    {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading);
+        return;
+    }
+    if ctx.in_const(n) == Some(true) {
+        ctx.reject(n, "`assert_matches!` is not usable in `const` context");
+        return;
+    }
     let (core_m, std_m) = if ast_utils::path_eq_segments(path.syntax(), &["assert"])
         || ast_utils::path_eq_segments(path.syntax(), &["core", "assert"])
         || ast_utils::path_eq_segments(path.syntax(), &["std", "assert"])
@@ -352,12 +372,17 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = mc.path() else { return };
-    if ast_utils::path_eq_segments(path.syntax(), &["futures", "pin_mut"])
-        || ast_utils::path_eq_segments(path.syntax(), &["futures_util", "pin_mut"])
-        || ast_utils::path_eq_segments(path.syntax(), &["pin_utils", "pin_mut"])
-        || ast_utils::path_eq_segments(path.syntax(), &["tokio", "pin"])
+    if ctx.resolves_to(
+        path.syntax(),
+        &[
+            "futures::pin_mut",
+            "futures_util::pin_mut",
+            "pin_utils::pin_mut",
+            "tokio::pin",
+        ],
+    ) == Tri::Yes
     {
-        ctx.emit(n.text_range(), None)
+        ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
     }
 }
@@ -408,5 +433,150 @@ fn check_cfg_select(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+    }
+}
+
+// ============================================================================
+// 23. `unsafe-attributes` (1.82::lang::unsafe_attributes, C1)
+// ============================================================================
+
+pub(crate) const UNSAFE_ATTRIBUTES: RuleSpec = RuleSpec {
+    id: "unsafe-attributes",
+    root_kinds: &[SyntaxKind::ATTR],
+    filter: DetectorFilter::any_ident(&["no_mangle", "export_name", "link_section"]),
+    check: check_unsafe_attributes,
+};
+
+fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lexed = LexedBuffer::new(trimmed, edition);
+    let non_noise: Vec<usize> = (0..lexed.len())
+        .filter(|&i| !is_noise_kind(lexed.kind(i)))
+        .collect();
+    if non_noise.is_empty() {
+        return None;
+    }
+
+    let first_kind = lexed.kind(non_noise[0]);
+    let first_text = lexed.text(non_noise[0]);
+    if first_kind == SyntaxKind::IDENT && first_text == "no_mangle" && non_noise.len() == 1 {
+        return Some("unsafe(no_mangle)".to_string());
+    }
+    if first_kind == SyntaxKind::IDENT
+        && matches!(first_text, "export_name" | "link_section")
+        && non_noise
+            .get(1)
+            .is_some_and(|&i| lexed.kind(i) == SyntaxKind::EQ)
+        && non_noise.len() >= 3
+    {
+        return Some(format!("unsafe({trimmed})"));
+    }
+
+    if first_kind == SyntaxKind::IDENT
+        && first_text == "cfg_attr"
+        && non_noise
+            .get(1)
+            .is_some_and(|&i| lexed.kind(i) == SyntaxKind::L_PAREN)
+        && non_noise
+            .last()
+            .is_some_and(|&i| lexed.kind(i) == SyntaxKind::R_PAREN)
+        && non_noise.len() >= 5
+    {
+        // Verify the opening `(` at `non_noise[1]` closes at the final `)`.
+        let mut depth: i32 = 0;
+        for (pos, &tok_idx) in non_noise.iter().enumerate().skip(1) {
+            match lexed.kind(tok_idx) {
+                SyntaxKind::L_PAREN => depth += 1,
+                SyntaxKind::R_PAREN => {
+                    depth -= 1;
+                    if depth == 0 && pos + 1 != non_noise.len() {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return None;
+        }
+
+        let open_end = lexed.text_range(non_noise[1]).end;
+        let close_start = lexed.text_range(*non_noise.last()?).start;
+        let inside = &trimmed[open_end..close_start];
+
+        // First segment is the cfg predicate; only subsequent sub-attribute items are rewritten.
+        let (_, Some(mut rest)) = ast_utils::split_first_top_comma(inside, edition) else {
+            return None;
+        };
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        loop {
+            let seg_offset = inside.len() - rest.len();
+            let (seg, next_rest) = ast_utils::split_first_top_comma(rest, edition);
+            let ws_lead = seg.len() - seg.trim_start().len();
+            let core = seg.trim();
+            if let Some(rewritten_core) = rewrite_unsafe_attr_item(core, edition) {
+                let start = seg_offset + ws_lead;
+                edits.push((start, start + core.len(), rewritten_core));
+            }
+            match next_rest {
+                Some(nr) => rest = nr,
+                None => break,
+            }
+        }
+        if edits.is_empty() {
+            return None;
+        }
+        let mut new_inside = String::with_capacity(inside.len() + edits.len() * 8);
+        let mut cursor = 0;
+        for (start, end, repl) in edits {
+            new_inside.push_str(&inside[cursor..start]);
+            new_inside.push_str(&repl);
+            cursor = end;
+        }
+        new_inside.push_str(&inside[cursor..]);
+        return Some(format!(
+            "{}{}{}",
+            &trimmed[..open_end],
+            new_inside,
+            &trimmed[close_start..]
+        ));
+    }
+
+    None
+}
+
+fn check_unsafe_attributes(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(attr) = ast::Attr::cast(n.clone()) else {
+        return;
+    };
+    if attr.excl_token().is_some() {
+        return;
+    }
+    let toks: Vec<_> = non_noise_tokens(n).collect();
+    if toks.len() < 4
+        || toks[0].kind() != SyntaxKind::POUND
+        || toks[1].kind() != SyntaxKind::L_BRACK
+        || toks.last().is_none_or(|t| t.kind() != SyntaxKind::R_BRACK)
+    {
+        return;
+    }
+    let span_start = toks[0].text_range().start();
+    let span_end = toks.last().unwrap().text_range().end();
+    let n_start = usize::from(n.text_range().start());
+    let inner_start = usize::from(toks[1].text_range().end()) - n_start;
+    let inner_end = usize::from(toks.last().unwrap().text_range().start()) - n_start;
+    let full = n.text().to_string();
+    let Some(inner) = full.get(inner_start..inner_end) else {
+        return;
+    };
+    if let Some(rewritten) = rewrite_unsafe_attr_item(inner, ctx.edition()) {
+        ctx.emit(
+            TextRange::new(span_start, span_end),
+            Some(format!("#[{rewritten}]")),
+        )
+        .replacement_kind(ReplacementKind::Attr);
     }
 }

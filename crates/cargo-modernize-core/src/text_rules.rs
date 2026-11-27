@@ -18,6 +18,8 @@ pub struct TextRuleSpec {
     pub id: String,
     #[serde(default)]
     pub aliases: Vec<String>,
+    #[serde(default)]
+    pub requires: Vec<String>,
     pub since: RustMinorVersion,
     #[serde(default)]
     pub edition: Option<RustEdition>,

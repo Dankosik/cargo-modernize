@@ -2314,13 +2314,14 @@ fn compute_lib_triage_hint(
 ) -> Option<TriageHint> {
     if matches!(
         feature,
-        "generic_nonzero" | "c_size_t" | "io_Safety" | "non_zero"
+        "generic_nonzero" | "c_size_t" | "io_safety" | "non_zero"
     ) {
         return Some(TriageHint::NonDeprecatedAliasCompanion);
     }
-    if grouped
-        .iter()
-        .any(|i| matches!(i.item_kind, ItemKind::CratePromotion | ItemKind::Reexport))
+    if !grouped.is_empty()
+        && grouped
+            .iter()
+            .all(|i| matches!(i.item_kind, ItemKind::CratePromotion | ItemKind::Reexport))
     {
         return Some(TriageHint::PreludeOrPromotion);
     }
@@ -2685,4 +2686,53 @@ pub(crate) fn extract_kv(text: &str, key: &str) -> Option<String> {
         rest = &rest[pos + key.len()..];
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_item(kind: ItemKind) -> InventoryItem {
+        InventoryItem {
+            item_kind: kind,
+            family: None,
+            paths: Vec::new(),
+            trait_ref: None,
+            self_types: Vec::new(),
+            where_bounds: None,
+            previously_in: None,
+            previous_since: None,
+            reexport_of: None,
+            is_prelude: None,
+            signature: None,
+            before_signature: None,
+            after_signature: None,
+            body: None,
+            methods: Vec::new(),
+            docs_url: None,
+        }
+    }
+
+    #[test]
+    fn mixed_items_with_reexport_do_not_yield_prelude_or_promotion() {
+        let mixed = vec![
+            dummy_item(ItemKind::Struct),
+            dummy_item(ItemKind::AssocFn),
+            dummy_item(ItemKind::Reexport),
+        ];
+        assert_eq!(compute_lib_triage_hint("new_range_api", &[], &mixed), None);
+
+        let pure_promos = vec![
+            dummy_item(ItemKind::CratePromotion),
+            dummy_item(ItemKind::Reexport),
+        ];
+        assert_eq!(
+            compute_lib_triage_hint("error_in_core", &[], &pure_promos),
+            Some(TriageHint::PreludeOrPromotion)
+        );
+        assert_eq!(
+            compute_lib_triage_hint("io_safety", &[], &[]),
+            Some(TriageHint::NonDeprecatedAliasCompanion)
+        );
+    }
 }

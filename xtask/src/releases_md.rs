@@ -63,12 +63,22 @@ pub(crate) fn parse_releases_md(src: &str) -> BTreeMap<RustMinorVersion, Release
 
     let mut out: BTreeMap<RustMinorVersion, ReleaseNotesSectionData> = BTreeMap::new();
     for (ver, patch, start, end) in blocks {
-        if patch != 0 {
-            continue;
-        }
         let slice = &lines[start..end];
         let parsed = parse_single_release_block(slice);
-        out.insert(ver, parsed);
+        if patch == 0 || !parsed.notes.is_empty() || !parsed.stabilized_api_bullets.is_empty() {
+            let entry = out.entry(ver).or_insert_with(|| ReleaseNotesSectionData {
+                status: parsed.status,
+                notes: Vec::new(),
+                stabilized_api_bullets: Vec::new(),
+            });
+            if patch == 0 {
+                entry.status = parsed.status;
+            }
+            entry.notes.extend(parsed.notes);
+            entry
+                .stabilized_api_bullets
+                .extend(parsed.stabilized_api_bullets);
+        }
     }
     out
 }
@@ -99,6 +109,7 @@ fn canonical_section(raw: &str) -> Option<(&'static str, &'static str, bool)> {
         .replace("stabilised", "stabilized");
     match norm.as_str() {
         "language" => Some(("Language", "language", false)),
+        "compiler" => Some(("Compiler", "compiler", false)),
         "libraries" => Some(("Libraries", "libraries", false)),
         "cargo" => Some(("Cargo", "cargo", false)),
         "rustdoc" => Some(("Rustdoc", "rustdoc", false)),
@@ -226,19 +237,33 @@ fn parse_single_release_block(lines: &[&str]) -> ReleaseNotesSectionData {
             continue;
         }
 
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
+        let is_indented = raw.starts_with("  ") || raw.starts_with('\t');
+        if !is_indented
+            && let Some(rest) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
         {
             flush_bullet(&mut active_bullet, current_sec, &mut data);
             if current_sec.is_some() {
                 active_bullet = Some(rest.trim().to_string());
             }
-        } else if (raw.starts_with("  ") || raw.starts_with('\t'))
-            && let Some(ref mut cur) = active_bullet
-        {
-            cur.push(' ');
-            cur.push_str(trimmed);
+        } else if is_indented && let Some(ref mut cur) = active_bullet {
+            if let Some(sub) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+            {
+                let sub_clean = sub.trim();
+                if !sub_clean.is_empty() {
+                    if !cur.ends_with([':', ';', '.', ',']) {
+                        cur.push(';');
+                    }
+                    cur.push(' ');
+                    cur.push_str(sub_clean);
+                }
+            } else {
+                cur.push(' ');
+                cur.push_str(trimmed);
+            }
         } else {
             flush_bullet(&mut active_bullet, current_sec, &mut data);
         }
@@ -424,5 +449,38 @@ Compatibility notes
         );
         assert_eq!(d.stabilized_api_bullets.len(), 1);
         assert_eq!(d.stabilized_api_bullets[0].code_spans, vec!["bool::toggle"]);
+    }
+
+    #[test]
+    fn parses_compiler_folds_nested_subbullets_and_patch_releases() {
+        let md = r#"
+Version 1.90.1 (2025-10-01)
+==========================
+
+Compiler
+--------
+- [Fix LLD flag handling](https://github.com/rust-lang/rust/pull/140001)
+
+Version 1.90.0 (2025-09-18)
+==========================
+
+Compiler
+--------
+- [Use LLD by default on x86_64-unknown-linux-gnu](https://github.com/rust-lang/rust/pull/140000):
+  - First sub-bullet
+  - Second sub-bullet
+"#;
+        let map = parse_releases_md(md);
+        let d = &map[&RustMinorVersion::new(1, 90)];
+        assert_eq!(d.notes.len(), 2);
+        assert_eq!(d.notes[0].section, "Compiler");
+        assert!(d.notes[0].text.contains("Fix LLD flag handling"));
+        assert_eq!(d.notes[1].section, "Compiler");
+        assert!(
+            d.notes[1].text.contains("First sub-bullet")
+                && d.notes[1].text.contains("Second sub-bullet"),
+            "nested sub-bullets must fold into parent bullet: {}",
+            d.notes[1].text
+        );
     }
 }

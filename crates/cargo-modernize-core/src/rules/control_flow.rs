@@ -16,6 +16,7 @@ use crate::syntax_adapter::{
 
 pub(crate) const RULES: &[RuleSpec] = &[
     LET_ELSE,
+    LET_CHAINS,
     BOOL_OK_OR,
     TASK_READY,
     IF_LET_GUARD,
@@ -922,4 +923,188 @@ fn check_bool_toggle(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ctx.emit(n.text_range(), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![lhs.text_range()]);
+}
+
+// ============================================================================
+// 24. `let-chains` (1.88::lang::let_chains + Edition 2024, C3)
+// ============================================================================
+
+pub(crate) const LET_CHAINS: RuleSpec = RuleSpec {
+    id: "let-chains",
+    root_kinds: &[SyntaxKind::IF_EXPR],
+    filter: DetectorFilter::tokens(&[SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
+    check: check_let_chains,
+};
+
+fn single_nested_if_without_else(if_expr: &ast::IfExpr) -> Option<ast::IfExpr> {
+    if if_expr.else_branch().is_some() {
+        return None;
+    }
+    let then_blk = if_expr.then_branch()?;
+    // Skip `async`/`unsafe`/`try`/`const`/`label:` blocks with modifiers.
+    if then_blk.syntax().children_with_tokens().any(|el| match el {
+        crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
+        crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
+    }) {
+        return None;
+    }
+    let stmt_list = then_blk.stmt_list()?;
+    if stmt_list
+        .syntax()
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return None;
+    }
+    let mut children = stmt_list.syntax().children();
+    let only = children.next()?;
+    if children.next().is_some() {
+        return None;
+    }
+    let inner_node = if only.kind() == SyntaxKind::EXPR_STMT {
+        if only.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return None;
+        }
+        only.first_child()?
+    } else {
+        only
+    };
+    if inner_node.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+        return None;
+    }
+    let inner_if = ast::IfExpr::cast(inner_node)?;
+    if inner_if.else_branch().is_some() {
+        return None;
+    }
+    Some(inner_if)
+}
+
+fn cond_calls_lock_or_borrow_guard(cond: &SyntaxNode) -> bool {
+    cond.descendants().any(|sub| {
+        ast_utils::match_method_call(&sub).is_some_and(|(_, m, _)| {
+            matches!(
+                strip_raw_ident(m.text()),
+                "lock"
+                    | "try_lock"
+                    | "read"
+                    | "try_read"
+                    | "write"
+                    | "try_write"
+                    | "borrow"
+                    | "try_borrow"
+                    | "borrow_mut"
+                    | "try_borrow_mut"
+            )
+        })
+    })
+}
+
+fn collect_collapsible_if_chain(outer: &ast::IfExpr) -> Option<(Vec<SyntaxNode>, SyntaxNode)> {
+    let first_cond = outer.condition()?.syntax().clone();
+    let mut conds = vec![first_cond];
+    let mut current = outer.clone();
+    while let Some(next_if) = single_nested_if_without_else(&current) {
+        let next_cond = next_if.condition()?.syntax().clone();
+        conds.push(next_cond);
+        current = next_if;
+    }
+    if conds.len() < 2 {
+        return None;
+    }
+    let inner_then = current.then_branch()?.syntax().clone();
+    Some((conds, inner_then))
+}
+
+fn is_handled_by_outer_let_chain(if_node: &SyntaxNode) -> bool {
+    let mut cur = if_node.parent();
+    // Climb through optional `EXPR_STMT` -> `STMT_LIST` -> `BLOCK_EXPR` -> parent `IF_EXPR`.
+    if cur
+        .as_ref()
+        .is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT)
+    {
+        cur = cur.and_then(|p| p.parent());
+    }
+    let Some(stmt_list) = cur.filter(|p| p.kind() == SyntaxKind::STMT_LIST) else {
+        return false;
+    };
+    let Some(outer_if_node) = stmt_list.parent().and_then(|b| b.parent()) else {
+        return false;
+    };
+    let Some(outer_if) = ast::IfExpr::cast(outer_if_node) else {
+        return false;
+    };
+    let Some((conds, _)) = collect_collapsible_if_chain(&outer_if) else {
+        return false;
+    };
+    if !conds.iter().any(is_let_condition) {
+        return false;
+    }
+    if !is_let_condition(&conds[0]) && cond_calls_lock_or_borrow_guard(&conds[0]) {
+        return false;
+    }
+    single_nested_if_without_else(&outer_if).is_some_and(|inner| inner.syntax() == if_node)
+}
+
+fn format_let_chain_cond(cond: &SyntaxNode, target_indent: &str, ctx: &RuleCtx<'_>) -> String {
+    let peeled = ast_utils::peel_parens(cond);
+    let rendered = sugg::reindent_node(cond, target_indent, ctx);
+    let is_or = !is_let_condition(&peeled)
+        && peeled.kind() == SyntaxKind::BIN_EXPR
+        && peeled
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::PIPE2);
+    if is_or {
+        // Wrap `||` unless `cond` itself already preserves outer parens.
+        let trimmed = rendered.trim();
+        if trimmed.starts_with('(') && trimmed.ends_with(')') {
+            rendered
+        } else {
+            format!("({trimmed})")
+        }
+    } else {
+        rendered
+    }
+}
+
+fn check_let_chains(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(outer) = ast::IfExpr::cast(n.clone()) else {
+        return;
+    };
+    if is_handled_by_outer_let_chain(n) {
+        return;
+    }
+    let Some((conds, inner_then)) = collect_collapsible_if_chain(&outer) else {
+        return;
+    };
+    if !conds.iter().any(is_let_condition) {
+        return;
+    }
+    let outer_is_bool = !is_let_condition(&conds[0]);
+    if outer_is_bool && cond_calls_lock_or_borrow_guard(&conds[0]) {
+        ctx.reject(
+            n,
+            "outer boolean condition calls a lock/borrow guard method whose temporary lifetime would extend across the `let` chain",
+        );
+        return;
+    }
+    let target_indent = ctx.line_indent(n);
+    let rendered_conds: Vec<String> = conds
+        .iter()
+        .map(|c| format_let_chain_cond(c, target_indent, ctx))
+        .collect();
+    let body_txt = sugg::reindent_node(&inner_then, target_indent, ctx);
+    let repl = format!("if {} {body_txt}", rendered_conds.join(" && "));
+    let mut holes: Vec<_> = conds.iter().map(SyntaxNode::text_range).collect();
+    holes.push(inner_then.text_range());
+
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Reading)
+        .preserved_holes(holes);
+    if outer_is_bool {
+        eb = eb.downgrade_to_check(
+            "verify temporary drop order in outer boolean condition when collapsing into a `let` chain",
+        );
+    }
+    let _ = eb;
 }

@@ -11,20 +11,65 @@ use crate::syntax_adapter::{
 };
 use rustc_hash::FxHashSet;
 
-pub(crate) const RULES: &[RuleSpec] = &[STD_LAZY_LOCK];
+pub(crate) const RULES: &[RuleSpec] = &[STD_LAZY_LOCK, STD_ONCE_LOCK];
 
 // ============================================================================
-// 8. `std-lazy-lock` (1.80::lib::lazy_cell, C1, `std`)
+// 8. `std-lazy-lock` (1.80::lib::lazy_cell, C1, `std` / `core::cell`)
 // ============================================================================
 
 pub(crate) const STD_LAZY_LOCK: RuleSpec = RuleSpec {
     id: "std-lazy-lock",
-    root_kinds: &[SyntaxKind::STATIC],
-    filter: DetectorFilter::any_ident(&["Lazy", "OnceLock"]),
+    root_kinds: &[
+        SyntaxKind::STATIC,
+        SyntaxKind::MACRO_CALL,
+        SyntaxKind::PATH_TYPE,
+    ],
+    filter: DetectorFilter::any_ident(&["Lazy", "OnceLock", "lazy_static"]),
     check: check_std_lazy_lock,
 };
 
+pub(crate) const STD_ONCE_LOCK: RuleSpec = RuleSpec {
+    id: "std-once-lock",
+    root_kinds: &[SyntaxKind::PATH_TYPE, SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["OnceCell"]),
+    check: check_std_once_lock,
+};
+
 fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if let Some(mc) = ast::MacroCall::cast(n.clone()) {
+        if !ctx.file_ctx.has_dependency("lazy_static") || !ctx.supports_std(n) {
+            return;
+        }
+        let Some(path) = mc.path() else { return };
+        let resolved = ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]);
+        if resolved == Tri::Yes
+            || (resolved == Tri::Unknown
+                && ast_utils::path_eq_segments(path.syntax(), &["lazy_static"]))
+        {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading);
+        }
+        return;
+    }
+
+    if let Some(path_ty) = ast::PathType::cast(n.clone()) {
+        if n.parent().is_some_and(|p| p.kind() == SyntaxKind::STATIC) {
+            return;
+        }
+        if !ctx.file_ctx.has_dependency("once_cell") {
+            return;
+        }
+        let Some(path) = path_ty.path() else { return };
+        let is_unsync = ctx.resolves_to(path.syntax(), &["once_cell::unsync::Lazy"]) == Tri::Yes;
+        let is_sync = ctx.supports_std(n)
+            && ctx.resolves_to(path.syntax(), &["once_cell::sync::Lazy"]) == Tri::Yes;
+        if is_unsync || is_sync {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Build);
+        }
+        return;
+    }
+
     let Some(st) = ast::Static::cast(n.clone()) else {
         return;
     };
@@ -37,7 +82,10 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(path) = path_ty.path() else { return };
 
     // Form 1: `static X: once_cell::sync::Lazy<T> = Lazy::new(|| ...);` -> `std::sync::LazyLock<T>`
-    if ctx.resolves_to(path.syntax(), &["once_cell::sync::Lazy"]) == Tri::Yes {
+    if ctx.file_ctx.has_dependency("once_cell")
+        && ctx.supports_std(n)
+        && ctx.resolves_to(path.syntax(), &["once_cell::sync::Lazy"]) == Tri::Yes
+    {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Build);
         return;
@@ -45,6 +93,9 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     // Form 2: Private `static X: std::sync::OnceLock<T> = OnceLock::new();` with a single
     // non-capturing `X.get_or_init(|| ...)` / `X.get_or_init(init_fn)` in its lexical owner scope.
+    if !ctx.supports_std(n) {
+        return;
+    }
     if st.visibility().is_some() || st.mut_token().is_some() {
         return;
     }
@@ -942,5 +993,70 @@ fn expr_captures_outer(
         _ => node
             .children()
             .any(|c| expr_captures_outer(&c, outer, inner_shadowed, forbid_self_ty)),
+    }
+}
+
+// ============================================================================
+// 33. `std-once-lock` (1.70::lib::once_cell, C1, `core`/`std`)
+// ============================================================================
+
+fn parent_binding_has_explicit_ty(expr_node: &SyntaxNode) -> bool {
+    let Some(parent) = expr_node.parent() else {
+        return false;
+    };
+    if let Some(st) = ast::Static::cast(parent.clone()) {
+        return st.ty().is_some();
+    }
+    if let Some(c) = ast::Const::cast(parent.clone()) {
+        return c.ty().is_some();
+    }
+    if let Some(ls) = ast::LetStmt::cast(parent) {
+        return ls.ty().is_some();
+    }
+    false
+}
+
+fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.file_ctx.has_dependency("once_cell") {
+        return;
+    }
+    if let Some(path_ty) = ast::PathType::cast(n.clone()) {
+        let Some(path) = path_ty.path() else { return };
+        let is_unsync =
+            ctx.resolves_to(path.syntax(), &["once_cell::unsync::OnceCell"]) == Tri::Yes;
+        let is_sync = ctx.supports_std(n)
+            && ctx.resolves_to(path.syntax(), &["once_cell::sync::OnceCell"]) == Tri::Yes;
+        if is_unsync || is_sync {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Build);
+        }
+        return;
+    }
+
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if !args.is_empty() || parent_binding_has_explicit_ty(n) {
+        return;
+    }
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    if !path
+        .segment()
+        .and_then(|s| s.name_ref())
+        .and_then(|nr| nr.ident_token())
+        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+    {
+        return;
+    }
+    let Some(qual) = path.qualifier() else { return };
+    let is_unsync = ctx.resolves_to(qual.syntax(), &["once_cell::unsync::OnceCell"]) == Tri::Yes;
+    let is_sync = ctx.supports_std(n)
+        && ctx.resolves_to(qual.syntax(), &["once_cell::sync::OnceCell"]) == Tri::Yes;
+    if is_unsync || is_sync {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Build);
     }
 }

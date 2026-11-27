@@ -71,3 +71,16 @@ impl<T> GenericBox<T> {
         *GEN_SELF.get_or_init(|| core::mem::size_of::<Self>())
     }
 }
+
+pub mod ext_lazy_cases {
+    use lazy_static::lazy_static;
+    use once_cell::unsync::Lazy as UnsyncLazy;
+
+    lazy_static! { //~ std-lazy-lock
+        static ref GREETING: String = String::from("hello");
+    }
+
+    pub struct Holder {
+        pub field: UnsyncLazy<Vec<u8>>, //~ std-lazy-lock
+    }
+}

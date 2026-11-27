@@ -1,24 +1,30 @@
 //! Memory, pointer, cell, synchronization, and `core::ffi` modernization rules.
 
 use crate::engine::subtree_has_escaping_control_flow;
+use crate::inventory::RustMinorVersion;
 use crate::preds::{Tri, is_place_expr, is_pure_value_expr, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
+    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
+    strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
     ARC_UNWRAP_OR_CLONE,
     CELL_UPDATE,
     LOCAL_KEY_CELL_UPDATE,
+    LOCAL_KEY_CELL_METHODS,
     BOX_INTO_NON_NULL,
     NON_NULL_FROM_REF,
     PTR_ADDR_EQ,
     SIZE_OF_PRELUDE,
     CORE_FFI_C_TYPES,
+    DROP_GUARD,
+    RAW_REF_OP,
+    OFFSET_OF_MACRO,
 ];
 
 // ============================================================================
@@ -648,4 +654,318 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 "`core::ffi::*` also exports `CStr`/`FromBytesWithNulError`; check for name clashes",
             );
     }
+}
+
+// ============================================================================
+// 27. `drop-guard` (1.100::lib::drop_guard, C1 advisory for `scopeguard`)
+// ============================================================================
+
+pub(crate) const DROP_GUARD: RuleSpec = RuleSpec {
+    id: "drop-guard",
+    root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::any_ident(&["guard", "defer"]),
+    check: check_drop_guard,
+};
+
+fn check_drop_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.file_ctx.has_dependency("scopeguard") {
+        return;
+    }
+    let matched = if let Some((callee, args)) = ast_utils::match_call(n) {
+        args.len() == 2
+            && ctx.resolves_to(&ast_utils::peel_parens(&callee), &["scopeguard::guard"]) == Tri::Yes
+    } else if let Some(mc) = ast::MacroCall::cast(n.clone())
+        && let Some(path) = mc.path()
+    {
+        ctx.resolves_to(path.syntax(), &["scopeguard::defer"]) == Tri::Yes
+    } else {
+        false
+    };
+    if matched {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading);
+    }
+}
+
+// ============================================================================
+// 28. `raw-ref-op` (1.82::lang::raw_ref_op, C1)
+// ============================================================================
+
+pub(crate) const RAW_REF_OP: RuleSpec = RuleSpec {
+    id: "raw-ref-op",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::any_ident(&["addr_of", "addr_of_mut"]),
+    check: check_raw_ref_op,
+};
+
+fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
+    let raw = mc.token_tree()?.syntax().text().to_string();
+    if raw.len() < 2 {
+        return None;
+    }
+    let valid_delims = (raw.starts_with('(') && raw.ends_with(')'))
+        || (raw.starts_with('[') && raw.ends_with(']'))
+        || (raw.starts_with('{') && raw.ends_with('}'));
+    valid_delims.then(|| raw[1..raw.len() - 1].to_string())
+}
+
+fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(macro_expr) = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else {
+        return;
+    };
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    let op = if ctx.resolves_to(path.syntax(), &["core::ptr::addr_of", "std::ptr::addr_of"])
+        == Tri::Yes
+    {
+        "&raw const"
+    } else if ctx.resolves_to(
+        path.syntax(),
+        &["core::ptr::addr_of_mut", "std::ptr::addr_of_mut"],
+    ) == Tri::Yes
+    {
+        "&raw mut"
+    } else {
+        return;
+    };
+    let Some(interior) = macro_tt_interior(&mc) else {
+        return;
+    };
+    let trimmed = interior.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let (expr_src, extra) = ast_utils::split_first_top_comma(trimmed, ctx.edition());
+    if extra.is_some_and(|rest| !rest.trim().is_empty()) {
+        return;
+    }
+    let expr_src = expr_src.trim();
+    if expr_src.is_empty() {
+        return;
+    }
+    let Ok(parsed_inner) = parse_snippet(expr_src, FragmentEntryPoint::Expr, ctx.edition()) else {
+        return;
+    };
+    let peeled_inner = ast_utils::peel_parens(&parsed_inner);
+    let inner_has_outer_parens = peeled_inner != parsed_inner;
+    let needs_inner_parens = !inner_has_outer_parens
+        && matches!(
+            peeled_inner.kind(),
+            SyntaxKind::BIN_EXPR
+                | SyntaxKind::CAST_EXPR
+                | SyntaxKind::RANGE_EXPR
+                | SyntaxKind::CLOSURE_EXPR
+                | SyntaxKind::RETURN_EXPR
+                | SyntaxKind::BREAK_EXPR
+        );
+    let rendered_operand = if needs_inner_parens {
+        format!("({expr_src})")
+    } else {
+        expr_src.to_string()
+    };
+
+    let needs_outer_parens = macro_expr.parent().is_some_and(|p| match p.kind() {
+        SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR => {
+            p.first_child().as_ref() == Some(&macro_expr)
+        }
+        SyntaxKind::TRY_EXPR | SyntaxKind::AWAIT_EXPR => true,
+        SyntaxKind::CALL_EXPR => p.first_child().as_ref() == Some(&macro_expr),
+        _ => false,
+    });
+
+    let repl = if needs_outer_parens {
+        format!("({op} {rendered_operand})")
+    } else {
+        format!("{op} {rendered_operand}")
+    };
+    ctx.emit(ast_utils::non_attr_range(&macro_expr), Some(repl));
+}
+
+// ============================================================================
+// 29. `local-key-cell-methods` (1.73::lib::local_key_cell_methods, C3)
+// ============================================================================
+
+pub(crate) const LOCAL_KEY_CELL_METHODS: RuleSpec = RuleSpec {
+    id: "local-key-cell-methods",
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["with"]),
+    check: check_local_key_cell_methods,
+};
+
+fn peel_closure_stmt_body(body: &SyntaxNode) -> (SyntaxNode, bool) {
+    let peeled = ast_utils::peel_blocks_and_parens(body);
+    if peeled.kind() == SyntaxKind::BLOCK_EXPR
+        && peeled.children_with_tokens().all(|el| match el {
+            crate::syntax_adapter::NodeOrToken::Token(t) => t.kind().is_trivia(),
+            crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() == SyntaxKind::STMT_LIST,
+        })
+        && let Some(stmt_list) = peeled
+            .children()
+            .find(|c| c.kind() == SyntaxKind::STMT_LIST)
+        && !stmt_list.children().any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        let mut children = stmt_list.children();
+        if let Some(only) = children.next()
+            && children.next().is_none()
+            && only.kind() == SyntaxKind::EXPR_STMT
+            && !only.children().any(|c| c.kind() == SyntaxKind::ATTR)
+            && let Some(inner) = only.first_child()
+        {
+            let has_semi = only
+                .children_with_tokens()
+                .any(|el| el.kind() == SyntaxKind::SEMICOLON);
+            return (ast_utils::peel_parens(&inner), has_semi);
+        }
+    }
+    (peeled, false)
+}
+
+fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+        return;
+    };
+    if strip_raw_ident(m.text()) != "with" || args.len() != 1 {
+        return;
+    }
+    let Some(closure) = ast::ClosureExpr::cast(ast_utils::peel_parens(&args[0])) else {
+        return;
+    };
+    if closure.async_token().is_some()
+        || closure.const_token().is_some()
+        || closure.ret_type().is_some()
+    {
+        return;
+    }
+    let Some(param_list) = closure.param_list() else {
+        return;
+    };
+    let mut params = param_list.params();
+    let Some(only_param) = params.next() else {
+        return;
+    };
+    if params.next().is_some() || only_param.ty().is_some() {
+        return;
+    }
+    let Some((param, body_raw)) = ast_utils::match_closure_1(&args[0]) else {
+        return;
+    };
+    let (body, had_semi) = peel_closure_stmt_body(&body_raw);
+    let Some((c_recv, cm, c_args)) = ast_utils::match_method_call(&body) else {
+        return;
+    };
+    let cm_name = strip_raw_ident(cm.text());
+    let target_indent = ctx.line_indent(n);
+
+    // Cell direct shortcuts: `c.get()`, `c.take()`, `c.set(v)`, `c.replace(v)`
+    if ast_utils::path_eq_segments(&c_recv, &[&param]) {
+        let repl_opt = match (cm_name, c_args.len()) {
+            ("get" | "take", 0) => Some((
+                format!("{}.{cm_name}()", sugg::recv(&recv)),
+                vec![recv.text_range()],
+            )),
+            ("set" | "replace", 1)
+                if !ast_utils::mentions_ident(&c_args[0], &param)
+                    && !subtree_has_escaping_control_flow(&c_args[0]) =>
+            {
+                let v_txt = sugg::reindent_node(&c_args[0], target_indent, ctx);
+                Some((
+                    format!("{}.{cm_name}({v_txt})", sugg::recv(&recv)),
+                    vec![recv.text_range(), c_args[0].text_range()],
+                ))
+            }
+            _ => None,
+        };
+        if let Some((repl, holes)) = repl_opt {
+            let final_repl = if had_semi && cm_name != "set" {
+                // Semicolon in block dropped the value of `get`/`take`/`replace`; keep unit semantics.
+                format!("{{ let _ = {repl}; }}")
+            } else {
+                repl
+            };
+            ctx.emit(n.text_range(), Some(final_repl))
+                .verified_by(VerifiedBy::Build)
+                .preserved_holes(holes);
+        }
+        return;
+    }
+
+    // RefCell borrow shortcuts: `KEY.with(|s| s.borrow().foo(...))` / `s.borrow_mut().foo(...)`
+    if !matches!(cm_name, "map" | "map_split" | "filter_map" | "leak")
+        && let Some((cell_var, bm, b_args)) = ast_utils::match_method_call(&c_recv)
+        && b_args.is_empty()
+        && ast_utils::path_eq_segments(&cell_var, &[&param])
+        && !c_args.iter().any(|a| ast_utils::mentions_ident(a, &param))
+    {
+        let target = match strip_raw_ident(bm.text()) {
+            "borrow" => "with_borrow",
+            "borrow_mut" => "with_borrow_mut",
+            _ => return,
+        };
+        let b_start = usize::from(body.text_range().start());
+        let recv_end = usize::from(c_recv.text_range().end()) - b_start;
+        let body_text = body.text().to_string();
+        let Some(suffix) = body_text.get(recv_end..) else {
+            return;
+        };
+        let closure_body = if had_semi {
+            format!("{{ {param}{suffix}; }}")
+        } else {
+            format!("{param}{suffix}")
+        };
+        let repl = format!("{}.{target}(|{param}| {closure_body})", sugg::recv(&recv));
+        ctx.emit(n.text_range(), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![recv.text_range(), body.text_range()]);
+    }
+}
+
+// ============================================================================
+// 30. `offset-of-macro` (1.77::lib::offset_of, C1 advisory for `memoffset`)
+// ============================================================================
+
+pub(crate) const OFFSET_OF_MACRO: RuleSpec = RuleSpec {
+    id: "offset-of-macro",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::all_idents(&["offset_of"]),
+    check: check_offset_of_macro,
+};
+
+fn check_offset_of_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.file_ctx.has_dependency("memoffset") {
+        return;
+    }
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    if ctx.resolves_to(path.syntax(), &["memoffset::offset_of"]) != Tri::Yes {
+        return;
+    }
+    let Some(interior) = macro_tt_interior(&mc) else {
+        return;
+    };
+    let (ty_src, Some(field_tail)) = ast_utils::split_first_top_comma(&interior, ctx.edition())
+    else {
+        return;
+    };
+    if ty_src.trim().is_empty() {
+        return;
+    }
+    let (field_src, extra) = ast_utils::split_first_top_comma(field_tail, ctx.edition());
+    let field_trimmed = field_src.trim();
+    if field_trimmed.is_empty() || extra.is_some_and(|r| !r.trim().is_empty()) {
+        return;
+    }
+    if field_trimmed.contains('.') && ctx.node_ctx(n).effective_msrv < RustMinorVersion::new(1, 82)
+    {
+        ctx.reject(
+            n,
+            "nested field paths in `core::mem::offset_of!` require Rust >= 1.82",
+        );
+        return;
+    }
+    ctx.emit(ast_utils::non_attr_range(n), None)
+        .verified_by(VerifiedBy::Build);
 }

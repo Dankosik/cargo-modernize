@@ -112,3 +112,11 @@ pub fn negative_pattern_bindings_and_min_ok_or(opt: Option<u32>, slice: &[u32]) 
     out.push(NonZeroU32::new(1).ok_or("handled by nonzero-min-max")?);
     Ok(out)
 }
+
+pub mod generic_nonzero_cases {
+    use core::num::NonZero;
+
+    pub fn generic_const_nz() -> NonZero<u32> {
+        const { NonZero::<u32>::new(16).unwrap() } //~ nonzero-const-block
+    }
+}

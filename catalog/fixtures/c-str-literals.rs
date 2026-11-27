@@ -16,3 +16,15 @@ pub fn negative_unwrap_edge_cases() -> (&'static CStr, &'static CStr) {
     let b = CStr::from_bytes_with_nul(b"foo\\0").unwrap();
     (a, b)
 }
+
+pub const UNCHECKED_CONST: &CStr = unsafe { CStr::from_bytes_with_nul_unchecked(b"unchecked\0") }; //~ c-str-literals
+
+/// # Safety
+/// Caller assumes nothing.
+pub unsafe fn inside_unsafe_fn() -> &'static CStr {
+    unsafe { CStr::from_bytes_with_nul_unchecked(b"raw_unchecked\0") } //~ c-str-literals
+}
+
+pub fn negative_unchecked() {
+    let _neg_unchecked = unsafe { CStr::from_bytes_with_nul_unchecked(b"a\x00b\0") };
+}

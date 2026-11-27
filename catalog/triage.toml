@@ -1519,8 +1519,8 @@ checked-sources = ["catalog/inventory/1.70.toml"]
 [[entry]]
 key = "1.70::lib::once_cell"
 since = "1.70"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["std-once-lock"]
 checked-sources = ["catalog/inventory/1.70.toml"]
 
 [[entry]]
@@ -2493,8 +2493,8 @@ checked-sources = ["catalog/inventory/1.73.toml"]
 [[entry]]
 key = "1.73::lib::local_key_cell_methods"
 since = "1.73"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["local-key-cell-methods"]
 checked-sources = ["catalog/inventory/1.73.toml"]
 
 [[entry]]
@@ -2682,8 +2682,8 @@ checked-sources = ["catalog/inventory/1.74.toml"]
 [[entry]]
 key = "1.74::lib::io_error_other"
 since = "1.74"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["io-error-other"]
 checked-sources = ["catalog/inventory/1.74.toml"]
 
 [[entry]]
@@ -3097,9 +3097,8 @@ checked-sources = ["catalog/inventory/1.75.toml"]
 [[entry]]
 key = "1.75::lib::option_as_slice"
 since = "1.75"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["option-as-slice"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.75.toml"]
 
 [[entry]]
@@ -3365,9 +3364,8 @@ checked-sources = ["catalog/inventory/1.76.toml"]
 [[entry]]
 key = "1.76::lib::result_option_inspect"
 since = "1.76"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["result-option-inspect"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.76.toml"]
 
 [[entry]]
@@ -3597,8 +3595,8 @@ checked-sources = ["catalog/inventory/1.77.toml"]
 [[entry]]
 key = "1.77::lib::file_create_new"
 since = "1.77"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["file-create-new"]
 checked-sources = ["catalog/inventory/1.77.toml"]
 
 [[entry]]
@@ -3618,8 +3616,8 @@ checked-sources = ["catalog/inventory/1.77.toml"]
 [[entry]]
 key = "1.77::lib::offset_of"
 since = "1.77"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "rule"
+rules = ["offset-of-macro"]
 checked-sources = ["catalog/inventory/1.77.toml"]
 
 [[entry]]
@@ -3828,8 +3826,9 @@ checked-sources = ["catalog/inventory/1.78.toml"]
 [[entry]]
 key = "1.78::lang::diagnostic_namespace"
 since = "1.78"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["diagnostic-attributes"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.78.toml"]
 
 [[entry]]
@@ -4222,7 +4221,7 @@ checked-sources = ["catalog/inventory/1.79.toml"]
 key = "1.79::lang::inline_const"
 since = "1.79"
 outcome = "rule"
-rules = ["nonzero-const-block"]
+rules = ["nonzero-const-block", "inline-const-assert"]
 checked-sources = ["catalog/inventory/1.79.toml"]
 
 [[entry]]
@@ -4236,7 +4235,8 @@ checked-sources = ["catalog/inventory/1.79.toml"]
 key = "1.79::lib::absolute_path"
 since = "1.79"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["path-absolute"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.79.toml"]
 
 [[entry]]
@@ -4664,14 +4664,16 @@ checked-sources = ["catalog/inventory/1.80.toml"]
 key = "1.80::lib::split_at_checked"
 since = "1.80"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["split-at-checked"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.80.toml"]
 
 [[entry]]
 key = "1.80::note::cargo::pr13571"
 since = "1.80"
-outcome = "out-of-scope"
-reason = "Cargo CLI/workflow/build-system change outside manifest rewrite scope"
+outcome = "needs-types"
+rules = ["cargo-check-cfg"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.80.toml"]
 
 [[entry]]
@@ -4698,8 +4700,9 @@ checked-sources = ["catalog/inventory/1.80.toml"]
 [[entry]]
 key = "1.80::note::cargo::pr13913"
 since = "1.80"
-outcome = "out-of-scope"
-reason = "Cargo CLI/workflow/build-system change outside manifest rewrite scope"
+outcome = "needs-types"
+rules = ["cargo-check-cfg"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.80.toml"]
 
 [[entry]]
@@ -4943,8 +4946,9 @@ checked-sources = ["catalog/inventory/1.81.toml"]
 [[entry]]
 key = "1.81::lang::lint_reasons"
 since = "1.81"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["expect-lint-attr"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.81.toml"]
 
 [[entry]]
@@ -5217,30 +5221,30 @@ checked-sources = ["catalog/inventory/1.82.toml"]
 [[entry]]
 key = "1.82::lang::offset_of_nested"
 since = "1.82"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "rule"
+rules = ["offset-of-macro"]
 checked-sources = ["catalog/inventory/1.82.toml"]
 
 [[entry]]
 key = "1.82::lang::precise_capturing"
 since = "1.82"
 outcome = "needs-types"
-rules = ["precise-capturing", "rpit-lifetime-capture"]
+rules = ["precise-capturing"]
 reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.82.toml"]
 
 [[entry]]
 key = "1.82::lang::raw_ref_op"
 since = "1.82"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "rule"
+rules = ["raw-ref-op"]
 checked-sources = ["catalog/inventory/1.82.toml"]
 
 [[entry]]
 key = "1.82::lang::unsafe_attributes"
 since = "1.82"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "rule"
+rules = ["unsafe-attributes"]
 checked-sources = ["catalog/inventory/1.82.toml"]
 
 [[entry]]
@@ -5282,7 +5286,8 @@ checked-sources = ["catalog/inventory/1.82.toml"]
 key = "1.82::lib::is_sorted"
 since = "1.82"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["slice-is-sorted"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.82.toml"]
 
 [[entry]]
@@ -5918,8 +5923,9 @@ checked-sources = ["catalog/inventory/1.83.toml"]
 [[entry]]
 key = "1.83::lang::const_mut_refs"
 since = "1.83"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["const-mut-refs-and-stdlib"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
@@ -5932,8 +5938,9 @@ checked-sources = ["catalog/inventory/1.83.toml"]
 [[entry]]
 key = "1.83::lang::const_refs_to_static"
 since = "1.83"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["const-mut-refs-and-stdlib"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
@@ -6519,6 +6526,14 @@ reason = "Cargo CLI/workflow/build-system change outside manifest rewrite scope"
 checked-sources = ["catalog/inventory/1.84.toml"]
 
 [[entry]]
+key = "1.84::note::cargo::pr14743"
+since = "1.84"
+outcome = "needs-types"
+rules = ["build-script-cargo-error"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.84.toml"]
+
+[[entry]]
 key = "1.84::note::cargo::pr14754"
 since = "1.84"
 outcome = "rule"
@@ -6753,8 +6768,9 @@ checked-sources = ["catalog/inventory/1.85.toml"]
 [[entry]]
 key = "1.85::lang::do_not_recommend"
 since = "1.85"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["diagnostic-attributes"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.85.toml"]
 
 [[entry]]
@@ -7008,9 +7024,8 @@ checked-sources = ["catalog/inventory/edition-2024.toml"]
 [[entry]]
 key = "edition-2024::let-chains"
 since = "1.85"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["let-chains"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/edition-2024.toml"]
 
 [[entry]]
@@ -7067,7 +7082,7 @@ checked-sources = ["catalog/inventory/edition-2024.toml"]
 key = "edition-2024::rpit-lifetime-capture"
 since = "1.85"
 outcome = "needs-types"
-rules = ["rpit-lifetime-capture"]
+rules = ["precise-capturing"]
 reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/edition-2024.toml"]
 
@@ -7138,9 +7153,8 @@ checked-sources = ["catalog/inventory/edition-2024.toml"]
 [[entry]]
 key = "edition-2024::unsafe-attributes"
 since = "1.85"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["unsafe-attributes"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/edition-2024.toml"]
 
 [[entry]]
@@ -7195,8 +7209,9 @@ checked-sources = ["catalog/inventory/1.86.toml"]
 [[entry]]
 key = "1.86::lang::trait_upcasting"
 since = "1.86"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["trait-upcasting"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.86.toml"]
 
 [[entry]]
@@ -7218,7 +7233,8 @@ checked-sources = ["catalog/inventory/1.86.toml"]
 key = "1.86::lib::map_many_mut"
 since = "1.86"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["slice-get-disjoint-mut"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.86.toml"]
 
 [[entry]]
@@ -7434,15 +7450,16 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 [[entry]]
 key = "1.87::lang::precise_capturing_in_traits"
 since = "1.87"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["precise-capturing"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
 key = "1.87::lib::anonymous_pipe"
 since = "1.87"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["std-io-pipe"]
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -7485,8 +7502,9 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 [[entry]]
 key = "1.87::lib::os_str_display"
 since = "1.87"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "needs-types"
+rules = ["os-str-display"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -7788,9 +7806,8 @@ checked-sources = ["catalog/inventory/1.88.toml"]
 [[entry]]
 key = "1.88::lang::let_chains"
 since = "1.88"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["let-chains"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.88.toml"]
 
 [[entry]]
@@ -8043,8 +8060,9 @@ checked-sources = ["catalog/inventory/1.89.toml"]
 [[entry]]
 key = "1.89::lang::generic_arg_infer"
 since = "1.89"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["generic-arg-infer"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.89.toml"]
 
 [[entry]]
@@ -8078,8 +8096,8 @@ checked-sources = ["catalog/inventory/1.89.toml"]
 [[entry]]
 key = "1.89::lib::file_lock"
 since = "1.89"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["std-fs-file-lock"]
 checked-sources = ["catalog/inventory/1.89.toml"]
 
 [[entry]]
@@ -9250,7 +9268,8 @@ checked-sources = ["catalog/inventory/1.91.toml"]
 key = "1.91::lib::path_add_extension"
 since = "1.91"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["path-with-added-extension"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.91.toml"]
 
 [[entry]]
@@ -9826,7 +9845,8 @@ checked-sources = ["catalog/inventory/1.93.toml"]
 key = "1.93::lib::fmt_from_fn"
 since = "1.93"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["fmt-from-fn"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.93.toml"]
 
 [[entry]]
@@ -9867,8 +9887,8 @@ checked-sources = ["catalog/inventory/1.93.toml"]
 [[entry]]
 key = "1.93::lib::vec_deque_pop_if"
 since = "1.93"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["vec-deque-pop-if"]
 checked-sources = ["catalog/inventory/1.93.toml"]
 
 [[entry]]
@@ -10127,8 +10147,8 @@ checked-sources = ["catalog/inventory/1.94.toml"]
 [[entry]]
 key = "1.94::lib::lazy_get"
 since = "1.94"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["std-lazy-lock"]
 checked-sources = ["catalog/inventory/1.94.toml"]
 
 [[entry]]
@@ -10702,8 +10722,9 @@ checked-sources = ["catalog/inventory/1.96.toml"]
 [[entry]]
 key = "1.96::lib::new_range_api"
 since = "1.96"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "needs-types"
+rules = ["core-range-copy"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.96.toml"]
 
 [[entry]]
@@ -10954,9 +10975,8 @@ checked-sources = ["catalog/inventory/1.97.toml"]
 [[entry]]
 key = "1.97::lib::int_lowest_highest_one"
 since = "1.97"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["int-lowest-highest-one"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.97.toml"]
 
 [[entry]]
@@ -10976,9 +10996,8 @@ checked-sources = ["catalog/inventory/1.97.toml"]
 [[entry]]
 key = "1.97::lib::uint_bit_width"
 since = "1.97"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["uint-bit-width"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.97.toml"]
 
 [[entry]]
@@ -10998,8 +11017,8 @@ checked-sources = ["catalog/inventory/1.97.toml"]
 [[entry]]
 key = "1.97::note::cargo::pr16796"
 since = "1.97"
-outcome = "out-of-scope"
-reason = "Cargo CLI/workflow/build-system change outside manifest rewrite scope"
+outcome = "rule"
+rules = ["cargo-build-warnings"]
 checked-sources = ["catalog/inventory/1.97.toml"]
 
 [[entry]]
@@ -11216,7 +11235,8 @@ checked-sources = ["catalog/inventory/1.98.toml"]
 key = "1.98::lib::int_format_into"
 since = "1.98"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["int-format-into"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.98.toml"]
 
 [[entry]]
@@ -12211,7 +12231,7 @@ checked-sources = ["catalog/inventory/1.99.toml"]
 key = "1.99::lib::vec_deque_truncate_front"
 since = "1.99"
 outcome = "needs-types"
-rules = ["vec-deque-truncate-front"]
+rules = ["vec-deque-retain-back"]
 reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.99.toml"]
 
@@ -12540,15 +12560,17 @@ checked-sources = ["catalog/inventory/1.100.toml"]
 [[entry]]
 key = "1.100::lang::never_type"
 since = "1.100"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["never-type"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]
 key = "1.100::lib::allocator_api"
 since = "1.100"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["allocator-api"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]
@@ -12568,9 +12590,8 @@ checked-sources = ["catalog/inventory/1.100.toml"]
 [[entry]]
 key = "1.100::lib::drop_guard"
 since = "1.100"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["drop-guard"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]
@@ -12590,8 +12611,9 @@ checked-sources = ["catalog/inventory/1.100.toml"]
 [[entry]]
 key = "1.100::lib::never_type"
 since = "1.100"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "needs-types"
+rules = ["never-type"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]
@@ -12654,15 +12676,17 @@ checked-sources = ["catalog/inventory/1.100.toml"]
 [[entry]]
 key = "1.100::note::cargo::pr17298"
 since = "1.100"
-outcome = "out-of-scope"
-reason = "Cargo 1.100 native [lints.cargo] system (15 built-in Cargo lints; intentionally not duplicated)"
+outcome = "needs-types"
+rules = ["cargo-lints-unused-deps"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]
 key = "1.100::note::cargo::pr17335"
 since = "1.100"
-outcome = "out-of-scope"
-reason = "Cargo CLI/workflow/build-system change outside manifest rewrite scope"
+outcome = "needs-types"
+rules = ["cargo-min-publish-age"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]
@@ -12703,8 +12727,9 @@ checked-sources = ["catalog/inventory/1.100.toml"]
 [[entry]]
 key = "1.100::note::compatibility_notes::pr155499"
 since = "1.100"
-outcome = "out-of-scope"
-reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+outcome = "needs-types"
+rules = ["never-type"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]

@@ -246,10 +246,14 @@ fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Co
         spec.keep_when.as_deref().unwrap_or("none")
     );
     render_check_section(out, spec.check_message.as_deref(), spec.verified_by);
-    let _ = writeln!(
-        out,
-        "\nStabilized API & documentation:\n  (non-Rust text rule; see summary above)"
-    );
+    if !spec.requires.is_empty() {
+        render_inventory_api_section(out, &catalog.inventory, &spec.requires);
+    } else {
+        let _ = writeln!(
+            out,
+            "\nStabilized API & documentation:\n  (non-Rust text rule; see summary above)"
+        );
+    }
 }
 
 fn render_examples_section(

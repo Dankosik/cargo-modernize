@@ -10,8 +10,8 @@ use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, is_result_variant_path};
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, literal_pattern_bytes, parse_int_literal_node,
-    strip_raw_ident,
+    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, literal_pattern_bytes,
+    parse_int_literal_node, parse_snippet, parse_string_token_value, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -689,22 +689,27 @@ fn patterns_cannot_overlap(p: &SyntaxNode, q: &SyntaxNode) -> bool {
 
 pub(crate) const C_STR_LITERALS: RuleSpec = RuleSpec {
     id: "c-str-literals",
-    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["from_bytes_with_nul"]),
+    root_kinds: &[
+        SyntaxKind::METHOD_CALL_EXPR,
+        SyntaxKind::CALL_EXPR,
+        SyntaxKind::BLOCK_EXPR,
+        SyntaxKind::MACRO_CALL,
+    ],
+    filter: DetectorFilter::any_ident(&[
+        "from_bytes_with_nul",
+        "from_bytes_with_nul_unchecked",
+        "cstr",
+    ]),
     check: check_c_str_literals,
 };
 
-fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
-        return;
-    };
-    let m_name = strip_raw_ident(m.text());
-    let valid_unwrap =
-        (m_name == "unwrap" && args.is_empty()) || (m_name == "expect" && args.len() == 1);
-    if !valid_unwrap {
-        return;
-    }
-    let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
+fn emit_cstr_from_bytes_call(
+    emit_node: &SyntaxNode,
+    call_expr: &SyntaxNode,
+    expected_fn: &str,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let Some((callee, c_args)) = ast_utils::match_call(call_expr) else {
         return;
     };
     if c_args.len() != 1 {
@@ -718,7 +723,7 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .segment()
         .and_then(|s| s.name_ref())
         .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "from_bytes_with_nul")
+        .is_some_and(|t| strip_raw_ident(t.text()) == expected_fn)
     {
         return;
     }
@@ -730,19 +735,137 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let lit_text = ast_utils::peel_parens(&c_args[0]).text().to_string();
     let Some(body) = extract_c_str_literal_body(&lit_text) else {
         ctx.reject(
-            n,
+            emit_node,
             "byte string literal does not end with a single unescaped NUL terminator (`\\0` / `\\x00`) without interior NULs",
         );
         return;
     };
     let repl = format!("c\"{body}\"");
-    let mut eb = ctx.emit(n.text_range(), Some(repl)).const_ok(true);
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(emit_node), Some(repl))
+        .const_ok(true);
     if res != Tri::Yes {
         eb = eb
             .downgrade_to_check("verify `CStr` resolves to `core::ffi::CStr`")
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
+}
+
+fn plain_unsafe_block_single_tail(block: &SyntaxNode) -> Option<SyntaxNode> {
+    let b = ast::BlockExpr::cast(block.clone())?;
+    if b.unsafe_token().is_none() || b.label().is_some() {
+        return None;
+    }
+    if b.syntax().children_with_tokens().any(|el| {
+        matches!(
+            el.kind(),
+            SyntaxKind::ASYNC_KW | SyntaxKind::TRY_KW | SyntaxKind::CONST_KW | SyntaxKind::GEN_KW
+        )
+    }) {
+        return None;
+    }
+    let stmt_list = b.stmt_list()?;
+    if stmt_list
+        .syntax()
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+        || stmt_list.statements().next().is_some()
+    {
+        return None;
+    }
+    stmt_list.tail_expr().map(|e| e.syntax().clone())
+}
+
+fn is_sole_tail_of_unsafe_block(expr: &SyntaxNode) -> bool {
+    let mut cur = expr.clone();
+    while let Some(p) = cur.parent() {
+        if p.kind() == SyntaxKind::PAREN_EXPR {
+            cur = p;
+        } else if p.kind() == SyntaxKind::STMT_LIST
+            && let Some(blk) = p.parent().filter(|gp| gp.kind() == SyntaxKind::BLOCK_EXPR)
+        {
+            return plain_unsafe_block_single_tail(&blk)
+                .is_some_and(|tail| ast_utils::peel_parens(&tail) == ast_utils::peel_parens(expr));
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    match n.kind() {
+        SyntaxKind::METHOD_CALL_EXPR => {
+            let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+                return;
+            };
+            let m_name = strip_raw_ident(m.text());
+            let valid_unwrap =
+                (m_name == "unwrap" && args.is_empty()) || (m_name == "expect" && args.len() == 1);
+            if valid_unwrap {
+                emit_cstr_from_bytes_call(n, &recv, "from_bytes_with_nul", ctx);
+            }
+        }
+        SyntaxKind::BLOCK_EXPR => {
+            let Some(tail) = plain_unsafe_block_single_tail(n) else {
+                return;
+            };
+            emit_cstr_from_bytes_call(n, &tail, "from_bytes_with_nul_unchecked", ctx);
+        }
+        SyntaxKind::CALL_EXPR => {
+            if is_sole_tail_of_unsafe_block(n) {
+                return;
+            }
+            emit_cstr_from_bytes_call(n, n, "from_bytes_with_nul_unchecked", ctx);
+        }
+        SyntaxKind::MACRO_CALL => {
+            if !ctx.file_ctx.has_dependency("cstr") {
+                return;
+            }
+            let Some(macro_expr) = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else {
+                return;
+            };
+            let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+                return;
+            };
+            let Some(path) = mc.path() else { return };
+            if ctx.resolves_to(path.syntax(), &["cstr::cstr"]) != Tri::Yes {
+                return;
+            }
+            let Some(raw_tt) = mc.token_tree().map(|tt| tt.syntax().text().to_string()) else {
+                return;
+            };
+            if raw_tt.len() < 2 {
+                return;
+            }
+            let inner = raw_tt[1..raw_tt.len() - 1].trim();
+            let Ok(lit_expr) = parse_snippet(inner, FragmentEntryPoint::Expr, ctx.edition()) else {
+                return;
+            };
+            if lit_expr.kind() != SyntaxKind::LITERAL {
+                return;
+            }
+            let Some(tok) = lit_expr.first_token() else {
+                return;
+            };
+            if tok.kind() != SyntaxKind::STRING {
+                return;
+            }
+            let Some(unescaped) = parse_string_token_value(&tok) else {
+                return;
+            };
+            if unescaped.contains('\0') {
+                ctx.reject(n, "`cstr!` string literal contains an interior NUL");
+                return;
+            }
+            let trimmed_tok = tok.text();
+            let repl = format!("c{trimmed_tok}");
+            ctx.emit(ast_utils::non_attr_range(&macro_expr), Some(repl))
+                .const_ok(true);
+        }
+        _ => {}
+    }
 }
 
 /// Validates a non-raw byte string literal `b"..."` for conversion to `c"..."`:

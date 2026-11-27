@@ -142,13 +142,10 @@ fn execute_single_rust_file(
                     .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
                 && (r.meta.targets.is_empty()
                     || r.meta.targets.contains(&planned.file_ctx.target_kind))
-                && match (&r.meta.requires_dependency, &planned.file_ctx.known_deps) {
-                    (Some(dep), Some(deps)) => {
-                        let norm = dep.replace('-', "_");
-                        deps.contains(&norm) || deps.contains(dep)
-                    }
-                    _ => true,
-                }
+                && r.meta
+                    .requires_dependency
+                    .as_deref()
+                    .is_none_or(|dep| planned.file_ctx.has_dependency(dep))
         })
         .map(|r| r.meta.id.clone())
         .collect();

@@ -15,6 +15,7 @@ use crate::syntax_adapter::{
 pub(crate) const RULES: &[RuleSpec] = &[
     ITER_REPEAT_N,
     VEC_POP_IF,
+    VEC_DEQUE_POP_IF,
     VEC_FROM_FN,
     SLICE_AS_ARRAY,
     ARRAY_WINDOWS,
@@ -385,7 +386,19 @@ pub(crate) const VEC_POP_IF: RuleSpec = RuleSpec {
     check: check_vec_pop_if,
 };
 
-fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+pub(crate) const VEC_DEQUE_POP_IF: RuleSpec = RuleSpec {
+    id: "vec-deque-pop-if",
+    root_kinds: &[SyntaxKind::IF_EXPR],
+    filter: DetectorFilter::any_ident(&["pop_front", "pop_back"]),
+    check: check_vec_deque_pop_if,
+};
+
+fn check_collection_pop_if(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    variants: &[(&str, &str, &str)],
+    type_label: &str,
+) {
     if ctx.is_unshadowed_prelude("None", n) == Tri::No {
         return;
     }
@@ -402,29 +415,33 @@ fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let (Some(cond), Some(then_b)) = (if_expr.condition(), if_expr.then_branch()) else {
         return;
     };
-    // Match `if v.last().is_some_and(p) { v.pop() } else { None }`
-    let Some((last_call, cm, c_args)) = ast_utils::match_method_call(cond.syntax()) else {
+    let Some((peek_call, cm, c_args)) = ast_utils::match_method_call(cond.syntax()) else {
         return;
     };
     if strip_raw_ident(cm.text()) != "is_some_and" || c_args.len() != 1 {
         return;
     }
-    let Some((v_recv, lm, l_args)) = ast_utils::match_method_call(&last_call) else {
+    let Some((v_recv, lm, l_args)) = ast_utils::match_method_call(&peek_call) else {
         return;
     };
-    if strip_raw_ident(lm.text()) != "last" || !l_args.is_empty() {
+    if !l_args.is_empty() {
         return;
     }
+    let peek_name = strip_raw_ident(lm.text());
     let then_inner = ast_utils::peel_blocks_and_parens(then_b.syntax());
     let Some((pop_recv, pm, p_args)) = ast_utils::match_method_call(&then_inner) else {
         return;
     };
-    if strip_raw_ident(pm.text()) != "pop"
-        || !p_args.is_empty()
-        || !same_pure_expr(&v_recv, &pop_recv)
-    {
+    if !p_args.is_empty() || !same_pure_expr(&v_recv, &pop_recv) {
         return;
     }
+    let pop_name = strip_raw_ident(pm.text());
+    let Some((_, _, target_method)) = variants
+        .iter()
+        .find(|&&(pk, pp, _)| pk == peek_name && pp == pop_name)
+    else {
+        return;
+    };
     if let Some(ast::ElseBranch::Block(else_b)) = if_expr.else_branch() {
         let else_inner = ast_utils::peel_blocks_and_parens(else_b.syntax());
         if !ast_utils::path_eq_segments(&else_inner, &["None"]) {
@@ -433,15 +450,33 @@ fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
             ctx.reject(
                 n,
-                "predicate pattern/type expects `&T` and is incompatible with `Vec::pop_if`'s `&mut T` parameter",
+                format!(
+                    "predicate pattern/type expects `&T` and is incompatible with `{type_label}::{target_method}`'s `&mut T` parameter"
+                ),
             );
             return;
         };
-        let repl = format!("{}.pop_if({adapted_pred})", sugg::recv(&v_recv));
+        let repl = format!("{}.{target_method}({adapted_pred})", sugg::recv(&v_recv));
         ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
     }
+}
+
+fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    check_collection_pop_if(n, ctx, &[("last", "pop", "pop_if")], "Vec");
+}
+
+fn check_vec_deque_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    check_collection_pop_if(
+        n,
+        ctx,
+        &[
+            ("front", "pop_front", "pop_front_if"),
+            ("back", "pop_back", "pop_back_if"),
+        ],
+        "VecDeque",
+    );
 }
 
 // ============================================================================

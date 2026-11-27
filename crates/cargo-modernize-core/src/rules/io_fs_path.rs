@@ -5,14 +5,23 @@ use crate::preds::{
 };
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, pat_introduces_ident};
+use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, non_noise_tokens, strip_raw_ident,
 };
 
-pub(crate) const RULES: &[RuleSpec] =
-    &[IO_READ_TO_STRING, FS_EXISTS, STD_IS_TERMINAL, PATH_IS_EMPTY];
+pub(crate) const RULES: &[RuleSpec] = &[
+    IO_READ_TO_STRING,
+    FS_EXISTS,
+    STD_IS_TERMINAL,
+    PATH_IS_EMPTY,
+    IO_ERROR_OTHER,
+    FILE_CREATE_NEW,
+    STD_IO_PIPE,
+    STD_FS_FILE_LOCK,
+];
 
 // ============================================================================
 // 11. `io-read-to-string` (1.65::lib::io_read_to_string, C3, `std`)
@@ -224,35 +233,97 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
 pub(crate) const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     id: "std-is-terminal",
-    root_kinds: &[SyntaxKind::CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["atty"]),
+    root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
+    filter: DetectorFilter::any_ident(&["atty", "is_terminal", "IsTerminal"]),
     check: check_std_is_terminal,
 };
 
 fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    if let Some(ut) = ast::UseTree::cast(n.clone()) {
+        if n.ancestors()
+            .skip(1)
+            .any(|a| a.kind() == SyntaxKind::USE_TREE)
+            || !ctx.file_ctx.has_dependency("is-terminal")
+        {
+            return;
+        }
+        let Some(path) = ut.path() else { return };
+        let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+            return;
+        };
+        if segs.as_slice() == ["is_terminal", "IsTerminal"]
+            && ut.use_tree_list().is_none()
+            && ut.star_token().is_none()
+            && ctx.resolves_to(path.syntax(), &["is_terminal::IsTerminal"]) == Tri::Yes
+            && let Some(qual) = path.qualifier()
+            && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
+        {
+            ctx.emit(qual.syntax().text_range(), Some(std_io))
+                .replacement_kind(ReplacementKind::Path);
+        } else if segs.as_slice() == ["is_terminal"]
+            && ut.use_tree_list().is_some_and(|list| {
+                list.use_trees().any(|sub| {
+                    sub.path()
+                        .and_then(|p| extract_path_segments(p.syntax()))
+                        .is_some_and(|(_, ss)| ss.first().is_some_and(|s| s == "IsTerminal"))
+                })
+            })
+        {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading);
+        }
+        return;
+    }
+
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if args.len() != 1 || !ast_utils::path_eq_segments(&callee, &["atty", "is"]) {
+    if args.len() != 1 {
         return;
     }
-    let arg_txt: String = non_noise_tokens(&args[0])
-        .map(|t| t.text().to_string())
-        .collect();
-    let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+    if ctx.file_ctx.has_dependency("atty") && ast_utils::path_eq_segments(&callee, &["atty", "is"])
+    {
+        let arg_txt: String = non_noise_tokens(&args[0])
+            .map(|t| t.text().to_string())
+            .collect();
+        let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+            return;
+        };
+        let std_stream = if arg_txt.ends_with("Stream::Stdout") {
+            format!("{std_io}::stdout()")
+        } else if arg_txt.ends_with("Stream::Stderr") {
+            format!("{std_io}::stderr()")
+        } else if arg_txt.ends_with("Stream::Stdin") {
+            format!("{std_io}::stdin()")
+        } else {
+            return;
+        };
+        let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
+        ctx.emit(n.text_range(), Some(repl));
         return;
-    };
-    let std_stream = if arg_txt.ends_with("Stream::Stdout") {
-        format!("{std_io}::stdout()")
-    } else if arg_txt.ends_with("Stream::Stderr") {
-        format!("{std_io}::stderr()")
-    } else if arg_txt.ends_with("Stream::Stdin") {
-        format!("{std_io}::stdin()")
-    } else {
-        return;
-    };
-    let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
-    ctx.emit(n.text_range(), Some(repl));
+    }
+
+    if ctx.file_ctx.has_dependency("is-terminal")
+        && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+        && let Some(path) = pe.path()
+        && path
+            .segment()
+            .and_then(|s| s.name_ref())
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == "is_terminal")
+        && let Some(qual) = path.qualifier()
+        && let Some((_lc, qsegs)) = extract_path_segments(qual.syntax())
+        && qsegs.as_slice() == ["is_terminal", "IsTerminal"]
+        && ctx.resolves_to(qual.syntax(), &["is_terminal::IsTerminal"]) == Tri::Yes
+        && let Some(crate_qual) = qual.qualifier()
+        && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
+    {
+        ctx.emit(crate_qual.syntax().text_range(), Some(std_io))
+            .replacement_kind(ReplacementKind::Path);
+    }
 }
 
 // ============================================================================
@@ -283,4 +354,247 @@ fn check_path_is_empty(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ctx.emit(n.text_range(), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![path_recv.text_range()]);
+}
+
+// ============================================================================
+// 29. `io-error-other` (1.74::lib::io_error_other, C1, `std`)
+// ============================================================================
+
+pub(crate) const IO_ERROR_OTHER: RuleSpec = RuleSpec {
+    id: "io-error-other",
+    root_kinds: &[SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["new", "Other"]),
+    check: check_io_error_other,
+};
+
+fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if args.len() != 2 {
+        return;
+    }
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    if !path
+        .segment()
+        .and_then(|s| s.name_ref())
+        .and_then(|nr| nr.ident_token())
+        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+    {
+        return;
+    }
+    let Some(qual) = path.qualifier() else { return };
+    if ctx.resolves_to(qual.syntax(), &["std::io::Error"]) != Tri::Yes {
+        return;
+    }
+    let kind_arg = ast_utils::peel_parens(&args[0]);
+    if ctx.resolves_to(&kind_arg, &["std::io::ErrorKind::Other"]) != Tri::Yes {
+        return;
+    }
+    let target_indent = ctx.line_indent(n);
+    let err_txt = sugg::reindent_node(&args[1], target_indent, ctx);
+    let repl = format!("{}::other({err_txt})", qual.syntax().text());
+    ctx.emit(n.text_range(), Some(repl))
+        .preserved_holes(vec![args[1].text_range()]);
+}
+
+// ============================================================================
+// 30. `file-create-new` (1.77::lib::file_create_new, C1, `std`)
+// ============================================================================
+
+pub(crate) const FILE_CREATE_NEW: RuleSpec = RuleSpec {
+    id: "file-create-new",
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["OpenOptions", "create_new", "open"]),
+    check: check_file_create_new,
+};
+
+fn is_true_lit(expr: &SyntaxNode) -> bool {
+    let p = ast_utils::peel_parens(expr);
+    p.kind() == SyntaxKind::LITERAL
+        && p.first_token()
+            .is_some_and(|t| t.kind() == SyntaxKind::TRUE_KW)
+}
+
+fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    let Some((mut cur, open_m, open_args)) = ast_utils::match_method_call(n) else {
+        return;
+    };
+    if strip_raw_ident(open_m.text()) != "open" || open_args.len() != 1 {
+        return;
+    }
+
+    let mut saw_write = 0usize;
+    let mut saw_create_new = 0usize;
+    loop {
+        let peeled = ast_utils::peel_parens(&cur);
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&peeled) {
+            if args.len() != 1 || !is_true_lit(&args[0]) {
+                return;
+            }
+            match strip_raw_ident(m.text()) {
+                "write" => saw_write += 1,
+                "create_new" => saw_create_new += 1,
+                _ => return,
+            }
+            cur = recv;
+            continue;
+        }
+        break;
+    }
+
+    if saw_write != 1 || saw_create_new != 1 {
+        return;
+    }
+
+    let Some((callee, new_args)) = ast_utils::match_call(&cur) else {
+        return;
+    };
+    if !new_args.is_empty() {
+        return;
+    }
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    if !path
+        .segment()
+        .and_then(|s| s.name_ref())
+        .and_then(|nr| nr.ident_token())
+        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+    {
+        return;
+    }
+    let Some(qual) = path.qualifier() else { return };
+    if ctx.resolves_to(qual.syntax(), &["std::fs::OpenOptions"]) != Tri::Yes {
+        return;
+    }
+    let Some(std_fs) = sugg::qualify_root_mod(ctx, n, "std::fs", "std::fs") else {
+        return;
+    };
+    let target_indent = ctx.line_indent(n);
+    let path_txt = sugg::reindent_node(&open_args[0], target_indent, ctx);
+    let repl = format!("{std_fs}::File::create_new({path_txt})");
+    ctx.emit(n.text_range(), Some(repl))
+        .preserved_holes(vec![open_args[0].text_range()]);
+}
+
+// ============================================================================
+// 31. `std-io-pipe` (1.87::lib::anonymous_pipe, C1 advisory for `os_pipe`)
+// ============================================================================
+
+pub(crate) const STD_IO_PIPE: RuleSpec = RuleSpec {
+    id: "std-io-pipe",
+    root_kinds: &[SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["pipe"]),
+    check: check_std_io_pipe,
+};
+
+fn check_std_io_pipe(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.file_ctx.has_dependency("os_pipe") || !ctx.supports_std(n) {
+        return;
+    }
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if !args.is_empty() {
+        return;
+    }
+    if ctx.resolves_to(&ast_utils::peel_parens(&callee), &["os_pipe::pipe"]) == Tri::Yes {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading);
+    }
+}
+
+// ============================================================================
+// 32. `std-fs-file-lock` (1.89::lib::file_lock, C1 advisory for `fs2`/`fd-lock`)
+// ============================================================================
+
+pub(crate) const STD_FS_FILE_LOCK: RuleSpec = RuleSpec {
+    id: "std-fs-file-lock",
+    root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::any_ident(&["fs2", "fd_lock", "FileExt", "RwLock"]),
+    check: check_std_fs_file_lock,
+};
+
+fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree) -> bool {
+    let Some(path) = ut.path() else { return false };
+    let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+        return false;
+    };
+    if segs.as_slice() == ["fs2", "FileExt"] {
+        return true;
+    }
+    if segs.as_slice() == ["fs2"] {
+        if ut.star_token().is_some() {
+            return true;
+        }
+        if let Some(list) = ut.use_tree_list() {
+            return list.use_trees().any(|sub| {
+                sub.path()
+                    .and_then(|p| extract_path_segments(p.syntax()))
+                    .is_some_and(|(_, ss)| ss.first().is_some_and(|s| s == "FileExt"))
+            });
+        }
+    }
+    false
+}
+
+fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    if let Some(ut) = ast::UseTree::cast(n.clone()) {
+        if n.ancestors()
+            .skip(1)
+            .any(|a| a.kind() == SyntaxKind::USE_TREE)
+        {
+            return;
+        }
+        if ctx.file_ctx.has_dependency("fs2") && fs2_use_tree_imports_file_ext(&ut) {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading);
+        }
+        return;
+    }
+
+    let Some((callee, _args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    let Some(method_tok) = path
+        .segment()
+        .and_then(|s| s.name_ref())
+        .and_then(|nr| nr.ident_token())
+    else {
+        return;
+    };
+    let method_name = strip_raw_ident(method_tok.text());
+    let Some(qual) = path.qualifier() else { return };
+
+    let fs2_call = ctx.file_ctx.has_dependency("fs2")
+        && matches!(
+            method_name,
+            "lock_exclusive" | "lock_shared" | "try_lock_exclusive" | "try_lock_shared" | "unlock"
+        )
+        && ctx.resolves_to(qual.syntax(), &["fs2::FileExt"]) == Tri::Yes;
+    let fd_lock_call = ctx.file_ctx.has_dependency("fd-lock")
+        && method_name == "new"
+        && ctx.resolves_to(qual.syntax(), &["fd_lock::RwLock"]) == Tri::Yes;
+    if fs2_call || fd_lock_call {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading);
+    }
 }

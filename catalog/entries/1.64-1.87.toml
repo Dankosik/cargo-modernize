@@ -57,7 +57,7 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.77 in `build.rs` or emitting custom `links` metadata keys"
+keep-when = "supporting MSRV < 1.77 in `build.rs`"
 before-example = """
 println!("cargo:rerun-if-changed=src/schema.sql");
 println!("cargo:rustc-cfg=has_fast_path");
@@ -65,6 +65,30 @@ println!("cargo:rustc-cfg=has_fast_path");
 after-example = """
 println!("cargo::rerun-if-changed=src/schema.sql");
 println!("cargo::rustc-cfg=has_fast_path");
+"""
+
+[[entry]]
+id = "unsafe-attributes"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Wrap `#[unsafe(no_mangle)]`, `#[unsafe(export_name = ...)]`, and `#[unsafe(link_section = ...)]` in `unsafe(...)`"
+message = "wrap unsafe symbol attributes (`no_mangle`, `export_name`, `link_section`) in `unsafe(...)` (Rust 1.82+; required in Edition 2024)"
+requires = ["1.82::lang::unsafe_attributes"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.82"
+before-example = """
+#[no_mangle]
+pub extern "C" fn exported_fn() {}
+"""
+after-example = """
+#[unsafe(no_mangle)]
+pub extern "C" fn exported_fn() {}
 """
 
 [[entry]]
@@ -197,17 +221,17 @@ id = "std-lazy-lock"
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Replace `once_cell::sync::Lazy<T>` or single-initializer `static OnceLock<T>` with `std::sync::LazyLock<T>`"
-message = "replace `once_cell::sync::Lazy` or single-initializer `static OnceLock` with `std::sync::LazyLock` (stabilized in Rust 1.80)"
+summary = "Replace `once_cell::sync::Lazy<T>`, `lazy_static!`, `once_cell::unsync::Lazy<T>`, or single-init `OnceLock<T>` with `std::sync::LazyLock<T>` / `core::cell::LazyCell<T>`"
+message = "replace `once_cell` / `lazy_static` / single-initializer `OnceLock` with standard `std::sync::LazyLock` / `core::cell::LazyCell` (1.80+; `get`/`get_mut` 1.94+)"
 requires = ["1.80::lib::lazy_cell"]
-crate-tier = "std"
+crate-tier = "core"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "replace `once_cell::sync::Lazy` or `OnceLock::new()` + `get_or_init(|| ...)` with `std::sync::LazyLock::new(|| ...)` (replace `Self` with the concrete type if moved into a `static`)"
+check = "replace `once_cell::sync::Lazy` / `lazy_static!` / single-init `OnceLock` with `std::sync::LazyLock`, and `once_cell::unsync::Lazy` with `core::cell::LazyCell` (replace `Self` with the concrete type if moved into a `static`; `LazyLock::get`/`get_mut`/`force_mut` require Rust 1.94+)"
 verified-by = "build"
 semver = "none"
-keep-when = "the `OnceLock` is initialized dynamically via `.set()` / `.get_or_try_init()` / local captures, panicking initialization must be retried, needs `no_std` (`once_cell::race`), or MSRV < 1.80"
+keep-when = "the `OnceLock` is initialized dynamically via `.set()` / `.get_or_try_init()` / local captures, panicking initialization must be retried, callers need `Lazy::get`/`get_mut` below Rust 1.94, or MSRV < 1.80"
 clippy-lint = { name = "clippy::non_std_lazy_statics", relation = "same-fix" }
 before-example = """
 use std::sync::OnceLock;
@@ -232,10 +256,9 @@ id = "std-is-terminal"
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Replace unmaintained `atty::is(...)` with standard `std::io::IsTerminal`"
-message = "replace unmaintained `atty::is(...)` with `std::io::IsTerminal::is_terminal(...)`"
+summary = "Replace unmaintained `atty::is(...)` and external `is-terminal` with standard `std::io::IsTerminal`"
+message = "replace `atty` / `is-terminal` with standard `std::io::IsTerminal::is_terminal(...)`"
 requires = ["1.70::lib::is_terminal"]
-requires-dependency = "atty"
 confidence = "exact"
 status = "stable"
 default = "on"
@@ -359,7 +382,7 @@ aliases = ["nonzero-const-min"]
 class = "c1"
 impact = "medium"
 track = "rust-ast"
-summary = "Use `NonZero*::MIN` / `NonZero*::MAX` (1.70) instead of unwrapping a constant boundary in `NonZero*::new(...)`"
+summary = "Use `NonZero*::MIN` / `NonZero*::MAX` (1.70; generic `NonZero<T>` 1.79) instead of unwrapping a constant boundary"
 message = "use `NonZero*::MIN` or `NonZero*::MAX` instead of unwrapping a constant boundary in `NonZero*::new(...)`"
 requires = ["1.70::lib::nonzero_min_max"]
 const = true
@@ -389,7 +412,7 @@ id = "nonzero-const-block"
 class = "c1"
 impact = "medium"
 track = "rust-ast"
-summary = "Wrap constant `NonZero*::new(N).unwrap()` / `.expect(...)` in `const { ... }` (1.83) to prove non-zero at compile time"
+summary = "Wrap constant `NonZero*::new(N).unwrap()` / `.expect(...)` (incl. `NonZero<T>`) in `const { ... }` (1.83) to prove non-zero at compile time"
 message = "wrap constant `NonZero*::new(...).unwrap()` / `.expect(...)` in `const { ... }` to verify non-zero at compile time"
 requires = ["1.79::lang::inline_const", "1.83::const::const_option"]
 const = false
@@ -523,8 +546,8 @@ id = "c-str-literals"
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Use `c\"...\"` C-string literals instead of `CStr::from_bytes_with_nul(b\"...\\0\").unwrap()`"
-message = "use `c\"...\"` C-string literal syntax stabilized in Rust 1.77"
+summary = "Use `c\"...\"` C-string literals instead of `CStr::from_bytes_with_nul[_unchecked](b\"...\\0\")` or `cstr::cstr!`"
+message = "use `c\"...\"` C-string literal syntax stabilized in Rust 1.77 instead of `CStr::from_bytes_with_nul` / `from_bytes_with_nul_unchecked` / `cstr::cstr!`"
 requires = ["1.77::lang::c_str_literals"]
 edition = "2021"
 confidence = "exact"
@@ -551,7 +574,7 @@ id = "pin-macro"
 class = "c1"
 impact = "medium"
 track = "rust-ast"
-summary = "Use standard `core::pin::pin!(x)` instead of `futures::pin_mut!` / `tokio::pin!`"
+summary = "Use standard `core::pin::pin!(x)` instead of `futures::pin_mut!` / `tokio::pin!` (qualified or imported)"
 message = "use standard `core::pin::pin!` macro (stabilized in Rust 1.68) instead of external pinning macros"
 requires = ["1.68::lib::pin_macro"]
 confidence = "check"
@@ -676,6 +699,174 @@ let n = std::mem::size_of::<u64>();
 """
 after-example = """
 let n = size_of::<u64>();
+"""
+
+[[entry]]
+id = "raw-ref-op"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `&raw const x` / `&raw mut x` instead of `core::ptr::addr_of!(x)` / `core::ptr::addr_of_mut!(x)`"
+message = "use `&raw const` / `&raw mut` raw reference operators stabilized in Rust 1.82"
+requires = ["1.82::lang::raw_ref_op"]
+const = true
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.82"
+before-example = """
+let p = core::ptr::addr_of!(packed.field);
+let m = std::ptr::addr_of_mut!(STATIC_MUT);
+"""
+after-example = """
+let p = &raw const packed.field;
+let m = &raw mut STATIC_MUT;
+"""
+
+[[entry]]
+id = "local-key-cell-methods"
+class = "c3"
+impact = "high"
+track = "rust-ast"
+summary = "Use `KEY.get()` / `.set()` / `.take()` / `.replace()` / `.with_borrow*()` instead of `KEY.with(|c| ...)`"
+message = "use direct `LocalKey<Cell<T>>` / `LocalKey<RefCell<T>>` convenience methods instead of `.with(|c| ...)`"
+requires = ["1.73::lib::local_key_cell_methods"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `std::thread::LocalKey<Cell<T>>` or `LocalKey<RefCell<T>>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.73 or the closure operates on a non-`Cell`/non-`RefCell` `LocalKey`"
+before-example = """
+let v = COUNTER.with(|c| c.get());
+STATE.with(|s| s.borrow_mut().push(item));
+"""
+after-example = """
+let v = COUNTER.get();
+STATE.with_borrow_mut(|s| s.push(item));
+"""
+
+[[entry]]
+id = "offset-of-macro"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `core::mem::offset_of!(Type, field)` instead of `memoffset::offset_of!`"
+message = "use standard `core::mem::offset_of!` instead of external `memoffset::offset_of!` (nested paths require 1.82+)"
+requires = ["1.77::lib::offset_of"]
+requires-dependency = "memoffset"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify field offset expression uses standard `offset_of!` syntax (nested `a.b` fields require Rust >= 1.82)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "relying on `memoffset` packed/tuple extensions or MSRV < 1.77 (or < 1.82 for nested fields)"
+before-example = """
+let off = memoffset::offset_of!(Header, inner.len);
+"""
+after-example = """
+let off = core::mem::offset_of!(Header, inner.len);
+"""
+
+[[entry]]
+id = "io-error-other"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `std::io::Error::other(err)` instead of `std::io::Error::new(std::io::ErrorKind::Other, err)`"
+message = "use `std::io::Error::other(err)` stabilized in Rust 1.74"
+requires = ["1.74::lib::io_error_other"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.74 or dynamic `ErrorKind` variables"
+clippy-lint = { name = "clippy::io_other_error", relation = "same-fix" }
+before-example = """
+let err = std::io::Error::new(std::io::ErrorKind::Other, msg);
+"""
+after-example = """
+let err = std::io::Error::other(msg);
+"""
+
+[[entry]]
+id = "file-create-new"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `std::fs::File::create_new(path)` instead of `OpenOptions::new().write(true).create_new(true).open(path)`"
+message = "use `std::fs::File::create_new(path)` stabilized in Rust 1.77"
+requires = ["1.77::lib::file_create_new"]
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "setting extra `OpenOptions` flags (e.g., `.read(true)`, `.mode(...)`) or MSRV < 1.77"
+before-example = """
+let f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+"""
+after-example = """
+let f = std::fs::File::create_new(path)?;
+"""
+
+[[entry]]
+id = "std-io-pipe"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Replace `os_pipe::pipe()` with standard `std::io::pipe()`"
+message = "replace `os_pipe::pipe()` with standard `std::io::pipe()` stabilized in Rust 1.87"
+requires = ["1.87::lib::anonymous_pipe"]
+requires-dependency = "os_pipe"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify callers accept `std::io::PipeReader` / `PipeWriter` (no dependency on `os_pipe` OS-handle helpers)"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "needing `os_pipe`-specific APIs not covered by `std::io::PipeReader`/`PipeWriter` or MSRV < 1.87"
+before-example = """
+let (rx, tx) = os_pipe::pipe()?;
+"""
+after-example = """
+let (rx, tx) = std::io::pipe()?;
+"""
+
+[[entry]]
+id = "std-once-lock"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Replace `once_cell::sync::OnceCell<T>` / `once_cell::unsync::OnceCell<T>` with `std::sync::OnceLock<T>` / `core::cell::OnceCell<T>`"
+message = "replace external `once_cell::OnceCell` with standard `std::sync::OnceLock` / `core::cell::OnceCell` (1.70+)"
+requires = ["1.70::lib::once_cell"]
+requires-dependency = "once_cell"
+crate-tier = "core"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify callers do not rely on fallible `get_or_try_init` before Rust stabilizes it or on `once_cell::race`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "relying on `get_or_try_init` / `once_cell::race` or MSRV < 1.70"
+before-example = """
+static CONFIG: once_cell::sync::OnceCell<Config> = once_cell::sync::OnceCell::new();
+"""
+after-example = """
+static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
 """
 
 # ============================================================================
@@ -845,8 +1036,8 @@ id = "strict-provenance"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use strict-provenance pointer APIs (`ptr.addr()`, `ptr.with_addr()`, `ptr.map_addr()`) instead of `ptr as usize` casts"
-message = "use strict-provenance methods (`addr`, `with_addr`, `map_addr`, `without_provenance`) instead of integer-pointer casts"
+summary = "Use strict-provenance pointer APIs (`ptr.addr()`, `ptr.with_addr()`, `ptr.map_addr()`) instead of `ptr as usize` casts or `sptr`"
+message = "use strict-provenance methods (`addr`, `with_addr`, `map_addr`, `without_provenance`) instead of integer-pointer casts or the `sptr` crate"
 requires = ["1.84::lib::strict_provenance"]
 confidence = "check"
 status = "stable"
@@ -869,9 +1060,10 @@ id = "slice-get-disjoint-mut"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use `slice.get_disjoint_mut([i, j])` instead of `split_at_mut` gymnastics or unsafe raw pointers"
-message = "use `slice::get_disjoint_mut` / `HashMap::get_disjoint_mut` to borrow multiple distinct elements mutably"
-requires = ["1.86::lib::get_many_mut"]
+summary = "Use `slice.get_disjoint_mut([i, j])` / `HashMap::get_disjoint_mut` instead of `split_at_mut` or multi-lookup workarounds"
+message = "use `slice::get_disjoint_mut` / `HashMap::get_disjoint_mut` (`1.86`) to borrow multiple distinct elements mutably"
+requires = ["1.86::lib::get_many_mut", "1.86::lib::map_many_mut"]
+crate-tier = "core"
 confidence = "check"
 status = "stable"
 default = "on"
@@ -942,25 +1134,28 @@ fn print_all<I: Iterator<Item: core::fmt::Display>>(iter: I) {}
 
 [[entry]]
 id = "precise-capturing"
+aliases = ["rpit-lifetime-capture"]
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use `impl Trait + use<'a, T>` precise capturing instead of phantom `Captures` helper traits"
-message = "use `use<...>` precise capturing syntax (Rust 1.82; in traits 1.87) instead of `Captures` trait workarounds"
+summary = "Use `impl Trait + use<'a, T>` precise capturing (incl. Edition 2024 RPIT & traits 1.87) instead of `Captures` traits"
+message = "use `use<...>` precise capturing (Rust 1.82; Edition 2024 default RPIT rules; trait methods 1.87) instead of phantom `Captures` helper traits"
 requires = ["1.82::lang::precise_capturing"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify exact generic parameter capture list matches callers"
+check = "verify exact generic parameter capture list matches callers (`impl Trait` in Edition 2024 captures all in-scope lifetimes by default; in traits requires Rust 1.87+)"
 verified-by = "build"
 behavior = "none"
 semver = "breaking"
-keep-when = "supporting MSRV < 1.82"
+keep-when = "supporting MSRV < 1.82 (or < 1.87 for `use<..>` on trait methods)"
 before-example = """
-fn f<'a, 'b>(x: &'a str, _y: &'b str) -> impl core::fmt::Display + Captures<&'a ()> { x }
+trait Captures<U> {}
+impl<T: ?Sized, U> Captures<U> for T {}
+fn iter<'a, T>(s: &'a [T]) -> impl Iterator<Item = &'a T> + Captures<&'a ()> { s.iter() }
 """
 after-example = """
-fn f<'a, 'b>(x: &'a str, _y: &'b str) -> impl core::fmt::Display + use<'a> { x }
+fn iter<'a, T>(s: &'a [T]) -> impl Iterator<Item = &'a T> + use<'a, T> { s.iter() }
 """
 
 [[entry]]
@@ -992,40 +1187,41 @@ let f = async || client.ping().await;
 
 [[entry]]
 id = "result-option-inspect"
-class = "c4"
+class = "c3"
 impact = "medium"
-track = "guideline-only"
+track = "rust-ast"
 summary = "Use `.inspect(|v| ...)` / `.inspect_err(|e| ...)` instead of `.map(|v| { log(v); v })`"
 message = "use `Option::inspect` / `Result::inspect` / `Result::inspect_err` for side-effect observation"
 requires = ["1.76::lib::result_option_inspect"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `Option<T>` or `Result<T, E>`"
+check = "verify receiver is `Option<T>` or `Result<T, E>` and the side effect borrows `&T`/`&E` cleanly"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "the closure transforms or consumes the value"
+keep-when = "the closure transforms, mutates, or consumes the value"
 clippy-lint = { name = "clippy::manual_inspect", relation = "same-fix" }
 before-example = """
 let res = work().map_err(|e| { eprintln!("{e}"); e });
 """
 after-example = """
-let res = work().inspect_err(|e| eprintln!("{e}"));
+let res = work().inspect_err(|e| { eprintln!("{e}"); });
 """
 
 [[entry]]
 id = "option-as-slice"
-class = "c4"
+class = "c3"
 impact = "medium"
-track = "guideline-only"
+track = "rust-ast"
 summary = "Use `opt.as_slice()` / `opt.as_mut_slice()` instead of `match opt { Some(ref x) => core::slice::from_ref(x), None => &[] }`"
 message = "use `Option::as_slice` / `Option::as_mut_slice` instead of matching into `slice::from_ref` / `&[]`"
 requires = ["1.75::lib::option_as_slice"]
+supersedes = ["map-or-default"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `Option<T>`"
+check = "verify receiver is `Option<T>`"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -1134,4 +1330,287 @@ let flat: &[u8] = unsafe { core::slice::from_raw_parts(blocks.as_ptr().cast(), b
 """
 after-example = """
 let flat: &[u8] = blocks.as_flattened();
+"""
+
+[[entry]]
+id = "diagnostic-attributes"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `#[diagnostic::on_unimplemented]` (1.78) and `#[diagnostic::do_not_recommend]` (1.85) for custom trait error messages"
+message = "use `#[diagnostic::on_unimplemented]` (1.78) and `#[diagnostic::do_not_recommend]` (1.85) instead of `rustc_on_unimplemented` or proc-macro workarounds"
+requires = ["1.78::lang::diagnostic_namespace"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify diagnostic message wording matches public trait semantics (`#[diagnostic::do_not_recommend]` requires Rust 1.85+)"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.78 (or < 1.85 for `do_not_recommend`)"
+before-example = """
+// Users see opaque `the trait bound MyType: Handler is not satisfied` errors
+pub trait Handler {}
+"""
+after-example = """
+#[diagnostic::on_unimplemented(message = "`{Self}` must implement `Handler`")]
+pub trait Handler {}
+"""
+
+[[entry]]
+id = "inline-const-assert"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `const { assert!(...) }` (1.79) for generic/local compile-time assertions instead of `static_assertions` or associated `const` tricks"
+message = "use inline `const { assert!(...) }` blocks (Rust 1.79) instead of `static_assertions` or dummy `const _: ()` items"
+requires = ["1.79::lang::inline_const"]
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify every operand inside `const { assert!(...) }` is valid in `const` evaluation (`core::mem::size_of::<T>()` etc.)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.79"
+before-example = """
+static_assertions::const_assert!(core::mem::size_of::<Header>() <= 64);
+"""
+after-example = """
+fn encode<T>() {
+    const { assert!(core::mem::size_of::<T>() <= 64); }
+}
+"""
+
+[[entry]]
+id = "path-absolute"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `std::path::absolute(p)` (1.79) instead of `path-absolutize` or `fs::canonicalize` when symlink resolution is unwanted"
+message = "use `std::path::absolute` instead of `path-absolutize` or `fs::canonicalize` (which resolves symlinks and adds `\\\\?\\` UNC prefixes on Windows)"
+requires = ["1.79::lib::absolute_path"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify callers do not depend on resolving symlinks or normalizing `..` against the filesystem (`absolute` is lexical for `..`)"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "resolving symlinks and checking path existence on disk (`fs::canonicalize`) or MSRV < 1.79"
+before-example = """
+let abs = path_absolutize::Absolutize::absolutize(&p)?;
+"""
+after-example = """
+let abs = std::path::absolute(&p)?;
+"""
+
+[[entry]]
+id = "split-at-checked"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `s.split_at_checked(i)` / `slice.split_at_checked(i)` (1.80) instead of manual bounds/UTF-8 boundary checks before `split_at`"
+message = "use `split_at_checked` / `split_at_mut_checked` instead of guarding `split_at` manually"
+requires = ["1.80::lib::split_at_checked"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `&str`/`&mut str` or `&[T]`/`&mut [T]`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "out-of-bounds or invalid UTF-8 indices should panic rather than return `None`"
+before-example = """
+let parts = if s.is_char_boundary(i) { Some(s.split_at(i)) } else { None };
+"""
+after-example = """
+let parts = s.split_at_checked(i);
+"""
+
+[[entry]]
+id = "cargo-check-cfg"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Declare custom `cfg`s via `cargo::rustc-check-cfg` in `build.rs` or `[lints.rust.unexpected_cfgs]` instead of silencing `unexpected_cfgs`"
+message = "declare expected custom `cfg` names/values via `cargo::rustc-check-cfg` or `[lints.rust] unexpected_cfgs.check-cfg` instead of `#[allow(unexpected_cfgs)]`"
+requires = ["1.80::note::cargo::pr13571", "1.80::note::cargo::pr13913"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify every custom `cfg(...)` emitted by `build.rs` or conditional flags is listed in `check-cfg`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting Cargo < 1.80 (`cargo::rustc-check-cfg` was added in 1.80)"
+before-example = """
+#![allow(unexpected_cfgs)]
+#[cfg(has_simd)]
+fn fast() {}
+"""
+after-example = """
+// In build.rs (or `[lints.rust]` `unexpected_cfgs.check-cfg` in Cargo.toml):
+println!("cargo::rustc-check-cfg=cfg(has_simd)");
+"""
+
+[[entry]]
+id = "expect-lint-attr"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `#[expect(lint, reason = \"...\")]` (1.81) instead of `#[allow(lint)]` so stale suppressions are caught automatically"
+message = "prefer `#[expect(lint, reason = \"...\")]` over `#[allow(lint)]` to catch stale lint suppressions"
+requires = ["1.81::lang::lint_reasons"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the suppressed lint reliably fires across all enabled `--all-features` / target `#[cfg]` combinations (otherwise `#[expect]` warns `unfulfilled_lint_expectations`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the lint only triggers under specific `#[cfg]` targets/features or inside macro expansions, or MSRV < 1.81"
+clippy-lint = { name = "clippy::allow_attributes", relation = "same-fix" }
+before-example = """
+#[allow(clippy::cast_possible_truncation)]
+fn to_u32(n: usize) -> u32 { n as u32 }
+"""
+after-example = """
+#[expect(clippy::cast_possible_truncation, reason = "bounded by MAX_FRAME <= u32::MAX")]
+fn to_u32(n: usize) -> u32 { n as u32 }
+"""
+
+[[entry]]
+id = "slice-is-sorted"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `slice.is_sorted()` / `iter.is_sorted()` (1.82) instead of `.windows(2).all(|w| w[0] <= w[1])` or the `is_sorted` crate"
+message = "use standard `slice::is_sorted` / `Iterator::is_sorted` (`is_sorted_by`, `is_sorted_by_key`) instead of `.windows(2)` or `is_sorted`"
+requires = ["1.82::lib::is_sorted"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to verify receiver is `&[T]` or `Iterator` and check strict `<` vs `<=` ordering"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "strictly ascending order (`w[0] < w[1]`) without duplicates is required (use `.is_sorted_by(|a, b| a < b)` instead of `.is_sorted()`)"
+clippy-lint = { name = "clippy::manual_is_sorted", relation = "same-fix" }
+before-example = """
+let sorted = items.windows(2).all(|w| w[0] <= w[1]);
+"""
+after-example = """
+let sorted = items.is_sorted();
+"""
+
+[[entry]]
+id = "const-mut-refs-and-stdlib"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `&mut`, `&STATIC`, and `const` stdlib methods (`swap`, `reverse`, `copy_from_slice`, `TypeId::of`, `HashMap::with_hasher`) in `const fn` (1.83+)"
+message = "use `&mut` references, static references, and newly `const` stdlib APIs (`1.83–1.92`) in `const fn` instead of index loops or `LazyLock`"
+requires = ["1.83::lang::const_mut_refs", "1.83::lang::const_refs_to_static"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify minimum Rust version for specific `const` stdlib methods (`split_at_mut` 1.83, `mem::swap` 1.85, `HashMap::with_hasher` 1.85, `copy_from_slice` 1.87, `slice::reverse` 1.90, `TypeId::of` 1.91)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.83 or initializing runtime/heap state that cannot be evaluated at compile time"
+before-example = """
+static TABLE: std::sync::LazyLock<[u8; 4]> = std::sync::LazyLock::new(|| {
+    let mut a = [1, 2, 3, 4];
+    a.reverse();
+    a
+});
+"""
+after-example = """
+const TABLE: [u8; 4] = {
+    let mut a = [1, 2, 3, 4];
+    a.reverse();
+    a
+};
+"""
+
+[[entry]]
+id = "build-script-cargo-error"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `println!(\"cargo::error=...\")` in `build.rs` (1.84) instead of `eprintln!` + `process::exit(1)` or noisy panics"
+message = "use `println!(\"cargo::error=...\")` in `build.rs` (Cargo 1.84+) for clean build script error reporting"
+requires = ["1.84::note::cargo::pr14743"]
+targets = ["custom-build"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "note `cargo::error=` automatically fails the build script with exit failure formatting; emit it only when failing the build"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting Cargo < 1.84 or needing a Rust backtrace on unexpected internal `build.rs` bugs"
+before-example = """
+eprintln!("missing native libfoo");
+std::process::exit(1);
+"""
+after-example = """
+println!("cargo::error=missing native libfoo");
+std::process::exit(1);
+"""
+
+[[entry]]
+id = "trait-upcasting"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Coerce `dyn SubTrait` directly to `dyn SuperTrait` (1.86) instead of `fn as_any(&self) -> &dyn Any` boilerplate methods"
+message = "coerce `dyn Sub` directly to `dyn Super` (Rust 1.86) instead of adding manual upcasting helper methods on traits"
+requires = ["1.86::lang::trait_upcasting"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` supertrait hierarchy; removing a public `fn as_any(&self)` trait method is SemVer-breaking"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting MSRV < 1.86 or preserving existing `pub trait` methods for backwards compatibility"
+before-example = """
+trait Service: core::any::Any {
+    fn as_any(&self) -> &dyn core::any::Any;
+}
+"""
+after-example = """
+trait Service: core::any::Any {}
+fn inspect(svc: &dyn Service) {
+    let any: &dyn core::any::Any = svc;
+    let _ = any;
+}
+"""
+
+[[entry]]
+id = "os-str-display"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `os_str.display()` (1.87) instead of `os_str.to_string_lossy()` when formatting `OsStr` / `OsString`"
+message = "use `OsStr::display()` instead of `to_string_lossy()` when formatting for `Display` output"
+requires = ["1.87::lib::os_str_display"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `OsStr`/`OsString` and formatted rather than stored as `Cow<'_, str>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the caller needs a `Cow<'_, str>` string value rather than `Display` formatting"
+clippy-lint = { name = "clippy::os_string_literal", relation = "risk" }
+before-example = """
+println!("arg: {}", os_str.to_string_lossy());
+"""
+after-example = """
+println!("arg: {}", os_str.display());
 """

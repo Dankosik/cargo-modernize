@@ -116,6 +116,14 @@ OPTIONS:
         if !all_ids.insert(t.spec.id.clone()) {
             return Err(format!("duplicate id `{}` across entries/text", t.spec.id));
         }
+        for req in &t.spec.requires {
+            if !inventory.by_id.contains_key(req) && !inventory.edition_by_id.contains_key(req) {
+                return Err(format!(
+                    "text rule `{}` references unknown inventory key `{req}`",
+                    t.spec.id
+                ));
+            }
+        }
     }
 
     // 3. Check `catalog/triage.toml` integrity & coverage over `covers` (`min..=max` + edition entries).

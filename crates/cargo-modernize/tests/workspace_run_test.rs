@@ -992,6 +992,7 @@ rust-version = "1.88"
         CompiledTextRule::compile(&TextRuleSpec {
             id: "legacy-cli-flag".to_string(),
             aliases: Vec::new(),
+            requires: Vec::new(),
             since: RustMinorVersion::new(1, 88),
             edition: None,
             confidence: Confidence::Check,

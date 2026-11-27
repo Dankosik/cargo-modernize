@@ -98,8 +98,8 @@ id = "assert-matches"
 class = "c3"
 impact = "high"
 track = "rust-ast"
-summary = "Use `std::assert_matches!` / `debug_assert_matches!` instead of `assert!(matches!(...))`"
-message = "use `assert_matches!` instead of `assert!(matches!(...))`"
+summary = "Use `std::assert_matches!` / `debug_assert_matches!` instead of `assert!(matches!(...))` or the `assert_matches` crate"
+message = "use standard `assert_matches!` / `debug_assert_matches!` instead of `assert!(matches!(...))` or the external `assert_matches` crate"
 requires = ["1.96::lib::assert_matches"]
 confidence = "check"
 status = "stable"
@@ -567,7 +567,7 @@ track = "rust-ast"
 summary = "Use `KEY.update(f)` instead of `KEY.with(|c| c.set(f(c.get())))`"
 message = "use `LocalKey::<Cell<T>>::update` instead of `KEY.with(|c| c.set(f(c.get())))`"
 requires = ["1.99::lib::local_key_cell_update"]
-supersedes = ["cell-update"]
+supersedes = ["cell-update", "local-key-cell-methods"]
 confidence = "check"
 status = "stable"
 default = "on"
@@ -583,15 +583,62 @@ after-example = """
 COUNTER.update(next_id);
 """
 
+[[entry]]
+id = "std-fs-file-lock"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Replace `fs2::FileExt` and `fd_lock::RwLock` with `std::fs::File::lock()` / `lock_shared()` / `try_lock()` / `unlock()`"
+message = "replace `fs2` / `fd-lock` file locking with standard `std::fs::File` advisory lock methods (Rust 1.89+)"
+requires = ["1.89::lib::file_lock"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify advisory lock semantics match `fs2::FileExt` / `fd_lock::RwLock` on target platforms"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "needing crate-specific `fd-lock` guard deref wrappers or MSRV < 1.89"
+before-example = """
+use fs2::FileExt;
+file.lock_exclusive()?;
+"""
+after-example = """
+file.lock()?;
+"""
+
+[[entry]]
+id = "vec-deque-pop-if"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `deque.pop_front_if(pred)` / `pop_back_if(pred)` instead of `if deque.front().is_some_and(pred) { deque.pop_front() } else { None }`"
+message = "use `VecDeque::pop_front_if` / `pop_back_if` instead of peeking before popping"
+requires = ["1.93::lib::vec_deque_pop_if"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `VecDeque<T>` and predicate accepts `&mut T`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.93 or the predicate mutates external state differently before popping"
+before-example = """
+let next = if q.front().is_some_and(|x| x.is_ready()) { q.pop_front() } else { None };
+"""
+after-example = """
+let next = q.pop_front_if(|x| x.is_ready());
+"""
+
 # ============================================================================
 # C4 Guideline-Only Passports for Rust 1.88..=1.100 (15 entries — type-wall)
 # ============================================================================
 
 [[entry]]
 id = "let-chains"
-class = "c4"
+class = "c3"
 impact = "high"
-track = "guideline-only"
+track = "rust-ast"
 summary = "Collapse nested `if let` / `if` checks into Edition 2024 `let` chains (`if let Some(x) = a && cond`)"
 message = "combine nested `if let` and boolean conditions with `let` chains in Rust 1.88+ (Edition 2024)"
 requires = ["1.88::lang::let_chains", "edition-2024::let-chains"]
@@ -602,7 +649,7 @@ default = "on"
 check = "verify drop order of temporaries in `if let` chains matches the original nested blocks"
 verified-by = "reading"
 semver = "none"
-keep-when = "there is an `else` branch attached only to the inner `if` or intermediate statements exist between checks"
+keep-when = "there is an `else` branch attached only to the inner `if`, temporary drop order of a lock guard matters, or intermediate statements exist between checks"
 clippy-lint = { name = "clippy::collapsible_if", relation = "same-fix" }
 before-example = """
 if let Some(user) = lookup(id) {
@@ -618,7 +665,7 @@ if let Some(user) = lookup(id) && user.is_active() {
 """
 [entry.behavior]
 evaluation = "same"
-drop-order = "Edition 2024 drops temporaries in the `if let` scrutinee before entering `else`"
+drop-order = "Edition 2024 drops temporaries in the `if let` scrutinee before entering `else`; collapsing `if cond { if let ... }` extends `cond` temporaries through the body"
 panic-overflow = "same"
 evaluation-count = "same"
 type-inference = "same"
@@ -711,17 +758,17 @@ id = "eq-str-for-path"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Compare `Path`/`PathBuf` directly against `str`/`String` without `Path::new(...)` wrappers"
-message = "compare `Path` directly with `str` / `String` instead of wrapping in `Path::new(...)` or calling `as_os_str()`"
+summary = "Compare `Path`/`PathBuf` directly against `str`/`String` instead of calling `.as_os_str()`"
+message = "compare `Path` directly with `str` / `String` instead of calling `path.as_os_str() == s`"
 requires = ["1.91::lib::eq_str_for_path"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm one operand is `Path`/`PathBuf` and the other is `str`/`String`"
+check = "requires `TyCtxt` to confirm one operand is `Path`/`PathBuf` and the other is `str`/`String`; only replace `Path::new(s)` when raw-byte `OsStr` equality (no component normalization) is intended"
 verified-by = "build"
 semver = "none"
 keep-when = "comparing normalized paths where `Path::new` intentionally collapses trailing slashes or `./` components"
-clippy-candidate-note = "Detect `path == Path::new(s)` or `path.as_os_str() == s` when `s: &str | String` and normalization semantics match (note: `Path::eq` compares components while `PartialEq<str>` compares `OsStr`!)."
+clippy-candidate-note = "Detect `path.as_os_str() == s` (and `== Path::new(s)` only when normalization differences are absent) when `s: &str | String`."
 before-example = """
 if path.as_os_str() == "Cargo.toml" {}
 """
@@ -741,7 +788,7 @@ id = "unsigned-signed-diff"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `uN::checked_signed_diff` / `strict_signed_diff` instead of widening casts for signed deltas"
+summary = "Use `uN::checked_signed_diff` instead of widening casts for signed deltas"
 message = "use `checked_signed_diff` instead of manual casts to compute a signed difference between unsigned integers"
 requires = ["1.91::lib::unsigned_signed_diff"]
 confidence = "check"
@@ -813,13 +860,13 @@ id = "atomic-try-update"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `Atomic*::try_update` instead of deprecated `fetch_update` or manual CAS loops"
-message = "use `Atomic*::try_update` instead of `fetch_update` (deprecated in 1.99) or manual `compare_exchange_weak` loops"
+summary = "Use `Atomic*::try_update` / `Atomic*::update` instead of deprecated `fetch_update` or manual CAS loops"
+message = "use `Atomic*::try_update` (fallible) or `Atomic*::update` (infallible) instead of `fetch_update` (deprecated in 1.99) or manual CAS loops"
 requires = ["1.95::lib::atomic_try_update"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `core::sync::atomic::Atomic*`"
+check = "requires `TyCtxt` to confirm receiver is `core::sync::atomic::Atomic*` (use `update` when the closure always returns a new value, or `try_update` when returning `Option`)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -830,20 +877,22 @@ let prev = atom.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |x| Some(x + 1)
 """
 after-example = """
 let prev = atom.try_update(Ordering::SeqCst, Ordering::SeqCst, |x| Some(x + 1));
+let prev_infallible = atom.update(Ordering::SeqCst, Ordering::SeqCst, |x| x + 1);
 """
 
 [[entry]]
 id = "int-lowest-highest-one"
-class = "c4"
+class = "c3"
 impact = "medium"
-track = "guideline-only"
+track = "rust-ast"
 summary = "Use `x.lowest_one()` / `x.highest_one()` instead of `if x == 0 { None } else { Some(x.trailing_zeros()) }`"
 message = "use `lowest_one` / `highest_one` instead of zero-checking around `trailing_zeros` / `leading_zeros`"
 requires = ["1.97::lib::int_lowest_highest_one"]
+supersedes = ["uint-bit-width"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is a primitive integer"
+check = "verify receiver is a primitive integer and `T::BITS` matches its bit width"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -860,16 +909,16 @@ let msb = bits.highest_one();
 
 [[entry]]
 id = "uint-bit-width"
-class = "c4"
+class = "c3"
 impact = "medium"
-track = "guideline-only"
+track = "rust-ast"
 summary = "Use `x.bit_width()` instead of `T::BITS - x.leading_zeros()`"
 message = "use `bit_width()` instead of `T::BITS - x.leading_zeros()` on unsigned integers"
 requires = ["1.97::lib::uint_bit_width"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is an unsigned integer matching `T::BITS`"
+check = "verify receiver is an unsigned integer matching `T::BITS`"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -894,9 +943,8 @@ requires = ["1.98::lib::substr_range"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm both operands are slices or `&str`"
+check = "requires `TyCtxt` to confirm both operands are slices or `&str`; note these methods return `Option<core::range::Range<usize>>` (not `core::ops::Range<usize>`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
 keep-when = "the subslice is guaranteed to be within bounds and zero-branch pointer math is profiled hot"
 clippy-candidate-note = "Detect `let start = sub.as_ptr() as usize - whole.as_ptr() as usize; start..start + sub.len()`."
@@ -905,16 +953,24 @@ let start = sub.as_ptr() as usize - whole.as_ptr() as usize;
 let range = start..start + sub.len();
 """
 after-example = """
-let range = whole.subslice_range(sub).expect("subslice within whole");
+let range: core::range::Range<usize> = whole.subslice_range(sub).expect("subslice within whole");
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "same"
+panic-overflow = "returns `None` when `sub` is outside `whole` instead of wrapping/UB pointer subtraction"
+evaluation-count = "same"
+type-inference = "returns `Option<core::range::Range<usize>>` (Rust 1.96 `Copy` range), not `core::ops::Range<usize>` (use `.into()` if legacy `ops::Range` is needed)"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
-id = "vec-deque-truncate-front"
+id = "vec-deque-retain-back"
+aliases = ["vec-deque-truncate-front"]
 class = "c4"
 impact = "low"
 track = "guideline-only"
-summary = "Use `deque.truncate_front(len)` instead of `deque.drain(..deque.len().saturating_sub(len))`"
-message = "use `VecDeque::truncate_front` instead of manually draining prefix elements"
+summary = "Use `deque.retain_back(len)` instead of `deque.drain(..deque.len().saturating_sub(len))`"
+message = "use `VecDeque::retain_back` instead of manually draining prefix elements"
 requires = ["1.99::lib::vec_deque_truncate_front"]
 confidence = "check"
 status = "stable"
@@ -931,7 +987,7 @@ while deque.len() > limit {
 }
 """
 after-example = """
-deque.truncate_front(limit);
+deque.retain_back(limit);
 """
 
 [[entry]]
@@ -940,12 +996,12 @@ class = "c4"
 impact = "medium"
 track = "guideline-only"
 summary = "Use `Box::map` / `Rc::map` / `Arc::map` instead of unboxing and re-allocating or manual clone/transform"
-message = "use `Box::map` (`1.100`) to transform a boxed value in place when transforming `Box<T>`"
+message = "use `Box::map` (`FnOnce(T) -> U`) or `Rc::map` / `Arc::map` (`FnOnce(&T) -> U`) in Rust 1.100+"
 requires = ["1.100::lib::smart_pointer_map"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `Box<T>` and check layout/allocation trade-offs"
+check = "requires `TyCtxt` to confirm receiver (`Box::map` takes `FnOnce(T) -> U`, whereas `Rc::map`/`Arc::map` take `FnOnce(&T) -> U`) and check layout/allocation trade-offs"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -960,24 +1016,246 @@ let b2 = Box::map(b, transform);
 
 [[entry]]
 id = "drop-guard"
-class = "c4"
+class = "c1"
 impact = "high"
-track = "guideline-only"
-summary = "Use standard `core::mem::DropGuard` instead of hand-rolled RAII defer structs or `scopeguard`"
-message = "use `core::mem::DropGuard` instead of a custom single-use RAII drop wrapper"
+track = "rust-ast"
+summary = "Use standard `core::mem::DropGuard` instead of `scopeguard::guard` / `defer!` or hand-rolled RAII defer structs"
+message = "use `core::mem::DropGuard` instead of `scopeguard::guard` / `scopeguard::defer!`"
 requires = ["1.100::lib::drop_guard"]
+requires-dependency = "scopeguard"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt`/semantic review to confirm custom struct only runs a cleanup closure on drop"
+check = "confirm cleanup should run on both normal exit and unwind (unlike `scopeguard::guard_on_unwind` / `guard_on_success`)"
 verified-by = "reading"
 behavior = "none"
 semver = "none"
-keep-when = "cleanup requires multiple fields, `Drop::drop` error logging, or `scopeguard::guard_on_unwind` semantics"
-clippy-candidate-note = "Advisory/design pattern: `core::mem::DropGuard::new(val, |v| ...)` replaces ad-hoc `struct Guard<F: FnOnce()>(Option<F>)`."
+keep-when = "cleanup requires `scopeguard::guard_on_unwind` / `guard_on_success` semantics, multiple fields, or MSRV < 1.100"
+clippy-candidate-note = "Detect `scopeguard::guard(val, |v| ...)` / `scopeguard::defer!(...)`; hand-rolled `struct Guard` RAII types remain a C4 guideline pattern."
 before-example = """
 let _guard = scopeguard::guard(file, |f| cleanup(f));
 """
 after-example = """
 let _guard = core::mem::DropGuard::new(file, |f| cleanup(f));
+"""
+
+[[entry]]
+id = "generic-arg-infer"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `_` to infer const generic arguments (`[0; _]`, `slice.as_chunks::<_>()`) instead of repeating lengths"
+message = "use `_` for inferred const generic arguments (Rust 1.89) instead of duplicating array lengths"
+requires = ["1.89::lang::generic_arg_infer"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the const generic length is unambiguously constrained by type inference"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "type inference cannot determine the const generic argument or MSRV < 1.89"
+before-example = """
+let buf: [u8; 64] = [0; 64];
+"""
+after-example = """
+let buf: [u8; 64] = [0; _];
+"""
+
+[[entry]]
+id = "path-with-added-extension"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `path.with_added_extension(ext)` / `PathBuf::add_extension` (1.91) instead of `with_extension` overwriting extensions"
+message = "use `Path::with_added_extension` / `PathBuf::add_extension` to append an extension without replacing existing dot segments"
+requires = ["1.91::lib::path_add_extension"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Path`/`PathBuf` and verify appending rather than replacing the extension is intended"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "replacing an existing extension (e.g. `.rs` -> `.bak`) is intentionally desired"
+before-example = """
+let out = Path::new(&format!("{}.gz", archive.display())).to_path_buf();
+"""
+after-example = """
+let out = archive.with_added_extension("gz");
+"""
+
+[[entry]]
+id = "fmt-from-fn"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `core::fmt::from_fn(|f| ...)` (1.93) instead of one-off `struct Helper` + `impl Display` wrappers"
+message = "use `core::fmt::from_fn` for ad-hoc lazy `Display` / `Debug` formatting without defining boilerplate wrapper structs"
+requires = ["1.93::lib::fmt_from_fn"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the closure only performs formatting via `&mut fmt::Formatter<'_>` and can be called safely by `Display`/`Debug`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the wrapper type is part of a public API or implements additional traits beyond `Display`/`Debug`"
+before-example = """
+struct HexLen<'a>(&'a [u8]);
+impl core::fmt::Display for HexLen<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "len={}", self.0.len()) }
+}
+"""
+after-example = """
+let formatted = core::fmt::from_fn(|f| write!(f, "len={}", bytes.len()));
+"""
+
+[[entry]]
+id = "core-range-copy"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `Copy`-implementing `core::range::Range` / `RangeInclusive` (1.96) instead of `core::ops::Range` in `Copy` structs"
+message = "use `core::range::Range` / `RangeInclusive` (which implement `Copy`, unlike `core::ops::Range`) for stored span ranges"
+requires = ["1.96::lib::new_range_api"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "changing public struct/API fields from `core::ops::Range<T>` to `core::range::Range<T>` is SemVer-breaking; note `core::range::Range` is not directly an `Iterator` (use `.iter()`)"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting MSRV < 1.96, matching slice indexing syntax `s[ops_range]` without `.into()`, or preserving public `ops::Range` signatures"
+before-example = """
+#[derive(Clone)]
+struct Span(core::ops::Range<usize>);
+"""
+after-example = """
+#[derive(Clone, Copy)]
+struct Span(core::range::Range<usize>);
+"""
+
+[[entry]]
+id = "int-format-into"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `n.format_into(&mut NumBuffer::new())` (1.98) for zero-alloc stack integer formatting instead of `itoa` or `.to_string()`"
+message = "use `int::format_into` with `core::fmt::NumBuffer` (Rust 1.98+) instead of `itoa::Buffer` or heap `.to_string()`"
+requires = ["1.98::lib::int_format_into"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm integer type and verify callers only need a borrowed `&str` tied to the stack `NumBuffer`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "an owned `String` is required (`to_string()`), or formatting non-decimal radices / MSRV < 1.98"
+before-example = """
+let mut buf = itoa::Buffer::new();
+let s = buf.format(n);
+"""
+after-example = """
+let mut buf = core::fmt::NumBuffer::new();
+let s = n.format_into(&mut buf);
+"""
+
+[[entry]]
+id = "never-type"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use stabilized `!` (`never_type`, 1.100) instead of custom `enum Never {}` or `core::convert::Infallible`"
+message = "use the stabilized `!` never type (Rust 1.100; `Infallible` is now an alias to `!`) instead of custom empty enums"
+requires = ["1.100::lang::never_type", "1.100::lib::never_type"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify type inference and trait impl coherence (changing public `enum Never {}` types is SemVer-breaking)"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting MSRV < 1.100 or keeping an existing public empty enum type for SemVer compatibility"
+before-example = """
+pub enum Never {}
+impl core::str::FromStr for Id { type Err = Never; /* ... */ }
+"""
+after-example = """
+impl core::str::FromStr for Id { type Err = !; /* ... */ }
+"""
+
+[[entry]]
+id = "allocator-api"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use standard `core::alloc::Allocator` with `Box::new_in` / `Vec::new_in` (1.100) instead of `allocator-api2` or nightly flags"
+message = "use stabilized `core::alloc::Allocator` (`Box::new_in`, `Vec::with_capacity_in`) instead of `allocator-api2` or `#![feature(allocator_api)]`"
+requires = ["1.100::lib::allocator_api"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "audit custom `Allocator` safety invariants (`allocate`, `deallocate`, `grow`, `shrink`) and generic `A: Allocator` bounds across public APIs"
+verified-by = "build"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting MSRV < 1.100 or waiting on downstream crates still typed against `allocator_api2::alloc::Allocator`"
+before-example = """
+#![feature(allocator_api)]
+let mut buf = Vec::with_capacity_in(1024, &arena);
+"""
+after-example = """
+let mut buf = Vec::with_capacity_in(1024, &arena);
+"""
+
+[[entry]]
+id = "cargo-lints-unused-deps"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Enable `[lints.cargo] unused_dependencies = \"warn\"` (1.100) instead of `cargo-udeps` / `cargo-machete` for normal/build deps"
+message = "enable `[lints.cargo] unused_dependencies = \"warn\"` in `Cargo.toml` (Rust 1.100+) to detect unused `[dependencies]` and `[build-dependencies]`"
+requires = ["1.100::note::cargo::pr17298"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "check for feature-gated or platform-specific dependencies (`[target.'cfg(...)'.dependencies]`) and remember `[dev-dependencies]` are not covered by `unused_dependencies`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "checking unused `[dev-dependencies]` (keep `cargo-machete` / `unused_crate_dependencies` if needed) or supporting Cargo < 1.100"
+before-example = """
+# Relied solely on external `cargo-udeps` nightly runs in CI
+[package]
+name = "app"
+version = "0.1.0"
+"""
+after-example = """
+[lints.cargo]
+unused_dependencies = "warn"
+"""
+
+[[entry]]
+id = "cargo-min-publish-age"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Configure `registry.global-min-publish-age` / `min-publish-age` in `.cargo/config.toml` (1.100) for dependency cooldowns"
+message = "configure `registry.global-min-publish-age` / `registry.<name>.min-publish-age` (Cargo 1.100) to mitigate supply-chain risks on fresh crates.io releases"
+requires = ["1.100::note::cargo::pr17335"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify your registry index provides publish timestamps and cooldown duration fits urgent security patch workflows"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting Cargo < 1.100 or resolving internal/private registries without publish timestamp metadata"
+before-example = """
+# No dependency cooldown policy in .cargo/config.toml
+"""
+after-example = """
+[registry]
+global-min-publish-age = "7d"
 """

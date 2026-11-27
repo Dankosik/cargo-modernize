@@ -236,13 +236,10 @@ pub(crate) fn scan_file_dual(
     let is_rule_target_eligible = |r: &CompiledRule| -> bool {
         max_tree_msrv >= r.meta.since
             && (r.meta.targets.is_empty() || r.meta.targets.contains(&file_ctx.target_kind))
-            && match (&r.meta.requires_dependency, &file_ctx.known_deps) {
-                (Some(dep), Some(deps)) => {
-                    let norm = dep.replace('-', "_");
-                    deps.contains(&norm) || deps.contains(dep)
-                }
-                _ => true,
-            }
+            && r.meta
+                .requires_dependency
+                .as_deref()
+                .is_none_or(|dep| file_ctx.has_dependency(dep))
     };
 
     let eligible_active: Vec<&CompiledRule> = active_rules

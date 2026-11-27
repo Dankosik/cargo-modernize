@@ -781,6 +781,18 @@ fn trace_ast_rule_why(
         return;
     }
 
+    // Gate 5b: External dependency gate (`requires-dependency`)
+    if let Some(ref dep) = meta.requires_dependency
+        && !file_ctx.has_dependency(dep)
+    {
+        let _ = writeln!(
+            out,
+            "Result: rejected by dependency gate — rule `{}` requires crate `{dep}`, which is not declared for this target.",
+            meta.id
+        );
+        return;
+    }
+
     // Gate 6: Run real scan on file and check if rule actually matched at `loc.line` (or was inline-kept).
     let summary = FileTokenSummary::from_root(&parsed.root);
     let string_literal_disk_ranges: Vec<std::ops::Range<usize>> = summary

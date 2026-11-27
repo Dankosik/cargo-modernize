@@ -60,7 +60,8 @@ fn guidelines_list_filters_json_and_workspace_auto_detection() {
         ],
     );
     assert!(ok, "stderr: {err}");
-    assert!(txt.contains("drop-guard [1.100, C4, high, guideline-only]"));
+    assert!(txt.contains("drop-guard [1.100, C1, high, rust-ast]"));
+    assert!(txt.contains("never-type [1.100, C4, high, guideline-only]"));
     assert!(txt.contains("duration-units [1.91, C1, high, rust-ast]"));
     assert!(txt.contains("strip-circumfix [1.98, C3, medium, rust-ast]"));
     assert!(txt.contains("libtest-no-capture [1.88, C1, medium, text]"));
@@ -174,9 +175,9 @@ fn explain_renders_multi_id_aliases_c4_guidelines_fixtures_and_all_tracks() {
     // 1. Multi-ID `cargo modernize explain` across:
     //    - legacy alias (`duration-coarser-unit` -> `duration-units`, C1 rust-ast with const_since + fixture)
     //    - 6-axis structured `[behavior]` (`bool-ok-or`, C3 rust-ast)
-    //    - C4 knowledge guideline (`drop-guard`, guideline-only)
+    //    - C4 knowledge guideline (`never-type`, guideline-only)
     //    - Cargo.toml manifest rule (`cargo-redundant-resolver-v2`)
-    //    - Non-Rust text rule (`libtest-no-capture`)
+    //    - Non-Rust text rule (`libtest-no-capture`, `cargo-build-warnings`)
     let (ok, stdout, stderr) = run_modernize(
         tmp.path(),
         &[
@@ -184,9 +185,11 @@ fn explain_renders_multi_id_aliases_c4_guidelines_fixtures_and_all_tracks() {
             "explain",
             "duration-coarser-unit",
             "bool-ok-or",
+            "never-type",
             "drop-guard",
             "cargo-redundant-resolver-v2",
             "libtest-no-capture",
+            "cargo-build-warnings",
         ],
     );
     assert!(ok, "stderr: {stderr}");
@@ -206,10 +209,13 @@ fn explain_renders_multi_id_aliases_c4_guidelines_fixtures_and_all_tracks() {
     assert!(stdout.contains("Rule: bool-ok-or (track: rust-ast, class: C3, impact: medium)"));
     assert!(stdout.contains("type-inference:   may require type annotation"));
 
-    // C4 Guideline-only entry (`drop-guard`):
-    assert!(stdout.contains("Rule: drop-guard (track: guideline-only, class: C4, impact: high)"));
+    // C4 Guideline-only entry (`never-type`) + promoted C1 entry (`drop-guard`):
+    assert!(stdout.contains("Rule: never-type (track: guideline-only, class: C4, impact: high)"));
+    assert!(stdout.contains("Rule: drop-guard (track: rust-ast, class: C1, impact: high)"));
     assert!(stdout.contains("core::mem::DropGuard"));
-    assert!(stdout.contains("Type-wall / Clippy note:"));
+    assert!(stdout.contains("Rule: cargo-build-warnings (track: text)"));
+    assert!(stdout.contains("1.97::note::cargo::pr16796"));
+    assert!(stdout.contains("CARGO_BUILD_WARNINGS=deny"));
 
     // Manifest track (`cargo-redundant-resolver-v2`):
     assert!(stdout.contains("Rule: cargo-redundant-resolver-v2 (track: cargo-toml)"));
@@ -454,7 +460,7 @@ pub fn unlocked_by_attr() -> Duration {
     );
 
     // (l) `why` on a `C4` guideline-only entry explains clearly that it is a guideline (not CST-scanned)!
-    let (ok_c4, out_c4, err_c4) = run_modernize(&ws_dir, &["why", "drop-guard", "src/lib.rs:18"]);
+    let (ok_c4, out_c4, err_c4) = run_modernize(&ws_dir, &["why", "never-type", "src/lib.rs:18"]);
     assert!(ok_c4, "stderr: {err_c4}");
     assert!(
         out_c4.contains("guideline-only (`C4`)"),
@@ -547,5 +553,48 @@ pub fn under_broad_expect() -> Duration {
         out_ext.contains("MATCHED on line 14:5 [MaybeIncorrect]")
             && out_ext.contains("under enclosing #[expect(clippy::all)]"),
         "expected `--manifest-path` relative file resolution in `why`:\n{out_ext}"
+    );
+}
+
+#[test]
+fn aliases_and_cargo_build_warnings_text_rule_work_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+
+    // Alias resolution: `vec-deque-truncate-front` -> `vec-deque-retain-back`
+    // and `rpit-lifetime-capture` -> `precise-capturing`
+    let (ok_alias, out_alias, err_alias) = run_modernize(
+        tmp.path(),
+        &[
+            "explain",
+            "vec-deque-truncate-front",
+            "rpit-lifetime-capture",
+        ],
+    );
+    assert!(ok_alias, "stderr: {err_alias}");
+    assert!(
+        out_alias.contains("Rule: vec-deque-retain-back") && out_alias.contains("retain_back"),
+        "expected alias resolution to vec-deque-retain-back:\n{out_alias}"
+    );
+    assert!(
+        out_alias.contains("Rule: precise-capturing") && out_alias.contains("use<..>"),
+        "expected alias resolution to precise-capturing:\n{out_alias}"
+    );
+
+    // `cargo-build-warnings` text rule scans `.github/workflows/*.yml` when MSRV >= 1.97
+    let ws = tmp.path().join("ci_ws");
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        "[package]\nname = \"ci-ws\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.97\"\n",
+    );
+    write_file_all(&ws.join("src/lib.rs"), "pub fn ok() {}\n");
+    write_file_all(
+        &ws.join(".github/workflows/ci.yml"),
+        "jobs:\n  test:\n    env:\n      RUSTFLAGS: \"-Dwarnings\"\n    steps:\n      - run: cargo test\n",
+    );
+    let (ok_scan, out_scan, err_scan) = run_modernize(&ws, &["--enable", "cargo-build-warnings"]);
+    assert!(ok_scan, "stderr: {err_scan}");
+    assert!(
+        out_scan.contains("cargo-build-warnings") && out_scan.contains(".github/workflows/ci.yml"),
+        "expected `cargo-build-warnings` finding on workflow file:\n{out_scan}"
     );
 }

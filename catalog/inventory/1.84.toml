@@ -1183,6 +1183,14 @@ summary = "Stabilize MSRV-aware resolver config"
 pr_url = "https://github.com/rust-lang/cargo/pull/14639"
 
 [[entry]]
+id = "1.84::note::cargo::pr14743"
+kind = "note"
+since = "1.84"
+section = "Cargo"
+summary = "Added a new build script instruction `cargo::error=MESSAGE` to report formatted build errors."
+pr_url = "https://github.com/rust-lang/cargo/pull/14743"
+
+[[entry]]
 id = "1.84::note::cargo::pr14754"
 kind = "note"
 since = "1.84"

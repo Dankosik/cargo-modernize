@@ -269,6 +269,17 @@ impl FileContext {
         }
     }
 
+    /// Returns `true` when `dep` is declared for this target, or when dependency metadata is absent (`known_deps == None`).
+    pub(crate) fn has_dependency(&self, dep: &str) -> bool {
+        match &self.known_deps {
+            None => true,
+            Some(deps) => {
+                let norm = dep.replace('-', "_");
+                deps.contains(&norm) || deps.contains(dep)
+            }
+        }
+    }
+
     /// Computes the highest `effective_msrv` that any subtree in `root` can reach (accounting for
     /// `#[rustversion::since(1.MM)]` and `#[clippy::msrv = "1.MM"]` attributes), so file-level rule
     /// prefiltering never drops a rule that becomes eligible on a guarded subtree.

@@ -3,6 +3,7 @@
 
 [[rule]]
 id = "libtest-no-capture"
+requires = ["1.88::note::libraries::pr139224"]
 since = "1.88"
 confidence = "exact"
 status = "stable"
@@ -30,3 +31,32 @@ files = [
 ]
 pattern = "--nocapture\\b"
 replacement = "--no-capture"
+
+[[rule]]
+id = "cargo-build-warnings"
+requires = ["1.97::note::cargo::pr16796"]
+since = "1.97"
+confidence = "check"
+status = "stable"
+default = "on"
+behavior = "none"
+summary = "Prefer `CARGO_BUILD_WARNINGS=deny` or `[build] warnings = \"deny\"` over `RUSTFLAGS=\"-Dwarnings\"`"
+explanation = "Rust 1.97 stabilized `build.warnings` (`[build] warnings = \"deny\"` in `.cargo/config.toml` or `CARGO_BUILD_WARNINGS=deny`), applying warning denial only to local workspace packages without invalidating dependency caches."
+keep-when = "supporting Cargo < 1.97, passing non-warning `RUSTFLAGS`, or intentionally denying warnings inside third-party dependencies"
+check-message = "verify CI does not need `RUSTFLAGS` cache-key isolation or third-party dependency warning denial"
+verified-by = "reading"
+files = [
+    ".github/workflows/*.yml",
+    ".github/workflows/*.yaml",
+    "Makefile",
+    "GNUmakefile",
+    "*.mk",
+    "justfile",
+    "Justfile",
+    ".justfile",
+    "*.just",
+    "*.sh",
+    "*.bash",
+    "*.zsh",
+]
+pattern = "RUSTFLAGS\\s*[:=]\\s*[\"']?[^\"'\\n]*-D\\s*warnings\\b"

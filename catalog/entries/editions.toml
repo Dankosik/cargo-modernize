@@ -1,57 +1,7 @@
 # Open Knowledge Catalog: Rust Edition 2024 Guidelines (`C4` / Advisory)
-# Complements executable Edition 2024 CST rules (`unsafe-extern`) and manifest rules
+# Complements executable Edition 2024 CST rules (`unsafe-extern`, `unsafe-attributes`, `let-chains`),
+# `precise-capturing` (with `rpit-lifetime-capture` alias), and manifest rules
 # (`cargo-redundant-resolver-v3`, `cargo-deprecated-underscore-keys`).
-
-[[entry]]
-id = "rpit-lifetime-capture"
-class = "c4"
-impact = "high"
-track = "guideline-only"
-summary = "Use `use<..>` precise capturing instead of `Captures` trait tricks under Edition 2024 RPIT rules"
-message = "Edition 2024 `impl Trait` captures all in-scope generic parameters by default; use `use<...>` to specify exact captures"
-requires = ["edition-2024::rpit-lifetime-capture", "1.82::lang::precise_capturing"]
-edition = "2024"
-confidence = "check"
-status = "stable"
-default = "on"
-check = "verify lifetime capture bounds match callers (especially on `pub` APIs — SemVer sensitive)"
-verified-by = "build"
-behavior = "none"
-semver = "breaking"
-keep-when = "supporting pre-1.82 MSRV or intentionally capturing all lifetimes"
-before-example = """
-trait Captures<U> {}
-impl<T: ?Sized, U> Captures<U> for T {}
-fn iter<'a, T>(s: &'a [T]) -> impl Iterator<Item = &'a T> + Captures<&'a ()> { s.iter() }
-"""
-after-example = """
-fn iter<'a, T>(s: &'a [T]) -> impl Iterator<Item = &'a T> + use<'a, T> { s.iter() }
-"""
-
-[[entry]]
-id = "unsafe-attributes"
-class = "c4"
-impact = "high"
-track = "guideline-only"
-summary = "Mark `#[unsafe(no_mangle)]`, `#[unsafe(export_name)]`, and `#[unsafe(link_section)]` as unsafe in Edition 2024"
-message = "Edition 2024 requires `#[unsafe(...)]` on soundness-critical FFI attributes (`no_mangle`, `export_name`, `link_section`)"
-requires = ["edition-2024::unsafe-attributes"]
-edition = "2024"
-confidence = "exact"
-status = "stable"
-default = "on"
-verified-by = "build"
-behavior = "none"
-semver = "none"
-keep-when = "compiling on Rust < 1.82"
-before-example = """
-#[no_mangle]
-pub extern "C" fn exported_symbol() {}
-"""
-after-example = """
-#[unsafe(no_mangle)]
-pub extern "C" fn exported_symbol() {}
-"""
 
 [[entry]]
 id = "static-mut-references"

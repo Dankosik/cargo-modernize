@@ -979,4 +979,181 @@ pub fn demo(v: u8, n: usize, it: std::slice::Iter<'_, u8>) {
             Some("const { NonZeroU32::new(42).unwrap() }")
         );
     }
+
+    #[test]
+    fn has_dependency_gates_crate_extensions_and_nested_offset_of_msrv() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let src = r##"
+use is_terminal::IsTerminal;
+use std::io::stdout;
+
+lazy_static::lazy_static! {
+    static ref RE: u32 = 1;
+}
+
+pub struct Header {
+    pub tag: u8,
+    pub inner: Inner,
+}
+pub struct Inner {
+    pub len: usize,
+}
+
+pub fn crate_calls(res: Result<i32, i32>, f: &std::fs::File) -> (bool, usize, &'static core::ffi::CStr) {
+    assert_matches::assert_matches!(res, Ok(_));
+    let term = is_terminal::IsTerminal::is_terminal(&stdout());
+    let _ = fs2::FileExt::lock_exclusive(f);
+    let _ = fd_lock::RwLock::new(f);
+    let off = memoffset::offset_of!(Header, inner.len);
+    let c = cstr::cstr!(r#"hi "there""#);
+    let _ = stdout().is_terminal();
+    (term, off, c)
+}
+"##;
+        // Empty dependency set: none of the external-crate detectors may fire.
+        let mut fc_none =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc_none.known_deps = Some(std::collections::BTreeSet::new());
+        let out_none = scan_file_default(src, &fc_none, &cat.ast_rules);
+        assert!(
+            out_none.findings.is_empty(),
+            "expected zero findings without declared crate deps, got: {:?}",
+            out_none.findings
+        );
+
+        // With `memoffset` at MSRV 1.81: nested `inner.len` must stay silent until 1.82.
+        let mut fc_181 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 81), RustEdition::Edition2024);
+        fc_181.known_deps = Some(std::collections::BTreeSet::from(["memoffset".to_string()]));
+        let out_181 = scan_file_default(src, &fc_181, &cat.ast_rules);
+        assert!(
+            !out_181
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "offset-of-macro"),
+            "nested `offset_of!` must not fire below MSRV 1.82"
+        );
+
+        // Full dependencies at MSRV 1.100: every gated rule fires cleanly.
+        let mut fc_all =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc_all.known_deps = Some(std::collections::BTreeSet::from([
+            "lazy_static".to_string(),
+            "is_terminal".to_string(),
+            "cstr".to_string(),
+            "assert_matches".to_string(),
+            "fs2".to_string(),
+            "fd_lock".to_string(),
+            "memoffset".to_string(),
+        ]));
+        let out_all = scan_file_default(src, &fc_all, &cat.ast_rules);
+        let ids: Vec<&str> = out_all
+            .findings
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        for expected in [
+            "std-lazy-lock",
+            "std-is-terminal",
+            "c-str-literals",
+            "assert-matches",
+            "std-fs-file-lock",
+            "offset-of-macro",
+        ] {
+            assert!(ids.contains(&expected), "missing `{expected}` in {ids:?}");
+        }
+        let cstr_finding = out_all
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "c-str-literals")
+            .unwrap();
+        assert_eq!(
+            cstr_finding.suggested_replacement.as_deref(),
+            Some("cr#\"hi \"there\"\"#")
+        );
+    }
+
+    #[test]
+    fn generic_nonzero_msrv_let_chains_drop_order_and_raw_ref_op_precedence() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        // 1. Generic `NonZero::<u32>` is gated on 1.79+ (silent at 1.78, fires at 1.79).
+        let nz_src = r#"
+use core::num::{NonZero, NonZeroU32};
+pub fn f() -> (NonZeroU32, NonZero<u32>) {
+    (NonZeroU32::new(1).unwrap(), NonZero::<u32>::new(1).unwrap())
+}
+"#;
+        let fc_178 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 78), RustEdition::Edition2021);
+        let out_178 = scan_file_default(nz_src, &fc_178, &cat.ast_rules);
+        assert_eq!(out_178.findings.len(), 1);
+        assert_eq!(
+            out_178.findings[0].suggested_replacement.as_deref(),
+            Some("NonZeroU32::MIN")
+        );
+
+        let fc_179 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 79), RustEdition::Edition2021);
+        let out_179 = scan_file_default(nz_src, &fc_179, &cat.ast_rules);
+        assert_eq!(out_179.findings.len(), 2);
+        assert_eq!(
+            out_179.findings[1].suggested_replacement.as_deref(),
+            Some("NonZero::<u32>::MIN")
+        );
+
+        // 2. `let-chains` rejects lock guards in outer boolean cond and marks clean bool outer as MaybeIncorrect.
+        let lc_src = r#"
+use std::sync::Mutex;
+pub fn lc(flag: bool, a: Option<i32>, mu: &Mutex<Option<i32>>) {
+    if flag {
+        if let Some(x) = a {
+            let _ = x;
+        }
+    }
+    if mu.lock().unwrap().is_some() {
+        if let Ok(g) = mu.try_lock() {
+            let _ = *g;
+        }
+    }
+}
+"#;
+        let fc_lc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 88), RustEdition::Edition2024);
+        let out_lc = scan_file_default(lc_src, &fc_lc, &cat.ast_rules);
+        assert_eq!(
+            out_lc.findings.len(),
+            1,
+            "expected only safe `flag` let-chain: {:?}",
+            out_lc.findings
+        );
+        assert_eq!(out_lc.findings[0].rule_id, "let-chains");
+        assert_eq!(
+            out_lc.findings[0].applicability,
+            Some(crate::rule::Applicability::MaybeIncorrect)
+        );
+        assert!(
+            out_lc.findings[0]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("drop order"))
+        );
+
+        // 3. `raw-ref-op` parenthesizes postfix receivers and works in `const fn`.
+        let raw_src = r#"
+use core::ptr::addr_of;
+pub const fn p(x: &u32) -> *const i32 {
+    addr_of!(*x).cast::<i32>()
+}
+"#;
+        let fc_182 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 82), RustEdition::Edition2021);
+        let out_raw = scan_file_default(raw_src, &fc_182, &cat.ast_rules);
+        assert_eq!(out_raw.findings.len(), 1);
+        assert_eq!(out_raw.findings[0].rule_id, "raw-ref-op");
+        assert_eq!(
+            out_raw.findings[0].suggested_replacement.as_deref(),
+            Some("(&raw const *x)")
+        );
+    }
 }

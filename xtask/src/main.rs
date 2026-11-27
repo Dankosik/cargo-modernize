@@ -10,7 +10,7 @@ mod releases_md;
 mod stress_ui;
 
 use cargo_modernize_core::inventory::{
-    EntryKind, InventoryEntry, InventoryFile, ReleasesMdStatus, RustMinorVersion,
+    EntryKind, InventoryEntry, InventoryFile, ItemKind, ReleasesMdStatus, RustMinorVersion,
 };
 use lib_scan::{
     LibraryScanSnapshot, assemble_library_entries_for_release, diff_bound_relaxations,
@@ -444,10 +444,12 @@ fn collect_covered_symbol_tokens(entries: &[InventoryEntry]) -> BTreeSet<String>
         for item in &entry.items {
             for p in &item.paths {
                 tokens.insert(p.clone());
-                if let Some((_, tail)) = p.rsplit_once("::") {
+                if item.item_kind == ItemKind::Macro
+                    && let Some((_, tail)) = p.rsplit_once("::")
+                {
                     tokens.insert(tail.to_string());
                 }
-                // Also insert `Type::method` (last two segments).
+                // Insert `Type::method` (last two segments), never bare method names like `new`/`get`.
                 let segs: Vec<&str> = p.split("::").collect();
                 if segs.len() >= 2 {
                     let two = format!("{}::{}", segs[segs.len() - 2], segs[segs.len() - 1]);
@@ -480,14 +482,24 @@ fn is_stabilized_bullet_covered(bullet: &ReleaseNoteBullet, covered: &BTreeSet<S
         return false;
     }
     bullet.code_spans.iter().any(|span| {
-        let clean = span.trim().trim_end_matches("()");
+        let clean = span.trim().trim_end_matches("()").trim_end_matches('!');
         if covered.contains(clean) {
             return true;
         }
-        if let Some((_, tail)) = clean.rsplit_once("::")
-            && covered.contains(tail)
-        {
-            return true;
+        let segs: Vec<&str> = clean.split("::").collect();
+        if segs.len() >= 2 {
+            let two = format!("{}::{}", segs[segs.len() - 2], segs[segs.len() - 1]);
+            if covered.contains(&two) {
+                return true;
+            }
+            let two_no_gen = format!(
+                "{}::{}",
+                segs[segs.len() - 2].split('<').next().unwrap_or(""),
+                segs[segs.len() - 1]
+            );
+            if covered.contains(&two_no_gen) {
+                return true;
+            }
         }
         // Check `[impl] Trait for Type` spans (`impl From<bool> for f64`, `FusedIterator for StepBy<I>`)
         let rest = clean.strip_prefix("impl").unwrap_or(clean);
@@ -560,4 +572,99 @@ fn locate_workspace_root() -> Result<PathBuf, String> {
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| "cannot locate workspace root".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cargo_modernize_core::inventory::{InventoryItem, ItemKind};
+
+    #[test]
+    fn stabilized_bullet_matching_avoids_bare_method_names_and_handles_macros() {
+        let entries = vec![
+            InventoryEntry {
+                id: "1.96::lib::assert_matches".to_string(),
+                kind: EntryKind::Lib,
+                feature: Some("assert_matches".to_string()),
+                since: RustMinorVersion::new(1, 96),
+                const_since: None,
+                available_in: None,
+                triage_hint: None,
+                clippy_msrvs: Vec::new(),
+                section: None,
+                summary: None,
+                pr_url: None,
+                items: vec![InventoryItem {
+                    item_kind: ItemKind::Macro,
+                    family: None,
+                    paths: vec!["core::assert_matches".to_string()],
+                    trait_ref: None,
+                    self_types: Vec::new(),
+                    where_bounds: None,
+                    previously_in: None,
+                    previous_since: None,
+                    reexport_of: None,
+                    is_prelude: None,
+                    signature: None,
+                    before_signature: None,
+                    after_signature: None,
+                    body: None,
+                    methods: Vec::new(),
+                    docs_url: None,
+                }],
+            },
+            InventoryEntry {
+                id: "1.96::lib::bar_new".to_string(),
+                kind: EntryKind::Lib,
+                feature: Some("bar_new".to_string()),
+                since: RustMinorVersion::new(1, 96),
+                const_since: None,
+                available_in: None,
+                triage_hint: None,
+                clippy_msrvs: Vec::new(),
+                section: None,
+                summary: None,
+                pr_url: None,
+                items: vec![InventoryItem {
+                    item_kind: ItemKind::AssocFn,
+                    family: None,
+                    paths: vec!["core::bar::Bar::new".to_string()],
+                    trait_ref: None,
+                    self_types: Vec::new(),
+                    where_bounds: None,
+                    previously_in: None,
+                    previous_since: None,
+                    reexport_of: None,
+                    is_prelude: None,
+                    signature: None,
+                    before_signature: None,
+                    after_signature: None,
+                    body: None,
+                    methods: Vec::new(),
+                    docs_url: None,
+                }],
+            },
+        ];
+
+        let covered = collect_covered_symbol_tokens(&entries);
+        let macro_bullet = ReleaseNoteBullet {
+            section: "Stabilized APIs".to_string(),
+            section_slug: "stabilized_apis".to_string(),
+            text: "`assert_matches!`".to_string(),
+            pr_url: None,
+            pr_number: None,
+            code_spans: vec!["assert_matches!".to_string()],
+        };
+        assert!(is_stabilized_bullet_covered(&macro_bullet, &covered));
+
+        let foo_new_bullet = ReleaseNoteBullet {
+            section: "Stabilized APIs".to_string(),
+            section_slug: "stabilized_apis".to_string(),
+            text: "`std::foo::Foo::new`".to_string(),
+            pr_url: None,
+            pr_number: None,
+            code_spans: vec!["std::foo::Foo::new".to_string()],
+        };
+        assert!(!is_stabilized_bullet_covered(&foo_new_bullet, &covered));
+    }
 }
