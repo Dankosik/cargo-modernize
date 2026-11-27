@@ -294,3 +294,24 @@ fn f(opt: Option<i32>) -> bool {
         }
     }
 }
+
+#[test]
+fn regression_unclosed_macro_with_trailing_doc_comment_does_not_panic() {
+    let rules = all_builtin_rules();
+    let ctx = test_ctx();
+    let src = concat!(
+        "use std::time::Duration;\n",
+        "fn fuzz(opt: Option<i32>, d: Duration, res: Result<i32, ()>) {\n",
+        "A!{\n",
+        "assert!(matches!(res, Ok(_)));\n",
+        "/// ```\n/// let _ = Duration::from_secs(180);\n/// ```\n\n",
+        "}\n",
+    );
+    let out = scan_file_default(src, &ctx, &rules);
+    for f in &out.findings {
+        assert!(f.byte_range.start <= f.byte_range.end);
+        assert!(f.byte_range.end <= src.len());
+        assert!(src.is_char_boundary(f.byte_range.start));
+        assert!(src.is_char_boundary(f.byte_range.end));
+    }
+}

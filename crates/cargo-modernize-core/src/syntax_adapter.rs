@@ -3711,7 +3711,13 @@ impl<'a> LexedBuffer<'a> {
             return SliceParseOutcome::Failed;
         }
 
-        let output = entry.to_ra().parse(&input);
+        // Guard against upstream `ra_ap_parser` debug-only assertions (e.g. `depth > 0 || first`
+        // when a malformed macro token tree ends with dangling `OUTER_DOC_COMMENT` tokens).
+        let Ok(output) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.to_ra().parse(&input)))
+        else {
+            return SliceParseOutcome::Failed;
+        };
 
         // Single linear pass over `Output`: verify zero grammar errors, full token consumption,
         // balanced single-root tree, max depth, nested `MACRO_CALL`/`ATTR` presence, and active
