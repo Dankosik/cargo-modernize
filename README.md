@@ -60,54 +60,74 @@ cargo modernize guidelines list
 
 When you bump a workspace's `rust-version` (MSRV) or migrate to **Rust Edition 2024**, dozens of cleaner, safer, zero-dependency standard-library idioms become available — yet both humans and AI coding agents keep writing 2022-era Rust from muscle memory or training-cutoff defaults.
 
-On a crate targeting Rust `1.91` / Edition `2024`, `cargo modernize` catches all five legacy idioms below in milliseconds without running `rustc`:
+On a crate targeting Rust `1.98` / Edition `2024`, `cargo modernize` catches all seven legacy idioms below in milliseconds without running `rustc`:
 
 ```rust
 // Before (legacy patterns written from muscle memory or LLM defaults)
-use std::ffi::CStr;
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use once_cell::sync::Lazy;
 
-pub const RETRY_WINDOW: Duration = Duration::from_secs(300);
-static AGENT_NAME: Lazy<String> = Lazy::new(|| String::from("worker"));
+pub const CACHE_TTL: Duration = Duration::from_secs(300);
+static RESERVED_HOSTS: Lazy<HashSet<&'static str>> =
+    Lazy::new(|| HashSet::from(["localhost", "metadata.internal"]));
 
-pub fn active_tag(name: Option<&str>) -> Option<&'static CStr> {
-    if let Some(name) = name {
-        if !name.is_empty() && name != AGENT_NAME.as_str() {
-            return Some(CStr::from_bytes_with_nul(b"ok\0").unwrap());
+pub fn parse_bracketed_host(raw: &str) -> Option<&str> {
+    if let Some(host) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if !RESERVED_HOSTS.contains(host) {
+            return Some(host);
         }
     }
     None
 }
 
-pub fn into_unique<T>(handle: Arc<T>) -> Option<T> {
-    Arc::try_unwrap(handle).ok()
+pub fn is_monotonic(samples: &[u64]) -> bool {
+    samples.windows(2).all(|w| w[0] <= w[1])
+}
+
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn normalized_label(raw: Option<&str>) -> &str {
+    raw.map(str::trim).unwrap_or_default()
 }
 ```
 
 ```rust
-// After (modernized for Rust 1.91 / Edition 2024 — drops `once_cell` and `.unwrap()`)
-use std::ffi::CStr;
-use std::sync::{Arc, LazyLock};
+// After (modernized for Rust 1.98 / Edition 2024 — drops `once_cell` and manual loops)
+use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::Duration;
 
-pub const RETRY_WINDOW: Duration = Duration::from_mins(5);
-static AGENT_NAME: LazyLock<String> = LazyLock::new(|| String::from("worker"));
+pub const CACHE_TTL: Duration = Duration::from_mins(5);    // 1.91
+static RESERVED_HOSTS: LazyLock<HashSet<&'static str>> =   // 1.80
+    LazyLock::new(|| HashSet::from(["localhost", "metadata.internal"]));
 
-pub fn active_tag(name: Option<&str>) -> Option<&'static CStr> {
-    if let Some(name) = name
-        && !name.is_empty()
-        && name != AGENT_NAME.as_str()
+pub fn parse_bracketed_host(raw: &str) -> Option<&str> {
+    if let Some(host) = raw.strip_circumfix('[', ']')      // 1.98
+        && !RESERVED_HOSTS.contains(host)                  // 1.88 (Ed 2024)
     {
-        return Some(c"ok");
+        return Some(host);
     }
     None
 }
 
-pub fn into_unique<T>(handle: Arc<T>) -> Option<T> {
-    Arc::into_inner(handle)
+pub fn is_monotonic(samples: &[u64]) -> bool {
+    samples.array_windows().all(|[a, b]| a <= b)           // 1.94
+}
+
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(max_bytes)]                 // 1.91
+}
+
+pub fn normalized_label(raw: Option<&str>) -> &str {
+    raw.map_or_default(str::trim)                          // 1.98
 }
 ```
 
