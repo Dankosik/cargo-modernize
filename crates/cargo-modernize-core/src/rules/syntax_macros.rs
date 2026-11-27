@@ -341,19 +341,34 @@ pub(crate) const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
 };
 
 fn check_cfg_boolean_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let toks: Vec<_> = non_noise_tokens(n).collect();
-    let (Some(first), Some(last)) = (toks.first(), toks.last()) else {
+    let mut toks = non_noise_tokens(n);
+    let Some(t0) = toks.next() else { return };
+    if t0.kind() != SyntaxKind::POUND
+        || toks.next().is_none_or(|t| t.kind() != SyntaxKind::L_BRACK)
+        || toks.next().is_none_or(|t| t.text() != "cfg")
+        || toks.next().is_none_or(|t| t.kind() != SyntaxKind::L_PAREN)
+    {
         return;
-    };
-    let compact: String = toks.iter().map(|t| t.text()).collect();
-    let span = TextRange::new(first.text_range().start(), last.text_range().end());
-    if compact == "#[cfg(all())]" {
-        ctx.emit(span, Some("#[cfg(true)]".to_string()))
-            .replacement_kind(ReplacementKind::Attr);
-    } else if compact == "#[cfg(any())]" {
-        ctx.emit(span, Some("#[cfg(false)]".to_string()))
-            .replacement_kind(ReplacementKind::Attr);
     }
+    let Some(t4) = toks.next() else { return };
+    let repl = match t4.text() {
+        "all" => "#[cfg(true)]",
+        "any" => "#[cfg(false)]",
+        _ => return,
+    };
+    if toks.next().is_none_or(|t| t.kind() != SyntaxKind::L_PAREN)
+        || toks.next().is_none_or(|t| t.kind() != SyntaxKind::R_PAREN)
+        || toks.next().is_none_or(|t| t.kind() != SyntaxKind::R_PAREN)
+    {
+        return;
+    }
+    let Some(last) = toks.next() else { return };
+    if last.kind() != SyntaxKind::R_BRACK || toks.next().is_some() {
+        return;
+    }
+    let span = TextRange::new(t0.text_range().start(), last.text_range().end());
+    ctx.emit(span, Some(repl.to_string()))
+        .replacement_kind(ReplacementKind::Attr);
 }
 
 // ============================================================================
@@ -555,19 +570,28 @@ fn check_unsafe_attributes(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if attr.excl_token().is_some() {
         return;
     }
-    let toks: Vec<_> = non_noise_tokens(n).collect();
-    if toks.len() < 4
-        || toks[0].kind() != SyntaxKind::POUND
-        || toks[1].kind() != SyntaxKind::L_BRACK
-        || toks.last().is_none_or(|t| t.kind() != SyntaxKind::R_BRACK)
+    let mut toks = non_noise_tokens(n);
+    let Some(t0) = toks.next() else { return };
+    let Some(t1) = toks.next() else { return };
+    let Some(t2) = toks.next() else { return };
+    if t0.kind() != SyntaxKind::POUND
+        || t1.kind() != SyntaxKind::L_BRACK
+        || !matches!(
+            t2.text(),
+            "no_mangle" | "export_name" | "link_section" | "cfg_attr"
+        )
     {
         return;
     }
-    let span_start = toks[0].text_range().start();
-    let span_end = toks.last().unwrap().text_range().end();
+    let Some(last) = toks.last() else { return };
+    if last.kind() != SyntaxKind::R_BRACK {
+        return;
+    }
+    let span_start = t0.text_range().start();
+    let span_end = last.text_range().end();
     let n_start = usize::from(n.text_range().start());
-    let inner_start = usize::from(toks[1].text_range().end()) - n_start;
-    let inner_end = usize::from(toks.last().unwrap().text_range().start()) - n_start;
+    let inner_start = usize::from(t1.text_range().end()) - n_start;
+    let inner_end = usize::from(last.text_range().start()) - n_start;
     let full = n.text().to_string();
     let Some(inner) = full.get(inner_start..inner_end) else {
         return;

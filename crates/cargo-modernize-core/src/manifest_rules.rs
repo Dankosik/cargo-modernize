@@ -40,6 +40,20 @@ pub(crate) enum ManifestDetector {
     DeprecatedUnderscoreKeys,
 }
 
+impl ManifestDetector {
+    pub(crate) fn parse_str(s: &str) -> Result<Self, String> {
+        match s {
+            "redundant_resolver_v2" => Ok(Self::RedundantResolverV2),
+            "redundant_resolver_v3" => Ok(Self::RedundantResolverV3),
+            "workspace_dependency_inheritance" => Ok(Self::WorkspaceDependencyInheritance),
+            "workspace_package_inheritance" => Ok(Self::WorkspacePackageInheritance),
+            "crate_lints_table" => Ok(Self::CrateLintsTable),
+            "deprecated_underscore_keys" => Ok(Self::DeprecatedUnderscoreKeys),
+            other => Err(format!("unknown manifest detector `{other}`")),
+        }
+    }
+}
+
 /// Rule definition in `catalog/manifest-rules.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -71,6 +85,32 @@ pub struct ManifestRuleSpec {
     pub verified_by: Option<VerifiedBy>,
     #[serde(default)]
     pub requires: Vec<String>,
+}
+
+impl ManifestRuleSpec {
+    pub(crate) fn from_precomputed(
+        pm: &cargo_modernize_catalog::PrecomputedManifestRule,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            id: pm.id.to_string(),
+            aliases: pm.aliases.iter().map(|s| (*s).to_string()).collect(),
+            since: RustMinorVersion::new(pm.since.0, pm.since.1),
+            edition: pm.edition.map(str::parse).transpose()?,
+            confidence: pm.confidence.parse()?,
+            status: pm.status.parse()?,
+            default: pm.default.parse()?,
+            earned: pm.earned.map(str::parse).transpose()?,
+            behavior: BehaviorSpec::from_precomputed(pm.behavior),
+            semver: pm.semver.parse()?,
+            detector: ManifestDetector::parse_str(pm.detector)?,
+            summary: pm.summary.to_string(),
+            explanation: pm.explanation.map(str::to_string),
+            keep_when: pm.keep_when.map(str::to_string),
+            check_message: pm.check_message.map(str::to_string),
+            verified_by: pm.verified_by.map(str::parse).transpose()?,
+            requires: pm.requires.iter().map(|s| (*s).to_string()).collect(),
+        })
+    }
 }
 
 /// Top-level `catalog/manifest-rules.toml` file.

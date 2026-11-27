@@ -20,6 +20,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 /// Options controlling workspace discovery and version resolution.
@@ -75,17 +76,17 @@ pub struct PackageModel {
     pub(crate) has_links: bool,
     pub(crate) prefer_core_prefix: bool,
     pub(crate) manifest_allowed_clippy_lints: BTreeSet<String>,
-    pub(crate) normal_dep_renames: BTreeMap<String, String>,
-    pub(crate) dev_dep_renames: BTreeMap<String, String>,
-    pub(crate) build_dep_renames: BTreeMap<String, String>,
-    pub(crate) normal_known_deps: BTreeSet<String>,
-    pub(crate) dev_known_deps: BTreeSet<String>,
-    pub(crate) build_known_deps: BTreeSet<String>,
+    pub(crate) normal_dep_renames: Arc<BTreeMap<String, String>>,
+    pub(crate) dev_dep_renames: Arc<BTreeMap<String, String>>,
+    pub(crate) build_dep_renames: Arc<BTreeMap<String, String>>,
+    pub(crate) normal_known_deps: Arc<BTreeSet<String>>,
+    pub(crate) dev_known_deps: Arc<BTreeSet<String>>,
+    pub(crate) build_known_deps: Arc<BTreeSet<String>>,
     pub(crate) targets: Vec<TargetModel>,
 }
 
 impl PackageModel {
-    pub(crate) fn dep_renames_for(&self, kind: TargetKind) -> &BTreeMap<String, String> {
+    pub(crate) fn dep_renames_for(&self, kind: TargetKind) -> &Arc<BTreeMap<String, String>> {
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_dep_renames,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_dep_renames,
@@ -93,7 +94,7 @@ impl PackageModel {
         }
     }
 
-    pub(crate) fn known_deps_for(&self, kind: TargetKind) -> &BTreeSet<String> {
+    pub(crate) fn known_deps_for(&self, kind: TargetKind) -> &Arc<BTreeSet<String>> {
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_known_deps,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_known_deps,
@@ -474,12 +475,12 @@ fn build_from_cargo_metadata(
             has_links,
             prefer_core_prefix,
             manifest_allowed_clippy_lints,
-            normal_dep_renames: deps.normal_renames,
-            dev_dep_renames: deps.dev_renames,
-            build_dep_renames: deps.build_renames,
-            normal_known_deps: deps.normal_known,
-            dev_known_deps: deps.dev_known,
-            build_known_deps: deps.build_known,
+            normal_dep_renames: Arc::new(deps.normal_renames),
+            dev_dep_renames: Arc::new(deps.dev_renames),
+            build_dep_renames: Arc::new(deps.build_renames),
+            normal_known_deps: Arc::new(deps.normal_known),
+            dev_known_deps: Arc::new(deps.dev_known),
+            build_known_deps: Arc::new(deps.build_known),
             targets,
         });
     }

@@ -24,3 +24,11 @@ pub fn demo(f: std::fs::File) {
     // Negative cases: std::fs::File::lock() or unrelated local RwLock / trait
     let _neg = local::RwLock::new(1);
 }
+
+pub mod non_locking_fs2 {
+    use fs2::FileExt;
+
+    pub fn allocate_only(f: &std::fs::File) {
+        let _ = f.allocate(1024);
+    }
+}

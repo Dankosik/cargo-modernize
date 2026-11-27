@@ -482,6 +482,16 @@ impl EffectiveConfig {
         (true, false)
     }
 
+    pub(crate) fn has_keep_rules(&self) -> bool {
+        self.workspace_layer
+            .as_ref()
+            .is_some_and(|ws| !ws.keep_rules.is_empty())
+            || self
+                .package_layers
+                .values()
+                .any(|pl| !pl.keep_rules.is_empty())
+    }
+
     pub(crate) fn all_keep_rules(&self) -> Vec<&ResolvedKeepRule> {
         let mut out = Vec::new();
         if let Some(ref ws) = self.workspace_layer {

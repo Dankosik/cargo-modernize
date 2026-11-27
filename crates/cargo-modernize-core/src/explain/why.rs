@@ -497,14 +497,14 @@ fn trace_text_rule_why(
         Some(SingleFileAttachment::Manifest { rel_path, .. }) => (
             rel_path.clone(),
             opts.assume_rust_version
-                .unwrap_or_else(|| catalog.triage.max_covered()),
+                .unwrap_or_else(|| catalog.max_covered()),
             None,
             true,
         ),
         _ => (
             fname.to_string(),
             opts.assume_rust_version
-                .unwrap_or_else(|| catalog.triage.max_covered()),
+                .unwrap_or_else(|| catalog.max_covered()),
             Some(RustEdition::Edition2021),
             true,
         ),
@@ -671,7 +671,7 @@ fn trace_ast_rule_why(
             // Standalone `.rs` file outside any Cargo workspace (e.g. single-file fixtures or scratch files).
             let msrv = opts
                 .assume_rust_version
-                .unwrap_or_else(|| catalog.triage.max_covered());
+                .unwrap_or_else(|| catalog.max_covered());
             let edition = RustEdition::Edition2024;
             let bom = Utf8BomText::new(raw_text);
             let parsed = parse_source_file(bom.body, edition);
@@ -877,10 +877,10 @@ fn trace_ast_rule_why(
     }
 
     // Gate 7: Token prefilter check
-    if !summary.passes_filter(&rule.spec.filter, file_ctx.target_kind) {
+    if !summary.passes_rule_spec(rule.spec, file_ctx.target_kind) {
         let mut missing = Vec::new();
         for &id in rule.spec.filter.required_all_idents {
-            if !summary.idents.contains(id) {
+            if !summary.has_filter_ident(id) {
                 missing.push(format!("ident `{id}`"));
             }
         }
@@ -890,7 +890,7 @@ fn trace_ast_rule_why(
                 .filter
                 .required_any_ident
                 .iter()
-                .any(|&id| summary.idents.contains(id))
+                .any(|&id| summary.has_filter_ident(id))
         {
             missing.push(format!(
                 "any of [{}]",

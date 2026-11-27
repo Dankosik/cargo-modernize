@@ -1,9 +1,12 @@
 //@ no-compile
 
+use atty::{Stream, is};
 use is_terminal::IsTerminal; //~ std-is-terminal
 
-pub fn positive() -> bool {
-    atty::is(atty::Stream::Stdout) //~ std-is-terminal
+pub fn positive() -> (bool, bool) {
+    let a = atty::is(atty::Stream::Stdout); //~ std-is-terminal
+    let b = is(Stream::Stderr); //~ std-is-terminal
+    (a, b)
 }
 
 pub fn positive_is_terminal_crate() -> (bool, bool) {

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// Cargo target kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -235,16 +236,16 @@ pub struct FileContext {
     pub prefer_core_prefix: bool,
     /// Visible Cargo dependency renames for this target: `local_crate_ident -> package_name`
     /// (with `-` normalized to `_`).
-    pub dep_renames: BTreeMap<String, String>,
+    pub dep_renames: Arc<BTreeMap<String, String>>,
     /// Active external dependencies declared for this target (crate ident with `_`), if known;
     /// `None` means dependency list was not supplied so `requires-dependency` is not filtered out.
-    pub known_deps: Option<BTreeSet<String>>,
+    pub known_deps: Option<Arc<BTreeSet<String>>>,
     /// Normalized Clippy lints (`"clippy::<snake_case>"`) allowed/expected via `[lints.clippy]` or crate-root `#![allow|expect]`.
-    pub crate_allowed_clippy_lints: BTreeSet<String>,
+    pub crate_allowed_clippy_lints: Arc<BTreeSet<String>>,
     /// Context inherited from ancestor `mod` declarations and Cargo target `required-features`.
     pub inherited: InheritedModContext,
     /// Scope keys of enclosing crate root files (for resolving `crate::...` in `scope/`).
-    pub crate_root_keys: Vec<String>,
+    pub crate_root_keys: Arc<Vec<String>>,
 }
 
 impl FileContext {
@@ -261,11 +262,11 @@ impl FileContext {
             is_published_api_target: false,
             has_links: false,
             prefer_core_prefix: false,
-            dep_renames: BTreeMap::new(),
+            dep_renames: Arc::default(),
             known_deps: None,
-            crate_allowed_clippy_lints: BTreeSet::new(),
+            crate_allowed_clippy_lints: Arc::default(),
             inherited: InheritedModContext::default(),
-            crate_root_keys: Vec::new(),
+            crate_root_keys: Arc::default(),
         }
     }
 

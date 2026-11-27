@@ -4,11 +4,13 @@ mod resolve;
 
 pub(crate) use resolve::resolve_path_at;
 
-use crate::context::{EnvTier, compact_attr_tokens};
+use crate::context::EnvTier;
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
-use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode, strip_raw_ident};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::syntax_adapter::{
+    RustEdition, SyntaxKind, SyntaxNode, non_noise_tokens, strip_raw_ident,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 /// Resolution outcome for a path expression/type at a specific AST location.
@@ -28,9 +30,9 @@ pub(crate) enum Res {
 pub struct ModuleScopeSummary {
     /// Unique key identifying this module scope (for cycle detection on `use super::*` chains).
     pub(crate) scope_key: String,
-    pub(crate) bindings: BTreeMap<String, ScopeBinding>,
+    pub(crate) bindings: FxHashMap<String, ScopeBinding>,
     /// Binding names in `bindings` whose declaration(s) are `#[cfg]`/`#[rustversion]`-guarded.
-    pub(crate) cfg_guarded_bindings: BTreeSet<String>,
+    pub(crate) cfg_guarded_bindings: FxHashSet<String>,
     /// Local module-relative glob imports (`use super::super::*;`, `use crate::prelude::*;`, `use self::sub::*;`).
     pub(crate) local_globs: Vec<Vec<String>>,
     pub(crate) has_glob_super: bool,
@@ -42,9 +44,9 @@ pub struct ModuleScopeSummary {
     /// Key to pass to `ParentScopeLoader` when reaching file root with `use super::*`.
     pub(crate) external_parent_key: Option<String>,
     /// Child inline modules declared with `{ ... }` inside this scope: `mod_name -> summary`.
-    pub(crate) inline_children: BTreeMap<String, Arc<ModuleScopeSummary>>,
+    pub(crate) inline_children: FxHashMap<String, Arc<ModuleScopeSummary>>,
     /// Out-of-line `mod child;` module names declared inside this scope (including inside macros like `cfg_if!`).
-    pub(crate) out_of_line_mods: BTreeSet<String>,
+    pub(crate) out_of_line_mods: FxHashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +92,12 @@ pub trait ParentScopeLoader: Send + Sync {
     /// standalone callers without workspace discovery treat `crate::` / `super::` conservatively).
     fn has_external_parent(&self, _scope_key: &str) -> bool {
         true
+    }
+
+    /// Returns an already-cached root `ModuleScopeSummary` for `display_path` without disk I/O
+    /// or re-parsing (e.g. precomputed during module-tree discovery).
+    fn get_cached_file_scope(&self, _display_path: &str) -> Option<Arc<ModuleScopeSummary>> {
+        None
     }
 }
 
@@ -164,6 +172,22 @@ pub(super) fn build_scope_summary_recursive(
     external_parent_key: Option<String>,
 ) -> Arc<ModuleScopeSummary> {
     let raw = scan_scope_node(container);
+    if raw.inline_mods.is_empty() {
+        return Arc::new(ModuleScopeSummary {
+            scope_key,
+            bindings: raw.bindings,
+            cfg_guarded_bindings: raw.cfg_guarded_bindings,
+            local_globs: raw.local_globs,
+            has_glob_super: raw.has_glob_super,
+            has_unconditional_glob_super: raw.has_unconditional_glob_super,
+            has_glob_other: raw.has_glob_other,
+            inline_parent,
+            external_parent_key,
+            inline_children: FxHashMap::default(),
+            out_of_line_mods: raw.out_of_line_mods,
+        });
+    }
+
     // Construct this scope before inline children so `use super::*` inside `mod inner { ... }`
     // points back to the enclosing module's bindings.
     let base_arc = Arc::new(ModuleScopeSummary {
@@ -176,11 +200,11 @@ pub(super) fn build_scope_summary_recursive(
         has_glob_other: raw.has_glob_other,
         inline_parent: inline_parent.clone(),
         external_parent_key: external_parent_key.clone(),
-        inline_children: BTreeMap::new(),
+        inline_children: FxHashMap::default(),
         out_of_line_mods: raw.out_of_line_mods.clone(),
     });
 
-    let mut inline_children = BTreeMap::new();
+    let mut inline_children = FxHashMap::default();
     for (mod_name, item_list_node) in raw.inline_mods {
         let child_key = format!("{scope_key}::{mod_name}");
         let child_summary = build_scope_summary_recursive(
@@ -192,45 +216,41 @@ pub(super) fn build_scope_summary_recursive(
         inline_children.insert(mod_name, child_summary);
     }
 
-    if inline_children.is_empty() {
-        base_arc
-    } else {
-        Arc::new(ModuleScopeSummary {
-            scope_key,
-            bindings: raw.bindings,
-            cfg_guarded_bindings: raw.cfg_guarded_bindings,
-            local_globs: raw.local_globs,
-            has_glob_super: raw.has_glob_super,
-            has_unconditional_glob_super: raw.has_unconditional_glob_super,
-            has_glob_other: raw.has_glob_other,
-            inline_parent,
-            external_parent_key,
-            inline_children,
-            out_of_line_mods: raw.out_of_line_mods,
-        })
-    }
+    Arc::new(ModuleScopeSummary {
+        scope_key,
+        bindings: raw.bindings,
+        cfg_guarded_bindings: raw.cfg_guarded_bindings,
+        local_globs: raw.local_globs,
+        has_glob_super: raw.has_glob_super,
+        has_unconditional_glob_super: raw.has_unconditional_glob_super,
+        has_glob_other: raw.has_glob_other,
+        inline_parent,
+        external_parent_key,
+        inline_children,
+        out_of_line_mods: raw.out_of_line_mods,
+    })
 }
 
 struct RawScannedScope {
-    bindings: BTreeMap<String, ScopeBinding>,
-    cfg_guarded_bindings: BTreeSet<String>,
+    bindings: FxHashMap<String, ScopeBinding>,
+    cfg_guarded_bindings: FxHashSet<String>,
     local_globs: Vec<Vec<String>>,
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
     inline_mods: Vec<(String, SyntaxNode)>,
-    out_of_line_mods: BTreeSet<String>,
+    out_of_line_mods: FxHashSet<String>,
 }
 
 #[derive(Default)]
 struct ScopeCollector {
-    per_name: BTreeMap<String, Vec<(bool, ScopeBinding)>>,
+    per_name: FxHashMap<String, Vec<(bool, ScopeBinding)>>,
     local_globs: Vec<Vec<String>>,
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
     inline_mods: Vec<(String, SyntaxNode)>,
-    out_of_line_mods: BTreeSet<String>,
+    out_of_line_mods: FxHashSet<String>,
 }
 
 impl ScopeCollector {
@@ -387,8 +407,8 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         }
     }
 
-    let mut bindings = BTreeMap::new();
-    let mut cfg_guarded_bindings = BTreeSet::new();
+    let mut bindings = FxHashMap::default();
+    let mut cfg_guarded_bindings = FxHashSet::default();
     for (name, candidates) in col.per_name {
         if candidates.iter().all(|(is_cfg, _)| *is_cfg) {
             cfg_guarded_bindings.insert(name.clone());
@@ -474,30 +494,57 @@ fn item_has_cfg_guard(node: &SyntaxNode) -> bool {
     node.children()
         .filter(|c| c.kind() == SyntaxKind::ATTR)
         .any(|attr| {
-            let c = compact_attr_tokens(&attr);
-            c.starts_with("#[cfg(") || c.starts_with("#[rustversion::")
+            let mut toks = non_noise_tokens(&attr);
+            let Some(t0) = toks.next() else {
+                return false;
+            };
+            let Some(t1) = toks.next() else {
+                return false;
+            };
+            let Some(t2) = toks.next() else {
+                return false;
+            };
+            if t0.kind() != SyntaxKind::POUND || t1.kind() != SyntaxKind::L_BRACK {
+                return false;
+            }
+            let head = strip_raw_ident(t2.text());
+            if head == "cfg" {
+                toks.next()
+                    .is_some_and(|t3| t3.kind() == SyntaxKind::L_PAREN)
+            } else if head == "rustversion" {
+                toks.next()
+                    .is_some_and(|t3| t3.kind() == SyntaxKind::COLON2)
+            } else {
+                false
+            }
         })
 }
 
-fn collect_macro_call_mod_decls(macro_call: &SyntaxNode, out: &mut BTreeSet<String>) {
+fn collect_macro_call_mod_decls(macro_call: &SyntaxNode, out: &mut FxHashSet<String>) {
     let Some(tt) = macro_call
         .children()
         .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
     else {
         return;
     };
-    let toks: Vec<_> = tt
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| !t.kind().is_trivia())
-        .collect();
-    for win in toks.windows(3) {
-        if win[0].kind() == SyntaxKind::MOD_KW
-            && win[1].kind() == SyntaxKind::IDENT
-            && win[2].kind() == SyntaxKind::SEMICOLON
-        {
-            out.insert(strip_raw_ident(win[1].text()).to_string());
+    let mut prev2: Option<SyntaxKind> = None;
+    let mut prev1: Option<crate::syntax_adapter::SyntaxToken> = None;
+    for el in tt.descendants_with_tokens() {
+        let Some(tok) = el.into_token() else {
+            continue;
+        };
+        if tok.kind().is_trivia() {
+            continue;
         }
+        if tok.kind() == SyntaxKind::SEMICOLON
+            && prev2 == Some(SyntaxKind::MOD_KW)
+            && let Some(ref name_tok) = prev1
+            && name_tok.kind() == SyntaxKind::IDENT
+        {
+            out.insert(strip_raw_ident(name_tok.text()).to_string());
+        }
+        prev2 = prev1.as_ref().map(|t| t.kind());
+        prev1 = Some(tok);
     }
 }
 
@@ -602,6 +649,7 @@ mod tests {
     use super::*;
     use crate::context::FileContext;
     use crate::syntax_adapter::parse_source_file;
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingLoader {
@@ -665,16 +713,16 @@ fn test_fn() {
         map.insert("src/inner/child.rs".to_string(), declaring);
         let cyclic = Arc::new(ModuleScopeSummary {
             scope_key: "cycle_a".to_string(),
-            bindings: BTreeMap::new(),
-            cfg_guarded_bindings: BTreeSet::new(),
+            bindings: FxHashMap::default(),
+            cfg_guarded_bindings: FxHashSet::default(),
             local_globs: Vec::new(),
             has_glob_super: true,
             has_unconditional_glob_super: true,
             has_glob_other: false,
             inline_parent: None,
             external_parent_key: Some("cycle_a".to_string()),
-            inline_children: BTreeMap::new(),
-            out_of_line_mods: BTreeSet::new(),
+            inline_children: FxHashMap::default(),
+            out_of_line_mods: FxHashSet::default(),
         });
         map.insert("cycle_a".to_string(), cyclic);
 
@@ -855,7 +903,7 @@ fn check() {
         let mut fctx =
             FileContext::default_for_tests(RustMinorVersion::new(1, 95), RustEdition::Edition2021);
         fctx.display_path = "src/sub.rs".to_string();
-        fctx.crate_root_keys = vec!["src/lib.rs".to_string()];
+        fctx.crate_root_keys = Arc::new(vec!["src/lib.rs".to_string()]);
 
         let calls: Vec<SyntaxNode> = sub_parsed
             .root
@@ -941,5 +989,50 @@ mod tests {
             Res::Path("std::time::Duration::from_secs".to_string())
         );
         assert_eq!(resolve_call(1), Res::Unknown);
+    }
+
+    #[test]
+    fn for_binder_generic_type_param_shadows_prelude_and_imports() {
+        let src = r#"
+use std::time::Duration;
+fn f() {
+    let _c = for<Duration> |x: Duration| -> Duration { x };
+    let _o: for<Option> fn(Option) -> Option;
+}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let path_types: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::PATH_TYPE)
+            .collect();
+        assert!(
+            path_types.len() >= 4,
+            "expected PATH_TYPE nodes inside for<...> binders, got {}",
+            path_types.len()
+        );
+        for pt in &path_types {
+            let path = pt.first_child().unwrap();
+            let (lc, segs) = extract_path_segments(&path).unwrap();
+            let res = resolve_path_at(
+                lc,
+                &segs,
+                &path,
+                &scope,
+                &EnvTier::Std,
+                fctx.msrv,
+                &fctx,
+                &(),
+            );
+            assert_eq!(
+                res,
+                Res::Local,
+                "for<T> binder must shadow `{}` as Local",
+                pt.text()
+            );
+        }
     }
 }

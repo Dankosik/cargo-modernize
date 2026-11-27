@@ -1,15 +1,15 @@
 //! Slice, `Vec`, and iterator modernization rules.
 
 use crate::engine::subtree_has_escaping_control_flow;
-use crate::preds::{Tri, same_pure_expr};
+use crate::preds::{Tri, is_unused_after_stmt_slice, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref};
 use crate::scope::extract_path_segments;
-use crate::sugg;
+use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName, RangeItem};
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, is_float_literal_node, parse_int_literal_node,
-    strip_raw_ident,
+    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_float_literal_node,
+    parse_int_literal_node, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -19,6 +19,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     VEC_FROM_FN,
     SLICE_AS_ARRAY,
     ARRAY_WINDOWS,
+    BUILD_HASHER_HASH_ONE,
 ];
 
 // ============================================================================
@@ -399,9 +400,6 @@ fn check_collection_pop_if(
     variants: &[(&str, &str, &str)],
     type_label: &str,
 ) {
-    if ctx.is_unshadowed_prelude("None", n) == Tri::No {
-        return;
-    }
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -415,10 +413,12 @@ fn check_collection_pop_if(
     let (Some(cond), Some(then_b)) = (if_expr.condition(), if_expr.then_branch()) else {
         return;
     };
-    let Some((peek_call, cm, c_args)) = ast_utils::match_method_call(cond.syntax()) else {
+    let Some((peek_call, _, c_args)) =
+        ast_utils::match_method_call_if_name(cond.syntax(), &["is_some_and"])
+    else {
         return;
     };
-    if strip_raw_ident(cm.text()) != "is_some_and" || c_args.len() != 1 {
+    if c_args.len() != 1 {
         return;
     }
     let Some((v_recv, lm, l_args)) = ast_utils::match_method_call(&peek_call) else {
@@ -445,6 +445,9 @@ fn check_collection_pop_if(
     if let Some(ast::ElseBranch::Block(else_b)) = if_expr.else_branch() {
         let else_inner = ast_utils::peel_blocks_and_parens(else_b.syntax());
         if !ast_utils::path_eq_segments(&else_inner, &["None"]) {
+            return;
+        }
+        if ctx.is_unshadowed_prelude("None", n) == Tri::No {
             return;
         }
         let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
@@ -590,7 +593,7 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         end.syntax().text(),
         sugg::reindent_node(&a1[0], target_indent, ctx)
     );
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![end.syntax().text_range(), a1[0].text_range()]);
 }
@@ -652,7 +655,7 @@ fn check_slice_as_array(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.{method}::<{len_str}>()", sugg::recv(&c_args[0]));
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![c_args[0].text_range()]);
 }
@@ -696,7 +699,273 @@ fn check_array_windows(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.array_windows::<{val}>()", sugg::recv(&recv));
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![recv.text_range()]);
+}
+
+// ============================================================================
+// 7. `build-hasher-hash-one` (1.71::lib::build_hasher_simple_hash_one, C3)
+// ============================================================================
+
+pub(crate) const BUILD_HASHER_HASH_ONE: RuleSpec = RuleSpec {
+    id: "build-hasher-hash-one",
+    root_kinds: &[SyntaxKind::STMT_LIST],
+    filter: DetectorFilter::all_idents(&["build_hasher", "hash", "finish"]),
+    check: check_build_hasher_hash_one,
+};
+
+fn is_mut_ref_to_ident(expr: &SyntaxNode, ident: &str) -> bool {
+    let arg = ast_utils::peel_parens(expr);
+    arg.kind() == SyntaxKind::REF_EXPR
+        && arg
+            .children_with_tokens()
+            .any(|el| el.kind() == SyntaxKind::MUT_KW)
+        && arg.last_child().is_some_and(|inner| {
+            ast_utils::path_eq_segments(&ast_utils::peel_parens(&inner), &[ident])
+        })
+}
+
+fn is_finish_call_on(expr: &SyntaxNode, ident: &str) -> bool {
+    let peeled = ast_utils::peel_parens(expr);
+    let Some((recv, m, args)) = ast_utils::match_method_call(&peeled) else {
+        return false;
+    };
+    strip_raw_ident(m.text()) == "finish"
+        && args.is_empty()
+        && ast_utils::path_eq_segments(&ast_utils::peel_parens(&recv), &[ident])
+}
+
+fn render_ref_arg(key: &SyntaxNode) -> String {
+    let peeled = ast_utils::peel_parens(key);
+    // Only omit `&` when `key` is already a shared `&expr` reference (NOT `&mut expr` and NOT a
+    // bare variable `key_mut: &mut T` passed to `Hash::hash`, which `hash_one(key_mut)` would move).
+    if peeled.kind() == SyntaxKind::REF_EXPR {
+        let is_mut_or_raw = peeled
+            .children_with_tokens()
+            .any(|el| matches!(el.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW));
+        if !is_mut_or_raw {
+            return key.text().to_string();
+        }
+        return format!("&({})", key.text());
+    }
+    if matches!(
+        peeled.kind(),
+        SyntaxKind::BIN_EXPR
+            | SyntaxKind::CAST_EXPR
+            | SyntaxKind::RANGE_EXPR
+            | SyntaxKind::CLOSURE_EXPR
+            | SyntaxKind::IF_EXPR
+            | SyntaxKind::MATCH_EXPR
+    ) {
+        format!("&({})", key.text())
+    } else {
+        format!("&{}", key.text())
+    }
+}
+
+fn stmt_list_has_dropped_comment(
+    stmt_list: &SyntaxNode,
+    span: TextRange,
+    preserved: &[TextRange],
+) -> bool {
+    stmt_list.descendants_with_tokens().any(|el| {
+        let crate::syntax_adapter::NodeOrToken::Token(ref t) = el else {
+            return false;
+        };
+        if !matches!(
+            t.kind(),
+            SyntaxKind::COMMENT
+                | SyntaxKind::DOC_COMMENT
+                | SyntaxKind::INNER_DOC_COMMENT
+                | SyntaxKind::OUTER_DOC_COMMENT
+        ) {
+            return false;
+        }
+        let tr = t.text_range();
+        if tr.end() <= span.start() || tr.start() >= span.end() {
+            return false;
+        }
+        !preserved
+            .iter()
+            .any(|hr| hr.start() <= tr.start() && tr.end() <= hr.end())
+    })
+}
+
+fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let stmts: Vec<SyntaxNode> = n
+        .children()
+        .filter(|c| c.kind() != SyntaxKind::ATTR)
+        .collect();
+    if stmts.len() < 3 {
+        return;
+    }
+
+    for win in stmts.windows(3) {
+        let Some(let_h) = ast::LetStmt::cast(win[0].clone()) else {
+            continue;
+        };
+        if let_h.let_else().is_some() || let_h.ty().is_some() {
+            continue;
+        }
+        let Some(ast::Pat::IdentPat(ip)) = let_h.pat() else {
+            continue;
+        };
+        if ip.mut_token().is_none() || ip.ref_token().is_some() || ip.pat().is_some() {
+            continue;
+        }
+        let Some(h_name) = ip
+            .name()
+            .and_then(|nm| nm.ident_token())
+            .map(|t| strip_raw_ident(t.text()).to_string())
+        else {
+            continue;
+        };
+        let Some(init) = let_h.initializer() else {
+            continue;
+        };
+        let Some((bh_recv, bh_m, bh_args)) = ast_utils::match_method_call(init.syntax()) else {
+            continue;
+        };
+        if strip_raw_ident(bh_m.text()) != "build_hasher"
+            || !bh_args.is_empty()
+            || ast_utils::mentions_ident(&bh_recv, &h_name)
+        {
+            continue;
+        }
+        if ast::MethodCallExpr::cast(ast_utils::peel_parens(init.syntax()))
+            .and_then(|mc| mc.generic_arg_list())
+            .is_some()
+        {
+            continue;
+        }
+
+        // Reject if any statement carries inner attributes (note `ra_ap_parser` attaches outer
+        // attributes on expression statements to the inner expression node, not `EXPR_STMT`).
+        let win0_start = ast_utils::non_attr_range(&win[0]).start();
+        if win[0]
+            .descendants()
+            .any(|c| c.kind() == SyntaxKind::ATTR && c.text_range().start() >= win0_start)
+            || win[1].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
+            || win[2].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
+        {
+            continue;
+        }
+
+        // Step 2: `key.hash(&mut h);` or `Hash::hash(&key, &mut h);`
+        if win[1].kind() != SyntaxKind::EXPR_STMT {
+            continue;
+        }
+        let Some(hash_expr) = win[1].first_child() else {
+            continue;
+        };
+        let key_opt = if let Some((key_recv, hm, h_args)) = ast_utils::match_method_call(&hash_expr)
+            && strip_raw_ident(hm.text()) == "hash"
+            && h_args.len() == 1
+            && is_mut_ref_to_ident(&h_args[0], &h_name)
+        {
+            Some(key_recv)
+        } else if let Some((callee, c_args)) = ast_utils::match_call(&hash_expr)
+            && c_args.len() == 2
+            && is_mut_ref_to_ident(&c_args[1], &h_name)
+            && ctx.resolves_to(
+                &ast_utils::peel_parens(&callee),
+                &["core::hash::Hash::hash", "std::hash::Hash::hash"],
+            ) != Tri::No
+            && ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+                .and_then(|pe| pe.path())
+                .and_then(|p| p.segment())
+                .and_then(|s| s.name_ref())
+                .and_then(|nr| nr.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == "hash")
+        {
+            Some(c_args[0].clone())
+        } else {
+            None
+        };
+        let Some(key_node) = key_opt else {
+            continue;
+        };
+        if ast_utils::mentions_ident(&key_node, &h_name) {
+            continue;
+        }
+
+        // Step 3: `let digest = h.finish();`, `return h.finish();`, or tail `h.finish()`
+        let call_expr_str = format!(
+            "{}.hash_one({})",
+            sugg::recv(&bh_recv),
+            render_ref_arg(&key_node)
+        );
+        let repl_opt = if let Some(let_fin) = ast::LetStmt::cast(win[2].clone()) {
+            if let_fin.let_else().is_some() {
+                None
+            } else if let Some(fin_init) = let_fin.initializer()
+                && is_finish_call_on(fin_init.syntax(), &h_name)
+            {
+                let s2_start = usize::from(win[2].text_range().start());
+                let init_start = usize::from(fin_init.syntax().text_range().start()) - s2_start;
+                let init_end = usize::from(fin_init.syntax().text_range().end()) - s2_start;
+                let s2_txt = win[2].text().to_string();
+                match (s2_txt.get(..init_start), s2_txt.get(init_end..)) {
+                    (Some(pre), Some(suf)) => Some(format!("{pre}{call_expr_str}{suf}")),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else if win[2].kind() == SyntaxKind::EXPR_STMT {
+            let has_semi = win[2]
+                .children_with_tokens()
+                .any(|el| el.kind() == SyntaxKind::SEMICOLON);
+            win[2].first_child().and_then(|inner| {
+                if let Some(ret) = ast::ReturnExpr::cast(inner.clone())
+                    && let Some(ret_e) = ret.expr()
+                    && is_finish_call_on(ret_e.syntax(), &h_name)
+                {
+                    Some(format!(
+                        "return {call_expr_str}{}",
+                        if has_semi { ";" } else { "" }
+                    ))
+                } else if !has_semi && is_finish_call_on(&inner, &h_name) {
+                    Some(call_expr_str.clone())
+                } else {
+                    None
+                }
+            })
+        } else if let Some(ret) = ast::ReturnExpr::cast(win[2].clone())
+            && let Some(ret_e) = ret.expr()
+            && is_finish_call_on(ret_e.syntax(), &h_name)
+        {
+            Some(format!("return {call_expr_str}"))
+        } else if is_finish_call_on(&win[2], &h_name) {
+            Some(call_expr_str.clone())
+        } else {
+            None
+        };
+        let Some(repl) = repl_opt else {
+            continue;
+        };
+
+        if !is_unused_after_stmt_slice(&h_name, &win[2]) {
+            ctx.reject(
+                &win[2],
+                format!("hasher `{h_name}` is still used after `finish()`"),
+            );
+            continue;
+        }
+
+        let span = TextRange::new(win0_start, win[2].text_range().end());
+        let holes = vec![bh_recv.text_range(), key_node.text_range()];
+        if stmt_list_has_dropped_comment(n, span, &holes) {
+            ctx.reject(
+                &win[0],
+                "comments between or inside collapsed hasher statements would be dropped",
+            );
+            continue;
+        }
+        ctx.emit(span, Some(repl))
+            .replacement_kind(ReplacementKind::Stmts)
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(holes);
+    }
 }

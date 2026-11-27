@@ -3,7 +3,7 @@
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
     Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_let_condition, is_place_expr,
-    is_pure_value_expr, is_unused_after_stmt_slice, same_pure_expr,
+    is_pure_value_expr, is_unused_after_stmt_slice,
 };
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, pat_introduces_ident};
@@ -382,13 +382,11 @@ fn has_preceding_err_return_guard(stmt_list: &SyntaxNode) -> bool {
 
 fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     // Form A: `cond.then_some(()).ok_or(e)` / `cond.then_some(()).ok_or_else(f)`
-    if let Some((recv, m, args)) = ast_utils::match_method_call(n)
+    if let Some((recv, m, args)) = ast_utils::match_method_call_if_name(n, &["ok_or", "ok_or_else"])
         && args.len() == 1
     {
         let m_name = strip_raw_ident(m.text());
-        if matches!(m_name, "ok_or" | "ok_or_else")
-            && let Some((cond, m1, a1)) = ast_utils::match_method_call(&recv)
-            && strip_raw_ident(m1.text()) == "then_some"
+        if let Some((cond, _, a1)) = ast_utils::match_method_call_if_name(&recv, &["then_some"])
             && a1.len() == 1
             && ast_utils::peel_parens(&a1[0]).text() == "()"
         {
@@ -398,7 +396,7 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 sugg::recv(&cond),
                 sugg::reindent_node(&args[0], target_indent, ctx)
             );
-            ctx.emit(n.text_range(), Some(repl))
+            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                 .verified_by(VerifiedBy::Build)
                 .preserved_holes(vec![cond.text_range(), args[0].text_range()]);
         }
@@ -412,12 +410,6 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 n,
                 "cannot replace an `else if` branch with a bare expression",
             );
-            return;
-        }
-        if ctx.is_unshadowed_prelude("Ok", n) == Tri::No
-            || ctx.is_unshadowed_prelude("Err", n) == Tri::No
-        {
-            ctx.reject(n, "`Ok` or `Err` is shadowed in scope");
             return;
         }
         let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
@@ -442,6 +434,12 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             return;
         };
+        if ctx.is_unshadowed_prelude("Ok", n) == Tri::No
+            || ctx.is_unshadowed_prelude("Err", n) == Tri::No
+        {
+            ctx.reject(n, "`Ok` or `Err` is shadowed in scope");
+            return;
+        }
         if negate && !cond_negates_cleanly(cond.syntax()) {
             ctx.reject(
                 n,
@@ -476,12 +474,12 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     // Form C: Early-return pair at tail of callable: `if !cond { return Err(e); } Ok(())`
     if n.kind() == SyntaxKind::STMT_LIST
         && let Some((cond, ret_val, tail_val, span)) = ast_utils::match_if_return_pair(n)
+        && is_ok_unit(&tail_val)
+        && let Some(err_expr) = extract_err_arg(&ret_val)
         && expr_is_tail_of_callable(&tail_val)
         && !is_let_condition(&cond)
         && ctx.is_unshadowed_prelude("Ok", n) != Tri::No
         && ctx.is_unshadowed_prelude("Err", n) != Tri::No
-        && is_ok_unit(&tail_val)
-        && let Some(err_expr) = extract_err_arg(&ret_val)
     {
         if !cond_negates_cleanly(&cond) {
             ctx.reject(
@@ -882,7 +880,7 @@ fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         None => format!("{recv}.unwrap()"),
         Some(m) => format!("{recv}.expect({m})"),
     };
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![scrut.syntax().text_range()]);
 }
@@ -916,13 +914,21 @@ fn check_bool_toggle(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(inner) = rhs.last_child() else {
         return;
     };
-    if !same_pure_expr(&lhs, &inner) {
+    let outer_span = ast_utils::non_attr_range(n);
+    let lhs_range = ast_utils::range_within_outer(outer_span, &lhs);
+    if !ast_utils::same_tokens_in_range(&lhs, lhs_range, &inner) {
         return;
     }
-    let repl = format!("{}.toggle()", sugg::recv(&lhs));
-    ctx.emit(n.text_range(), Some(repl))
+    let Some(lhs_txt) = ctx
+        .tree_text
+        .get(usize::from(lhs_range.start())..usize::from(lhs_range.end()))
+    else {
+        return;
+    };
+    let repl = format!("{}.toggle()", sugg::recv_text(&lhs, lhs_txt));
+    ctx.emit(outer_span, Some(repl))
         .verified_by(VerifiedBy::Build)
-        .preserved_holes(vec![lhs.text_range()]);
+        .preserved_holes(vec![lhs_range]);
 }
 
 // ============================================================================
@@ -976,6 +982,25 @@ fn single_nested_if_without_else(if_expr: &ast::IfExpr) -> Option<ast::IfExpr> {
     if inner_if.else_branch().is_some() {
         return None;
     }
+    // Preserve comments inside the outer `if` block outside the inner `if` expression.
+    let inner_range = inner_if.syntax().text_range();
+    let has_dropped_comment = then_blk.syntax().descendants_with_tokens().any(|el| {
+        matches!(
+            el,
+            crate::syntax_adapter::NodeOrToken::Token(ref t)
+                if matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                ) && !(inner_range.start() <= t.text_range().start()
+                    && t.text_range().end() <= inner_range.end())
+        )
+    });
+    if has_dropped_comment {
+        return None;
+    }
     Some(inner_if)
 }
 
@@ -999,6 +1024,12 @@ fn cond_calls_lock_or_borrow_guard(cond: &SyntaxNode) -> bool {
     })
 }
 
+fn chain_has_bool_lock_or_borrow_guard(conds: &[SyntaxNode]) -> bool {
+    conds
+        .iter()
+        .any(|c| !is_let_condition(c) && cond_calls_lock_or_borrow_guard(c))
+}
+
 fn collect_collapsible_if_chain(outer: &ast::IfExpr) -> Option<(Vec<SyntaxNode>, SyntaxNode)> {
     let first_cond = outer.condition()?.syntax().clone();
     let mut conds = vec![first_cond];
@@ -1013,6 +1044,67 @@ fn collect_collapsible_if_chain(outer: &ast::IfExpr) -> Option<(Vec<SyntaxNode>,
     }
     let inner_then = current.then_branch()?.syntax().clone();
     Some((conds, inner_then))
+}
+
+fn chain_drops_comments(outer: &SyntaxNode, conds: &[SyntaxNode], inner_then: &SyntaxNode) -> bool {
+    let outer_start = ast_utils::non_attr_range(outer).start();
+    outer.descendants_with_tokens().any(|el| {
+        let crate::syntax_adapter::NodeOrToken::Token(ref t) = el else {
+            return false;
+        };
+        if !matches!(
+            t.kind(),
+            SyntaxKind::COMMENT
+                | SyntaxKind::DOC_COMMENT
+                | SyntaxKind::INNER_DOC_COMMENT
+                | SyntaxKind::OUTER_DOC_COMMENT
+        ) {
+            return false;
+        }
+        let tr = t.text_range();
+        if tr.end() <= outer_start {
+            return false;
+        }
+        let in_preserved = conds.iter().chain(std::iter::once(inner_then)).any(|node| {
+            let nr = node.text_range();
+            nr.start() <= tr.start() && tr.end() <= nr.end()
+        });
+        !in_preserved
+    })
+}
+
+fn let_expr_rhs_needs_parens(rhs: &SyntaxNode) -> bool {
+    match rhs.kind() {
+        // In Rust let-chains (`if let pat = rhs && ...`), any RHS whose precedence is at or below
+        // `&&` must be parenthesized: `||`, `&&`, assignments, ranges (`..`/`..=`), closures,
+        // and control-flow expressions (`return`/`break`/`continue`/`yeet`/`become`).
+        SyntaxKind::RANGE_EXPR
+        | SyntaxKind::CLOSURE_EXPR
+        | SyntaxKind::RETURN_EXPR
+        | SyntaxKind::BREAK_EXPR
+        | SyntaxKind::CONTINUE_EXPR
+        | SyntaxKind::YEET_EXPR
+        | SyntaxKind::BECOME_EXPR => true,
+        SyntaxKind::BIN_EXPR => rhs.children_with_tokens().any(|e| {
+            matches!(
+                e.kind(),
+                SyntaxKind::PIPE2
+                    | SyntaxKind::AMP2
+                    | SyntaxKind::EQ
+                    | SyntaxKind::PLUSEQ
+                    | SyntaxKind::MINUSEQ
+                    | SyntaxKind::STAREQ
+                    | SyntaxKind::SLASHEQ
+                    | SyntaxKind::PERCENTEQ
+                    | SyntaxKind::AMPEQ
+                    | SyntaxKind::PIPEEQ
+                    | SyntaxKind::CARETEQ
+                    | SyntaxKind::SHLEQ
+                    | SyntaxKind::SHREQ
+            )
+        }),
+        _ => false,
+    }
 }
 
 fn is_handled_by_outer_let_chain(if_node: &SyntaxNode) -> bool {
@@ -1033,20 +1125,104 @@ fn is_handled_by_outer_let_chain(if_node: &SyntaxNode) -> bool {
     let Some(outer_if) = ast::IfExpr::cast(outer_if_node) else {
         return false;
     };
-    let Some((conds, _)) = collect_collapsible_if_chain(&outer_if) else {
+    let Some((conds, inner_then)) = collect_collapsible_if_chain(&outer_if) else {
         return false;
     };
     if !conds.iter().any(is_let_condition) {
         return false;
     }
-    if !is_let_condition(&conds[0]) && cond_calls_lock_or_borrow_guard(&conds[0]) {
+    if chain_has_bool_lock_or_borrow_guard(&conds) {
+        return false;
+    }
+    if chain_drops_comments(outer_if.syntax(), &conds, &inner_then) {
         return false;
     }
     single_nested_if_without_else(&outer_if).is_some_and(|inner| inner.syntax() == if_node)
 }
 
+fn is_low_prec_non_and_expr(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::RANGE_EXPR => true,
+        SyntaxKind::BIN_EXPR => node.children_with_tokens().any(|e| {
+            matches!(
+                e.kind(),
+                SyntaxKind::PIPE2
+                    | SyntaxKind::EQ
+                    | SyntaxKind::PLUSEQ
+                    | SyntaxKind::MINUSEQ
+                    | SyntaxKind::STAREQ
+                    | SyntaxKind::SLASHEQ
+                    | SyntaxKind::PERCENTEQ
+                    | SyntaxKind::AMPEQ
+                    | SyntaxKind::PIPEEQ
+                    | SyntaxKind::CARETEQ
+                    | SyntaxKind::SHLEQ
+                    | SyntaxKind::SHREQ
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// When `ra_ap_parser` parses a standalone `if let pat = a || b` or `if let pat = 0..10`,
+/// `LET_EXPR` binds tighter than `||`/`..`/`=`, producing `BIN_EXPR`/`RANGE_EXPR` whose leftmost
+/// expression is `LET_EXPR(let pat = a)`. Returns `(rhs_start, rhs_end)` of the full true RHS
+/// (`a || b` / `0..10`) relative to the tree so it can be parenthesized in a `let` chain.
+fn split_let_rhs_byte_range(peeled: &SyntaxNode) -> Option<(usize, usize)> {
+    if let Some(let_expr) = ast::LetExpr::cast(peeled.clone())
+        && let Some(rhs) = let_expr.expr()
+        && let_expr_rhs_needs_parens(rhs.syntax())
+    {
+        return Some((
+            usize::from(rhs.syntax().text_range().start()),
+            usize::from(rhs.syntax().text_range().end()),
+        ));
+    }
+    if !is_low_prec_non_and_expr(peeled) {
+        return None;
+    }
+    let mut cur = peeled.clone();
+    loop {
+        if let Some(let_expr) = ast::LetExpr::cast(cur.clone()) {
+            let first_rhs = let_expr.expr()?;
+            return Some((
+                usize::from(first_rhs.syntax().text_range().start()),
+                usize::from(peeled.text_range().end()),
+            ));
+        }
+        if matches!(cur.kind(), SyntaxKind::BIN_EXPR | SyntaxKind::RANGE_EXPR) {
+            cur = cur.children().find(|c| ast::Expr::can_cast(c.kind()))?;
+        } else {
+            return None;
+        }
+    }
+}
+
 fn format_let_chain_cond(cond: &SyntaxNode, target_indent: &str, ctx: &RuleCtx<'_>) -> String {
     let peeled = ast_utils::peel_parens(cond);
+    // In Rust let-chains, low-precedence RHS expressions inside `let pat = rhs` must be
+    // parenthesized to remain valid syntax and preserve grouping.
+    if let Some((abs_start, abs_end)) = split_let_rhs_byte_range(&peeled) {
+        let cond_start = usize::from(cond.text_range().start());
+        if abs_start >= cond_start && abs_end >= abs_start {
+            let rhs_start = abs_start - cond_start;
+            let rhs_end = abs_end - cond_start;
+            let full = cond.text().to_string();
+            if let (Some(before), Some(mid), Some(after)) = (
+                full.get(..rhs_start),
+                full.get(rhs_start..rhs_end),
+                full.get(rhs_end..),
+            ) {
+                let wrapped = format!("{before}({mid}){after}");
+                return sugg::reindent_multiline_expr(
+                    &wrapped,
+                    ctx.line_indent(cond),
+                    target_indent,
+                    ctx.edition(),
+                );
+            }
+        }
+    }
     let rendered = sugg::reindent_node(cond, target_indent, ctx);
     let is_or = !is_let_condition(&peeled)
         && peeled.kind() == SyntaxKind::BIN_EXPR
@@ -1054,12 +1230,11 @@ fn format_let_chain_cond(cond: &SyntaxNode, target_indent: &str, ctx: &RuleCtx<'
             .children_with_tokens()
             .any(|e| e.kind() == SyntaxKind::PIPE2);
     if is_or {
-        // Wrap `||` unless `cond` itself already preserves outer parens.
-        let trimmed = rendered.trim();
-        if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        // Wrap `||` unless `cond` itself is an outer `PAREN_EXPR` (not `(a == 1) || (b == 2)`).
+        if cond.kind() == SyntaxKind::PAREN_EXPR {
             rendered
         } else {
-            format!("({trimmed})")
+            format!("({})", rendered.trim())
         }
     } else {
         rendered
@@ -1079,14 +1254,21 @@ fn check_let_chains(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !conds.iter().any(is_let_condition) {
         return;
     }
-    let outer_is_bool = !is_let_condition(&conds[0]);
-    if outer_is_bool && cond_calls_lock_or_borrow_guard(&conds[0]) {
+    if chain_has_bool_lock_or_borrow_guard(&conds) {
         ctx.reject(
             n,
-            "outer boolean condition calls a lock/borrow guard method whose temporary lifetime would extend across the `let` chain",
+            "boolean condition in chain calls a lock/borrow guard method whose temporary lifetime would extend across the `let` chain",
         );
         return;
     }
+    if chain_drops_comments(n, &conds, &inner_then) {
+        ctx.reject(
+            n,
+            "comments between collapsed `if` conditions would be dropped",
+        );
+        return;
+    }
+    let has_bool_cond = conds.iter().any(|c| !is_let_condition(c));
     let target_indent = ctx.line_indent(n);
     let rendered_conds: Vec<String> = conds
         .iter()
@@ -1101,9 +1283,9 @@ fn check_let_chains(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Reading)
         .preserved_holes(holes);
-    if outer_is_bool {
+    if has_bool_cond {
         eb = eb.downgrade_to_check(
-            "verify temporary drop order in outer boolean condition when collapsing into a `let` chain",
+            "verify temporary drop order in boolean condition when collapsing into a `let` chain",
         );
     }
     let _ = eb;

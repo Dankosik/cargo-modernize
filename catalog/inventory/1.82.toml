@@ -245,7 +245,6 @@ kind = "lib"
 feature = "iter_repeat_n"
 since = "1.82"
 available_in = "core"
-triage_hint = "prelude_or_promotion"
 clippy_msrvs = ["REPEAT_N"]
 
 [[entry.items]]

@@ -10,12 +10,13 @@ use crate::fragments::is_allowlisted_control_flow_macro;
 use crate::rule::{
     Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
 };
-use crate::rules::{RawEmission, RuleCtx, WhyReject};
+use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::sugg::validate_replacement;
 use crate::syntax_adapter::{
-    LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, WalkEvent,
-    non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
+    GreenDecision, LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode,
+    call_expr_qualified_leaf_name_fast, macro_call_leaf_name_fast, method_call_name_fast,
+    non_noise_tokens, scan_skeleton_flags, strip_raw_ident, walk_green_matching,
 };
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -24,13 +25,22 @@ use std::sync::Arc;
 pub(super) struct TreeScanEnv<'a> {
     pub(super) raw_text: &'a str,
     pub(super) tree_text: &'a str,
-    pub(super) line_index: &'a LineIndex,
+    pub(super) line_index: &'a std::cell::OnceCell<LineIndex>,
     pub(super) file_ctx: &'a FileContext,
     pub(super) edition: RustEdition,
-    pub(super) file_scope: &'a Arc<ModuleScopeSummary>,
+    pub(super) has_msrv_attr_in_tree: bool,
+    pub(super) file_scope: &'a LazyFileScope<'a>,
     pub(super) parent_loader: &'a dyn ParentScopeLoader,
     pub(super) coord: &'a CoordMapper<'a>,
     pub(super) hidden_by_env_tier: &'a std::cell::Cell<usize>,
+}
+
+impl TreeScanEnv<'_> {
+    #[inline]
+    fn get_line_index(&self) -> &LineIndex {
+        self.line_index
+            .get_or_init(|| LineIndex::new(self.raw_text))
+    }
 }
 
 pub(super) fn scan_syntax_tree(
@@ -40,62 +50,83 @@ pub(super) fn scan_syntax_tree(
     active_out: &mut Vec<Finding>,
     off_out: &mut Vec<Finding>,
 ) -> usize {
-    let mut skipped_deep = 0usize;
-    let mut depth = 0usize;
-    let mut preorder = root.preorder();
+    let mut emissions = Vec::new();
 
-    while let Some(ev) = preorder.next() {
-        match ev {
-            WalkEvent::Enter(node) => {
-                depth += 1;
-                if depth > MAX_AST_DEPTH {
-                    skipped_deep += 1;
-                    preorder.skip_subtree();
-                    depth -= 1;
-                    continue;
-                }
-
-                let kind = node.kind();
-                if matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
-                    preorder.skip_subtree();
-                    depth -= 1;
-                    continue;
-                }
-
-                if let Some(entries) = dispatch.by_kind.get(&kind) {
-                    for entry in entries {
-                        run_rule_on_node(entry, &node, env, active_out, off_out);
+    walk_green_matching(
+        root,
+        MAX_AST_DEPTH,
+        |view| {
+            if matches!(view.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                return GreenDecision::Skip;
+            }
+            if dispatch.matches_green(view) {
+                GreenDecision::MatchAndDescend
+            } else {
+                GreenDecision::Descend
+            }
+        },
+        |node| match node.kind() {
+            SyntaxKind::METHOD_CALL_EXPR => {
+                if let Some(name) = method_call_name_fast(&node) {
+                    for entry in dispatch.method_entries_for(name) {
+                        run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
                     }
                 }
+                for entry in dispatch.method_wildcard_entries() {
+                    run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                }
             }
-            WalkEvent::Leave(_) => {
-                depth = depth.saturating_sub(1);
+            SyntaxKind::CALL_EXPR => {
+                if let Some(name) = call_expr_qualified_leaf_name_fast(&node) {
+                    for entry in dispatch.call_entries_for(name) {
+                        run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                    }
+                }
+                for entry in dispatch.call_wildcard_entries() {
+                    run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                }
             }
-        }
-    }
-
-    skipped_deep
+            SyntaxKind::MACRO_CALL => {
+                if let Some(name) = macro_call_leaf_name_fast(&node) {
+                    for entry in dispatch.macro_entries_for(name) {
+                        run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                    }
+                }
+                for entry in dispatch.macro_wildcard_entries() {
+                    run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                }
+            }
+            kind => {
+                for entry in dispatch.slice_for(kind) {
+                    run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                }
+            }
+        },
+    )
 }
 
 fn run_rule_on_node(
     entry: &DispatchEntry<'_>,
     node: &SyntaxNode,
     env: &TreeScanEnv<'_>,
+    emissions: &mut Vec<RawEmission>,
     active_out: &mut Vec<Finding>,
     off_out: &mut Vec<Finding>,
 ) {
+    emissions.clear();
     let mut rctx = RuleCtx {
         file_ctx: env.file_ctx,
         file_scope: env.file_scope,
         parent_loader: env.parent_loader,
         edition: env.edition,
         tree_text: env.tree_text,
+        has_msrv_attr_in_tree: env.has_msrv_attr_in_tree,
         coord: env.coord,
-        emissions: Vec::new(),
+        emissions,
         why_rejects: None,
     };
     (entry.rule.spec.check)(node, &mut rctx);
-    for em in rctx.emissions {
+    for em in emissions.drain(..) {
         if let Some(finding) =
             evaluate_emission(entry.rule, node, em, env, !entry.is_off_probe, None)
         {
@@ -127,33 +158,39 @@ pub(crate) fn run_rule_on_node_for_why(
     wctx: &WhyEvalCtx<'_>,
 ) -> (Vec<Finding>, Vec<WhyReject>) {
     let mut rejects = Vec::new();
+    let mut emissions = Vec::new();
+    let lazy_scope = LazyFileScope::ready(node, Arc::clone(wctx.file_scope));
     let mut rctx = RuleCtx {
         file_ctx: wctx.file_ctx,
-        file_scope: wctx.file_scope,
+        file_scope: &lazy_scope,
         parent_loader: wctx.parent_loader,
         edition: wctx.edition,
         tree_text: wctx.tree_text,
+        has_msrv_attr_in_tree: true,
         coord: wctx.coord,
-        emissions: Vec::new(),
+        emissions: &mut emissions,
         why_rejects: Some(&mut rejects),
     };
     (rule.spec.check)(node, &mut rctx);
 
     let hidden = std::cell::Cell::new(0usize);
+    let li_cell = std::cell::OnceCell::new();
+    let _ = li_cell.set(wctx.line_index.clone());
     let env = TreeScanEnv {
         raw_text: wctx.raw_text,
         tree_text: wctx.tree_text,
-        line_index: wctx.line_index,
+        line_index: &li_cell,
         file_ctx: wctx.file_ctx,
         edition: wctx.edition,
-        file_scope: wctx.file_scope,
+        has_msrv_attr_in_tree: true,
+        file_scope: &lazy_scope,
         parent_loader: wctx.parent_loader,
         coord: wctx.coord,
         hidden_by_env_tier: &hidden,
     };
 
     let mut findings = Vec::new();
-    for em in rctx.emissions {
+    for em in emissions {
         if let Some(f) = evaluate_emission(rule, node, em, &env, false, Some(&mut rejects)) {
             findings.push(f);
         }
@@ -257,8 +294,9 @@ fn evaluate_emission(
     let (disk_range, origin) = env
         .coord
         .map_tree_range_to_disk(em.tree_range, env.raw_text)?;
-    let start = env.line_index.line_col(env.raw_text, disk_range.start);
-    let end = env.line_index.line_col(env.raw_text, disk_range.end);
+    let line_index = env.get_line_index();
+    let start = line_index.line_col(env.raw_text, disk_range.start);
+    let end = line_index.line_col(env.raw_text, disk_range.end);
 
     // 6. Map preserved hole ranges -> disk byte ranges
     let preserved_hole_ranges: Vec<Range<usize>> = em
@@ -422,7 +460,7 @@ fn evaluate_emission(
     let allowed_clippy_lints = env.coord.compute_allowed_clippy_lints(node, env.file_ctx);
     let enclosing_anchor_lines =
         env.coord
-            .compute_enclosing_anchor_lines(node, start.line, env.line_index, env.raw_text);
+            .compute_enclosing_anchor_lines(node, start.line, line_index, env.raw_text);
 
     Some(Finding {
         rule_id: meta.id.clone(),

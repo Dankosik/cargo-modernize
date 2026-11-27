@@ -11,6 +11,7 @@ track = "guideline-only"
 summary = "Replace `&STATIC_MUT` / `&mut STATIC_MUT` with `&raw const` / `&raw mut` or interior mutability (`OnceLock`, `Atomic*`)"
 message = "taking references to `static mut` is deny-by-default in Edition 2024; use raw borrow operators or safe synchronization"
 requires = ["edition-2024::static-mut-references"]
+const = true
 edition = "2024"
 confidence = "check"
 status = "stable"
@@ -37,6 +38,8 @@ track = "guideline-only"
 summary = "Avoid or isolate `std::env::set_var` / `remove_var` (now `unsafe` in Edition 2024 due to multi-threaded data races)"
 message = "`std::env::set_var` and `remove_var` are `unsafe` in Edition 2024; pass config explicitly or scope mutations to single-threaded startup"
 requires = ["edition-2024::newly-unsafe-functions"]
+crate-tier = "std"
+const = false
 edition = "2024"
 confidence = "check"
 status = "stable"
@@ -58,28 +61,26 @@ id = "intoiterator-box-slice"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Iterate owned `Box<[T]>` directly with `.into_iter()` instead of `.into_vec().into_iter()`"
-message = "Edition 2024 resolves `Box<[T]>::into_iter()` by value without needing `.into_vec()`"
+summary = "Call `boxed_slice.into_iter()` directly by value in Edition 2024 (and `Box<[T; N]>::into_iter()` since 1.99) instead of `.into_vec().into_iter()`"
+message = "Edition 2024 resolves `boxed_slice.into_iter()` by value (`for x in boxed_slice` already works since 1.80; `Box<[T; N]>` by-value `IntoIterator` stabilized in 1.99)"
 requires = ["edition-2024::intoiterator-box-slice"]
+crate-tier = "alloc"
+const = false
 edition = "2024"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `Box<[T]>`"
+check = "requires `TyCtxt` to confirm receiver is `Box<[T]>` (or `Box<[T; N]>` on Rust 1.99+)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "supporting Edition 2021 or earlier where `boxed_slice.into_iter()` resolves to `&[T]::into_iter`"
-clippy-candidate-note = "Detect `boxed_slice.into_vec().into_iter()` on Edition 2024."
+keep-when = "supporting Edition 2021 or earlier where `boxed_slice.into_iter()` method call resolves to `&[T]::into_iter` (note `for item in boxed_slice` already iterates by value since Rust 1.80)"
+clippy-candidate-note = "Detect `boxed_slice.into_vec().into_iter()` on Edition 2024 (and `boxed_array.into_iter()` on Rust 1.99+)."
 before-example = """
-for item in boxed_slice.into_vec().into_iter() {
-    consume(item);
-}
+let items: Vec<_> = boxed_slice.into_vec().into_iter().map(transform).collect();
 """
 after-example = """
-for item in boxed_slice {
-    consume(item);
-}
+let items: Vec<_> = boxed_slice.into_iter().map(transform).collect();
 """
 
 [[entry]]
@@ -90,6 +91,7 @@ track = "guideline-only"
 summary = "Rename or raw-escape `gen` identifiers (`r#gen`) for Edition 2024 compatibility"
 message = "`gen` is a reserved keyword in Edition 2024; rename the identifier or use `r#gen`"
 requires = ["edition-2024::gen-keyword"]
+const = true
 edition = "2024"
 confidence = "exact"
 status = "stable"

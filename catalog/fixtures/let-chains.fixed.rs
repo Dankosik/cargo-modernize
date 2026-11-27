@@ -19,6 +19,18 @@ pub fn demo(a: Option<i32>, b: Option<i32>, flag: bool, or_flag: bool) {
     if flag && let Some(x) = a {
         let _ = x;
     }
+
+    if let Some(x) = a && ((x == 1) || (x == 2)) {
+        let _ = x;
+    }
+
+    if let Some(x) = a && flag && let Some(y) = b {
+        let _ = x + y;
+    }
+
+    if let _f = (|| true) && let Some(y) = b {
+        let _ = y;
+    }
 }
 
 pub fn negative_cases(
@@ -27,6 +39,7 @@ pub fn negative_cases(
     flag: bool,
     other: bool,
     mu: &Mutex<Option<i32>>,
+    opt_mu: Option<&Mutex<Option<i32>>>,
 ) {
     // Else branch present on inner `if`
     if let Some(x) = a {
@@ -65,6 +78,31 @@ pub fn negative_cases(
     if mu.lock().unwrap().is_some() {
         if let Ok(guard) = mu.try_lock() {
             let _ = *guard;
+        }
+    }
+
+    // 3-level chain with lock guard in middle boolean condition: collapsing would deadlock!
+    if let Some(m) = opt_mu {
+        if m.lock().unwrap().is_some() {
+            if let Some(v) = m.lock().unwrap().take() {
+                let _ = v;
+            }
+        }
+    }
+
+    // Comment inside outer `if` block before inner `if`: must not drop user comment
+    if let Some(x) = a {
+        // keep this explanation
+        if x > 0 {
+            let _ = x;
+        }
+    }
+
+    // Comment between outer condition and `{`: must not drop user comment
+    if let Some(x) = a // keep this outer comment
+    {
+        if let Some(y) = b {
+            let _ = x + y;
         }
     }
 }

@@ -35,6 +35,13 @@ pub(crate) enum ReplacementKind {
 pub(crate) fn recv(expr: &SyntaxNode) -> String {
     let inner = strip_plain_parens(expr);
     let text = inner.text().to_string();
+    recv_text(&inner, &text)
+}
+
+/// Like `recv`, but uses caller-supplied `text` (e.g. sliced via `range_within_outer` to omit
+/// an outer attribute already preserved outside the replacement span).
+pub(crate) fn recv_text(expr: &SyntaxNode, text: &str) -> String {
+    let inner = strip_plain_parens(expr);
     let trimmed = text.trim();
     if needs_receiver_parens(&inner, trimmed) {
         wrap_parens_safely(trimmed)
@@ -407,17 +414,18 @@ pub(crate) fn qualify_root_mod(
     };
     let root_crate = preferred.split("::").next().unwrap_or("core");
 
+    let file_scope = ctx.file_scope();
     if ctx.edition() == RustEdition::Edition2015 && root_crate == "core" {
         let has_extern_core = matches!(
-            ctx.file_scope.bindings.get("core"),
+            file_scope.bindings.get("core"),
             Some(ScopeBinding::Use(p)) if p == "core"
         );
-        if has_extern_core && !is_root_crate_shadowed(anchor, ctx.file_scope, "core") {
+        if has_extern_core && !is_root_crate_shadowed(anchor, file_scope, "core") {
             return Some(preferred.to_string());
         }
         return (nctx.effective_env_tier == EnvTier::Std && std_mod.starts_with("std")).then(
             || {
-                if is_root_crate_shadowed(anchor, ctx.file_scope, "std") {
+                if is_root_crate_shadowed(anchor, file_scope, "std") {
                     format!("::{std_mod}")
                 } else {
                     std_mod.to_string()
@@ -426,7 +434,7 @@ pub(crate) fn qualify_root_mod(
         );
     }
 
-    let shadowed = is_root_crate_shadowed(anchor, ctx.file_scope, root_crate);
+    let shadowed = is_root_crate_shadowed(anchor, file_scope, root_crate);
     if shadowed {
         Some(format!("::{preferred}"))
     } else {

@@ -15,20 +15,23 @@ pub(crate) mod option_result;
 pub(crate) mod str_bytes;
 pub(crate) mod syntax_macros;
 
-use crate::context::{EnvTier, FileContext, NodeEffectiveContext, TargetKind};
+use crate::context::{FileContext, NodeEffectiveContext, TargetKind};
 use crate::engine::CoordMapper;
 use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
+    summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
     AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
 };
-use std::sync::Arc;
+use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
+use std::sync::{Arc, OnceLock};
 
 /// Declarative prefilter metadata so inactive rules cost zero AST node callbacks.
 #[derive(Debug, Clone, Copy)]
@@ -85,6 +88,453 @@ impl DetectorFilter {
             required_any_ident: idents,
             required_target_kind: Some(TargetKind::CustomBuild),
         }
+    }
+}
+
+const MSRV_ATTR_FLAG: u16 = 0x8000;
+const BIT_INDEX_MASK: u16 = 0x7FFF;
+const NO_FILTER_BIT: u16 = 0x7FFF;
+
+/// L1-prefiltered lookup table mapping every identifier needle declared in any `RuleSpec`'s
+/// `DetectorFilter` (plus `"rustversion"` and `"msrv"`) to a dense bit index (`0..512`).
+///
+/// The two 1 KiB `(first_byte -> len_mask)` and `(last_byte -> len_mask)` tables reject ~85–90%
+/// of identifiers in 2 L1 loads before ever hashing into `map`.
+pub(crate) struct CompiledIdentTable {
+    first_byte_len_mask: [u64; 128],
+    last_byte_len_mask: [u64; 128],
+    map: FxHashMap<&'static str, u16>,
+    #[cfg(test)]
+    filter_ident_count: usize,
+}
+
+impl CompiledIdentTable {
+    fn register_mask(
+        first_byte_len_mask: &mut [u64; 128],
+        last_byte_len_mask: &mut [u64; 128],
+        id: &str,
+    ) {
+        let b = id.as_bytes();
+        let len = b.len();
+        debug_assert!(
+            len > 0 && len < 64 && b[0] < 128 && b[len - 1] < 128,
+            "filter ident `{id}` must be non-empty ASCII < 64 bytes"
+        );
+        if len > 0 && len < 64 && b[0] < 128 && b[len - 1] < 128 {
+            let bit = 1u64 << len;
+            first_byte_len_mask[b[0] as usize] |= bit;
+            last_byte_len_mask[b[len - 1] as usize] |= bit;
+        }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.filter_ident_count
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, ident: &str) -> Option<u16> {
+        let b = ident.as_bytes();
+        let len = b.len();
+        if len == 0 || len >= 64 {
+            return None;
+        }
+        let b0 = b[0] as usize;
+        let bl = b[len - 1] as usize;
+        let len_bit = 1u64 << len;
+        if b0 >= 128
+            || bl >= 128
+            || (self.first_byte_len_mask[b0] & len_bit) == 0
+            || (self.last_byte_len_mask[bl] & len_bit) == 0
+        {
+            return None;
+        }
+        let entry = *self.map.get(ident)?;
+        let bit = entry & BIT_INDEX_MASK;
+        (bit < 512).then_some(bit)
+    }
+
+    #[inline]
+    pub(crate) fn record_ident(
+        &self,
+        ident: &str,
+        ident_bits: &mut [u64; 8],
+        has_msrv_attr_ident: &mut bool,
+    ) {
+        let b = ident.as_bytes();
+        let len = b.len();
+        if len == 0 || len >= 64 {
+            return;
+        }
+        let b0 = b[0] as usize;
+        let bl = b[len - 1] as usize;
+        let len_bit = 1u64 << len;
+        if b0 >= 128
+            || bl >= 128
+            || (self.first_byte_len_mask[b0] & len_bit) == 0
+            || (self.last_byte_len_mask[bl] & len_bit) == 0
+        {
+            return;
+        }
+        if let Some(&entry) = self.map.get(ident) {
+            if (entry & MSRV_ATTR_FLAG) != 0 {
+                *has_msrv_attr_ident = true;
+            }
+            let bit = (entry & BIT_INDEX_MASK) as usize;
+            if bit < 512 {
+                ident_bits[bit / 64] |= 1u64 << (bit % 64);
+            }
+        }
+    }
+}
+
+/// Static lookup mapping every identifier needle declared in any `RuleSpec`'s `DetectorFilter`
+/// to a dense bit index (`0..512`), enabling zero-`String`-allocation file prefiltering.
+pub(crate) fn filter_ident_table() -> &'static CompiledIdentTable {
+    static TABLE: OnceLock<CompiledIdentTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut first_byte_len_mask = [0u64; 128];
+        let mut last_byte_len_mask = [0u64; 128];
+        let mut map: FxHashMap<&'static str, u16> = FxHashMap::default();
+        let mut next: u16 = 0;
+        for spec in all_rule_specs() {
+            for &id in spec
+                .filter
+                .required_all_idents
+                .iter()
+                .chain(spec.filter.required_any_ident.iter())
+            {
+                if !map.contains_key(id) {
+                    debug_assert!(
+                        (next as usize) < 512,
+                        "filter_ident_table exceeded 512 distinct idents; widen ident_bits"
+                    );
+                    CompiledIdentTable::register_mask(
+                        &mut first_byte_len_mask,
+                        &mut last_byte_len_mask,
+                        id,
+                    );
+                    map.insert(id, next);
+                    next = next.saturating_add(1);
+                }
+            }
+        }
+        // Extra structural prefilter idents queried via `FileTokenSummary::has_filter_ident`.
+        for &extra_ident in &["matches"] {
+            if !map.contains_key(extra_ident) {
+                debug_assert!(
+                    (next as usize) < 512,
+                    "filter_ident_table exceeded 512 distinct idents; widen ident_bits"
+                );
+                CompiledIdentTable::register_mask(
+                    &mut first_byte_len_mask,
+                    &mut last_byte_len_mask,
+                    extra_ident,
+                );
+                map.insert(extra_ident, next);
+                next = next.saturating_add(1);
+            }
+        }
+        #[cfg(test)]
+        let filter_ident_count = next as usize;
+        for &msrv_ident in &["rustversion", "msrv"] {
+            CompiledIdentTable::register_mask(
+                &mut first_byte_len_mask,
+                &mut last_byte_len_mask,
+                msrv_ident,
+            );
+            map.entry(msrv_ident)
+                .and_modify(|v| *v |= MSRV_ATTR_FLAG)
+                .or_insert(NO_FILTER_BIT | MSRV_ATTR_FLAG);
+        }
+        CompiledIdentTable {
+            first_byte_len_mask,
+            last_byte_len_mask,
+            map,
+            #[cfg(test)]
+            filter_ident_count,
+        }
+    })
+}
+
+/// Precompiled bitmask form of `DetectorFilter` so per-file `DispatchTable` construction runs
+/// with pure bitwise `&` checks and zero string hash lookups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompiledDetectorFilter {
+    required_tokens_mask: [u64; 8],
+    required_all_ident_bits: [u64; 8],
+    required_any_ident_bits: [u64; 8],
+    has_any_ident: bool,
+    any_ident_unmapped: bool,
+    required_target_kind: Option<TargetKind>,
+}
+
+impl CompiledDetectorFilter {
+    pub(crate) fn compile(filter: &DetectorFilter) -> Self {
+        let mut required_tokens_mask = [0u64; 8];
+        for &tk in filter.required_tokens {
+            let idx = tk as usize;
+            if idx < 512 {
+                required_tokens_mask[idx / 64] |= 1u64 << (idx % 64);
+            }
+        }
+        let table = filter_ident_table();
+        let mut required_all_ident_bits = [0u64; 8];
+        for &id in filter.required_all_idents {
+            if let Some(bit) = table.get(id) {
+                let b = bit as usize;
+                if b < 512 {
+                    required_all_ident_bits[b / 64] |= 1u64 << (b % 64);
+                }
+            }
+        }
+        let mut required_any_ident_bits = [0u64; 8];
+        let mut any_ident_unmapped = false;
+        for &id in filter.required_any_ident {
+            match table.get(id) {
+                Some(bit) if (bit as usize) < 512 => {
+                    let b = bit as usize;
+                    required_any_ident_bits[b / 64] |= 1u64 << (b % 64);
+                }
+                _ => any_ident_unmapped = true,
+            }
+        }
+        Self {
+            required_tokens_mask,
+            required_all_ident_bits,
+            required_any_ident_bits,
+            has_any_ident: !filter.required_any_ident.is_empty(),
+            any_ident_unmapped,
+            required_target_kind: filter.required_target_kind,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn passes_bits(
+        &self,
+        token_kinds: &[u64; 8],
+        ident_bits: &[u64; 8],
+        target_kind: TargetKind,
+    ) -> bool {
+        if let Some(req_tk) = self.required_target_kind
+            && target_kind != req_tk
+        {
+            return false;
+        }
+        for (&tk, &m) in token_kinds.iter().zip(self.required_tokens_mask.iter()) {
+            if (tk & m) != m {
+                return false;
+            }
+        }
+        for (&ib, &m) in ident_bits.iter().zip(self.required_all_ident_bits.iter()) {
+            if (ib & m) != m {
+                return false;
+            }
+        }
+        if self.has_any_ident && !self.any_ident_unmapped {
+            let mut any_hit = 0u64;
+            for (&ib, &m) in ident_bits.iter().zip(self.required_any_ident_bits.iter()) {
+                any_hit |= ib & m;
+            }
+            if any_hit == 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Returns the precompiled `CompiledDetectorFilter` for any static `RuleSpec` via an O(1)
+/// pointer-keyed `FxHashMap` initialized once per process (falling back to on-the-fly compile
+/// for synthetic test rules not registered in `all_rule_specs()`).
+#[inline]
+pub(crate) fn compiled_filter_for_spec(spec: &'static RuleSpec) -> CompiledDetectorFilter {
+    static MAP: OnceLock<FxHashMap<usize, CompiledDetectorFilter>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let specs = all_rule_specs();
+        let mut m = FxHashMap::with_capacity_and_hasher(specs.len() + 1, Default::default());
+        for &sp in specs {
+            m.insert(
+                std::ptr::from_ref(sp) as usize,
+                CompiledDetectorFilter::compile(&sp.filter),
+            );
+        }
+        m.insert(
+            std::ptr::from_ref(&TEST_PANIC_RULE_SPEC) as usize,
+            CompiledDetectorFilter::compile(&TEST_PANIC_RULE_SPEC.filter),
+        );
+        m
+    });
+    map.get(&(std::ptr::from_ref(spec) as usize))
+        .copied()
+        .unwrap_or_else(|| CompiledDetectorFilter::compile(&spec.filter))
+}
+
+/// Static exact outer method names accepted by each `METHOD_CALL_EXPR` rule.
+/// Returns an empty slice if the rule accepts arbitrary method names (wildcard).
+pub(crate) fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
+    match id {
+        "iter-repeat-n" => &["take", "map"],
+        "vec-from-fn" => &["collect"],
+        "slice-as-array" => &["ok"],
+        "array-windows" => &["windows"],
+        "bool-ok-or" => &["ok_or", "ok_or_else"],
+        "fs-exists" => &["try_exists"],
+        "path-is-empty" => &["is_empty"],
+        "file-create-new" => &["open"],
+        "arc-unwrap-or-clone" => &["unwrap_or_else"],
+        "arc-into-inner" => &["ok"],
+        "cell-update" => &["set"],
+        "local-key-cell-update" => &["with"],
+        "box-into-non-null" => &["unwrap"],
+        "local-key-cell-methods" => &["with"],
+        "nonzero-min-max" | "nonzero-const-block" | "c-str-literals" => &["unwrap", "expect"],
+        "int-lowest-highest-one" => &["then"],
+        "result-flatten" => &["and_then"],
+        "map-or-default" => &["unwrap_or_default", "map_or_else"],
+        "option-is-none-or" | "option-is-some-and" => &["map_or", "unwrap_or"],
+        "option-get-or-insert-default" => &["get_or_insert_with"],
+        "option-as-slice" => &["map_or", "unwrap_or", "unwrap_or_default"],
+        "result-option-inspect" => &["map", "map_err"],
+        "trim-affix" => &["unwrap_or", "unwrap_or_else"],
+        "strip-circumfix" => &["and_then", "strip_suffix"],
+        "from-utf8-lossy-owned" => &["into_owned", "to_owned", "to_string"],
+        "char-max-len" => &["encode_utf8", "encode_utf16"],
+        _ => &[],
+    }
+}
+
+/// Exact final segment names accepted by `CALL_EXPR` rules that require a qualified `qual::leaf(...)`
+/// path callee (cannot be matched via a bare `use ... as alias` call).
+/// Returns an empty slice for rules that may resolve an aliased free-function callee (wildcard).
+pub(crate) fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static str] {
+    match id {
+        "io-error-other" => &["new"],
+        "std-fs-file-lock" => &[
+            "new",
+            "lock_exclusive",
+            "lock_shared",
+            "try_lock_exclusive",
+            "try_lock_shared",
+            "unlock",
+        ],
+        "std-once-lock" => &["new", "with_value"],
+        "box-into-non-null" => &["new_unchecked", "from_raw"],
+        "non-null-from-ref" => &["from"],
+        "size-of-prelude" => &["size_of", "size_of_val", "align_of", "align_of_val"],
+        "duration-units" => &["from_secs"],
+        "c-str-literals" => &["from_bytes_with_nul_unchecked"],
+        "string-leak" => &["leak"],
+        _ => &[],
+    }
+}
+
+/// Exact leaf macro names accepted by `MACRO_CALL` rules that match literal path segments
+/// (no `use ... as alias` resolution). Returns an empty slice for `resolves_to`-based rules.
+pub(crate) fn macro_call_names_for_rule(
+    id: &str,
+    file_ctx: &FileContext,
+) -> &'static [&'static str] {
+    match id {
+        "assert-matches" if !file_ctx.has_dependency("assert_matches") => {
+            &["assert", "debug_assert"]
+        }
+        "cfg-select" => &["cfg_if"],
+        "build-script-cargo-directives" => &["println", "writeln"],
+        _ => &[],
+    }
+}
+
+/// Sound per-`(rule_id, root_kind)` dependency/token eligibility gate matching the exact
+/// `file_ctx.has_dependency(...)` guards checked inside rule detectors so inactive external-crate
+/// rules never enter `DispatchTable` or materialize red nodes.
+pub(crate) fn rule_kind_eligible_for_file(
+    rule_id: &str,
+    kind: SyntaxKind,
+    file_ctx: &FileContext,
+    has_matches_ident: bool,
+) -> bool {
+    match (rule_id, kind) {
+        ("std-is-terminal", SyntaxKind::USE_TREE) => file_ctx.has_dependency("is-terminal"),
+        ("std-is-terminal", SyntaxKind::CALL_EXPR) => {
+            file_ctx.has_dependency("atty") || file_ctx.has_dependency("is-terminal")
+        }
+        ("std-fs-file-lock", SyntaxKind::USE_TREE) => file_ctx.has_dependency("fs2"),
+        ("std-fs-file-lock", SyntaxKind::CALL_EXPR) => {
+            file_ctx.has_dependency("fs2") || file_ctx.has_dependency("fd-lock")
+        }
+        ("std-io-pipe", _) => file_ctx.has_dependency("os_pipe"),
+        ("std-once-lock", _) => file_ctx.has_dependency("once_cell"),
+        ("std-lazy-lock", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency("lazy_static"),
+        ("std-lazy-lock", SyntaxKind::PATH_TYPE) => file_ctx.has_dependency("once_cell"),
+        ("drop-guard", _) => file_ctx.has_dependency("scopeguard"),
+        ("offset-of-macro", _) => file_ctx.has_dependency("memoffset"),
+        ("waker-noop", _) => {
+            file_ctx.has_dependency("futures")
+                || file_ctx.has_dependency("futures-task")
+                || file_ctx.has_dependency("futures-util")
+        }
+        ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency("cstr"),
+        ("assert-matches", SyntaxKind::MACRO_CALL) => {
+            file_ctx.has_dependency("assert_matches") || has_matches_ident
+        }
+        _ => true,
+    }
+}
+
+/// Lazily initialized `ModuleScopeSummary` for the currently scanned file/doctest tree.
+/// Pre-seeded from `WorkspaceScopeCache` when available (zero re-walk) and only summarized from
+/// `root` on demand when a rule actually queries scope/prelude resolution.
+pub(crate) struct LazyFileScope<'a> {
+    cell: OnceCell<Arc<ModuleScopeSummary>>,
+    root: &'a SyntaxNode,
+    display_path: &'a str,
+    has_external_parent: bool,
+}
+
+impl<'a> LazyFileScope<'a> {
+    pub(crate) fn new(
+        root: &'a SyntaxNode,
+        display_path: &'a str,
+        has_external_parent: bool,
+        precomputed: Option<Arc<ModuleScopeSummary>>,
+    ) -> Self {
+        let cell = OnceCell::new();
+        if let Some(scope) = precomputed {
+            let _ = cell.set(scope);
+        }
+        Self {
+            cell,
+            root,
+            display_path,
+            has_external_parent,
+        }
+    }
+
+    pub(crate) fn ready(root: &'a SyntaxNode, scope: Arc<ModuleScopeSummary>) -> Self {
+        let cell = OnceCell::new();
+        let _ = cell.set(scope);
+        Self {
+            cell,
+            root,
+            display_path: "",
+            has_external_parent: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self) -> &Arc<ModuleScopeSummary> {
+        self.cell.get_or_init(|| {
+            let ext_parent_key = self
+                .has_external_parent
+                .then(|| self.display_path.to_string());
+            summarize_source_file_scopes(self.root, self.display_path, ext_parent_key)
+        })
+    }
+
+    pub(crate) fn into_inner(self) -> Option<Arc<ModuleScopeSummary>> {
+        self.cell.into_inner()
     }
 }
 
@@ -184,14 +634,16 @@ impl<'a> EmitBuilder<'a> {
 /// Semantic, scope, and emission context passed to every Rust CST rule function.
 pub(crate) struct RuleCtx<'a> {
     pub file_ctx: &'a FileContext,
-    pub file_scope: &'a Arc<ModuleScopeSummary>,
+    pub file_scope: &'a LazyFileScope<'a>,
     pub parent_loader: &'a dyn ParentScopeLoader,
     pub edition: RustEdition,
     pub tree_text: &'a str,
+    /// True when the scanned file/doc-block or inherited module context contains `rustversion` or `clippy::msrv`.
+    pub has_msrv_attr_in_tree: bool,
     /// Coordinate and host-context mapper shared with the scan engine.
     pub coord: &'a CoordMapper<'a>,
-    /// Collected findings for the current node visit.
-    pub emissions: Vec<RawEmission>,
+    /// Collected findings for the current node visit (borrowed reusable buffer from the tree walker).
+    pub emissions: &'a mut Vec<RawEmission>,
     /// Optional collector for `why` rejection explanations (`None` during normal workspace scans -> zero overhead).
     pub why_rejects: Option<&'a mut Vec<WhyReject>>,
 }
@@ -252,8 +704,9 @@ impl<'a> RuleCtx<'a> {
     }
 
     /// Returns `true` when `std` is available at `node`.
+    #[inline]
     pub(crate) fn supports_std(&self, node: &SyntaxNode) -> bool {
-        self.node_ctx(node).effective_env_tier == EnvTier::Std
+        self.coord.supports_std(node, self.file_ctx)
     }
 
     /// Returns `Some(true)` in const context, `Some(false)` outside const, or `None` when uncertain.
@@ -271,14 +724,24 @@ impl<'a> RuleCtx<'a> {
         self.coord.line_indent_at(start)
     }
 
+    /// Returns the lazily computed (or pre-cached) root `ModuleScopeSummary` for this file/doctest.
+    #[inline]
+    pub(crate) fn file_scope(&self) -> &Arc<ModuleScopeSummary> {
+        self.file_scope.get()
+    }
+
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
     pub(crate) fn resolves_to(&self, path_or_expr: &SyntaxNode, targets: &[&str]) -> Tri {
-        let nctx = self.node_ctx(path_or_expr);
+        let (effective_env_tier, effective_msrv) = self.coord.compute_env_and_msrv(
+            path_or_expr,
+            self.file_ctx,
+            self.has_msrv_attr_in_tree,
+        );
         let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
         let pred_ctx = PredEvalContext {
-            file_scope: self.file_scope,
-            effective_env_tier: &nctx.effective_env_tier,
-            effective_msrv: nctx.effective_msrv,
+            file_scope: self.file_scope.get(),
+            effective_env_tier: &effective_env_tier,
+            effective_msrv,
             file_ctx: self.file_ctx,
             parent_loader: self.parent_loader,
             to_main_node: &to_main,
@@ -289,30 +752,32 @@ impl<'a> RuleCtx<'a> {
     /// Checks whether bare prelude identifier `ident` (`"Ok"`, `"Err"`, `"Some"`, `"None"`, `"Default"`, etc.)
     /// resolves to its unshadowed Rust prelude item at `at_node`.
     pub(crate) fn is_unshadowed_prelude(&self, ident: &str, at_node: &SyntaxNode) -> Tri {
-        let nctx = self.node_ctx(at_node);
-        let Some(expected_prelude) = lookup_prelude_item(
-            ident,
-            self.edition,
-            &nctx.effective_env_tier,
-            nctx.effective_msrv,
-        ) else {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let Some(expected_prelude) =
+            lookup_prelude_item(ident, self.edition, &effective_env_tier, effective_msrv)
+        else {
             return Tri::No;
         };
         let anchor = self.scope_anchor_for(at_node);
         match resolve_path_at(
             false,
-            &[ident.to_string()],
+            &[ident],
             anchor,
-            self.file_scope,
-            &nctx.effective_env_tier,
-            nctx.effective_msrv,
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
             self.file_ctx,
             self.parent_loader,
         ) {
             Res::Path(actual) => {
+                if actual == expected_prelude {
+                    return Tri::Yes;
+                }
                 let reexports = ReexportsTable::builtin();
-                if reexports.canonicalize_path(&actual)
-                    == reexports.canonicalize_path(expected_prelude)
+                if reexports.canonicalize_path_cow(&actual).as_ref()
+                    == reexports.canonicalize_path_cow(expected_prelude).as_ref()
                 {
                     Tri::Yes
                 } else {
@@ -1013,7 +1478,7 @@ pub fn crate_calls(res: Result<i32, i32>, f: &std::fs::File) -> (bool, usize, &'
         // Empty dependency set: none of the external-crate detectors may fire.
         let mut fc_none =
             FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
-        fc_none.known_deps = Some(std::collections::BTreeSet::new());
+        fc_none.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::new()));
         let out_none = scan_file_default(src, &fc_none, &cat.ast_rules);
         assert!(
             out_none.findings.is_empty(),
@@ -1024,7 +1489,9 @@ pub fn crate_calls(res: Result<i32, i32>, f: &std::fs::File) -> (bool, usize, &'
         // With `memoffset` at MSRV 1.81: nested `inner.len` must stay silent until 1.82.
         let mut fc_181 =
             FileContext::default_for_tests(RustMinorVersion::new(1, 81), RustEdition::Edition2024);
-        fc_181.known_deps = Some(std::collections::BTreeSet::from(["memoffset".to_string()]));
+        fc_181.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+            "memoffset".to_string(),
+        ])));
         let out_181 = scan_file_default(src, &fc_181, &cat.ast_rules);
         assert!(
             !out_181
@@ -1037,7 +1504,7 @@ pub fn crate_calls(res: Result<i32, i32>, f: &std::fs::File) -> (bool, usize, &'
         // Full dependencies at MSRV 1.100: every gated rule fires cleanly.
         let mut fc_all =
             FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
-        fc_all.known_deps = Some(std::collections::BTreeSet::from([
+        fc_all.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
             "lazy_static".to_string(),
             "is_terminal".to_string(),
             "cstr".to_string(),
@@ -1045,7 +1512,7 @@ pub fn crate_calls(res: Result<i32, i32>, f: &std::fs::File) -> (bool, usize, &'
             "fs2".to_string(),
             "fd_lock".to_string(),
             "memoffset".to_string(),
-        ]));
+        ])));
         let out_all = scan_file_default(src, &fc_all, &cat.ast_rules);
         let ids: Vec<&str> = out_all
             .findings
@@ -1154,6 +1621,439 @@ pub const fn p(x: &u32) -> *const i32 {
         assert_eq!(
             out_raw.findings[0].suggested_replacement.as_deref(),
             Some("(&raw const *x)")
+        );
+    }
+
+    #[test]
+    fn filter_ident_table_fits_in_bitset_and_method_call_dispatch_covers_specs() {
+        let tbl = filter_ident_table();
+        assert!(
+            tbl.len() <= 512,
+            "filter_ident_table grew to {} entries, exceeding 512-bit ident_bits capacity",
+            tbl.len()
+        );
+        for spec in all_rule_specs() {
+            let cf = compiled_filter_for_spec(spec);
+            assert_eq!(
+                cf,
+                CompiledDetectorFilter::compile(&spec.filter),
+                "compiled_filter_for_spec mismatch for `{}`",
+                spec.id
+            );
+        }
+        assert!(method_call_names_for_rule("unknown-future-rule").is_empty());
+        assert_eq!(method_call_names_for_rule("vec-from-fn"), &["collect"]);
+        assert_eq!(method_call_names_for_rule("arc-into-inner"), &["ok"]);
+    }
+
+    #[test]
+    fn round2_outer_attributes_preserved_across_rules() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let src = r#"
+use std::fs::OpenOptions;
+use std::io::{Error, ErrorKind};
+use std::path::Path;
+
+fn f(_v: &i32) {}
+
+pub fn demo(
+    opt: Option<i32>,
+    res: Result<Result<i32, &str>, &str>,
+    s: &str,
+    cond: bool,
+    p: &Path,
+    x: u32,
+    val: &i32,
+    mut_val: &mut i32,
+    ptr_a: *const i32,
+    ptr_b: *const i32,
+    mut flag: bool,
+) {
+    #[allow(unused)]
+    opt.map(|v| { f(&v); v });
+    #[allow(unused)]
+    opt.as_ref().map_or(&[][..], core::slice::from_ref);
+    #[allow(unused)]
+    core::mem::size_of::<u32>();
+    #[allow(unused)]
+    s.strip_prefix("a").unwrap_or(s);
+    #[allow(unused)]
+    res.and_then(|v| v);
+    #[allow(unused)]
+    cond.then_some(()).ok_or(0);
+    #[allow(unused)]
+    Error::new(ErrorKind::Other, "e");
+    #[allow(unused)]
+    OpenOptions::new().read(true).write(true).create_new(true).open(p);
+    #[allow(unused)]
+    u32::BITS - x.leading_zeros();
+    #[allow(unused)]
+    &*val as *const _;
+    #[allow(unused)]
+    &mut *mut_val as *mut _;
+    #[allow(unused)]
+    ptr_a as *const () == ptr_b as *const ();
+    #[allow(unused)]
+    flag = !flag;
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        for expected in [
+            "result-option-inspect",
+            "option-as-slice",
+            "size-of-prelude",
+            "trim-affix",
+            "result-flatten",
+            "bool-ok-or",
+            "io-error-other",
+            "file-create-new",
+            "uint-bit-width",
+            "ptr-from-ref",
+            "ptr-addr-eq",
+            "bool-toggle",
+        ] {
+            let matching: Vec<_> = out
+                .findings
+                .iter()
+                .filter(|f| f.rule_id == expected)
+                .collect();
+            assert!(
+                !matching.is_empty(),
+                "expected finding for `{expected}` in {:?}",
+                out.findings
+            );
+            for finding in matching {
+                let slice = &src[finding.byte_range.clone()];
+                assert!(
+                    !slice.contains("#[allow(unused)]"),
+                    "`{expected}` byte_range must exclude outer attribute `#[allow(unused)]`, got `{slice}`"
+                );
+                let repl = finding
+                    .suggested_replacement
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("`{expected}` should emit a replacement"));
+                assert!(
+                    !repl.contains("#[allow(unused)]"),
+                    "`{expected}` replacement must not duplicate outer attribute `#[allow(unused)]`, got `{repl}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn round2_nostd_tier_and_const_metadata_invariants() {
+        use crate::context::EnvTier;
+        use crate::inventory::CrateTier;
+        use crate::rule::{RuleDefault, VerifiedBy};
+
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let meta = |id: &str| {
+            cat.entries
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap_or_else(|| panic!("missing passport `{id}`"))
+        };
+
+        // 1. `lang`/`note`/`edition`-only passports without `const = true` must NOT derive `const_allowed = true`.
+        for id in [
+            "async-fn-in-trait",
+            "async-closure",
+            "newly-unsafe-env-functions",
+            "intoiterator-box-slice",
+            "build-script-cargo-directives",
+            "build-script-cargo-error",
+            "cargo-check-cfg",
+            "cargo-lints-unused-deps",
+            "cargo-min-publish-age",
+            "split-at-checked",
+            "strict-provenance",
+            "int-format-into",
+            "slice-first-last-chunk",
+        ] {
+            assert!(
+                !meta(id).const_allowed,
+                "`{id}` must have `const_allowed == false`"
+            );
+        }
+
+        // 2. Const-valid lang/edition/lib passports must have `const_allowed == true`.
+        for id in [
+            "never-type",
+            "offset-of-macro",
+            "let-chains",
+            "let-else",
+            "c-str-literals",
+            "ptr-from-ref",
+            "waker-noop",
+            "exclusive-range-pattern",
+            "trait-upcasting",
+            "const-mut-refs-and-stdlib",
+            "associated-type-bounds",
+            "unsafe-attributes",
+            "unsafe-extern",
+            "precise-capturing",
+            "expect-lint-attr",
+            "if-let-guard",
+            "cfg-boolean-literals",
+            "generic-arg-infer",
+            "static-mut-references",
+            "gen-keyword-reservation",
+        ] {
+            assert!(
+                meta(id).const_allowed,
+                "`{id}` must have `const_allowed == true`"
+            );
+        }
+
+        // 3. `crate_tier` and `default` metadata checks.
+        for id in [
+            "cfg-select",
+            "trim-affix",
+            "size-of-prelude",
+            "core-range-copy",
+            "allocator-api",
+            "ptr-from-ref",
+            "waker-noop",
+            "slice-first-last-chunk",
+            "exclusive-range-pattern",
+        ] {
+            assert_eq!(meta(id).crate_tier, CrateTier::Core, "`{id}` tier");
+        }
+        for id in [
+            "intoiterator-box-slice",
+            "arc-into-inner",
+            "new-zeroed-uninit-alloc",
+            "vec-push-mut",
+        ] {
+            assert_eq!(meta(id).crate_tier, CrateTier::Alloc, "`{id}` tier");
+        }
+        for id in [
+            "newly-unsafe-env-functions",
+            "std-fs-set-times",
+            "rwlock-downgrade",
+        ] {
+            assert_eq!(meta(id).crate_tier, CrateTier::Std, "`{id}` tier");
+        }
+        assert_eq!(meta("result-option-inspect").default, RuleDefault::Off);
+        assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Reading));
+        assert_eq!(
+            meta("uint-bit-width").verified_by,
+            Some(VerifiedBy::Reading)
+        );
+        assert_eq!(
+            meta("int-lowest-highest-one").verified_by,
+            Some(VerifiedBy::Reading)
+        );
+
+        // 4. Core-tier rules actually fire under `#![no_std]` (`EnvTier::NoStd { alloc: false }`).
+        let nostd_src = r#"
+#![no_std]
+use core::task::Waker;
+
+cfg_if::cfg_if! {
+    if #[cfg(unix)] { pub const A: usize = 1; } else { pub const A: usize = 2; }
+}
+pub const OFF: usize = memoffset::offset_of!(Pair, b);
+pub struct Pair { pub a: u8, pub b: u32 }
+pub const W: &Waker = futures_task::noop_waker_ref();
+pub const fn ptr_const(x: &u32) -> *const u32 { &*x as *const _ }
+pub fn runtime(s: &str) -> (&str, usize) {
+    (s.strip_prefix("x").unwrap_or(s), core::mem::size_of::<u32>())
+}
+"#;
+        let mut fc_nostd =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc_nostd.env_tier = EnvTier::NoStd { alloc: false };
+        let out_nostd = scan_file_default(nostd_src, &fc_nostd, &cat.ast_rules);
+        let nostd_ids: Vec<&str> = out_nostd
+            .findings
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        for expected in [
+            "cfg-select",
+            "offset-of-macro",
+            "waker-noop",
+            "ptr-from-ref",
+            "trim-affix",
+            "size-of-prelude",
+        ] {
+            assert!(
+                nostd_ids.contains(&expected),
+                "`{expected}` failed to fire under `#![no_std]`: got {nostd_ids:?}"
+            );
+        }
+
+        // 5. `ptr-from-ref` `&mut` in `const fn` requires MSRV >= 1.83 (`const_mut_refs`).
+        let ptr_const_mut = "pub const fn pm(x: &mut u32) -> *mut u32 { &mut *x as *mut _ }\n";
+        let fc_176 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 76), RustEdition::Edition2021);
+        let out_176 = scan_file_default(ptr_const_mut, &fc_176, &cat.ast_rules);
+        assert!(
+            !out_176.findings.iter().any(|f| f.rule_id == "ptr-from-ref"),
+            "`core::ptr::from_mut` in `const fn` must not fire below MSRV 1.83"
+        );
+        let fc_183 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 83), RustEdition::Edition2021);
+        let out_183 = scan_file_default(ptr_const_mut, &fc_183, &cat.ast_rules);
+        assert!(
+            out_183.findings.iter().any(|f| f.rule_id == "ptr-from-ref"),
+            "`core::ptr::from_mut` in `const fn` should fire at MSRV 1.83+"
+        );
+
+        // 6. `unsafe-extern` must still fire inside `const` blocks/items (`const = true`).
+        let extern_in_const = "const _: () = { extern \"C\" { fn f(); } };\n";
+        let out_extern = scan_file_default(extern_in_const, &fc_183, &cat.ast_rules);
+        assert!(
+            out_extern
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "unsafe-extern"),
+            "`unsafe-extern` must fire inside const contexts"
+        );
+    }
+
+    #[test]
+    fn round2_file_create_new_is_terminal_cstr_oncelock_and_waker_noop() {
+        use crate::rule::Applicability;
+
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        // 1. `file-create-new`: `.read(true).write(true).create_new(true)` is MachineApplicable;
+        //    write-only `.write(true).create_new(true)` is downgraded to MaybeIncorrect with O_WRONLY note.
+        let fcn_src = r#"
+use std::fs::OpenOptions;
+use std::path::Path;
+pub fn f(p: &Path) {
+    let _ = OpenOptions::new().read(true).write(true).create_new(true).open(p);
+    let _ = OpenOptions::new().write(true).create_new(true).open(p);
+}
+"#;
+        let fcn_out = scan_file_default(fcn_src, &fc, &cat.ast_rules);
+        assert_eq!(fcn_out.findings.len(), 2);
+        assert_eq!(
+            fcn_out.findings[0].applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(
+            fcn_out.findings[1].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(
+            fcn_out.findings[1]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("O_WRONLY"))
+        );
+
+        // 2. `std-is-terminal`: `atty::is` is MachineApplicable; `is_terminal::IsTerminal` is MaybeIncorrect.
+        let term_src = r#"
+use is_terminal::IsTerminal;
+pub fn t() -> (bool, bool) {
+    (atty::is(atty::Stream::Stdout), is_terminal::IsTerminal::is_terminal(&std::io::stdout()))
+}
+"#;
+        let term_out = scan_file_default(term_src, &fc, &cat.ast_rules);
+        let term_findings: Vec<_> = term_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "std-is-terminal")
+            .collect();
+        assert_eq!(term_findings.len(), 3);
+        assert_eq!(
+            term_findings[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert_eq!(
+            term_findings[1].applicability,
+            Some(Applicability::MachineApplicable)
+        );
+        assert_eq!(
+            term_findings[2].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // 3. `c-str-literals`: `#[macro_use]` `cstr!(b"...")` / `cstr!(br#"..."#)` and `.expect(dynamic)` rejection.
+        let cstr_src = r##"
+#[macro_use]
+extern crate cstr;
+use core::ffi::CStr;
+fn dyn_msg() -> &'static str { "msg" }
+pub fn c() -> (&'static CStr, &'static CStr, &'static CStr) {
+    let a = cstr!(b"hello");
+    let b = cstr!(br#"hi "q""#);
+    let neg = CStr::from_bytes_with_nul(b"ok\0").expect(dyn_msg());
+    (a, b, neg)
+}
+"##;
+        let cstr_out = scan_file_default(cstr_src, &fc, &cat.ast_rules);
+        let cstr_repls: Vec<Option<&str>> = cstr_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "c-str-literals")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            cstr_repls,
+            vec![Some("c\"hello\""), Some("cr#\"hi \"q\"\"#")]
+        );
+
+        // 4. `std-once-lock`: `OnceCell::with_value(...)` fires in both sync and unsync.
+        let oc_src = r#"
+pub fn oc() {
+    let _a = once_cell::sync::OnceCell::with_value(1u32);
+    let _b = once_cell::unsync::OnceCell::with_value(2u32);
+}
+"#;
+        let oc_out = scan_file_default(oc_src, &fc, &cat.ast_rules);
+        assert_eq!(
+            oc_out
+                .findings
+                .iter()
+                .filter(|f| f.rule_id == "std-once-lock")
+                .count(),
+            2
+        );
+
+        // 5. `waker-noop`: dependency gate + const gate (`noop_waker_ref` ok, owned `noop_waker` not const).
+        let waker_src = r#"
+use core::task::Waker;
+pub const W1: &Waker = futures_task::noop_waker_ref();
+pub const W2: Waker = futures_task::noop_waker();
+pub fn w() -> Waker { futures::task::noop_waker() }
+"#;
+        let mut fc_no_deps = fc.clone();
+        fc_no_deps.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::new()));
+        let out_no_deps = scan_file_default(waker_src, &fc_no_deps, &cat.ast_rules);
+        assert!(
+            !out_no_deps
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "waker-noop"),
+            "`waker-noop` must stay silent without futures dependency"
+        );
+        let mut fc_with_dep = fc.clone();
+        fc_with_dep.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+            "futures-task".to_string(),
+        ])));
+        let out_with_dep = scan_file_default(waker_src, &fc_with_dep, &cat.ast_rules);
+        let waker_repls: Vec<Option<&str>> = out_with_dep
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "waker-noop")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            waker_repls,
+            vec![
+                Some("core::task::Waker::noop()"),
+                Some("core::task::Waker::noop().clone()"),
+            ],
+            "expected const `noop_waker_ref()` and runtime `noop_waker()` only (skipping const `noop_waker()`)"
         );
     }
 }

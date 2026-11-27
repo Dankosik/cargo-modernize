@@ -12,6 +12,8 @@ pub struct Header {
     pub inner: Inner,
 }
 
+pub const CONST_OFF: usize = memoffset::offset_of!(Header, tag); //~ offset-of-macro
+
 pub fn demo() -> (usize, usize, usize) {
     let a = memoffset::offset_of!(Header, tag); //~ offset-of-macro
     let b = offset_of!(Header, inner.len); //~ offset-of-macro

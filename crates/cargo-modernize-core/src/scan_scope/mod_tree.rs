@@ -1,16 +1,19 @@
 //! Single-file AST inspection for Rust module-tree discovery (`mod` edges,
 //! `#[path]`, `include!`, local mod-declaring macros, and crate-root inner attributes).
 
+use super::runner::{BoundedRead, has_generated_marker_in_first_30_lines, read_bounded_utf8};
 use super::{MAX_FILE_BYTES, WorkspaceScanStats};
 use crate::context::{EnvTier, TargetKind, compact_attr_tokens, detect_crate_root_env_tier};
-use crate::fragments::{FragmentSourceKind, FragmentStats, extract_fragments_from_tree};
+use crate::fragments::{
+    FragmentSourceKind, FragmentStats, extract_fragments_from_tree_with_filter,
+};
+use crate::scope::{ModuleScopeSummary, summarize_source_file_scopes};
 use crate::syntax_adapter::{
-    NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText, WalkEvent, parse_source_file,
-    parse_string_token_value, strip_raw_ident,
+    GreenDecision, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText,
+    parse_source_file, parse_string_token_value, strip_raw_ident, walk_green_matching,
 };
 use rustc_hash::FxHashSet;
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,14 +27,30 @@ pub(super) struct ModEdge {
 
 #[derive(Debug, Clone)]
 pub(super) struct ParsedDiscoveryFile {
-    pub(super) raw_text: Arc<str>,
-    parsed_as_crate_root: bool,
+    pub(super) is_generated: bool,
+    pub(super) parsed_as_crate_root: bool,
     pub(super) mod_edges: Vec<ModEdge>,
     pub(super) included_paths: Vec<PathBuf>,
-    pub(super) root_env_by_kind: HashMap<TargetKind, (EnvTier, bool)>,
+    /// Detected `(EnvTier, has_cfg_test_extern_std)` for `Lib`/`Bin`/`Example`/`Bench` crate roots.
+    root_lib_env: (EnvTier, bool),
     pub(super) prefer_core_from_attrs: bool,
     pub(super) unconditional_root_lints: Vec<String>,
     pub(super) root_inner_attrs: Vec<String>,
+    /// Pre-built root `ModuleScopeSummary` for crate roots and parent modules (avoids 3rd parse in `WorkspaceScopeCache`).
+    pub(super) precomputed_scope: Option<Arc<ModuleScopeSummary>>,
+}
+
+impl ParsedDiscoveryFile {
+    pub(super) fn env_for_target_kind(&self, tk: TargetKind) -> (EnvTier, bool) {
+        if matches!(
+            tk,
+            TargetKind::CustomBuild | TargetKind::ProcMacro | TargetKind::Test
+        ) {
+            (EnvTier::Std, true)
+        } else {
+            self.root_lib_env.clone()
+        }
+    }
 }
 
 pub(super) fn disc_claiming_edges<'a>(
@@ -52,30 +71,18 @@ pub(super) fn disc_claiming_edges<'a>(
 
 pub(super) fn get_or_parse_discovery_file<'a>(
     path: &Path,
+    display_path: &str,
     edition: RustEdition,
     is_crate_root: bool,
     cache: &'a mut HashMap<PathBuf, ParsedDiscoveryFile>,
     stats: &mut WorkspaceScanStats,
 ) -> Option<&'a ParsedDiscoveryFile> {
-    let existing_raw = cache.get(path).and_then(|d| {
-        if !is_crate_root || d.parsed_as_crate_root {
-            None
-        } else {
-            Some(Arc::clone(&d.raw_text))
-        }
-    });
-    if !cache.contains_key(path) || existing_raw.is_some() {
-        let raw_arc: Arc<str> = if let Some(r) = existing_raw {
-            r
-        } else {
-            let bytes = fs::read(path).ok()?;
-            if bytes.len() > MAX_FILE_BYTES {
-                return None;
-            }
-            let s = String::from_utf8(bytes).ok()?;
-            Arc::from(s)
-        };
-        let (parsed, did_ast_parse) = parse_discovery_file(path, raw_arc, edition, is_crate_root);
+    let needs_upgrade = cache
+        .get(path)
+        .is_some_and(|d| is_crate_root && !d.parsed_as_crate_root);
+    if !cache.contains_key(path) || needs_upgrade {
+        let (parsed, did_ast_parse) =
+            parse_discovery_file_from_disk(path, display_path, edition, is_crate_root)?;
         if did_ast_parse {
             stats.discovery_rs_files_parsed += 1;
         }
@@ -84,25 +91,294 @@ pub(super) fn get_or_parse_discovery_file<'a>(
     cache.get(path)
 }
 
-fn parse_discovery_file(
+/// Reads and inspects a single `.rs` file for discovery (`Send`-safe so callers can parallelize BFS waves).
+pub(super) fn parse_discovery_file_from_disk(
+    path: &Path,
+    display_path: &str,
+    edition: RustEdition,
+    is_crate_root: bool,
+) -> Option<(ParsedDiscoveryFile, bool)> {
+    let s = match read_bounded_utf8(path, MAX_FILE_BYTES) {
+        BoundedRead::Ok(s) => s,
+        _ => return None,
+    };
+    let is_generated = has_generated_marker_in_first_30_lines(&s);
+    Some(parse_discovery_file_inner(
+        path,
+        display_path,
+        &s,
+        is_generated,
+        edition,
+        is_crate_root,
+    ))
+}
+
+/// Skips ASCII whitespace, `//` line comments, and nested `/* ... */` block comments starting at `pos`.
+#[inline]
+fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
+    let len = bytes.len();
+    while pos < len {
+        match bytes[pos] {
+            b' ' | b'\t' | b'\r' | b'\n' => pos += 1,
+            b'/' if pos + 1 < len && bytes[pos + 1] == b'/' => {
+                pos += 2;
+                while pos < len && bytes[pos] != b'\n' {
+                    pos += 1;
+                }
+            }
+            b'/' if pos + 1 < len && bytes[pos + 1] == b'*' => {
+                pos += 2;
+                let mut depth = 1usize;
+                while pos + 1 < len && depth > 0 {
+                    if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                        depth += 1;
+                        pos += 2;
+                    } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                    }
+                }
+                if depth > 0 {
+                    return len;
+                }
+            }
+            _ => break,
+        }
+    }
+    pos
+}
+
+/// Zero-allocation lexical pre-scanner returning `true` iff `body` may contain an out-of-line
+/// `mod <ident>;`, a `mod $...` macro-rules declaration, or an `include!(...)` invocation outside
+/// comments and string/char literals. Inline `mod tests { ... }` blocks and plain identifiers named
+/// `include` (without `!`) do not trigger a discovery AST parse unless an out-of-line `mod` or
+/// `include!` also appears inside them.
+pub(super) fn may_contain_mod_or_include(body: &str) -> bool {
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        match b {
+            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                i += 2;
+                let mut depth = 1usize;
+                while i + 1 < len && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if depth > 0 {
+                    break;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'\'' => {
+                // Skip char/byte literals (`'a'`, `'"'`, `'\''`, `'\u{...}'`, `'é'`) without misreading lifetimes (`'a`).
+                if i + 1 < len && bytes[i + 1] == b'\\' {
+                    let mut closed = false;
+                    if i + 3 < len && bytes[i + 2] == b'u' && bytes[i + 3] == b'{' {
+                        // `\u{<hex|_>+}'` (underscores make unicode escapes arbitrarily long).
+                        let mut j = i + 4;
+                        while j < len && (bytes[j].is_ascii_hexdigit() || bytes[j] == b'_') {
+                            j += 1;
+                        }
+                        if j + 1 < len && bytes[j] == b'}' && bytes[j + 1] == b'\'' {
+                            i = j + 2;
+                            closed = true;
+                        }
+                    } else if i + 3 < len && bytes[i + 2] == b'x' {
+                        // `\xNN'`
+                        if i + 5 < len
+                            && bytes[i + 3].is_ascii_hexdigit()
+                            && bytes[i + 4].is_ascii_hexdigit()
+                            && bytes[i + 5] == b'\''
+                        {
+                            i += 6;
+                            closed = true;
+                        }
+                    } else if i + 3 < len && bytes[i + 3] == b'\'' {
+                        // Single-char escape (`'\''`, `'\\'`, `'\"'`, `'\n'`, `'\0'`, ...).
+                        i += 4;
+                        closed = true;
+                    }
+                    if !closed {
+                        i += 1;
+                    }
+                } else if i + 2 < len
+                    && bytes[i + 1] != b'\n'
+                    && bytes[i + 1] != b'\''
+                    && bytes[i + 2] == b'\''
+                {
+                    i += 3;
+                } else if i + 1 < len && bytes[i + 1] >= 0x80 {
+                    if let Some(ch) = body[i + 1..].chars().next()
+                        && bytes.get(i + 1 + ch.len_utf8()) == Some(&b'\'')
+                    {
+                        i += 2 + ch.len_utf8();
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 => {
+                // Check raw string prefixes: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`.
+                let raw_r_end = if b == b'r' {
+                    Some(i + 1)
+                } else if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'r') {
+                    Some(i + 2)
+                } else {
+                    None
+                };
+                if let Some(k) = raw_r_end {
+                    let mut q = k;
+                    while q < len && bytes[q] == b'#' {
+                        q += 1;
+                    }
+                    if q < len && bytes[q] == b'"' {
+                        let hashes = q - k;
+                        let mut p = q + 1;
+                        let mut closed = false;
+                        while p < len {
+                            if bytes[p] == b'"'
+                                && p + 1 + hashes <= len
+                                && bytes[p + 1..p + 1 + hashes].iter().all(|&h| h == b'#')
+                            {
+                                i = p + 1 + hashes;
+                                closed = true;
+                                break;
+                            }
+                            p += 1;
+                        }
+                        if !closed {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                // Check `b"..."`, `c"..."`, `b'...'` prefixes before identifier scan.
+                if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
+                    i += 1;
+                    continue;
+                }
+                if b == b'b' && bytes.get(i + 1) == Some(&b'\'') {
+                    i += 1;
+                    continue;
+                }
+
+                let start = i;
+                i += 1;
+                while i < len {
+                    let nb = bytes[i];
+                    if nb.is_ascii_alphanumeric() || nb == b'_' || nb >= 0x80 {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let word = &bytes[start..i];
+                if word == b"mod" {
+                    // `r#mod` is an identifier, not the `mod` keyword (but `var#mod` is not `r#mod`).
+                    if start >= 2
+                        && &bytes[start - 2..start] == b"r#"
+                        && (start == 2
+                            || !(bytes[start - 3].is_ascii_alphanumeric()
+                                || bytes[start - 3] == b'_'
+                                || bytes[start - 3] >= 0x80))
+                    {
+                        continue;
+                    }
+                    // Skip inline `mod <ident> { ... }` (e.g. `#[cfg(test)] mod tests { ... }`)
+                    // while continuing to scan inside its body for any nested out-of-line `mod child;`.
+                    let mut p = skip_ws_and_comments(bytes, i);
+                    if p + 2 <= len && &bytes[p..p + 2] == b"r#" {
+                        p += 2;
+                    }
+                    if p < len
+                        && (bytes[p].is_ascii_alphabetic() || bytes[p] == b'_' || bytes[p] >= 0x80)
+                    {
+                        p += 1;
+                        while p < len
+                            && (bytes[p].is_ascii_alphanumeric()
+                                || bytes[p] == b'_'
+                                || bytes[p] >= 0x80)
+                        {
+                            p += 1;
+                        }
+                        let after_name = skip_ws_and_comments(bytes, p);
+                        if bytes.get(after_name) == Some(&b'{') {
+                            i = after_name + 1;
+                            continue;
+                        }
+                    }
+                    return true;
+                }
+                if word == b"include" {
+                    let after = skip_ws_and_comments(bytes, i);
+                    if bytes.get(after) == Some(&b'!') {
+                        return true;
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    false
+}
+
+fn parse_discovery_file_inner(
     file_path: &Path,
-    raw_arc: Arc<str>,
+    display_path: &str,
+    raw_text: &str,
+    is_generated: bool,
     edition: RustEdition,
     is_crate_root: bool,
 ) -> (ParsedDiscoveryFile, bool) {
-    let bom = Utf8BomText::new(&raw_arc);
-    // Leaf `.rs` files without `mod` or `include` cannot declare child modules or `include!` edges.
-    if !is_crate_root && !bom.body.contains("mod") && !bom.body.contains("include") {
+    let bom = Utf8BomText::new(raw_text);
+    // Leaf `.rs` files without a standalone `mod` or `include` token cannot declare child modules or `include!` edges.
+    if !is_crate_root && !may_contain_mod_or_include(bom.body) {
         return (
             ParsedDiscoveryFile {
-                raw_text: raw_arc,
+                is_generated,
                 parsed_as_crate_root: false,
                 mod_edges: Vec::new(),
                 included_paths: Vec::new(),
-                root_env_by_kind: HashMap::new(),
+                root_lib_env: (EnvTier::Std, true),
                 prefer_core_from_attrs: false,
                 unconditional_root_lints: Vec::new(),
                 root_inner_attrs: Vec::new(),
+                precomputed_scope: None,
             },
             false,
         );
@@ -142,9 +418,15 @@ fn parse_discovery_file(
 
     let mut mod_edges = Vec::new();
     let mut included_paths = Vec::new();
-    let local_mod_macros = collect_local_mod_declaring_macros(&parsed.root);
+    let local_mod_macros = if bom.body.contains("macro_rules!") {
+        collect_local_mod_declaring_macros(&parsed.root)
+    } else {
+        FxHashSet::default()
+    };
 
-    // Scan main AST + macro fragments (so `cfg_if! { if #[cfg(unix)] { mod unix; } }` and local `decl_mod!(leaf)` work).
+    // Scan main AST + filtered macro fragments (only when at least one non-`include!` macro call
+    // exists in the file, skipping a second full-tree walk on pure `mod ...;` index files).
+    let mut saw_non_include_macro = false;
     collect_mod_and_include_from_tree(
         &parsed.root,
         file_dir,
@@ -154,57 +436,60 @@ fn parse_discovery_file(
         &local_mod_macros,
         &mut mod_edges,
         &mut included_paths,
+        &mut saw_non_include_macro,
     );
 
-    let mut seen_spans = FxHashSet::default();
-    let mut frag_stats = FragmentStats::default();
-    let frags = extract_fragments_from_tree(
-        &parsed.root,
-        bom.body,
-        0,
-        edition,
-        &mut seen_spans,
-        &mut frag_stats,
-    );
-    for frag in &frags {
-        // Compute enclosing inline `mod` chain & outer attributes for `frag.host_node` in `parsed.root`.
-        let (inline_chain, frag_mod_dir, mut host_attrs) =
-            enclosing_inline_mod_context(&frag.host_node, &base_mod_dir, initial_tree_attrs);
-        if let FragmentSourceKind::MacroArg { ref macro_name, .. } = frag.source_kind {
-            let leaf = macro_name.rsplit("::").next().unwrap_or(macro_name);
-            if matches!(leaf, "cfg_if" | "cfg_select") {
-                host_attrs.push("#[cfg(cfg_if)]".to_string());
-            }
-        }
-        collect_mod_and_include_from_tree(
-            &frag.root,
-            file_dir,
-            &frag_mod_dir,
-            &inline_chain,
-            &host_attrs,
-            &local_mod_macros,
-            &mut mod_edges,
-            &mut included_paths,
+    if saw_non_include_macro {
+        let mut seen_spans = FxHashSet::default();
+        let mut frag_stats = FragmentStats::default();
+        let frags = extract_fragments_from_tree_with_filter(
+            &parsed.root,
+            bom.body,
+            0,
+            edition,
+            &mut seen_spans,
+            &mut frag_stats,
+            false,
+            |_macro_name, inner_src| {
+                may_contain_mod_or_include(inner_src)
+                    || (!local_mod_macros.is_empty()
+                        && local_mod_macros
+                            .iter()
+                            .any(|m| inner_src.contains(m.as_str())))
+            },
         );
+        let mut nested_macro_dummy = false;
+        for frag in &frags {
+            // Compute enclosing inline `mod` chain & outer attributes for `frag.host_node` in `parsed.root`.
+            let (inline_chain, frag_mod_dir, mut host_attrs) =
+                enclosing_inline_mod_context(&frag.host_node, &base_mod_dir, initial_tree_attrs);
+            if let FragmentSourceKind::MacroArg { ref macro_name, .. } = frag.source_kind {
+                let leaf = macro_name.rsplit("::").next().unwrap_or(macro_name);
+                if matches!(leaf, "cfg_if" | "cfg_select") {
+                    host_attrs.push("#[cfg(cfg_if)]".to_string());
+                }
+            }
+            collect_mod_and_include_from_tree(
+                &frag.root,
+                file_dir,
+                &frag_mod_dir,
+                &inline_chain,
+                &host_attrs,
+                &local_mod_macros,
+                &mut mod_edges,
+                &mut included_paths,
+                &mut nested_macro_dummy,
+            );
+        }
     }
 
-    let mut root_env_by_kind = HashMap::new();
+    let mut root_lib_env = (EnvTier::Std, true);
     let mut prefer_core_from_attrs = false;
     let mut unconditional_root_lints = Vec::new();
     let mut root_inner_attrs = Vec::new();
 
     if is_crate_root {
-        for tk in [
-            TargetKind::Lib,
-            TargetKind::ProcMacro,
-            TargetKind::Bin,
-            TargetKind::Test,
-            TargetKind::Example,
-            TargetKind::Bench,
-            TargetKind::CustomBuild,
-        ] {
-            root_env_by_kind.insert(tk, detect_crate_root_env_tier(&parsed.root, tk));
-        }
+        root_lib_env = detect_crate_root_env_tier(&parsed.root, TargetKind::Lib);
         for compact in file_inner_attrs {
             if (compact.contains("std_instead_of_core")
                 || compact.contains("alloc_instead_of_core"))
@@ -228,16 +513,31 @@ fn parse_discovery_file(
         }
     }
 
+    // Pre-seed `ModuleScopeSummary` for non-generated crate roots and parent modules while `parsed.root`
+    // is already in memory so `WorkspaceScopeCache` never re-parses active parent files during parallel scans.
+    // `@generated` modules skip eager scope summarization (loaded lazily on demand if a non-generated child queries them).
+    let precomputed_scope = if !is_generated && (is_crate_root || !mod_edges.is_empty()) {
+        let ext_parent_key = (!is_crate_root).then(|| display_path.to_string());
+        Some(summarize_source_file_scopes(
+            &parsed.root,
+            display_path,
+            ext_parent_key,
+        ))
+    } else {
+        None
+    };
+
     (
         ParsedDiscoveryFile {
-            raw_text: raw_arc,
+            is_generated,
             parsed_as_crate_root: is_crate_root,
             mod_edges,
             included_paths,
-            root_env_by_kind,
+            root_lib_env,
             prefer_core_from_attrs,
             unconditional_root_lints,
             root_inner_attrs,
+            precomputed_scope,
         },
         true,
     )
@@ -277,6 +577,58 @@ fn enclosing_inline_mod_context(
     (chain, curr_dir, attrs)
 }
 
+fn enclosing_mod_context_for_discovery(
+    node: &SyntaxNode,
+    base_mod_dir: &Path,
+    initial_chain: &[String],
+    initial_attrs: &[String],
+) -> (Vec<String>, PathBuf, Vec<String>) {
+    let mut mod_ancs: Vec<SyntaxNode> = Vec::new();
+    for anc in node.ancestors().skip(1) {
+        if anc.kind() == SyntaxKind::MODULE {
+            mod_ancs.push(anc);
+        }
+    }
+    if mod_ancs.is_empty() {
+        return (
+            initial_chain.to_vec(),
+            base_mod_dir.to_path_buf(),
+            initial_attrs.to_vec(),
+        );
+    }
+    mod_ancs.reverse();
+    let mut full_chain = initial_chain.to_vec();
+    let mut curr_dir = base_mod_dir.to_path_buf();
+    let mut acc_attrs = initial_attrs.to_vec();
+    for m in mod_ancs {
+        let Some(name) = module_item_name(&m) else {
+            continue;
+        };
+        for attr in m.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+            acc_attrs.push(compact_attr_tokens(&attr));
+        }
+        if let Some(item_list) = m.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST) {
+            for inner_attr in item_list
+                .children()
+                .filter(|c| c.kind() == SyntaxKind::ATTR)
+            {
+                let c = compact_attr_tokens(&inner_attr);
+                if c.starts_with("#![") {
+                    acc_attrs.push(c);
+                }
+            }
+        }
+        let explicit = extract_path_attrs_on_module(&m);
+        if let Some((_, first_rel)) = explicit.first() {
+            curr_dir = curr_dir.join(first_rel);
+        } else {
+            curr_dir = curr_dir.join(&name);
+        }
+        full_chain.push(name);
+    }
+    (full_chain, curr_dir, acc_attrs)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_mod_and_include_from_tree(
     tree_root: &SyntaxNode,
@@ -287,144 +639,126 @@ fn collect_mod_and_include_from_tree(
     local_mod_macros: &FxHashSet<String>,
     mod_edges: &mut Vec<ModEdge>,
     included_paths: &mut Vec<PathBuf>,
+    saw_non_include_macro: &mut bool,
 ) {
-    let mut stack: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
-    let mut preorder = tree_root.preorder();
-
-    while let Some(ev) = preorder.next() {
-        match ev {
-            WalkEvent::Enter(node) => match node.kind() {
-                SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => {
-                    preorder.skip_subtree();
+    walk_green_matching(
+        tree_root,
+        usize::MAX,
+        |view| match view.kind() {
+            SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF | SyntaxKind::ATTR => {
+                GreenDecision::Skip
+            }
+            SyntaxKind::MODULE => {
+                if view.has_child_kind(SyntaxKind::ITEM_LIST) {
+                    GreenDecision::Descend
+                } else {
+                    GreenDecision::MatchAndSkip
                 }
-                SyntaxKind::MODULE => {
-                    let Some(mod_name) = module_item_name(&node) else {
-                        continue;
-                    };
-                    let curr_dir = stack
-                        .last()
-                        .map_or_else(|| base_mod_dir.to_path_buf(), |(_, d, _)| d.clone());
-                    let mut acc_attrs: Vec<String> = stack
-                        .last()
-                        .map_or_else(|| initial_attrs.to_vec(), |(_, _, a)| a.clone());
+            }
+            SyntaxKind::MACRO_CALL => {
+                let leaf = view.macro_call_leaf_name();
+                if leaf != Some("include") {
+                    *saw_non_include_macro = true;
+                }
+                let is_relevant =
+                    leaf.is_some_and(|l| l == "include" || local_mod_macros.contains(l));
+                if is_relevant {
+                    GreenDecision::MatchAndSkip
+                } else {
+                    GreenDecision::Skip
+                }
+            }
+            _ => GreenDecision::Descend,
+        },
+        |node| match node.kind() {
+            SyntaxKind::MODULE => {
+                let Some(mod_name) = module_item_name(&node) else {
+                    return;
+                };
+                let (full_chain, curr_dir, mut acc_attrs) = enclosing_mod_context_for_discovery(
+                    &node,
+                    base_mod_dir,
+                    initial_chain,
+                    initial_attrs,
+                );
+                for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    acc_attrs.push(compact_attr_tokens(&attr));
+                }
+                let explicit_paths = extract_path_attrs_on_module(&node);
+                if !explicit_paths.is_empty() {
+                    // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
+                    // platform `cfg_attr` attributes attach every target file with its `cfg` guard.
+                    for (opt_cfg_pred, rel) in explicit_paths {
+                        let mut cands = vec![curr_dir.join(&rel)];
+                        if curr_dir != file_dir {
+                            cands.push(file_dir.join(&rel));
+                        }
+                        let mut edge_attrs = acc_attrs.clone();
+                        if let Some(pred) = opt_cfg_pred
+                            && pred != "all()"
+                        {
+                            edge_attrs.push(format!("#[cfg({pred})]"));
+                        }
+                        mod_edges.push(ModEdge {
+                            mod_name: mod_name.clone(),
+                            child_candidates: cands,
+                            inline_chain: full_chain.clone(),
+                            attr_compacts: edge_attrs,
+                        });
+                    }
+                } else {
+                    mod_edges.push(ModEdge {
+                        mod_name: mod_name.clone(),
+                        child_candidates: default_mod_child_candidates(
+                            &curr_dir,
+                            file_dir,
+                            base_mod_dir,
+                            &mod_name,
+                        ),
+                        inline_chain: full_chain,
+                        attr_compacts: acc_attrs,
+                    });
+                }
+            }
+            SyntaxKind::MACRO_CALL => {
+                if let Some(inc_rel) = extract_literal_include_path(&node) {
+                    let resolved = file_dir.join(inc_rel);
+                    if resolved.is_file()
+                        && let Ok(can) = resolved.canonicalize()
+                    {
+                        included_paths.push(can);
+                    }
+                } else if !local_mod_macros.is_empty()
+                    && let Some((callee, idents)) = extract_local_mod_macro_call(&node)
+                    && local_mod_macros.contains(&callee)
+                {
+                    let (full_chain, curr_dir, mut acc_attrs) = enclosing_mod_context_for_discovery(
+                        &node,
+                        base_mod_dir,
+                        initial_chain,
+                        initial_attrs,
+                    );
                     for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
                         acc_attrs.push(compact_attr_tokens(&attr));
                     }
-
-                    let explicit_paths = extract_path_attrs_on_module(&node);
-                    let has_inline_body =
-                        node.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST);
-
-                    if has_inline_body {
-                        if let Some(item_list) =
-                            node.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
-                        {
-                            for inner_attr in item_list
-                                .children()
-                                .filter(|c| c.kind() == SyntaxKind::ATTR)
-                            {
-                                let c = compact_attr_tokens(&inner_attr);
-                                if c.starts_with("#![") {
-                                    acc_attrs.push(c);
-                                }
-                            }
-                        }
-                        let next_dir = if let Some((_, first_rel)) = explicit_paths.first() {
-                            curr_dir.join(first_rel)
-                        } else {
-                            curr_dir.join(&mod_name)
-                        };
-                        stack.push((mod_name, next_dir, acc_attrs));
-                    } else {
-                        let mut full_chain = initial_chain.to_vec();
-                        full_chain.extend(stack.iter().map(|(n, _, _)| n.clone()));
-
-                        if !explicit_paths.is_empty() {
-                            // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
-                            // platform `cfg_attr` attributes attach every target file with its `cfg` guard.
-                            for (opt_cfg_pred, rel) in explicit_paths {
-                                let mut cands = vec![curr_dir.join(&rel)];
-                                if curr_dir != file_dir {
-                                    cands.push(file_dir.join(&rel));
-                                }
-                                let mut edge_attrs = acc_attrs.clone();
-                                if let Some(pred) = opt_cfg_pred
-                                    && pred != "all()"
-                                {
-                                    edge_attrs.push(format!("#[cfg({pred})]"));
-                                }
-                                mod_edges.push(ModEdge {
-                                    mod_name: mod_name.clone(),
-                                    child_candidates: cands,
-                                    inline_chain: full_chain.clone(),
-                                    attr_compacts: edge_attrs,
-                                });
-                            }
-                        } else {
-                            mod_edges.push(ModEdge {
-                                mod_name: mod_name.clone(),
-                                child_candidates: default_mod_child_candidates(
-                                    &curr_dir,
-                                    file_dir,
-                                    base_mod_dir,
-                                    &mod_name,
-                                ),
-                                inline_chain: full_chain,
-                                attr_compacts: acc_attrs,
-                            });
-                        }
-                        preorder.skip_subtree();
+                    for mod_name in idents {
+                        mod_edges.push(ModEdge {
+                            mod_name: mod_name.clone(),
+                            child_candidates: default_mod_child_candidates(
+                                &curr_dir,
+                                file_dir,
+                                base_mod_dir,
+                                &mod_name,
+                            ),
+                            inline_chain: full_chain.clone(),
+                            attr_compacts: acc_attrs.clone(),
+                        });
                     }
-                }
-                SyntaxKind::MACRO_CALL => {
-                    if let Some(inc_rel) = extract_literal_include_path(&node) {
-                        let resolved = file_dir.join(inc_rel);
-                        if resolved.is_file()
-                            && let Ok(can) = resolved.canonicalize()
-                        {
-                            included_paths.push(can);
-                        }
-                    } else if !local_mod_macros.is_empty()
-                        && let Some((callee, idents)) = extract_local_mod_macro_call(&node)
-                        && local_mod_macros.contains(&callee)
-                    {
-                        let curr_dir = stack
-                            .last()
-                            .map_or_else(|| base_mod_dir.to_path_buf(), |(_, d, _)| d.clone());
-                        let mut acc_attrs: Vec<String> = stack
-                            .last()
-                            .map_or_else(|| initial_attrs.to_vec(), |(_, _, a)| a.clone());
-                        for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                            acc_attrs.push(compact_attr_tokens(&attr));
-                        }
-                        let mut full_chain = initial_chain.to_vec();
-                        full_chain.extend(stack.iter().map(|(n, _, _)| n.clone()));
-                        for mod_name in idents {
-                            mod_edges.push(ModEdge {
-                                mod_name: mod_name.clone(),
-                                child_candidates: default_mod_child_candidates(
-                                    &curr_dir,
-                                    file_dir,
-                                    base_mod_dir,
-                                    &mod_name,
-                                ),
-                                inline_chain: full_chain.clone(),
-                                attr_compacts: acc_attrs.clone(),
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            },
-            WalkEvent::Leave(node) => {
-                if node.kind() == SyntaxKind::MODULE
-                    && node.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST)
-                {
-                    stack.pop();
                 }
             }
-        }
-    }
+            _ => {}
+        },
+    );
 }
 
 fn default_mod_child_candidates(
@@ -452,34 +786,40 @@ fn default_mod_child_candidates(
 /// Finds same-file `macro_rules! foo { ... mod $m; ... }` helper macros (used across `tokio`, `clap`, etc.).
 fn collect_local_mod_declaring_macros(root: &SyntaxNode) -> FxHashSet<String> {
     let mut out = FxHashSet::default();
-    for node in root
-        .descendants()
-        .filter(|n| n.kind() == SyntaxKind::MACRO_RULES)
-    {
-        let Some(name) = node
-            .children()
-            .find(|c| c.kind() == SyntaxKind::NAME)
-            .and_then(|n| n.first_token())
-            .map(|t| strip_raw_ident(t.text()).to_string())
-        else {
-            continue;
-        };
-        let toks: Vec<_> = node
-            .descendants_with_tokens()
-            .filter_map(NodeOrToken::into_token)
-            .filter(|t| !t.kind().is_trivia())
-            .collect();
-        // Match `mod $ <ident> ;` inside the macro body.
-        let declares_mod = toks.windows(4).any(|w| {
-            w[0].kind() == SyntaxKind::MOD_KW
-                && w[1].kind() == SyntaxKind::DOLLAR
-                && w[2].kind() == SyntaxKind::IDENT
-                && w[3].kind() == SyntaxKind::SEMICOLON
-        });
-        if declares_mod {
-            out.insert(name);
-        }
-    }
+    walk_green_matching(
+        root,
+        usize::MAX,
+        |view| match view.kind() {
+            SyntaxKind::MACRO_RULES => GreenDecision::MatchAndSkip,
+            SyntaxKind::ATTR => GreenDecision::Skip,
+            _ => GreenDecision::Descend,
+        },
+        |node| {
+            let Some(name) = node
+                .children()
+                .find(|c| c.kind() == SyntaxKind::NAME)
+                .and_then(|n| n.first_token())
+                .map(|t| strip_raw_ident(t.text()).to_string())
+            else {
+                return;
+            };
+            let toks: Vec<_> = node
+                .descendants_with_tokens()
+                .filter_map(NodeOrToken::into_token)
+                .filter(|t| !t.kind().is_trivia())
+                .collect();
+            // Match `mod $ <ident> ;` inside the macro body.
+            let declares_mod = toks.windows(4).any(|w| {
+                w[0].kind() == SyntaxKind::MOD_KW
+                    && w[1].kind() == SyntaxKind::DOLLAR
+                    && w[2].kind() == SyntaxKind::IDENT
+                    && w[3].kind() == SyntaxKind::SEMICOLON
+            });
+            if declares_mod {
+                out.insert(name);
+            }
+        },
+    );
     out
 }
 
@@ -571,4 +911,51 @@ fn extract_literal_include_path(macro_call: &SyntaxNode) -> Option<String> {
         return parse_string_token_value(&inner_toks[1]);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_contain_mod_or_include;
+
+    #[test]
+    fn lexical_mod_or_include_scanner_skips_noise_and_catches_real_decls() {
+        assert!(!may_contain_mod_or_include(
+            "fn model(mode: &str) { let module = modify(mode); let s = include_str!(\"a\"); let b = include_bytes!(\"b\"); }"
+        ));
+        assert!(!may_contain_mod_or_include(
+            "// mod foo;\n/* mod bar; /* nested mod baz; */ include!(\"x.rs\") */\nlet s = \"mod qux; include!(\\\"y\\\")\";\nlet r = r#\"mod raw;\"#;\nlet b = br##\"mod braw;\"##;"
+        ));
+        assert!(!may_contain_mod_or_include(
+            "#[cfg(test)] mod tests { fn include() {} let r#mod = 1; }"
+        ));
+        assert!(may_contain_mod_or_include(
+            "#[cfg(test)] mod tests { mod nested_out_of_line; }"
+        ));
+        assert!(may_contain_mod_or_include("pub mod child;"));
+        assert!(may_contain_mod_or_include(
+            "fn f<'a>(_: &'a str) { let q = '\"'; mod child; }"
+        ));
+        assert!(may_contain_mod_or_include(
+            "let b = b'\"'; include!(\"gen.rs\");"
+        ));
+        assert!(may_contain_mod_or_include(
+            "let e = '\\''; std::include!(\"gen.rs\");"
+        ));
+        assert!(may_contain_mod_or_include(
+            "cfg_if! { if #[cfg(unix)] { mod unix; } }"
+        ));
+        assert!(may_contain_mod_or_include(
+            "macro_rules! decl { ($m:ident) => { mod $m; }; }"
+        ));
+        // Long unicode char escapes with underscores must not desync subsequent string quotes.
+        assert!(may_contain_mod_or_include(
+            "let pair = ('\\u{0000_0000_0027}', '\"'); mod child;"
+        ));
+        assert!(may_contain_mod_or_include("let c = '\\x22'; mod child;"));
+        assert!(may_contain_mod_or_include(
+            "let s = \"foo\\\\\"; mod child;"
+        ));
+        // `ident#mod` inside macro DSLs is not a raw identifier `r#mod`.
+        assert!(may_contain_mod_or_include("my_macro!(var#mod child;);"));
+    }
 }

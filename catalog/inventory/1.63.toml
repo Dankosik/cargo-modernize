@@ -90,7 +90,6 @@ feature = "io_safety"
 since = "1.63"
 const_since = "1.63"
 available_in = "std"
-triage_hint = "prelude_or_promotion"
 
 [[entry.items]]
 item_kind = "trait_impl"

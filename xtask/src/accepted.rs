@@ -9,14 +9,68 @@ pub(crate) struct LangFeatureRecord {
     pub summary: Option<String>,
 }
 
+fn strip_line_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut in_str = false;
+    let mut esc = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return s[..i].trim_end();
+        }
+        i += 1;
+    }
+    s.trim_end()
+}
+
 /// Parses `compiler/rustc_feature/src/accepted.rs` strictly inside the
 /// `accepted features` group (excluding the `for testing purposes` group).
 pub(crate) fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<LangFeatureRecord>> {
     let mut by_version: BTreeMap<RustMinorVersion, Vec<LangFeatureRecord>> = BTreeMap::new();
     let mut in_accepted_group = false;
     let mut doc_lines: Vec<String> = Vec::new();
-    let mut pending_entry: Option<String> = None;
+    let mut pending_entry: Option<(String, usize)> = None;
     let mut saw_bare_open_paren = false;
+
+    let update_paren_depth = |depth: &mut usize, s: &str| {
+        let mut in_str = false;
+        let mut esc = false;
+        for ch in s.chars() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                '(' => *depth += 1,
+                ')' => *depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    };
 
     for raw_line in src.lines() {
         let line = raw_line.trim();
@@ -34,12 +88,14 @@ pub(crate) fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<Lan
             continue;
         }
 
-        if let Some(buf) = pending_entry.as_mut() {
-            if !line.starts_with("//") && !line.is_empty() {
+        if let Some((buf, depth)) = pending_entry.as_mut() {
+            let code = strip_line_comment(line);
+            if !code.is_empty() {
                 buf.push(' ');
-                buf.push_str(line);
-                if line.ends_with("),") {
-                    let completed = pending_entry.take().expect("just checked");
+                buf.push_str(code);
+                update_paren_depth(depth, code);
+                if *depth == 0 {
+                    let (completed, _) = pending_entry.take().expect("just checked");
                     parse_accepted_entry_line(&completed, &mut doc_lines, &mut by_version);
                 }
             }
@@ -48,12 +104,15 @@ pub(crate) fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<Lan
 
         if saw_bare_open_paren {
             saw_bare_open_paren = false;
-            if line.starts_with("accepted,") {
-                let joined = format!("({line}");
-                if joined.ends_with("),") {
+            let code = strip_line_comment(line);
+            if code.starts_with("accepted,") {
+                let joined = format!("({code}");
+                let mut depth = 0usize;
+                update_paren_depth(&mut depth, &joined);
+                if depth == 0 {
                     parse_accepted_entry_line(&joined, &mut doc_lines, &mut by_version);
                 } else {
-                    pending_entry = Some(joined);
+                    pending_entry = Some((joined, depth));
                 }
                 continue;
             }
@@ -75,13 +134,16 @@ pub(crate) fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<Lan
             continue;
         }
 
-        if line == "(" {
+        let code = strip_line_comment(line);
+        if code == "(" {
             saw_bare_open_paren = true;
-        } else if line.starts_with("(accepted,") {
-            if line.ends_with("),") {
-                parse_accepted_entry_line(line, &mut doc_lines, &mut by_version);
+        } else if code.starts_with("(accepted,") {
+            let mut depth = 0usize;
+            update_paren_depth(&mut depth, code);
+            if depth == 0 {
+                parse_accepted_entry_line(code, &mut doc_lines, &mut by_version);
             } else {
-                pending_entry = Some(line.to_string());
+                pending_entry = Some((code.to_string(), depth));
             }
         } else {
             doc_lines.clear();
@@ -101,13 +163,13 @@ fn parse_accepted_entry_line(
 ) {
     if let Some(inner) = line
         .strip_prefix("(accepted,")
-        .and_then(|s| s.strip_suffix("),"))
+        .and_then(|s| s.trim_end_matches(',').trim_end().strip_suffix(')'))
     {
         let parts: Vec<&str> = inner.splitn(3, ',').map(str::trim).collect();
         if parts.len() == 3 {
             let feature = parts[0].to_string();
             let ver_raw = parts[1].trim_matches('"');
-            let issue_raw = parts[2];
+            let issue_raw = parts[2].trim_end_matches(',').trim();
             let issue = issue_raw
                 .strip_prefix("Some(")
                 .and_then(|s| s.strip_suffix(')'))
@@ -175,12 +237,12 @@ declare_features! (
         accepted,
         multiline_feat,
         "1.95.0",
-        Some(123456)
+        Some(123456), // see RFC (draft
     ),
     (accepted,
      compact_multiline,
      "1.96.0",
-     None),
+     None)
     // feature-group-end: accepted features
 );
 "#;
@@ -190,6 +252,7 @@ declare_features! (
             parsed[&RustMinorVersion::new(1, 95)][0].feature,
             "multiline_feat"
         );
+        assert_eq!(parsed[&RustMinorVersion::new(1, 95)][0].issue, Some(123456));
         assert_eq!(parsed[&RustMinorVersion::new(1, 96)].len(), 1);
         assert_eq!(
             parsed[&RustMinorVersion::new(1, 96)][0].feature,

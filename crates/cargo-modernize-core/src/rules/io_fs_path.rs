@@ -7,9 +7,9 @@ use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, pat_introduces_ident};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::HasName;
+use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, non_noise_tokens, strip_raw_ident,
+    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -195,15 +195,22 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if c_args.len() != 1 {
         return;
     }
+    if ast::MethodCallExpr::cast(n.clone())
+        .and_then(|mc| mc.generic_arg_list())
+        .is_some()
+    {
+        return;
+    }
     let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
         return;
     };
     let Some(path) = pe.path() else { return };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+    let Some(seg) = path.segment() else { return };
+    if seg.generic_arg_list().is_some()
+        || !seg
+            .name_ref()
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
     {
         return;
     }
@@ -217,7 +224,7 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let repl = format!("{std_fs}::exists({})", c_args[0].text());
     let mut eb = ctx
-        .emit(n.text_range(), Some(repl))
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![c_args[0].text_range()]);
     if res != Tri::Yes {
         eb = eb
@@ -234,7 +241,7 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     id: "std-is-terminal",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
-    filter: DetectorFilter::any_ident(&["atty", "is_terminal", "IsTerminal"]),
+    filter: DetectorFilter::any_ident(&["atty", "is", "is_terminal", "IsTerminal"]),
     check: check_std_is_terminal,
 };
 
@@ -262,7 +269,11 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
         {
             ctx.emit(qual.syntax().text_range(), Some(std_io))
-                .replacement_kind(ReplacementKind::Path);
+                .replacement_kind(ReplacementKind::Path)
+                .downgrade_to_check(
+                    "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)",
+                )
+                .verified_by(VerifiedBy::Build);
         } else if segs.as_slice() == ["is_terminal"]
             && ut.use_tree_list().is_some_and(|list| {
                 list.use_trees().any(|sub| {
@@ -273,6 +284,9 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             })
         {
             ctx.emit(ast_utils::non_attr_range(n), None)
+                .downgrade_to_check(
+                    "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)",
+                )
                 .verified_by(VerifiedBy::Reading);
         }
         return;
@@ -284,25 +298,24 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if args.len() != 1 {
         return;
     }
-    if ctx.file_ctx.has_dependency("atty") && ast_utils::path_eq_segments(&callee, &["atty", "is"])
+    if ctx.file_ctx.has_dependency("atty")
+        && ctx.resolves_to(&ast_utils::peel_parens(&callee), &["atty::is"]) == Tri::Yes
     {
-        let arg_txt: String = non_noise_tokens(&args[0])
-            .map(|t| t.text().to_string())
-            .collect();
         let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
             return;
         };
-        let std_stream = if arg_txt.ends_with("Stream::Stdout") {
+        let stream_arg = ast_utils::peel_parens(&args[0]);
+        let std_stream = if ctx.resolves_to(&stream_arg, &["atty::Stream::Stdout"]) == Tri::Yes {
             format!("{std_io}::stdout()")
-        } else if arg_txt.ends_with("Stream::Stderr") {
+        } else if ctx.resolves_to(&stream_arg, &["atty::Stream::Stderr"]) == Tri::Yes {
             format!("{std_io}::stderr()")
-        } else if arg_txt.ends_with("Stream::Stdin") {
+        } else if ctx.resolves_to(&stream_arg, &["atty::Stream::Stdin"]) == Tri::Yes {
             format!("{std_io}::stdin()")
         } else {
             return;
         };
         let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
-        ctx.emit(n.text_range(), Some(repl));
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl));
         return;
     }
 
@@ -322,7 +335,11 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
     {
         ctx.emit(crate_qual.syntax().text_range(), Some(std_io))
-            .replacement_kind(ReplacementKind::Path);
+            .replacement_kind(ReplacementKind::Path)
+            .downgrade_to_check(
+                "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)",
+            )
+            .verified_by(VerifiedBy::Build);
     }
 }
 
@@ -351,7 +368,7 @@ fn check_path_is_empty(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.is_empty()", sugg::recv(&path_recv));
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![path_recv.text_range()]);
 }
@@ -381,11 +398,12 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = pe.path() else { return };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+    let Some(seg) = path.segment() else { return };
+    if seg.generic_arg_list().is_some()
+        || !seg
+            .name_ref()
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
     {
         return;
     }
@@ -400,7 +418,7 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let target_indent = ctx.line_indent(n);
     let err_txt = sugg::reindent_node(&args[1], target_indent, ctx);
     let repl = format!("{}::other({err_txt})", qual.syntax().text());
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![args[1].text_range()]);
 }
 
@@ -426,6 +444,12 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.supports_std(n) {
         return;
     }
+    if ast::MethodCallExpr::cast(n.clone())
+        .and_then(|mc| mc.generic_arg_list())
+        .is_some()
+    {
+        return;
+    }
     let Some((mut cur, open_m, open_args)) = ast_utils::match_method_call(n) else {
         return;
     };
@@ -433,6 +457,7 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
+    let mut saw_read = 0usize;
     let mut saw_write = 0usize;
     let mut saw_create_new = 0usize;
     loop {
@@ -442,6 +467,7 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             }
             match strip_raw_ident(m.text()) {
+                "read" => saw_read += 1,
                 "write" => saw_write += 1,
                 "create_new" => saw_create_new += 1,
                 _ => return,
@@ -452,7 +478,7 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         break;
     }
 
-    if saw_write != 1 || saw_create_new != 1 {
+    if saw_write != 1 || saw_create_new != 1 || saw_read > 1 {
         return;
     }
 
@@ -466,11 +492,12 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = pe.path() else { return };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+    let Some(seg) = path.segment() else { return };
+    if seg.generic_arg_list().is_some()
+        || !seg
+            .name_ref()
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
     {
         return;
     }
@@ -484,8 +511,19 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let target_indent = ctx.line_indent(n);
     let path_txt = sugg::reindent_node(&open_args[0], target_indent, ctx);
     let repl = format!("{std_fs}::File::create_new({path_txt})");
-    ctx.emit(n.text_range(), Some(repl))
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![open_args[0].text_range()]);
+    if saw_read == 0 {
+        // `File::create_new` opens with `.read(true).write(true).create_new(true)` (`O_RDWR`);
+        // rewriting write-only (`O_WRONLY`) can fail on write-only paths or strict sandboxes.
+        eb = eb
+            .downgrade_to_check(
+                "`File::create_new` opens read-write (`O_RDWR`), unlike write-only `OpenOptions::write(true).create_new(true)` (`O_WRONLY`); verify read access is acceptable",
+            )
+            .verified_by(VerifiedBy::Reading);
+    }
+    let _ = eb;
 }
 
 // ============================================================================
@@ -526,15 +564,45 @@ pub(crate) const STD_FS_FILE_LOCK: RuleSpec = RuleSpec {
     check: check_std_fs_file_lock,
 };
 
-fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree) -> bool {
+const FS2_LOCK_METHODS: &[&str] = &[
+    "lock_exclusive",
+    "lock_shared",
+    "try_lock_exclusive",
+    "try_lock_shared",
+    "unlock",
+];
+
+fn scope_calls_fs2_lock_method(use_node: &SyntaxNode) -> bool {
+    let scope = use_node
+        .ancestors()
+        .skip(1)
+        .find(|a| {
+            matches!(
+                a.kind(),
+                SyntaxKind::BLOCK_EXPR | SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE
+            )
+        })
+        .unwrap_or_else(|| use_node.clone());
+    scope.descendants().any(|sub| {
+        if let Some((_, m, _)) = ast_utils::match_method_call(&sub) {
+            return FS2_LOCK_METHODS.contains(&strip_raw_ident(m.text()));
+        }
+        false
+    })
+}
+
+fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree, ctx: &RuleCtx<'_>) -> bool {
     let Some(path) = ut.path() else { return false };
     let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
         return false;
     };
     if segs.as_slice() == ["fs2", "FileExt"] {
-        return true;
+        return ctx.resolves_to(path.syntax(), &["fs2::FileExt"]) == Tri::Yes;
     }
     if segs.as_slice() == ["fs2"] {
+        if ctx.resolves_to(path.syntax(), &["fs2"]) == Tri::No {
+            return false;
+        }
         if ut.star_token().is_some() {
             return true;
         }
@@ -560,7 +628,10 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             return;
         }
-        if ctx.file_ctx.has_dependency("fs2") && fs2_use_tree_imports_file_ext(&ut) {
+        if ctx.file_ctx.has_dependency("fs2")
+            && fs2_use_tree_imports_file_ext(&ut, ctx)
+            && scope_calls_fs2_lock_method(n)
+        {
             ctx.emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Reading);
         }
@@ -585,10 +656,7 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(qual) = path.qualifier() else { return };
 
     let fs2_call = ctx.file_ctx.has_dependency("fs2")
-        && matches!(
-            method_name,
-            "lock_exclusive" | "lock_shared" | "try_lock_exclusive" | "try_lock_shared" | "unlock"
-        )
+        && FS2_LOCK_METHODS.contains(&method_name)
         && ctx.resolves_to(qual.syntax(), &["fs2::FileExt"]) == Tri::Yes;
     let fd_lock_call = ctx.file_ctx.has_dependency("fd-lock")
         && method_name == "new"

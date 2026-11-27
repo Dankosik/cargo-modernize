@@ -390,20 +390,6 @@ body = "Self { inner: ManuallyDrop::new(inner), f: ManuallyDrop::new(f) }"
 docs_url = "https://doc.rust-lang.org/1.100.0/core/mem/struct.DropGuard.html#method.new"
 
 [[entry]]
-id = "1.100::lib::fmt_numbuffer"
-kind = "lib"
-feature = "fmt_numbuffer"
-since = "1.100"
-available_in = "alloc"
-triage_hint = "prelude_or_promotion"
-
-[[entry.items]]
-item_kind = "reexport"
-paths = ["alloc::fmt::NumBuffer"]
-reexport_of = "core::fmt::NumBuffer"
-signature = "pub use core::fmt::NumBuffer as NumBuffer"
-
-[[entry]]
 id = "1.100::lib::mem_conjure_zst"
 kind = "lib"
 feature = "mem_conjure_zst"

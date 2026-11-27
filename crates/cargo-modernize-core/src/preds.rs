@@ -198,7 +198,10 @@ pub(crate) fn is_place_expr(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     match n.kind() {
         SyntaxKind::PATH_EXPR | SyntaxKind::NAME_REF => true,
-        SyntaxKind::FIELD_EXPR => n.first_child().is_some_and(|base| is_place_expr(&base)),
+        SyntaxKind::FIELD_EXPR => n
+            .children()
+            .find(|c| c.kind() != SyntaxKind::ATTR)
+            .is_some_and(|base| is_place_expr(&base)),
         SyntaxKind::PREFIX_EXPR => {
             n.children_with_tokens()
                 .any(|e| e.kind() == SyntaxKind::STAR)
@@ -213,20 +216,33 @@ pub(crate) fn same_pure_expr(a: &SyntaxNode, b: &SyntaxNode) -> bool {
     (is_pure_value_expr(a) || is_place_expr(a)) && ast_utils::same_tokens(a, b)
 }
 
-/// `let pat = expr` or `&&` conjunction containing a `LET_EXPR` outside nested blocks/closures.
+/// `let pat = expr` or `&&` conjunction containing a `LET_EXPR` outside nested blocks/closures
+/// (including `ra_ap_parser` trees where a low-precedence RHS like `let _x = a || b` or
+/// `let _r = 0..10` parses with `LET_EXPR` as the leftmost child of `BIN_EXPR`/`RANGE_EXPR`).
 pub(crate) fn is_let_condition(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     if n.kind() == SyntaxKind::LET_EXPR {
         return true;
     }
-    if n.kind() == SyntaxKind::BIN_EXPR
-        && n.children_with_tokens()
+    if n.kind() == SyntaxKind::BIN_EXPR {
+        if n.children_with_tokens()
             .any(|e| e.kind() == SyntaxKind::AMP2)
-    {
+        {
+            return n
+                .children()
+                .filter(|c| ast::Expr::can_cast(c.kind()))
+                .any(|c| is_let_condition(&c));
+        }
         return n
             .children()
-            .filter(|c| ast::Expr::can_cast(c.kind()))
-            .any(|c| is_let_condition(&c));
+            .find(|c| ast::Expr::can_cast(c.kind()))
+            .is_some_and(|lhs| is_let_condition(&lhs));
+    }
+    if n.kind() == SyntaxKind::RANGE_EXPR {
+        return n
+            .children()
+            .find(|c| ast::Expr::can_cast(c.kind()))
+            .is_some_and(|lhs| is_let_condition(&lhs));
     }
     false
 }

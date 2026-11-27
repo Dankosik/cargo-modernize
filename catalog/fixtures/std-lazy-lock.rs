@@ -83,4 +83,8 @@ pub mod ext_lazy_cases {
     pub struct Holder {
         pub field: UnsyncLazy<Vec<u8>>, //~ std-lazy-lock
     }
+
+    thread_local! {
+        static TL: UnsyncLazy<Vec<u8>> = UnsyncLazy::new(Vec::new); //~ std-lazy-lock
+    }
 }

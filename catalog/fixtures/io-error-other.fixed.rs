@@ -6,8 +6,9 @@ pub fn demo(kind: ErrorKind, msg: &str) -> Vec<Error> {
     let e1 = std::io::Error::other(msg);
     let e2 = Error::other(msg.to_owned());
 
-    // Negative cases: other ErrorKind variants or dynamic kind variable
+    // Negative cases: other ErrorKind variants, dynamic kind variable, or turbofish
     let neg_not_found = Error::new(ErrorKind::NotFound, msg);
     let neg_dyn = Error::new(kind, msg);
-    vec![e1, e2, neg_not_found, neg_dyn]
+    let neg_turbo = Error::new::<&str>(ErrorKind::Other, msg);
+    vec![e1, e2, neg_not_found, neg_dyn, neg_turbo]
 }

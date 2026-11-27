@@ -554,7 +554,6 @@ kind = "lib"
 feature = "core_c_str"
 since = "1.64"
 available_in = "core"
-triage_hint = "prelude_or_promotion"
 
 [[entry.items]]
 item_kind = "struct"

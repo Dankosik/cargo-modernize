@@ -1,6 +1,6 @@
 //@ msrv: 1.75
 
-pub fn demo(opt: Option<i32>, mut mut_opt: Option<i32>) {
+pub fn demo(opt: Option<i32>, opt_ref: &Option<i32>, mut mut_opt: Option<i32>) {
     let _s1: &[i32] = match opt { //~ option-as-slice
         Some(ref x) => core::slice::from_ref(x),
         None => &[],
@@ -10,6 +10,19 @@ pub fn demo(opt: Option<i32>, mut mut_opt: Option<i32>) {
         Some(x) => std::slice::from_ref(x),
         None => &[][..],
     };
+
+    // Edition 2024 match-ergonomics on `&Option<T>` without `&` in scrutinee
+    let _s2b: &[i32] = match opt_ref { //~ option-as-slice
+        Some(x) => core::slice::from_ref(x),
+        None => &[],
+    };
+
+    // Borrowing `&mut` scrutinee for immutable `from_ref` must peel `&mut` -> `mut_opt.as_slice()`
+    let _s2c: &[i32] = match &mut mut_opt { //~ option-as-slice
+        Some(x) => core::slice::from_ref(x),
+        None => &[],
+    };
+    let _ = _s2c;
 
     let _s3: &[i32] = opt.as_ref().map_or(&[][..], core::slice::from_ref); //~ option-as-slice
     let _s4: &[i32] = opt.as_ref().map(|x| std::slice::from_ref(x)).unwrap_or(&[]); //~ option-as-slice
@@ -23,7 +36,7 @@ pub fn demo(opt: Option<i32>, mut mut_opt: Option<i32>) {
     let _m2: &mut [i32] = mut_opt.as_mut().map_or(&mut [], std::slice::from_mut); //~ option-as-slice
     let _ = _m2;
     let _m3: &mut [i32] = mut_opt.as_mut().map(core::slice::from_mut).unwrap_or(&mut []); //~ option-as-slice
-    let _ = (_s1, _s2, _s3, _s4, _s5, _m3);
+    let _ = (_s1, _s2, _s2b, _s3, _s4, _s5, _m3);
 }
 
 pub fn negative_cases(opt: Option<i32>, fallback: &[i32]) {

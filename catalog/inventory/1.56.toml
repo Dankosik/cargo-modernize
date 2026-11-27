@@ -35,7 +35,6 @@ kind = "lib"
 feature = "bufwriter_into_parts"
 since = "1.56"
 available_in = "std"
-triage_hint = "prelude_or_promotion"
 
 [[entry.items]]
 item_kind = "trait_impl"

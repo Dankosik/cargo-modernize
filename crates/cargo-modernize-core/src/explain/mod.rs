@@ -8,13 +8,18 @@ pub use why::{WhyOptions, explain_why_not_matched};
 
 use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::context::TargetKind;
-use crate::inventory::{EntryKind, InventoryEntry};
+use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{ManifestDetector, ManifestRuleSpec};
 use crate::rule::{
-    BehaviorSpec, ClippyRelation, Confidence, InventoryIndex, RuleDefault, RuleMeta, RuleStatus,
-    SemverImpact, VerifiedBy,
+    BehaviorSpec, ClippyRelation, Confidence, RuleDefault, RuleMeta, RuleStatus, SemverImpact,
+    VerifiedBy,
 };
-use crate::text_rules::CompiledTextRule;
+use crate::text_rules::TextRuleSpec;
+use cargo_modernize_catalog::{
+    EMBEDDED_FIXTURES, PRECOMPUTED_EDITION_ENTRIES, PRECOMPUTED_MANIFEST_RULES,
+    PRECOMPUTED_RELEASE_ENTRIES, PRECOMPUTED_RULE_ENTRIES, PRECOMPUTED_TEXT_RULES,
+    PrecomputedInventoryEntry,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -40,13 +45,109 @@ pub(crate) fn explain_rule(
     }
 
     match resolved.rule {
-        CatalogRuleRef::Ast(rule) => render_rule_meta_explain(&mut out, catalog, &rule.meta),
-        CatalogRuleRef::Guideline(meta) => render_rule_meta_explain(&mut out, catalog, meta),
-        CatalogRuleRef::Manifest(rule) => render_manifest_rule_explain(&mut out, catalog, rule),
-        CatalogRuleRef::Text(rule) => render_text_rule_explain(&mut out, catalog, rule),
+        CatalogRuleRef::Ast(rule) => {
+            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, &rule.meta)
+        }
+        CatalogRuleRef::Guideline(meta) => {
+            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, meta)
+        }
+        CatalogRuleRef::Manifest(rule) => {
+            render_manifest_rule_explain(&mut out, catalog.embedded_fixtures, rule)
+        }
+        CatalogRuleRef::Text(rule) => {
+            render_text_rule_explain(&mut out, catalog.embedded_fixtures, &rule.spec)
+        }
     }
 
     Ok(out)
+}
+
+/// Zero-bundle fast path for `cargo modernize explain <id1> [<id2> ...]`: resolves only the
+/// requested rule ID(s) directly in precompiled `&'static` catalog tables without materializing
+/// `CatalogBundle::builtin()`.
+pub fn explain_builtin_rules(queries: &[String]) -> Result<String, crate::error::ModernizeError> {
+    if queries.is_empty() {
+        return Err(crate::error::ModernizeError::Usage(
+            "`explain` requires at least one rule ID".to_string(),
+        ));
+    }
+    let mut sections = Vec::with_capacity(queries.len());
+    for q in queries {
+        sections.push(explain_builtin_rule(q)?);
+    }
+    Ok(sections.join("\n---\n\n"))
+}
+
+fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeError> {
+    let trimmed = query.trim();
+    let mut out = String::new();
+
+    for pe in PRECOMPUTED_RULE_ENTRIES {
+        let matched_alias = if pe.id == trimmed {
+            Some(None)
+        } else {
+            pe.aliases.iter().copied().find(|&a| a == trimmed).map(Some)
+        };
+        if let Some(alias) = matched_alias {
+            if let Some(al) = alias {
+                let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pe.id);
+            }
+            let meta = RuleMeta::from_precomputed_direct(pe).map_err(|e| {
+                crate::error::ModernizeError::Catalog(format!(
+                    "failed to load embedded rule `{}`: {e}",
+                    pe.id
+                ))
+            })?;
+            render_rule_meta_explain(&mut out, EMBEDDED_FIXTURES, &meta);
+            return Ok(out);
+        }
+    }
+
+    for pm in PRECOMPUTED_MANIFEST_RULES {
+        let matched_alias = if pm.id == trimmed {
+            Some(None)
+        } else {
+            pm.aliases.iter().copied().find(|&a| a == trimmed).map(Some)
+        };
+        if let Some(alias) = matched_alias {
+            if let Some(al) = alias {
+                let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pm.id);
+            }
+            let spec = ManifestRuleSpec::from_precomputed(pm).map_err(|e| {
+                crate::error::ModernizeError::Catalog(format!(
+                    "failed to load embedded manifest rule `{}`: {e}",
+                    pm.id
+                ))
+            })?;
+            render_manifest_rule_explain(&mut out, EMBEDDED_FIXTURES, &spec);
+            return Ok(out);
+        }
+    }
+
+    for pt in PRECOMPUTED_TEXT_RULES {
+        let matched_alias = if pt.id == trimmed {
+            Some(None)
+        } else {
+            pt.aliases.iter().copied().find(|&a| a == trimmed).map(Some)
+        };
+        if let Some(alias) = matched_alias {
+            if let Some(al) = alias {
+                let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pt.id);
+            }
+            let spec = TextRuleSpec::from_precomputed(pt).map_err(|e| {
+                crate::error::ModernizeError::Catalog(format!(
+                    "failed to load embedded text rule `{}`: {e}",
+                    pt.id
+                ))
+            })?;
+            render_text_rule_explain(&mut out, EMBEDDED_FIXTURES, &spec);
+            return Ok(out);
+        }
+    }
+
+    Err(crate::error::ModernizeError::Usage(format!(
+        "unknown rule `{trimmed}` in active catalog"
+    )))
 }
 
 /// Formats documentation for one or more rule IDs (`cargo modernize explain <id1> [<id2> ...]`)
@@ -67,7 +168,7 @@ pub fn explain_rules(
     Ok(sections.join("\n---\n\n"))
 }
 
-fn render_rule_meta_explain(out: &mut String, catalog: &CatalogBundle, meta: &RuleMeta) {
+fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &RuleMeta) {
     let _ = writeln!(
         out,
         "Rule: {} (track: {}, class: {}, impact: {})",
@@ -124,7 +225,7 @@ fn render_rule_meta_explain(out: &mut String, catalog: &CatalogBundle, meta: &Ru
     }
 
     // Before / After examples from paired fixtures or declarative passport
-    render_examples_section(out, catalog, &meta.id, Some(meta), None, None);
+    render_examples_section(out, fixtures, &meta.id, Some(meta), None, None);
 
     // Behavioral differences
     render_behavior_section(out, &meta.behavior);
@@ -159,12 +260,12 @@ fn render_rule_meta_explain(out: &mut String, catalog: &CatalogBundle, meta: &Ru
         let _ = writeln!(out, "Clippy lints: {}", specs.join(", "));
     }
 
-    render_inventory_api_section(out, &catalog.inventory, &meta.requires);
+    render_inventory_api_section(out, &meta.requires);
 }
 
 fn render_manifest_rule_explain(
     out: &mut String,
-    catalog: &CatalogBundle,
+    fixtures: &[(&str, &str)],
     rule: &ManifestRuleSpec,
 ) {
     let _ = writeln!(out, "Rule: {} (track: cargo-toml)", rule.id);
@@ -196,7 +297,7 @@ fn render_manifest_rule_explain(
     }
     let _ = writeln!(out, "  Target files: Cargo.toml");
 
-    render_examples_section(out, catalog, &rule.id, None, Some(rule), None);
+    render_examples_section(out, fixtures, &rule.id, None, Some(rule), None);
     render_behavior_section(out, &rule.behavior);
     let _ = writeln!(out, "\nSemVer impact: {}", semver_str(rule.semver));
     let _ = writeln!(
@@ -205,11 +306,10 @@ fn render_manifest_rule_explain(
         rule.keep_when.as_deref().unwrap_or("none")
     );
     render_check_section(out, rule.check_message.as_deref(), rule.verified_by);
-    render_inventory_api_section(out, &catalog.inventory, &rule.requires);
+    render_inventory_api_section(out, &rule.requires);
 }
 
-fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &CompiledTextRule) {
-    let spec = &rule.spec;
+fn render_text_rule_explain(out: &mut String, fixtures: &[(&str, &str)], spec: &TextRuleSpec) {
     let _ = writeln!(out, "Rule: {} (track: text)", spec.id);
     if !spec.aliases.is_empty() {
         let _ = writeln!(out, "Aliases: {}", spec.aliases.join(", "));
@@ -237,7 +337,7 @@ fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Co
         let _ = writeln!(out, "  Excluded globs: {}", spec.exclude_files.join(", "));
     }
 
-    render_examples_section(out, catalog, &spec.id, None, None, Some(rule));
+    render_examples_section(out, fixtures, &spec.id, None, None, Some(spec));
     render_behavior_section(out, &spec.behavior);
     let _ = writeln!(out, "\nSemVer impact: none (non-Rust project text file)");
     let _ = writeln!(
@@ -247,7 +347,7 @@ fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Co
     );
     render_check_section(out, spec.check_message.as_deref(), spec.verified_by);
     if !spec.requires.is_empty() {
-        render_inventory_api_section(out, &catalog.inventory, &spec.requires);
+        render_inventory_api_section(out, &spec.requires);
     } else {
         let _ = writeln!(
             out,
@@ -258,11 +358,11 @@ fn render_text_rule_explain(out: &mut String, catalog: &CatalogBundle, rule: &Co
 
 fn render_examples_section(
     out: &mut String,
-    catalog: &CatalogBundle,
+    fixtures: &[(&str, &str)],
     rule_id: &str,
     meta: Option<&RuleMeta>,
     manifest_rule: Option<&ManifestRuleSpec>,
-    text_rule: Option<&CompiledTextRule>,
+    text_rule: Option<&TextRuleSpec>,
 ) {
     let _ = writeln!(out, "\nBefore / After:");
 
@@ -285,10 +385,10 @@ fn render_examples_section(
         return;
     }
 
-    // 2. Fall back to paired fixtures `<id>.<ext>` and `<id>.fixed.<ext>` in `catalog`.
+    // 2. Fall back to paired fixtures `<id>.<ext>` and `<id>.fixed.<ext>` in `fixtures`.
     let prefix = format!("{rule_id}.");
     let mut found_fixture = false;
-    for (key, before_content) in catalog.iter_fixtures() {
+    for &(key, before_content) in fixtures {
         let file_name = key.rsplit('/').next().unwrap_or(key);
         if !file_name.starts_with(&prefix)
             || file_name.contains(".fixed.")
@@ -298,8 +398,9 @@ fn render_examples_section(
         }
         let ext = &file_name[prefix.len()..];
         let fixed_suffix = format!("{rule_id}.fixed.{ext}");
-        let fixed_content = catalog
-            .iter_fixtures()
+        let fixed_content = fixtures
+            .iter()
+            .copied()
             .find(|(k, _)| k.rsplit('/').next().unwrap_or(*k) == fixed_suffix)
             .map(|(_, v)| v);
 
@@ -379,12 +480,11 @@ fn render_examples_section(
             }
         }
     } else if let Some(trule) = text_rule {
-        let _ = writeln!(out, "  Pattern:     `{}`", trule.spec.pattern);
+        let _ = writeln!(out, "  Pattern:     `{}`", trule.pattern);
         let _ = writeln!(
             out,
             "  Replacement: {}",
             trule
-                .spec
                 .replacement
                 .as_deref()
                 .map_or_else(|| "(diagnostic-only)".to_string(), |r| format!("`{r}`"))
@@ -499,36 +599,45 @@ fn render_check_section(
     }
 }
 
-fn render_inventory_api_section(out: &mut String, inventory: &InventoryIndex, requires: &[String]) {
+fn render_inventory_api_section(out: &mut String, requires: &[String]) {
     let _ = writeln!(out, "\nStabilized API & documentation:");
     if requires.is_empty() {
         let _ = writeln!(out, "  (no inventory `requires` entries referenced)");
         return;
     }
 
-    let mut seen_entry_ids = BTreeSet::new();
+    let mut seen_entry_ids: BTreeSet<&'static str> = BTreeSet::new();
     for req in requires {
-        if let Some(entry) = inventory.by_id.get(req) {
-            if seen_entry_ids.insert(entry.id.clone()) {
-                render_single_inventory_entry(out, entry);
+        if let Some(entry) = PRECOMPUTED_RELEASE_ENTRIES
+            .iter()
+            .find(|e| e.id == req.as_str())
+        {
+            if seen_entry_ids.insert(entry.id) {
+                render_single_precomputed_entry(out, entry);
             }
             continue;
         }
-        if let Some(entries) = inventory.by_feature.get(req) {
-            for entry in entries {
-                if seen_entry_ids.insert(entry.id.clone()) {
-                    render_single_inventory_entry(out, entry);
+        let mut matched_feature = false;
+        for entry in PRECOMPUTED_RELEASE_ENTRIES {
+            if entry.feature == Some(req.as_str()) {
+                matched_feature = true;
+                if seen_entry_ids.insert(entry.id) {
+                    render_single_precomputed_entry(out, entry);
                 }
             }
+        }
+        if matched_feature {
             continue;
         }
-        if let Some((ed, ver, ed_entry)) = inventory.edition_by_id.get(req) {
+        if let Some(ed_entry) = PRECOMPUTED_EDITION_ENTRIES
+            .iter()
+            .find(|e| e.id == req.as_str())
+        {
+            let ver = RustMinorVersion::new(ed_entry.rust_version.0, ed_entry.rust_version.1);
             let _ = writeln!(
                 out,
                 "  - {} (Edition {}, Rust {ver}): {}",
-                ed_entry.id,
-                ed.as_str(),
-                ed_entry.title
+                ed_entry.id, ed_entry.edition, ed_entry.title
             );
             let _ = writeln!(out, "    summary: {}", ed_entry.summary);
             let _ = writeln!(out, "    docs:    {}", ed_entry.docs_url);
@@ -538,36 +647,37 @@ fn render_inventory_api_section(out: &mut String, inventory: &InventoryIndex, re
     }
 }
 
-fn render_single_inventory_entry(out: &mut String, entry: &InventoryEntry) {
-    let const_note = entry
-        .const_since
-        .map_or_else(String::new, |cs| format!(", const since Rust {cs}"));
-    let _ = writeln!(out, "  - {} (Rust {}{const_note})", entry.id, entry.since);
-    if let Some(ref sum) = entry.summary {
+fn render_single_precomputed_entry(out: &mut String, entry: &PrecomputedInventoryEntry) {
+    let since = RustMinorVersion::new(entry.since.0, entry.since.1);
+    let const_note = entry.const_since.map_or_else(String::new, |(ma, mi)| {
+        format!(", const since Rust {}", RustMinorVersion::new(ma, mi))
+    });
+    let _ = writeln!(out, "  - {} (Rust {since}{const_note})", entry.id);
+    if let Some(sum) = entry.summary {
         let _ = writeln!(out, "    summary: {sum}");
     }
-    for item in &entry.items {
+    for item in entry.items {
         if !item.paths.is_empty() {
             let _ = writeln!(out, "    api:       {}", item.paths.join(", "));
         }
-        if entry.kind == EntryKind::BoundRelaxation {
-            if let Some(ref bsig) = item.before_signature {
+        if entry.kind == "bound_relaxation" {
+            if let Some(bsig) = item.before_signature {
                 let _ = writeln!(out, "    before:    {bsig}");
             }
-            if let Some(ref asig) = item.after_signature {
+            if let Some(asig) = item.after_signature {
                 let _ = writeln!(out, "    signature: {asig}");
-            } else if let Some(ref sig) = item.signature {
+            } else if let Some(sig) = item.signature {
                 let _ = writeln!(out, "    signature: {sig}");
             }
-        } else if let Some(ref sig) = item.signature {
+        } else if let Some(sig) = item.signature {
             let _ = writeln!(out, "    signature: {sig}");
         }
-        if let Some(ref url) = item.docs_url {
+        if let Some(url) = item.docs_url {
             let _ = writeln!(out, "    docs:      {url}");
         }
     }
     if entry.items.is_empty()
-        && let Some(ref pr) = entry.pr_url
+        && let Some(pr) = entry.pr_url
     {
         let _ = writeln!(out, "    reference: {pr}");
     }
@@ -606,5 +716,37 @@ fn verified_by_str(v: VerifiedBy) -> &'static str {
     match v {
         VerifiedBy::Build => "build",
         VerifiedBy::Reading => "reading",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explain_builtin_rules_matches_catalog_bundle_across_all_tracks() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        // Test AST rule, C4 guideline, manifest rule, text rule, and unknown rule.
+        let mut queries = vec![
+            "duration-units".to_string(),
+            "cargo-workspace-dep-inherit".to_string(),
+            "libtest-no-capture".to_string(),
+        ];
+        if let Some(c4) = cat
+            .entries
+            .iter()
+            .find(|e| e.track == crate::rule::RuleTrackKind::GuidelineOnly)
+        {
+            queries.push(c4.id.clone());
+        }
+        if let Some(aliased) = cat.entries.iter().find(|e| !e.aliases.is_empty()) {
+            queries.push(aliased.aliases[0].clone());
+        }
+        assert_eq!(
+            explain_builtin_rules(&queries).expect("builtin explain"),
+            explain_rules(cat, &queries).expect("bundle explain")
+        );
+        let unknown = vec!["nonexistent-rule-id-xyz".to_string()];
+        assert!(explain_builtin_rules(&unknown).is_err());
     }
 }

@@ -106,6 +106,57 @@ pub struct PrecomputedRuleEntry {
     pub before_example: Option<&'static str>,
     pub after_example: Option<&'static str>,
     pub clippy_candidate_note: Option<&'static str>,
+    pub derived_since: (u32, u32),
+    pub derived_const_since: Option<(u32, u32)>,
+    pub derived_const_allowed: bool,
+    pub derived_crate_tier: &'static str,
+    pub derived_edition: Option<&'static str>,
+    pub derived_introduces_new_syntax: bool,
+}
+
+/// Structural `Cargo.toml` rule precompiled from `catalog/manifest-rules.toml`.
+#[derive(Debug, Clone, Copy)]
+pub struct PrecomputedManifestRule {
+    pub id: &'static str,
+    pub aliases: &'static [&'static str],
+    pub since: (u32, u32),
+    pub edition: Option<&'static str>,
+    pub confidence: &'static str,
+    pub status: &'static str,
+    pub default: &'static str,
+    pub earned: Option<&'static str>,
+    pub behavior: PrecomputedBehavior,
+    pub semver: &'static str,
+    pub detector: &'static str,
+    pub summary: &'static str,
+    pub explanation: Option<&'static str>,
+    pub keep_when: Option<&'static str>,
+    pub check_message: Option<&'static str>,
+    pub verified_by: Option<&'static str>,
+    pub requires: &'static [&'static str],
+}
+
+/// Non-Rust / string-literal text rule precompiled from `catalog/text-rules.toml`.
+#[derive(Debug, Clone, Copy)]
+pub struct PrecomputedTextRule {
+    pub id: &'static str,
+    pub aliases: &'static [&'static str],
+    pub requires: &'static [&'static str],
+    pub since: (u32, u32),
+    pub edition: Option<&'static str>,
+    pub confidence: &'static str,
+    pub status: &'static str,
+    pub default: &'static str,
+    pub behavior: PrecomputedBehavior,
+    pub summary: &'static str,
+    pub explanation: Option<&'static str>,
+    pub keep_when: Option<&'static str>,
+    pub check_message: Option<&'static str>,
+    pub verified_by: Option<&'static str>,
+    pub files: &'static [&'static str],
+    pub exclude_files: &'static [&'static str],
+    pub pattern: &'static str,
+    pub replacement: Option<&'static str>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/embedded_catalog.rs"));

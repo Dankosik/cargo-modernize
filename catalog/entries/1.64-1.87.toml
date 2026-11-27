@@ -4,7 +4,7 @@
 # and `xtask export-clippy-candidates`.
 
 # ============================================================================
-# Executable Rust CST Rules (25 rules for 1.64..=1.87)
+# Executable Rust CST Rules (39 rules for 1.64..=1.87)
 # ============================================================================
 
 [[entry]]
@@ -15,6 +15,7 @@ track = "rust-ast"
 summary = "Use `let pat = expr else { diverge };` instead of `let x = match expr { pat => x, _ => diverge };`"
 message = "use `let ... else` instead of a two-arm `match` where one arm diverges"
 requires = ["1.65::lang::let_else"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -75,6 +76,7 @@ track = "rust-ast"
 summary = "Wrap `#[unsafe(no_mangle)]`, `#[unsafe(export_name = ...)]`, and `#[unsafe(link_section = ...)]` in `unsafe(...)`"
 message = "wrap unsafe symbol attributes (`no_mangle`, `export_name`, `link_section`) in `unsafe(...)` (Rust 1.82+; required in Edition 2024)"
 requires = ["1.82::lang::unsafe_attributes"]
+const = true
 confidence = "exact"
 status = "stable"
 default = "on"
@@ -150,6 +152,7 @@ track = "rust-ast"
 summary = "Mark `extern \"C\" { ... }` blocks as `unsafe extern \"C\" { ... }` (required in Edition 2024)"
 message = "mark `extern` block as `unsafe extern` (stabilized in Rust 1.82, required in Edition 2024)"
 requires = ["1.82::lang::unsafe_extern_blocks"]
+const = true
 confidence = "exact"
 status = "stable"
 default = "on"
@@ -173,17 +176,17 @@ id = "option-is-some-and"
 class = "c3"
 impact = "high"
 track = "rust-ast"
-summary = "Use `opt.is_some_and(f)` instead of `opt.map_or(false, f)` or `opt.map(f).unwrap_or(false)`"
-message = "use `Option::is_some_and` instead of `map_or(false, ...)` or `map(...).unwrap_or(false)`"
+summary = "Use `opt.is_some_and(f)` (and `Result::is_ok_and` / `is_err_and`) instead of `.map_or(false, f)` or `.map(f).unwrap_or(false)`"
+message = "use `Option::is_some_and` (or `Result::is_ok_and` / `is_err_and`) instead of `map_or(false, ...)` or `map(...).unwrap_or(false)`"
 requires = ["1.70::lib::is_some_and"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `Option<T>` (for `Result<T, E>`, use `is_ok_and`)"
+check = "verify receiver is `Option<T>` (for `Result<T, E>`, use `Result::is_ok_and` / `is_err_and`)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "receiver is a custom type or `Result<T, E>` (use `is_ok_and` instead)"
+keep-when = "receiver is a custom type or `Result<T, E>` (use `is_ok_and` / `is_err_and` instead)"
 clippy-lint = { name = "clippy::unnecessary_map_or", relation = "same-fix" }
 before-example = """
 let ok = opt.map_or(false, |v| v > 10);
@@ -265,7 +268,7 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.70"
+keep-when = "supporting MSRV < 1.70 or calling `is_terminal` on custom `AsFd`/`AsHandle` wrappers or sockets (`std::io::IsTerminal` is sealed to standard I/O handles)"
 before-example = """
 if atty::is(atty::Stream::Stdout) {}
 """
@@ -382,8 +385,8 @@ aliases = ["nonzero-const-min"]
 class = "c1"
 impact = "medium"
 track = "rust-ast"
-summary = "Use `NonZero*::MIN` / `NonZero*::MAX` (1.70; generic `NonZero<T>` 1.79) instead of unwrapping a constant boundary"
-message = "use `NonZero*::MIN` or `NonZero*::MAX` instead of unwrapping a constant boundary in `NonZero*::new(...)`"
+summary = "Use `NonZero*::MIN` / `NonZero*::MAX` (1.70; generic `NonZero<T>` 1.79) and direct `NonZero` methods/ops (`nz.leading_zeros()`, `x / nz`) without `.get()`"
+message = "use `NonZero*::MIN` / `NonZero*::MAX` instead of unwrapping a constant boundary, and prefer direct `NonZero` methods/operations over `.get()` (`clippy::needless_nonzero_get`)"
 requires = ["1.70::lib::nonzero_min_max"]
 const = true
 supersedes = ["nonzero-const-block"]
@@ -549,6 +552,7 @@ track = "rust-ast"
 summary = "Use `c\"...\"` C-string literals instead of `CStr::from_bytes_with_nul[_unchecked](b\"...\\0\")` or `cstr::cstr!`"
 message = "use `c\"...\"` C-string literal syntax stabilized in Rust 1.77 instead of `CStr::from_bytes_with_nul` / `from_bytes_with_nul_unchecked` / `cstr::cstr!`"
 requires = ["1.77::lang::c_str_literals"]
+const = true
 edition = "2021"
 confidence = "exact"
 status = "stable"
@@ -556,7 +560,7 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.77 or building non-UTF-8 C strings from raw byte escapes"
+keep-when = "supporting MSRV < 1.77 or Edition < 2021 (note `c\"...\"` supports raw non-UTF-8 hex escapes like `c\"\\xff\\x80\"`)"
 clippy-lint = [
   { name = "clippy::manual_c_str_literals", relation = "same-fix" },
   { name = "clippy::unwrap_used", relation = "risk" },
@@ -581,7 +585,7 @@ confidence = "check"
 status = "stable"
 default = "off"
 check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place; rewrite statement as `let mut x = core::pin::pin!(x);`"
-verified-by = "build"
+verified-by = "reading"
 semver = "none"
 keep-when = "in-place variable shadowing (`tokio::pin!(fut)`), multi-binding `tokio::pin!(a, b)`, or MSRV < 1.68 is preferred"
 before-example = """
@@ -654,8 +658,8 @@ id = "string-leak"
 class = "c3"
 impact = "medium"
 track = "rust-ast"
-summary = "Use `s.leak()` instead of `Box::leak(s.into_boxed_str())`"
-message = "use `String::leak` instead of `Box::leak(s.into_boxed_str())`"
+summary = "Use `s.leak()` (1.72; `OsString::leak` / `PathBuf::leak` 1.89) instead of `Box::leak(s.into_boxed_str())`"
+message = "use `String::leak` (`OsString::leak` / `PathBuf::leak` since Rust 1.89) instead of `Box::leak(s.into_boxed_str())`"
 requires = ["1.72::lib::string_leak"]
 confidence = "check"
 status = "stable"
@@ -686,6 +690,7 @@ track = "rust-ast"
 summary = "Use prelude `size_of` / `align_of` / `size_of_val` / `align_of_val` instead of `core::mem::*` / `std::mem::*`"
 message = "`size_of`, `align_of`, `size_of_val`, and `align_of_val` are in the Rust prelude since 1.80"
 requires = ["1.80::lib::size_of_prelude"]
+crate-tier = "core"
 const = true
 confidence = "exact"
 status = "stable"
@@ -760,6 +765,7 @@ summary = "Use `core::mem::offset_of!(Type, field)` instead of `memoffset::offse
 message = "use standard `core::mem::offset_of!` instead of external `memoffset::offset_of!` (nested paths require 1.82+)"
 requires = ["1.77::lib::offset_of"]
 requires-dependency = "memoffset"
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -769,10 +775,10 @@ behavior = "none"
 semver = "none"
 keep-when = "relying on `memoffset` packed/tuple extensions or MSRV < 1.77 (or < 1.82 for nested fields)"
 before-example = """
-let off = memoffset::offset_of!(Header, inner.len);
+const OFF: usize = memoffset::offset_of!(Header, len);
 """
 after-example = """
-let off = core::mem::offset_of!(Header, inner.len);
+const OFF: usize = core::mem::offset_of!(Header, len);
 """
 
 [[entry]]
@@ -803,8 +809,8 @@ id = "file-create-new"
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Use `std::fs::File::create_new(path)` instead of `OpenOptions::new().write(true).create_new(true).open(path)`"
-message = "use `std::fs::File::create_new(path)` stabilized in Rust 1.77"
+summary = "Use `std::fs::File::create_new(path)` instead of `OpenOptions::new().read(true).write(true).create_new(true).open(path)`"
+message = "use `std::fs::File::create_new(path)` stabilized in Rust 1.77 (opens read-write `O_RDWR | O_CREAT | O_EXCL`)"
 requires = ["1.77::lib::file_create_new"]
 confidence = "exact"
 status = "stable"
@@ -812,9 +818,9 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "setting extra `OpenOptions` flags (e.g., `.read(true)`, `.mode(...)`) or MSRV < 1.77"
+keep-when = "strict write-only (`O_WRONLY` without `.read(true)`) permissions or extra `OpenOptions` flags (e.g. `.mode(...)`) are required, or MSRV < 1.77"
 before-example = """
-let f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
 """
 after-example = """
 let f = std::fs::File::create_new(path)?;
@@ -849,15 +855,15 @@ id = "std-once-lock"
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Replace `once_cell::sync::OnceCell<T>` / `once_cell::unsync::OnceCell<T>` with `std::sync::OnceLock<T>` / `core::cell::OnceCell<T>`"
-message = "replace external `once_cell::OnceCell` with standard `std::sync::OnceLock` / `core::cell::OnceCell` (1.70+)"
+summary = "Replace `once_cell::sync::OnceCell<T>` / `once_cell::unsync::OnceCell<T>` with `std::sync::OnceLock<T>` (`OnceLock::wait` 1.86+) / `core::cell::OnceCell<T>`"
+message = "replace external `once_cell::OnceCell` with standard `std::sync::OnceLock` (1.70+; `OnceLock::wait` 1.86+) / `core::cell::OnceCell`"
 requires = ["1.70::lib::once_cell"]
 requires-dependency = "once_cell"
 crate-tier = "core"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify callers do not rely on fallible `get_or_try_init` before Rust stabilizes it or on `once_cell::race`"
+check = "verify callers do not rely on fallible `get_or_try_init` before Rust stabilizes it or on `once_cell::race` (blocking `OnceLock::wait()` is stabilized in Rust 1.86)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -869,8 +875,172 @@ after-example = """
 static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
 """
 
+[[entry]]
+id = "result-option-inspect"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `.inspect(|v| ...)` / `.inspect_err(|e| ...)` instead of `.map(|v| { log(v); v })`"
+message = "use `Option::inspect` / `Result::inspect` / `Result::inspect_err` for side-effect observation"
+requires = ["1.76::lib::result_option_inspect"]
+confidence = "check"
+status = "stable"
+default = "off"
+check = "verify receiver is `Option<T>` or `Result<T, E>` (not `FutureExt` / `BodyExt` / iterator adapters) and the side effect borrows `&T`/`&E` cleanly"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a non-`Option`/non-`Result` trait adapter (e.g. `FutureExt::map`, `BodyExt::map_err`) or the closure transforms, mutates, or consumes the value"
+clippy-lint = { name = "clippy::manual_inspect", relation = "same-fix" }
+before-example = """
+let res = work().map_err(|e| { eprintln!("{e}"); e });
+"""
+after-example = """
+let res = work().inspect_err(|e| { eprintln!("{e}"); });
+"""
+
+[[entry]]
+id = "option-as-slice"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `opt.as_slice()` / `opt.as_mut_slice()` instead of `match opt { Some(ref x) => core::slice::from_ref(x), None => &[] }`"
+message = "use `Option::as_slice` / `Option::as_mut_slice` instead of matching into `slice::from_ref` / `&[]`"
+requires = ["1.75::lib::option_as_slice"]
+supersedes = ["map-or-default"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `Option<T>` (not `Result` or deref-coercing `Option<&T>` / `Option<Box<T>>`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "converting an owned value, relying on `Option::as_deref` / deref coercion on `Option<&T>` / `Option<Box<T>>`, or calling `.as_ref().map_or(...)` on a `Result`"
+clippy-lint = { name = "clippy::manual_option_as_slice", relation = "same-fix" }
+before-example = """
+let slice = opt.as_ref().map_or(&[][..], core::slice::from_ref);
+"""
+after-example = """
+let slice = opt.as_slice();
+"""
+
+[[entry]]
+id = "arc-into-inner"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `Arc::into_inner(a)` / `Rc::into_inner(r)` instead of racy `Arc::try_unwrap(a).ok()` / `Rc::try_unwrap(r).ok()`"
+message = "use `Arc::into_inner` / `Rc::into_inner` instead of `try_unwrap(...).ok()` (avoids the concurrent drop race where every thread gets `None`)"
+requires = ["1.70::lib::arc_into_inner", "1.70::lib::rc_into_inner"]
+crate-tier = "alloc"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify concurrent callers do not rely on `Arc::try_unwrap(a).ok()` returning `None` to all racing threads (`Arc::into_inner` guarantees exactly one final owner receives `Some(T)`)"
+verified-by = "reading"
+semver = "none"
+keep-when = "the `Err(arc)` return value of `try_unwrap` is needed on failure or MSRV < 1.70"
+before-example = """
+let val = std::sync::Arc::try_unwrap(arc).ok();
+"""
+after-example = """
+let val = std::sync::Arc::into_inner(arc);
+"""
+[entry.behavior]
+evaluation = "same on single owner; under concurrent `Arc::into_inner` calls across threads, guarantees exactly one final owner receives `Some(T)`"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same (`Option<T>`)"
+const-eval = "not const-fn; skipped in const contexts"
+
+[[entry]]
+id = "build-hasher-hash-one"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `build_hasher.hash_one(&key)` instead of `let mut h = build_hasher.build_hasher(); key.hash(&mut h); h.finish()`"
+message = "use `BuildHasher::hash_one` (stabilized in Rust 1.71) instead of manually creating a `Hasher`, hashing one value, and calling `finish()`"
+requires = ["1.71::lib::build_hasher_simple_hash_one"]
+crate-tier = "core"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify `BuildHasher` is in scope and `h` is only used to hash a single value"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "hashing multiple values into one `Hasher`, inspecting the intermediate `Hasher`, or supporting MSRV < 1.71"
+clippy-lint = { name = "clippy::manual_hash_one", relation = "same-fix" }
+before-example = """
+let mut h = build_hasher.build_hasher();
+key.hash(&mut h);
+let digest = h.finish();
+"""
+after-example = """
+let digest = build_hasher.hash_one(&key);
+"""
+
+[[entry]]
+id = "ptr-from-ref"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `core::ptr::from_ref(&x)` / `from_mut(&mut x)` (1.76) instead of `&x as *const _` / `&mut x as *mut _` (and `.cast_const()` / `.cast_mut()` since 1.65)"
+message = "use `core::ptr::from_ref` / `core::ptr::from_mut` (and `.cast_const()` / `.cast_mut()` for raw pointer constness) instead of `as` pointer casts"
+requires = ["1.76::lib::ptr_from_ref"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify no unsized coercion (e.g. `&[T; N] as *const [T]`) or target type change occurs during the `as` cast"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the `as` cast simultaneously performs unsized coercion or changes the pointee type, or supporting MSRV < 1.76"
+clippy-lint = [
+  { name = "clippy::ref_as_ptr", relation = "same-fix" },
+  { name = "clippy::ptr_cast_constness", relation = "risk" },
+]
+before-example = """
+let p = &val as *const _;
+let m = &mut val as *mut _;
+"""
+after-example = """
+let p = core::ptr::from_ref(&val);
+let m = core::ptr::from_mut(&mut val);
+"""
+
+[[entry]]
+id = "waker-noop"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `core::task::Waker::noop()` (1.85) instead of `futures::task::noop_waker*()` or manual `unsafe RawWakerVTable` boilerplate"
+message = "use standard `core::task::Waker::noop()` (Rust 1.85) instead of `futures_task::noop_waker_ref()` / `noop_waker()` or hand-rolled `RawWakerVTable`"
+requires = ["1.85::lib::noop_waker"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify callers accept `&'static Waker` (`Waker::noop()`) or `Waker::noop().clone()` instead of an owned `Waker` from `noop_waker()`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.85"
+clippy-lint = { name = "clippy::manual_noop_waker", relation = "same-fix" }
+before-example = """
+let waker = futures_task::noop_waker_ref();
+let mut cx = core::task::Context::from_waker(waker);
+"""
+after-example = """
+let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+"""
+
 # ============================================================================
-# C4 Guideline-Only Passports for Rust 1.64..=1.87 (18 entries — type-wall)
+# C4 Guideline-Only Passports for Rust 1.64..=1.87 (31 entries — type-wall)
 # ============================================================================
 
 [[entry]]
@@ -878,8 +1048,8 @@ id = "int-div-ceil"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use `a.div_ceil(b)` instead of `(a + b - 1) / b` on unsigned integers"
-message = "use `div_ceil` instead of manual `(a + b - 1) / b` rounding (avoids overflow)"
+summary = "Use `a.div_ceil(b)` / `a.next_multiple_of(b)` / `checked_next_multiple_of(b)` instead of manual `(a + b - 1) / b` rounding on unsigned integers"
+message = "use `div_ceil` / `next_multiple_of` / `checked_next_multiple_of` (Rust 1.73) instead of manual `(a + b - 1) / b` rounding (avoids overflow)"
 requires = ["1.73::lib::int_roundings1"]
 confidence = "check"
 status = "stable"
@@ -902,8 +1072,8 @@ id = "num-midpoint"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `a.midpoint(b)` instead of `(a + b) / 2` or `a + (b - a) / 2`"
-message = "use `midpoint` to compute the average of two integers without overflow"
+summary = "Use `a.midpoint(b)` (1.85 unsigned/float; 1.87 signed) instead of `(a + b) / 2` or `a + (b - a) / 2`"
+message = "use `midpoint` (unsigned/float in 1.85; signed integers in 1.87) to compute the average of two numbers without overflow"
 requires = ["1.85::lib::num_midpoint"]
 confidence = "check"
 status = "stable"
@@ -1036,13 +1206,14 @@ id = "strict-provenance"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use strict-provenance pointer APIs (`ptr.addr()`, `ptr.with_addr()`, `ptr.map_addr()`) instead of `ptr as usize` casts or `sptr`"
-message = "use strict-provenance methods (`addr`, `with_addr`, `map_addr`, `without_provenance`) instead of integer-pointer casts or the `sptr` crate"
+summary = "Use strict-provenance APIs (`ptr.addr()`, `with_addr`, `map_addr`, `ptr::dangling`/`without_provenance`, `is_aligned` 1.79, `exposed_provenance` 1.84, `NonNull` 1.89) instead of `ptr as usize` casts or `sptr`"
+message = "use strict-provenance APIs (`addr`, `with_addr`, `map_addr`, `ptr::dangling`/`dangling_mut`/`without_provenance`, `pointer::is_aligned` 1.79, `expose_provenance` 1.84, `NonNull` provenance 1.89) instead of integer-pointer casts or the `sptr` crate"
 requires = ["1.84::lib::strict_provenance"]
+const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` and aliasing review to preserve provenance cleanly under Miri / CHERI"
+check = "requires `TyCtxt` and aliasing review to preserve provenance cleanly under Miri / CHERI (only `dangling`/`without_provenance` are `const fn`, not `addr`/`map_addr`)"
 verified-by = "reading"
 behavior = "none"
 semver = "none"
@@ -1118,6 +1289,7 @@ track = "guideline-only"
 summary = "Use associated type bounds (`T: Iterator<Item: Display>`) instead of extra generic parameters or verbose `where` clauses"
 message = "use concise associated type bounds (`Trait<Assoc: Bound>`) stabilized in Rust 1.79"
 requires = ["1.79::lang::associated_type_bounds"]
+const = true
 confidence = "exact"
 status = "stable"
 default = "on"
@@ -1141,6 +1313,7 @@ track = "guideline-only"
 summary = "Use `impl Trait + use<'a, T>` precise capturing (incl. Edition 2024 RPIT & traits 1.87) instead of `Captures` traits"
 message = "use `use<...>` precise capturing (Rust 1.82; Edition 2024 default RPIT rules; trait methods 1.87) instead of phantom `Captures` helper traits"
 requires = ["1.82::lang::precise_capturing"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1183,56 +1356,6 @@ let f = move || {
 """
 after-example = """
 let f = async || client.ping().await;
-"""
-
-[[entry]]
-id = "result-option-inspect"
-class = "c3"
-impact = "medium"
-track = "rust-ast"
-summary = "Use `.inspect(|v| ...)` / `.inspect_err(|e| ...)` instead of `.map(|v| { log(v); v })`"
-message = "use `Option::inspect` / `Result::inspect` / `Result::inspect_err` for side-effect observation"
-requires = ["1.76::lib::result_option_inspect"]
-confidence = "check"
-status = "stable"
-default = "on"
-check = "verify receiver is `Option<T>` or `Result<T, E>` and the side effect borrows `&T`/`&E` cleanly"
-verified-by = "build"
-behavior = "none"
-semver = "none"
-keep-when = "the closure transforms, mutates, or consumes the value"
-clippy-lint = { name = "clippy::manual_inspect", relation = "same-fix" }
-before-example = """
-let res = work().map_err(|e| { eprintln!("{e}"); e });
-"""
-after-example = """
-let res = work().inspect_err(|e| { eprintln!("{e}"); });
-"""
-
-[[entry]]
-id = "option-as-slice"
-class = "c3"
-impact = "medium"
-track = "rust-ast"
-summary = "Use `opt.as_slice()` / `opt.as_mut_slice()` instead of `match opt { Some(ref x) => core::slice::from_ref(x), None => &[] }`"
-message = "use `Option::as_slice` / `Option::as_mut_slice` instead of matching into `slice::from_ref` / `&[]`"
-requires = ["1.75::lib::option_as_slice"]
-supersedes = ["map-or-default"]
-confidence = "check"
-status = "stable"
-default = "on"
-check = "verify receiver is `Option<T>`"
-verified-by = "build"
-behavior = "none"
-semver = "none"
-keep-when = "converting an owned value rather than borrowing `&Option<T>`"
-clippy-lint = { name = "clippy::manual_option_as_slice", relation = "same-fix" }
-clippy-candidate-note = "Detect `opt.as_ref().map_or(&[][..], core::slice::from_ref)`."
-before-example = """
-let slice = opt.as_ref().map_or(&[][..], core::slice::from_ref);
-"""
-after-example = """
-let slice = opt.as_slice();
 """
 
 [[entry]]
@@ -1289,13 +1412,13 @@ id = "error-in-core"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Implement `core::error::Error` unconditionally instead of gating `std::error::Error` behind `#[cfg(feature = \"std\")]`"
-message = "`core::error::Error` is stable since Rust 1.81, enabling `no_std` error types without feature-gating `std::error::Error`"
+summary = "Use `core::error::Error` (1.81) and `core::net::{IpAddr, SocketAddr, ...}` (1.77) unconditionally instead of gating `std::*` behind `#[cfg(feature = \"std\")]`"
+message = "`core::error::Error` (Rust 1.81) and `core::net::*` (Rust 1.77) enable `no_std` error and IP/socket types without feature-gating `std` (`clippy::std_instead_of_core`)"
 requires = ["1.81::lib::error_in_core"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify crate MSRV >= 1.81 and check whether downstream code relies on `std`-only error conversions"
+check = "verify crate MSRV >= 1.81 (or >= 1.77 for `core::net::*`) and check whether downstream code relies on `std`-only conversions"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -1412,8 +1535,9 @@ class = "c4"
 impact = "medium"
 track = "guideline-only"
 summary = "Use `s.split_at_checked(i)` / `slice.split_at_checked(i)` (1.80) instead of manual bounds/UTF-8 boundary checks before `split_at`"
-message = "use `split_at_checked` / `split_at_mut_checked` instead of guarding `split_at` manually"
+message = "use `split_at_checked` / `split_at_mut_checked` instead of guarding `split_at` manually (`str::split_at_checked` is `const fn` since 1.86)"
 requires = ["1.80::lib::split_at_checked"]
+const = false
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1463,6 +1587,7 @@ track = "guideline-only"
 summary = "Use `#[expect(lint, reason = \"...\")]` (1.81) instead of `#[allow(lint)]` so stale suppressions are caught automatically"
 message = "prefer `#[expect(lint, reason = \"...\")]` over `#[allow(lint)]` to catch stale lint suppressions"
 requires = ["1.81::lang::lint_reasons"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1497,7 +1622,6 @@ verified-by = "build"
 behavior = "none"
 semver = "none"
 keep-when = "strictly ascending order (`w[0] < w[1]`) without duplicates is required (use `.is_sorted_by(|a, b| a < b)` instead of `.is_sorted()`)"
-clippy-lint = { name = "clippy::manual_is_sorted", relation = "same-fix" }
 before-example = """
 let sorted = items.windows(2).all(|w| w[0] <= w[1]);
 """
@@ -1510,28 +1634,31 @@ id = "const-mut-refs-and-stdlib"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use `&mut`, `&STATIC`, and `const` stdlib methods (`swap`, `reverse`, `copy_from_slice`, `TypeId::of`, `HashMap::with_hasher`) in `const fn` (1.83+)"
-message = "use `&mut` references, static references, and newly `const` stdlib APIs (`1.83–1.92`) in `const fn` instead of index loops or `LazyLock`"
+summary = "Use `&mut`, `&STATIC`, `const extern fn`, and `const` stdlib APIs (`split_at_mut`/float bits 1.83, `mem::swap`/`size_of_val`/`abs`/`to_radians` 1.85, `char::is_digit`/`copy_from_slice` 1.87, `reverse` 1.90, `TypeId::of` 1.91, `mul_add` 1.94) in `const fn`"
+message = "use `&mut` references, static references, `const extern fn` (1.83), and `const` stdlib APIs (1.83–1.94) in `const fn` instead of index loops or `LazyLock`"
 requires = ["1.83::lang::const_mut_refs", "1.83::lang::const_refs_to_static"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify minimum Rust version for specific `const` stdlib methods (`split_at_mut` 1.83, `mem::swap` 1.85, `HashMap::with_hasher` 1.85, `copy_from_slice` 1.87, `slice::reverse` 1.90, `TypeId::of` 1.91)"
+check = "verify minimum Rust version per `const` feature (`&mut`/`split_at_mut`/`const extern fn`/float `to_bits`+`classify` 1.83; `mem::swap`/`size_of_val`/`HashMap::with_hasher`/`f*::abs`+`to_radians` 1.85; `char::is_digit`/`copy_from_slice` 1.87; `slice::reverse` 1.90; `TypeId::of` 1.91; `f*::mul_add` 1.94)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.83 or initializing runtime/heap state that cannot be evaluated at compile time"
+keep-when = "supporting MSRV < 1.83 (or below the specific API's `const` MSRV) or initializing runtime/heap state that cannot be evaluated at compile time"
 before-example = """
 static TABLE: std::sync::LazyLock<[u8; 4]> = std::sync::LazyLock::new(|| {
     let mut a = [1, 2, 3, 4];
-    a.reverse();
+    let (left, right) = a.split_at_mut(2);
+    left[0] += right[1];
     a
 });
 """
 after-example = """
 const TABLE: [u8; 4] = {
     let mut a = [1, 2, 3, 4];
-    a.reverse();
+    let (left, right) = a.split_at_mut(2);
+    left[0] += right[1];
     a
 };
 """
@@ -1548,7 +1675,7 @@ targets = ["custom-build"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "note `cargo::error=` automatically fails the build script with exit failure formatting; emit it only when failing the build"
+check = "note `cargo::error=` automatically fails the build script with clean error formatting; return normally instead of calling `std::process::exit(1)`"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -1559,7 +1686,7 @@ std::process::exit(1);
 """
 after-example = """
 println!("cargo::error=missing native libfoo");
-std::process::exit(1);
+return;
 """
 
 [[entry]]
@@ -1570,6 +1697,7 @@ track = "guideline-only"
 summary = "Coerce `dyn SubTrait` directly to `dyn SuperTrait` (1.86) instead of `fn as_any(&self) -> &dyn Any` boilerplate methods"
 message = "coerce `dyn Sub` directly to `dyn Super` (Rust 1.86) instead of adding manual upcasting helper methods on traits"
 requires = ["1.86::lang::trait_upcasting"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1607,10 +1735,120 @@ verified-by = "build"
 behavior = "none"
 semver = "none"
 keep-when = "the caller needs a `Cow<'_, str>` string value rather than `Display` formatting"
-clippy-lint = { name = "clippy::os_string_literal", relation = "risk" }
 before-example = """
 println!("arg: {}", os_str.to_string_lossy());
 """
 after-example = """
 println!("arg: {}", os_str.display());
+"""
+
+[[entry]]
+id = "std-fs-set-times"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `File::set_times` / `FileTimes` (1.75) and `std::fs::set_times` (1.99) instead of the external `filetime` crate"
+message = "use standard `std::fs::File::set_times` / `FileTimes` (Rust 1.75) or `std::fs::set_times` (Rust 1.99) instead of the `filetime` crate"
+requires = ["1.75::lib::file_set_times"]
+crate-tier = "std"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify platform requirements (setting symlink timestamps without following symlinks or nanosecond creation times may still need platform extensions; path-based `std::fs::set_times` requires Rust 1.99+)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "setting timestamps on symlinks (`set_symlink_file_times`) or supporting MSRV < 1.75 (or < 1.99 for path-based `fs::set_times`)"
+before-example = """
+filetime::set_file_handle_times(&file, None, Some(mtime))?;
+"""
+after-example = """
+file.set_times(std::fs::FileTimes::new().set_modified(mtime))?;
+// std::fs::set_times(path, std::fs::FileTimes::new().set_modified(mtime))?; // Rust 1.99+
+"""
+
+[[entry]]
+id = "slice-first-last-chunk"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `slice.split_first_chunk::<N>()` / `first_chunk` / `last_chunk` (1.77) instead of length checks + `split_at(N)` + `try_into().unwrap()`"
+message = "use `slice::split_first_chunk` / `split_last_chunk` / `first_chunk` / `last_chunk` (Rust 1.77; `first_chunk`/`split_first_chunk`/`split_last_chunk` `const` in 1.77, `last_chunk`/`*_mut` `const` in 1.83) instead of manual bounds checks and `try_into().unwrap()`"
+requires = ["1.77::lib::slice_first_last_chunk"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `&[T]` / `&mut [T]` and chunk length `N` is a compile-time constant (note `last_chunk` and `*_mut` variants are only `const fn` since Rust 1.83)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "chunk length is determined at runtime or out-of-bounds should panic rather than return `None`"
+clippy-candidate-note = "Detect `if s.len() < N { return None; } let (a, rest) = s.split_at(N); let arr: [T; N] = a.try_into().unwrap();`."
+before-example = """
+if bytes.len() < 4 { return None; }
+let (hdr, rest) = bytes.split_at(4);
+let magic: [u8; 4] = hdr.try_into().unwrap();
+"""
+after-example = """
+let (magic, rest) = bytes.split_first_chunk::<4>()?;
+"""
+
+[[entry]]
+id = "exclusive-range-pattern"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use exclusive range patterns `0..LIMIT` in `match` (1.80) instead of `0..=9` off-by-one literals or `x if x < LIMIT` guards"
+message = "use exclusive range patterns (`lo..hi`, Rust 1.80) directly in `match` arms for clean exhaustiveness checking"
+requires = ["1.80::lang::exclusive_range_pattern"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify integer lower bound (exclusive `0..N` requires an explicit start or `..N` half-open range and participates in exhaustiveness checking)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the upper bound is not a constant or supporting MSRV < 1.80"
+before-example = """
+match code {
+    c if c < 200 => "info",
+    200..=299 => "ok",
+    _ => "other",
+}
+"""
+after-example = """
+match code {
+    0..200 => "info",
+    200..300 => "ok",
+    _ => "other",
+}
+"""
+
+[[entry]]
+id = "new-zeroed-uninit-alloc"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `Box::new_uninit` (1.82), `Box::write` (1.87), and `Box::new_zeroed` / `new_zeroed_slice` (1.92) instead of stack `Box::new([0; N])` or raw `alloc_zeroed`"
+message = "use `Box`/`Rc`/`Arc` `new_uninit` (1.82), `Box::write` (1.87), and `new_zeroed` / `new_zeroed_slice` (1.92) to initialize large heap allocations directly without stack overflow or raw `alloc_zeroed`"
+requires = ["1.82::lib::new_uninit"]
+crate-tier = "alloc"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "note `Box::new_uninit().write(v)` invokes `MaybeUninit::write` returning `&mut T`; use `Box::write(Box::new_uninit(), v)` (1.87+) for safe `Box<T>` ownership, and `new_zeroed_slice` (1.92+) only for all-zeros-valid types"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.82 (or < 1.87 for `Box::write`, < 1.92 for `new_zeroed_slice`) or initializing small values where `Box::new` is already inlined"
+before-example = """
+let buf = vec![0u8; n].into_boxed_slice();
+"""
+after-example = """
+let boxed: Box<Big> = Box::write(Box::new_uninit(), Big::new()); // 1.87, safe
+let buf: Box<[u8]> = unsafe { Box::<[u8]>::new_zeroed_slice(n).assume_init() }; // 1.92
 """

@@ -18,6 +18,7 @@ globset.workspace = true
 ignore.workspace = true
 ra_ap_parser.workspace = true
 ra_ap_syntax.workspace = true
+rowan.workspace = true
 rayon.workspace = true
 regex.workspace = true
 rustc-hash.workspace = true

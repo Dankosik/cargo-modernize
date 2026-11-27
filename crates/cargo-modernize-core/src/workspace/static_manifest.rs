@@ -14,6 +14,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 struct StaticWorkspaceInherit<'a> {
@@ -374,12 +375,12 @@ fn build_static_package_model(
         has_links,
         prefer_core_prefix,
         manifest_allowed_clippy_lints,
-        normal_dep_renames: deps.normal_renames,
-        dev_dep_renames: deps.dev_renames,
-        build_dep_renames: deps.build_renames,
-        normal_known_deps: deps.normal_known,
-        dev_known_deps: deps.dev_known,
-        build_known_deps: deps.build_known,
+        normal_dep_renames: Arc::new(deps.normal_renames),
+        dev_dep_renames: Arc::new(deps.dev_renames),
+        build_dep_renames: Arc::new(deps.build_renames),
+        normal_known_deps: Arc::new(deps.normal_known),
+        dev_known_deps: Arc::new(deps.dev_known),
+        build_known_deps: Arc::new(deps.build_known),
         targets,
     }))
 }

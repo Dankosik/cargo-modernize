@@ -7,6 +7,7 @@ use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
     strip_raw_ident,
@@ -14,17 +15,20 @@ use crate::syntax_adapter::{
 
 pub(crate) const RULES: &[RuleSpec] = &[
     ARC_UNWRAP_OR_CLONE,
+    ARC_INTO_INNER,
     CELL_UPDATE,
     LOCAL_KEY_CELL_UPDATE,
     LOCAL_KEY_CELL_METHODS,
     BOX_INTO_NON_NULL,
     NON_NULL_FROM_REF,
+    PTR_FROM_REF,
     PTR_ADDR_EQ,
     SIZE_OF_PRELUDE,
     CORE_FFI_C_TYPES,
     DROP_GUARD,
     RAW_REF_OP,
     OFFSET_OF_MACRO,
+    WAKER_NOOP,
 ];
 
 // ============================================================================
@@ -103,12 +107,86 @@ fn check_arc_unwrap_or_clone(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         c_args[0].text()
     );
     let mut eb = ctx
-        .emit(n.text_range(), Some(repl))
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![c_args[0].text_range()]);
     if res != Tri::Yes {
         eb = eb
             .downgrade_to_check("verify `Arc` / `Rc` resolves to standard library type")
             .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
+}
+
+// ============================================================================
+// 10b. `arc-into-inner` (1.70::lib::arc_into_inner, 1.70::lib::rc_into_inner, C1)
+// ============================================================================
+
+pub(crate) const ARC_INTO_INNER: RuleSpec = RuleSpec {
+    id: "arc-into-inner",
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["try_unwrap", "ok"]),
+    check: check_arc_into_inner,
+};
+
+fn check_arc_into_inner(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ast::MethodCallExpr::cast(n.clone())
+        .and_then(|mc| mc.generic_arg_list())
+        .is_some()
+    {
+        return;
+    }
+    let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+        return;
+    };
+    if strip_raw_ident(m.text()) != "ok" || !args.is_empty() {
+        return;
+    }
+    let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
+        return;
+    };
+    if c_args.len() != 1 {
+        return;
+    }
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    let Some(seg) = path.segment() else { return };
+    if seg.generic_arg_list().is_some()
+        || !seg
+            .name_ref()
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == "try_unwrap")
+    {
+        return;
+    }
+    let Some(qual) = path.qualifier() else { return };
+    if qual
+        .segment()
+        .and_then(|s| s.generic_arg_list())
+        .is_some_and(|gal| gal.generic_args().count() > 1)
+    {
+        return;
+    }
+    let res = ctx.resolves_to(
+        qual.syntax(),
+        &[
+            "alloc::sync::Arc",
+            "std::sync::Arc",
+            "alloc::rc::Rc",
+            "std::rc::Rc",
+        ],
+    );
+    if res == Tri::No {
+        return;
+    }
+    let repl = format!("{}::into_inner({})", qual.syntax().text(), c_args[0].text());
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Reading)
+        .preserved_holes(vec![c_args[0].text_range()]);
+    if res != Tri::Yes {
+        eb = eb.downgrade_to_check("verify `Arc` / `Rc` resolves to standard library type");
     }
     let _ = eb;
 }
@@ -144,7 +222,7 @@ fn check_cell_update(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && callee.kind() == SyntaxKind::PATH_EXPR
     {
         let repl = format!("{}.update({})", sugg::recv(&recv), callee.text());
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), callee.text_range()]);
         return;
@@ -180,7 +258,7 @@ fn check_cell_update(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let lhs_txt = lhs.text().to_string();
         if let Some(rest) = full_arg.strip_prefix(&lhs_txt) {
             let repl = format!("{}.update(|{param}| {param}{rest})", sugg::recv(&recv));
-            ctx.emit(n.text_range(), Some(repl))
+            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                 .verified_by(VerifiedBy::Build)
                 .preserved_holes(vec![recv.text_range()]);
         }
@@ -228,7 +306,7 @@ fn check_local_key_cell_update(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && !ast_utils::mentions_ident(&callee, &param)
     {
         let repl = format!("{}.update({})", sugg::recv(&recv), callee.text());
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), callee.text_range()]);
     }
@@ -245,6 +323,12 @@ pub(crate) const BOX_INTO_NON_NULL: RuleSpec = RuleSpec {
     check: check_box_into_non_null,
 };
 
+fn box_qual_has_custom_alloc(qual: &ast::Path) -> bool {
+    qual.segment()
+        .and_then(|s| s.generic_arg_list())
+        .is_some_and(|gal| gal.generic_args().count() > 1)
+}
+
 fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     // Pattern A: `NonNull::new_unchecked(Box::into_raw(b))`
     if let Some((callee, args)) = ast_utils::match_call(n)
@@ -252,13 +336,14 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
         && let Some(path) = pe.path()
         && let Some(qual) = path.qualifier()
-        && let Some(seg) = path
-            .segment()
-            .and_then(|s| s.name_ref())
-            .and_then(|nr| nr.ident_token())
+        && let Some(path_seg) = path.segment()
+        && let Some(seg) = path_seg.name_ref().and_then(|nr| nr.ident_token())
     {
         let seg_name = strip_raw_ident(seg.text());
-        if seg_name == "new_unchecked" {
+        if seg_name == "new_unchecked"
+            && path_seg.generic_arg_list().is_none()
+            && qual.segment().and_then(|s| s.generic_arg_list()).is_none()
+        {
             let nn_res =
                 ctx.resolves_to(qual.syntax(), &["core::ptr::NonNull", "std::ptr::NonNull"]);
             if nn_res != Tri::No
@@ -267,9 +352,11 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 && let Some(bpe) = ast::PathExpr::cast(ast_utils::peel_parens(&box_callee))
                 && let Some(bpath) = bpe.path()
                 && let Some(bqual) = bpath.qualifier()
-                && bpath
-                    .segment()
-                    .and_then(|s| s.name_ref())
+                && !box_qual_has_custom_alloc(&bqual)
+                && let Some(bseg) = bpath.segment()
+                && bseg.generic_arg_list().is_none()
+                && bseg
+                    .name_ref()
                     .and_then(|nr| nr.ident_token())
                     .is_some_and(|t| strip_raw_ident(t.text()) == "into_raw")
             {
@@ -282,7 +369,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         box_args[0].text()
                     );
                     let mut eb = ctx
-                        .emit(n.text_range(), Some(repl))
+                        .emit(ast_utils::non_attr_range(n), Some(repl))
                         .preserved_holes(vec![box_args[0].text_range()]);
                     if nn_res != Tri::Yes || box_res != Tri::Yes {
                         eb = eb
@@ -298,13 +385,15 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         }
         // Pattern B: `Box::from_raw(p.as_ptr())` (C3: receiver `p` must be `NonNull<T>`!)
         if seg_name == "from_raw"
+            && path_seg.generic_arg_list().is_none()
+            && !box_qual_has_custom_alloc(&qual)
             && ctx.resolves_to(qual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]) != Tri::No
             && let Some((p_recv, pm, p_args)) = ast_utils::match_method_call(&args[0])
             && strip_raw_ident(pm.text()) == "as_ptr"
             && p_args.is_empty()
         {
             let repl = format!("{}::from_non_null({})", qual.syntax().text(), p_recv.text());
-            ctx.emit(n.text_range(), Some(repl))
+            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                 .downgrade_to_check(
                     "verify `p` in `Box::from_raw(p.as_ptr())` has type `NonNull<T>`",
                 )
@@ -323,9 +412,11 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
         && let Some(path) = pe.path()
         && let Some(qual) = path.qualifier()
-        && path
-            .segment()
-            .and_then(|s| s.name_ref())
+        && qual.segment().and_then(|s| s.generic_arg_list()).is_none()
+        && let Some(path_seg) = path.segment()
+        && path_seg.generic_arg_list().is_none()
+        && path_seg
+            .name_ref()
             .and_then(|nr| nr.ident_token())
             .is_some_and(|t| strip_raw_ident(t.text()) == "new")
     {
@@ -336,9 +427,11 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             && let Some(bpe) = ast::PathExpr::cast(ast_utils::peel_parens(&box_callee))
             && let Some(bpath) = bpe.path()
             && let Some(bqual) = bpath.qualifier()
-            && bpath
-                .segment()
-                .and_then(|s| s.name_ref())
+            && !box_qual_has_custom_alloc(&bqual)
+            && let Some(bseg) = bpath.segment()
+            && bseg.generic_arg_list().is_none()
+            && bseg
+                .name_ref()
                 .and_then(|nr| nr.ident_token())
                 .is_some_and(|t| strip_raw_ident(t.text()) == "into_raw")
         {
@@ -351,7 +444,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     box_args[0].text()
                 );
                 let mut eb = ctx
-                    .emit(n.text_range(), Some(repl))
+                    .emit(ast_utils::non_attr_range(n), Some(repl))
                     .preserved_holes(vec![box_args[0].text_range()]);
                 if nn_res != Tri::Yes || box_res != Tri::Yes {
                     eb = eb
@@ -415,7 +508,7 @@ fn check_non_null_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let method = if is_mut { "from_mut" } else { "from_ref" };
     let repl = format!("{}::{method}({})", qual.syntax().text(), args[0].text());
     let mut eb = ctx
-        .emit(n.text_range(), Some(repl))
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![args[0].text_range()]);
     if res != Tri::Yes {
         eb = eb
@@ -423,6 +516,98 @@ fn check_non_null_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
+}
+
+// ============================================================================
+// 18b. `ptr-from-ref` (1.76::lib::ptr_from_ref, C3, `const = true`)
+// ============================================================================
+
+pub(crate) const PTR_FROM_REF: RuleSpec = RuleSpec {
+    id: "ptr-from-ref",
+    root_kinds: &[SyntaxKind::CAST_EXPR],
+    filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::AMP]),
+    check: check_ptr_from_ref,
+};
+
+fn check_ptr_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(cast) = ast::CastExpr::cast(n.clone()) else {
+        return;
+    };
+    let (Some(expr), Some(ty)) = (cast.expr(), cast.ty()) else {
+        return;
+    };
+    let peeled_expr = ast_utils::peel_parens(expr.syntax());
+    if peeled_expr.kind() != SyntaxKind::REF_EXPR
+        || peeled_expr
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::RAW_KW)
+    {
+        return;
+    }
+    let expr_is_mut = peeled_expr
+        .children_with_tokens()
+        .any(|e| e.kind() == SyntaxKind::MUT_KW);
+
+    let Some(ptr_ty) = ast::PtrType::cast(ty.syntax().clone()) else {
+        return;
+    };
+    let ptr_is_mut = ptr_ty.mut_token().is_some();
+    if ptr_is_mut && !expr_is_mut {
+        return;
+    }
+    let Some(pointee) = ptr_ty.ty() else { return };
+
+    // Only accept `*const _` / `*mut _` (inferred pointee — zero coercion risk) or a plain concrete
+    // `PATH_TYPE` (excluding `str`, `c_void`, `()` / unsized `dyn` / slice `[T]` which perform
+    // unsized or type-changing coercions).
+    let turbofish = match pointee {
+        ast::Type::InferType(_) => String::new(),
+        ast::Type::PathType(ref pt) => {
+            let Some(p) = pt.path() else { return };
+            let Some((_lc, segs)) = extract_path_segments(p.syntax()) else {
+                return;
+            };
+            if segs
+                .last()
+                .is_some_and(|s| matches!(s.as_str(), "str" | "c_void"))
+            {
+                return;
+            }
+            format!("::<{}>", pt.syntax().text())
+        }
+        _ => return,
+    };
+
+    let fn_name = if ptr_is_mut {
+        "from_mut"
+    } else if expr_is_mut {
+        // `&mut x as *const _` -> `core::ptr::from_ref(&x)` would drop mut borrow; skip ambiguous coercion.
+        return;
+    } else {
+        "from_ref"
+    };
+    let outer_span = ast_utils::non_attr_range(n);
+    let expr_range = ast_utils::range_within_outer(outer_span, &peeled_expr);
+    let Some(arg_txt) = ctx
+        .tree_text
+        .get(usize::from(expr_range.start())..usize::from(expr_range.end()))
+    else {
+        return;
+    };
+    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
+        "std::ptr"
+    } else {
+        "core::ptr"
+    };
+    let Some(ptr_mod) = sugg::qualify_root_mod(ctx, n, "core::ptr", std_fallback) else {
+        return;
+    };
+    let repl = format!("{ptr_mod}::{fn_name}{turbofish}({arg_txt})");
+    let const_ok = !ptr_is_mut || ctx.node_ctx(n).effective_msrv >= RustMinorVersion::new(1, 83);
+    ctx.emit(outer_span, Some(repl))
+        .const_ok(const_ok)
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![expr_range]);
 }
 
 // ============================================================================
@@ -496,10 +681,18 @@ fn check_ptr_addr_eq(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         else {
             return;
         };
-        let repl = format!("{qual}({}, {})", a.text(), b.text());
-        ctx.emit(n.text_range(), Some(repl))
+        let outer_span = ast_utils::non_attr_range(n);
+        let a_range = ast_utils::range_within_outer(outer_span, &a);
+        let Some(a_txt) = ctx
+            .tree_text
+            .get(usize::from(a_range.start())..usize::from(a_range.end()))
+        else {
+            return;
+        };
+        let repl = format!("{qual}({a_txt}, {})", b.text());
+        ctx.emit(outer_span, Some(repl))
             .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![a.text_range(), b.text_range()]);
+            .preserved_holes(vec![a_range, b.text_range()]);
     }
 }
 
@@ -544,10 +737,16 @@ fn check_size_of_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ctx.is_unshadowed_prelude(fn_name, n) != Tri::Yes {
         return;
     }
-    let call_text = n.text().to_string();
+    let span = ast_utils::non_attr_range(n);
+    let Some(call_text) = ctx
+        .tree_text
+        .get(usize::from(span.start())..usize::from(span.end()))
+    else {
+        return;
+    };
     let prefix = format!("{}::", qual.syntax().text());
     if let Some(stripped) = call_text.strip_prefix(&prefix) {
-        ctx.emit(n.text_range(), Some(stripped.to_string()));
+        ctx.emit(span, Some(stripped.to_string()));
     }
 }
 
@@ -848,10 +1047,44 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if params.next().is_some() || only_param.ty().is_some() {
         return;
     }
-    let Some((param, body_raw)) = ast_utils::match_closure_1(&args[0]) else {
+    let Some(ast::Pat::IdentPat(ip)) = only_param.pat() else {
         return;
     };
+    if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
+        return;
+    }
+    let Some(param_tok) = ip.name().and_then(|nm| nm.ident_token()) else {
+        return;
+    };
+    let param_raw = param_tok.text();
+    let param = strip_raw_ident(param_raw);
+    if param == "_" {
+        return;
+    }
+    let Some(body_expr) = closure.body() else {
+        return;
+    };
+    let body_raw = body_expr.syntax().clone();
     let (body, had_semi) = peel_closure_stmt_body(&body_raw);
+    let body_range = body.text_range();
+    let drops_comment = body_raw.descendants_with_tokens().any(|el| {
+        matches!(
+            el,
+            crate::syntax_adapter::NodeOrToken::Token(ref t)
+                if matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                ) && !(body_range.start() <= t.text_range().start()
+                    && t.text_range().end() <= body_range.end())
+        )
+    });
+    if drops_comment {
+        ctx.reject(n, "comments inside closure block would be dropped");
+        return;
+    }
     let Some((c_recv, cm, c_args)) = ast_utils::match_method_call(&body) else {
         return;
     };
@@ -859,14 +1092,14 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let target_indent = ctx.line_indent(n);
 
     // Cell direct shortcuts: `c.get()`, `c.take()`, `c.set(v)`, `c.replace(v)`
-    if ast_utils::path_eq_segments(&c_recv, &[&param]) {
+    if ast_utils::path_eq_segments(&c_recv, &[param]) {
         let repl_opt = match (cm_name, c_args.len()) {
             ("get" | "take", 0) => Some((
                 format!("{}.{cm_name}()", sugg::recv(&recv)),
                 vec![recv.text_range()],
             )),
             ("set" | "replace", 1)
-                if !ast_utils::mentions_ident(&c_args[0], &param)
+                if !ast_utils::mentions_ident(&c_args[0], param)
                     && !subtree_has_escaping_control_flow(&c_args[0]) =>
             {
                 let v_txt = sugg::reindent_node(&c_args[0], target_indent, ctx);
@@ -884,7 +1117,7 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             } else {
                 repl
             };
-            ctx.emit(n.text_range(), Some(final_repl))
+            ctx.emit(ast_utils::non_attr_range(n), Some(final_repl))
                 .verified_by(VerifiedBy::Build)
                 .preserved_holes(holes);
         }
@@ -895,29 +1128,56 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !matches!(cm_name, "map" | "map_split" | "filter_map" | "leak")
         && let Some((cell_var, bm, b_args)) = ast_utils::match_method_call(&c_recv)
         && b_args.is_empty()
-        && ast_utils::path_eq_segments(&cell_var, &[&param])
-        && !c_args.iter().any(|a| ast_utils::mentions_ident(a, &param))
+        && ast_utils::path_eq_segments(&cell_var, &[param])
+        && !c_args.iter().any(|a| ast_utils::mentions_ident(a, param))
     {
         let target = match strip_raw_ident(bm.text()) {
             "borrow" => "with_borrow",
             "borrow_mut" => "with_borrow_mut",
             _ => return,
         };
+        let borrow_has_comment = c_recv.descendants_with_tokens().any(|el| {
+            matches!(
+                el,
+                crate::syntax_adapter::NodeOrToken::Token(ref t)
+                    if matches!(
+                        t.kind(),
+                        SyntaxKind::COMMENT
+                            | SyntaxKind::DOC_COMMENT
+                            | SyntaxKind::INNER_DOC_COMMENT
+                            | SyntaxKind::OUTER_DOC_COMMENT
+                    )
+            )
+        });
+        if borrow_has_comment {
+            ctx.reject(n, "comments inside `.borrow()` call would be dropped");
+            return;
+        }
         let b_start = usize::from(body.text_range().start());
         let recv_end = usize::from(c_recv.text_range().end()) - b_start;
         let body_text = body.text().to_string();
         let Some(suffix) = body_text.get(recv_end..) else {
             return;
         };
-        let closure_body = if had_semi {
-            format!("{{ {param}{suffix}; }}")
+        let move_prefix = if closure.move_token().is_some() {
+            "move "
         } else {
-            format!("{param}{suffix}")
+            ""
         };
-        let repl = format!("{}.{target}(|{param}| {closure_body})", sugg::recv(&recv));
-        ctx.emit(n.text_range(), Some(repl))
+        let closure_body = if had_semi {
+            format!("{{ {param_raw}{suffix}; }}")
+        } else {
+            format!("{param_raw}{suffix}")
+        };
+        let repl = format!(
+            "{}.{target}({move_prefix}|{param_raw}| {closure_body})",
+            sugg::recv(&recv)
+        );
+        let mut holes = vec![recv.text_range()];
+        holes.extend(c_args.iter().map(SyntaxNode::text_range));
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![recv.text_range(), body.text_range()]);
+            .preserved_holes(holes);
     }
 }
 
@@ -967,5 +1227,68 @@ fn check_offset_of_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     ctx.emit(ast_utils::non_attr_range(n), None)
+        .verified_by(VerifiedBy::Build);
+}
+
+// ============================================================================
+// 31. `waker-noop` (1.85::lib::noop_waker, C1 for `futures`/`futures-task`)
+// ============================================================================
+
+pub(crate) const WAKER_NOOP: RuleSpec = RuleSpec {
+    id: "waker-noop",
+    root_kinds: &[SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::any_ident(&["noop_waker", "noop_waker_ref"]),
+    check: check_waker_noop,
+};
+
+fn check_waker_noop(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !(ctx.file_ctx.has_dependency("futures")
+        || ctx.file_ctx.has_dependency("futures-task")
+        || ctx.file_ctx.has_dependency("futures-util"))
+    {
+        return;
+    }
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if !args.is_empty() {
+        return;
+    }
+    let peeled = ast_utils::peel_parens(&callee);
+    let is_ref = ctx.resolves_to(
+        &peeled,
+        &[
+            "futures::task::noop_waker_ref",
+            "futures_task::noop_waker_ref",
+            "futures_util::task::noop_waker_ref",
+        ],
+    ) == Tri::Yes;
+    let is_owned = !is_ref
+        && ctx.resolves_to(
+            &peeled,
+            &[
+                "futures::task::noop_waker",
+                "futures_task::noop_waker",
+                "futures_util::task::noop_waker",
+            ],
+        ) == Tri::Yes;
+    if !is_ref && !is_owned {
+        return;
+    }
+    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
+        "std::task"
+    } else {
+        "core::task"
+    };
+    let Some(task_mod) = sugg::qualify_root_mod(ctx, n, "core::task", std_fallback) else {
+        return;
+    };
+    let repl = if is_ref {
+        format!("{task_mod}::Waker::noop()")
+    } else {
+        format!("{task_mod}::Waker::noop().clone()")
+    };
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .const_ok(is_ref)
         .verified_by(VerifiedBy::Build);
 }

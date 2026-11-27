@@ -4,16 +4,17 @@
 //! `ra_ap_syntax` or `ra_ap_parser` directly. All syntax tree types, lexer slices,
 //! fragment entry points, and typed AST literal extractors are exposed through this module.
 
+use crate::rules::CompiledIdentTable;
 use ra_ap_parser::{Input, LexedStr, Output, Step, TopEntryPoint};
 pub(crate) use ra_ap_syntax::ast::AstToken;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 pub(crate) use ra_ap_syntax::{
-    AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, WalkEvent,
-    ast,
+    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, WalkEvent, ast,
 };
 
 /// Default maximum AST nesting depth before subtrees are skipped.
@@ -100,9 +101,30 @@ pub(crate) fn is_comment_token_kind(kind: SyntaxKind) -> bool {
 /// Returns true if `kind` is an identifier or any Rust contextual keyword (`cfg`, `raw`, `default`, `union`, `macro_rules`, etc.).
 #[inline]
 pub(crate) fn is_ident_like(kind: SyntaxKind) -> bool {
-    kind == SyntaxKind::IDENT
-        || kind.is_contextual_keyword(RustEdition::Edition2024.to_ra())
-        || kind.is_contextual_keyword(RustEdition::Edition2015.to_ra())
+    if kind == SyntaxKind::IDENT {
+        return true;
+    }
+    static MASK: OnceLock<[u64; 8]> = OnceLock::new();
+    let mask = MASK.get_or_init(|| {
+        let mut m = [0u64; 8];
+        let ed24 = RustEdition::Edition2024.to_ra();
+        let ed15 = RustEdition::Edition2015.to_ra();
+        for raw in 0..(SyntaxKind::__LAST as u16) {
+            let k = SyntaxKind::from(raw);
+            if k == SyntaxKind::IDENT
+                || k.is_contextual_keyword(ed24)
+                || k.is_contextual_keyword(ed15)
+            {
+                let idx = raw as usize;
+                if idx < 512 {
+                    m[idx / 64] |= 1u64 << (idx % 64);
+                }
+            }
+        }
+        m
+    });
+    let idx = kind as usize;
+    idx < 512 && (mask[idx / 64] & (1u64 << (idx % 64))) != 0
 }
 
 /// View over raw file text that strips an optional leading 3-byte UTF-8 BOM (`\xEF\xBB\xBF`)
@@ -243,14 +265,2319 @@ pub(crate) struct ParsedSource {
     pub error_count: usize,
 }
 
-/// Parses a complete Rust source text (after stripping UTF-8 BOM if any) using `edition`.
-pub(crate) fn parse_source_file(body: &str, edition: RustEdition) -> ParsedSource {
-    let parse = SourceFile::parse(body, edition.to_ra());
-    let errors = parse.errors();
-    ParsedSource {
-        root: parse.syntax_node(),
-        error_count: errors.len(),
+/// Summary produced by a single zero-red-node walk directly over `SyntaxNode::green()` or
+/// fused directly into `parse_source_file_with_summary`.
+pub(crate) struct GreenTokenSummaryData {
+    pub ident_bits: [u64; 8],
+    pub token_kinds: [u64; 8],
+    pub has_macro_or_attr_tt: bool,
+    pub has_fenced_doc_comment: bool,
+    pub has_msrv_attr_ident: bool,
+    pub string_token_ranges: Vec<TextRange>,
+}
+
+/// Fast zero-`StrSearcher` byte check for `"```"` or `"~~~"` inside doc comments.
+#[inline]
+fn has_doc_fence_marker(s: &str) -> bool {
+    let b = s.as_bytes();
+    let len = b.len();
+    if len < 3 {
+        return false;
     }
+    let mut i = 0;
+    while i + 2 < len {
+        let c = b[i];
+        if (c == b'`' || c == b'~') && b[i + 1] == c && b[i + 2] == c {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Per-thread lock-free O(1) cache of fixed-text punctuation/keyword and frequent whitespace
+/// `GreenToken`s. Keeping one cache per Rayon worker thread eliminates cross-core atomic `Arc`
+/// refcount contention on every punctuation/whitespace token during parallel scans.
+struct ThreadTokenCaches {
+    fixed: [Option<rowan::GreenToken>; 512],
+    ws: [rowan::GreenToken; 13],
+}
+
+impl ThreadTokenCaches {
+    fn new() -> Self {
+        let mut fixed: [Option<rowan::GreenToken>; 512] = std::array::from_fn(|_| None);
+        let pairs: &[(SyntaxKind, &str)] = &[
+            (SyntaxKind::SEMICOLON, ";"),
+            (SyntaxKind::COMMA, ","),
+            (SyntaxKind::L_PAREN, "("),
+            (SyntaxKind::R_PAREN, ")"),
+            (SyntaxKind::L_CURLY, "{"),
+            (SyntaxKind::R_CURLY, "}"),
+            (SyntaxKind::L_BRACK, "["),
+            (SyntaxKind::R_BRACK, "]"),
+            (SyntaxKind::L_ANGLE, "<"),
+            (SyntaxKind::R_ANGLE, ">"),
+            (SyntaxKind::DOT, "."),
+            (SyntaxKind::DOT2, ".."),
+            (SyntaxKind::DOT2EQ, "..="),
+            (SyntaxKind::DOT3, "..."),
+            (SyntaxKind::COLON, ":"),
+            (SyntaxKind::COLON2, "::"),
+            (SyntaxKind::EQ, "="),
+            (SyntaxKind::EQ2, "=="),
+            (SyntaxKind::NEQ, "!="),
+            (SyntaxKind::FAT_ARROW, "=>"),
+            (SyntaxKind::THIN_ARROW, "->"),
+            (SyntaxKind::AMP, "&"),
+            (SyntaxKind::AMP2, "&&"),
+            (SyntaxKind::PIPE, "|"),
+            (SyntaxKind::PIPE2, "||"),
+            (SyntaxKind::BANG, "!"),
+            (SyntaxKind::STAR, "*"),
+            (SyntaxKind::PLUS, "+"),
+            (SyntaxKind::MINUS, "-"),
+            (SyntaxKind::SLASH, "/"),
+            (SyntaxKind::PERCENT, "%"),
+            (SyntaxKind::CARET, "^"),
+            (SyntaxKind::POUND, "#"),
+            (SyntaxKind::QUESTION, "?"),
+            (SyntaxKind::AT, "@"),
+            (SyntaxKind::TILDE, "~"),
+            (SyntaxKind::UNDERSCORE, "_"),
+            (SyntaxKind::DOLLAR, "$"),
+            (SyntaxKind::LTEQ, "<="),
+            (SyntaxKind::GTEQ, ">="),
+            (SyntaxKind::SHL, "<<"),
+            (SyntaxKind::SHR, ">>"),
+            (SyntaxKind::PLUSEQ, "+="),
+            (SyntaxKind::MINUSEQ, "-="),
+            (SyntaxKind::STAREQ, "*="),
+            (SyntaxKind::SLASHEQ, "/="),
+            (SyntaxKind::PERCENTEQ, "%="),
+            (SyntaxKind::AMPEQ, "&="),
+            (SyntaxKind::PIPEEQ, "|="),
+            (SyntaxKind::CARETEQ, "^="),
+            (SyntaxKind::SHLEQ, "<<="),
+            (SyntaxKind::SHREQ, ">>="),
+            (SyntaxKind::AS_KW, "as"),
+            (SyntaxKind::ASYNC_KW, "async"),
+            (SyntaxKind::AWAIT_KW, "await"),
+            (SyntaxKind::BREAK_KW, "break"),
+            (SyntaxKind::CONST_KW, "const"),
+            (SyntaxKind::CONTINUE_KW, "continue"),
+            (SyntaxKind::CRATE_KW, "crate"),
+            (SyntaxKind::DYN_KW, "dyn"),
+            (SyntaxKind::ELSE_KW, "else"),
+            (SyntaxKind::ENUM_KW, "enum"),
+            (SyntaxKind::EXTERN_KW, "extern"),
+            (SyntaxKind::FALSE_KW, "false"),
+            (SyntaxKind::FN_KW, "fn"),
+            (SyntaxKind::FOR_KW, "for"),
+            (SyntaxKind::IF_KW, "if"),
+            (SyntaxKind::IMPL_KW, "impl"),
+            (SyntaxKind::IN_KW, "in"),
+            (SyntaxKind::LET_KW, "let"),
+            (SyntaxKind::LOOP_KW, "loop"),
+            (SyntaxKind::MATCH_KW, "match"),
+            (SyntaxKind::MOD_KW, "mod"),
+            (SyntaxKind::MOVE_KW, "move"),
+            (SyntaxKind::MUT_KW, "mut"),
+            (SyntaxKind::PUB_KW, "pub"),
+            (SyntaxKind::REF_KW, "ref"),
+            (SyntaxKind::RETURN_KW, "return"),
+            (SyntaxKind::SELF_TYPE_KW, "Self"),
+            (SyntaxKind::SELF_KW, "self"),
+            (SyntaxKind::STATIC_KW, "static"),
+            (SyntaxKind::STRUCT_KW, "struct"),
+            (SyntaxKind::SUPER_KW, "super"),
+            (SyntaxKind::TRAIT_KW, "trait"),
+            (SyntaxKind::TRUE_KW, "true"),
+            (SyntaxKind::TYPE_KW, "type"),
+            (SyntaxKind::UNSAFE_KW, "unsafe"),
+            (SyntaxKind::USE_KW, "use"),
+            (SyntaxKind::WHERE_KW, "where"),
+            (SyntaxKind::WHILE_KW, "while"),
+        ];
+        for &(kind, text) in pairs {
+            let idx = kind as usize;
+            if idx < fixed.len() {
+                fixed[idx] = Some(rowan::GreenToken::new(rowan::SyntaxKind(kind.into()), text));
+            }
+        }
+        let rk = rowan::SyntaxKind(SyntaxKind::WHITESPACE.into());
+        let ws = [
+            rowan::GreenToken::new(rk, " "),
+            rowan::GreenToken::new(rk, "\n"),
+            rowan::GreenToken::new(rk, "\n    "),
+            rowan::GreenToken::new(rk, "\n        "),
+            rowan::GreenToken::new(rk, "\n            "),
+            rowan::GreenToken::new(rk, "\n                "),
+            rowan::GreenToken::new(rk, "\n                    "),
+            rowan::GreenToken::new(rk, "    "),
+            rowan::GreenToken::new(rk, "        "),
+            rowan::GreenToken::new(rk, "\n\n"),
+            rowan::GreenToken::new(rk, "\r\n"),
+            rowan::GreenToken::new(rk, "\n\n    "),
+            rowan::GreenToken::new(rk, "\n\n        "),
+        ];
+        Self { fixed, ws }
+    }
+
+    #[inline]
+    fn lookup(&self, kind: SyntaxKind, text: &str) -> Option<rowan::GreenToken> {
+        if kind == SyntaxKind::WHITESPACE {
+            let bytes = text.as_bytes();
+            let idx = match (bytes.len(), bytes.first().copied()) {
+                (1, Some(b' ')) => 0,
+                (1, Some(b'\n')) => 1,
+                (2, Some(b'\n')) if bytes[1] == b'\n' => 9,
+                (2, Some(b'\r')) if bytes[1] == b'\n' => 10,
+                (4, Some(b' ')) if bytes == b"    " => 7,
+                (5, Some(b'\n')) if bytes == b"\n    " => 2,
+                (6, Some(b'\n')) if bytes == b"\n\n    " => 11,
+                (8, Some(b' ')) if bytes == b"        " => 8,
+                (9, Some(b'\n')) if bytes == b"\n        " => 3,
+                (10, Some(b'\n')) if bytes == b"\n\n        " => 12,
+                (13, Some(b'\n')) if bytes == b"\n            " => 4,
+                (17, Some(b'\n')) if bytes == b"\n                " => 5,
+                (21, Some(b'\n')) if bytes == b"\n                    " => 6,
+                _ => return None,
+            };
+            return Some(self.ws[idx].clone());
+        }
+        let idx = kind as usize;
+        if idx < 512
+            && let Some(ref cached) = self.fixed[idx]
+            && cached.text() == text
+        {
+            return Some(cached.clone());
+        }
+        None
+    }
+}
+
+thread_local! {
+    static THREAD_TOKEN_CACHES: ThreadTokenCaches = ThreadTokenCaches::new();
+}
+
+#[inline]
+fn green_elem_ptr(el: &RowanGreenElement) -> usize {
+    match el {
+        rowan::NodeOrToken::Node(n) => {
+            (std::ptr::from_ref::<rowan::GreenNodeData>(&**n) as usize) | 1
+        }
+        rowan::NodeOrToken::Token(t) => std::ptr::from_ref::<rowan::GreenTokenData>(&**t) as usize,
+    }
+}
+
+#[inline]
+fn green_elem_internable(el: &RowanGreenElement) -> bool {
+    match el {
+        rowan::NodeOrToken::Node(n) => u32::from(n.text_len()) <= 32,
+        rowan::NodeOrToken::Token(t) => {
+            u32::from(t.text_len()) <= 24
+                && !matches!(
+                    SyntaxKind::from(t.kind().0),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                        | SyntaxKind::STRING
+                        | SyntaxKind::BYTE_STRING
+                        | SyntaxKind::C_STRING
+                )
+        }
+    }
+}
+
+const TOKEN_CACHE_SLOTS: usize = 1024;
+const NODE1_CACHE_SLOTS: usize = 1024;
+
+#[inline]
+fn hash_token_slot(kind: SyntaxKind, text: &str) -> usize {
+    let b = text.as_bytes();
+    let len = b.len();
+    let mut h: u64 = ((u16::from(kind) as u64) << 16) ^ (len as u64);
+    let mut i = 0;
+    while i + 8 <= len {
+        let w = u64::from_ne_bytes([
+            b[i],
+            b[i + 1],
+            b[i + 2],
+            b[i + 3],
+            b[i + 4],
+            b[i + 5],
+            b[i + 6],
+            b[i + 7],
+        ]);
+        h = (h.rotate_left(5) ^ w).wrapping_mul(0x517cc1b727220a95);
+        i += 8;
+    }
+    if i + 4 <= len {
+        let w = u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as u64;
+        h = (h.rotate_left(5) ^ w).wrapping_mul(0x517cc1b727220a95);
+        i += 4;
+    }
+    while i < len {
+        h = (h.rotate_left(5) ^ (b[i] as u64)).wrapping_mul(0x517cc1b727220a95);
+        i += 1;
+    }
+    ((h ^ (h >> 32)) as usize) & (TOKEN_CACHE_SLOTS - 1)
+}
+
+#[inline]
+fn hash_node1_slot(kind: u16, child_ptr: usize) -> usize {
+    let h = ((child_ptr as u64) ^ ((kind as u64) << 48)).wrapping_mul(0x517cc1b727220a95);
+    ((h ^ (h >> 32)) as usize) & (NODE1_CACHE_SLOTS - 1)
+}
+
+type RowanGreenElement = rowan::NodeOrToken<rowan::GreenNode, rowan::GreenToken>;
+
+struct GreenBuilderScratch {
+    parents: Vec<(rowan::SyntaxKind, usize)>,
+    children: Vec<RowanGreenElement>,
+    tokens: Box<[Option<rowan::GreenToken>; TOKEN_CACHE_SLOTS]>,
+    tokens_dirty: [u64; TOKEN_CACHE_SLOTS / 64],
+    nodes1: Box<[Option<(usize, rowan::GreenNode)>; NODE1_CACHE_SLOTS]>,
+    nodes1_dirty: [u64; NODE1_CACHE_SLOTS / 64],
+}
+
+impl Default for GreenBuilderScratch {
+    fn default() -> Self {
+        Self {
+            parents: Vec::new(),
+            children: Vec::new(),
+            tokens: Box::new(std::array::from_fn(|_| None)),
+            tokens_dirty: [0u64; TOKEN_CACHE_SLOTS / 64],
+            nodes1: Box::new(std::array::from_fn(|_| None)),
+            nodes1_dirty: [0u64; NODE1_CACHE_SLOTS / 64],
+        }
+    }
+}
+
+impl GreenBuilderScratch {
+    fn clear_and_cap(&mut self) {
+        self.parents.clear();
+        self.children.clear();
+        for (word_idx, word) in self.tokens_dirty.iter_mut().enumerate() {
+            let mut bits = *word;
+            *word = 0;
+            let base = word_idx * 64;
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                self.tokens[base + b] = None;
+                bits &= bits - 1;
+            }
+        }
+        for (word_idx, word) in self.nodes1_dirty.iter_mut().enumerate() {
+            let mut bits = *word;
+            *word = 0;
+            let base = word_idx * 64;
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                self.nodes1[base + b] = None;
+                bits &= bits - 1;
+            }
+        }
+        if self.children.capacity() > 1024 {
+            self.children = Vec::new();
+        }
+    }
+}
+
+thread_local! {
+    static GREEN_BUILDER_SCRATCH: std::cell::RefCell<GreenBuilderScratch> =
+        std::cell::RefCell::new(GreenBuilderScratch::default());
+}
+
+/// Runs `f` with a reusable thread-local `FastGreenBuilder` that immediately releases all
+/// interned `GreenNode`/`GreenToken` refcounts on exit (including unwinds) while reusing
+/// small bounded scratch capacities across files on the same worker thread.
+fn with_fast_green_builder<R>(
+    estimated_tokens: usize,
+    f: impl FnOnce(&mut FastGreenBuilder<'_>) -> R,
+) -> R {
+    struct ScratchGuard<'a>(&'a mut GreenBuilderScratch);
+    impl Drop for ScratchGuard<'_> {
+        fn drop(&mut self) {
+            self.0.clear_and_cap();
+        }
+    }
+
+    THREAD_TOKEN_CACHES.with(|caches| {
+        GREEN_BUILDER_SCRATCH.with(|cell| {
+            if let Ok(mut borrowed) = cell.try_borrow_mut() {
+                let guard = ScratchGuard(&mut borrowed);
+                guard
+                    .0
+                    .parents
+                    .reserve(64usize.saturating_sub(guard.0.parents.len()));
+                let want_children = estimated_tokens.clamp(64, 1024);
+                if guard.0.children.capacity() < want_children {
+                    guard.0.children.reserve(want_children);
+                }
+                let mut builder = FastGreenBuilder {
+                    scratch: guard.0,
+                    caches,
+                };
+                f(&mut builder)
+            } else {
+                let mut fallback = GreenBuilderScratch::default();
+                fallback.parents.reserve(64);
+                fallback.children.reserve(estimated_tokens.clamp(64, 1024));
+                let mut builder = FastGreenBuilder {
+                    scratch: &mut fallback,
+                    caches,
+                };
+                f(&mut builder)
+            }
+        })
+    })
+}
+
+/// Fast `GreenNode` builder bypassing `rowan::NodeCache`'s recursive `node_hash` rehashing while
+/// interning fixed punctuation/keywords per thread (O(1), zero cross-core atomic contention),
+/// short tokens via fixed-size direct-mapped slots, and 1-child short `GreenNode`s via O(1)
+/// direct-mapped pointer slots.
+struct FastGreenBuilder<'a> {
+    scratch: &'a mut GreenBuilderScratch,
+    caches: &'a ThreadTokenCaches,
+}
+
+impl FastGreenBuilder<'_> {
+    #[inline]
+    fn start_node(&mut self, kind: SyntaxKind) {
+        let len = self.scratch.children.len();
+        self.scratch
+            .parents
+            .push((rowan::SyntaxKind(kind.into()), len));
+    }
+
+    #[inline]
+    fn token(&mut self, kind: SyntaxKind, text: &str) {
+        let tok = if let Some(static_tok) = self.caches.lookup(kind, text) {
+            static_tok
+        } else if text.len() <= 24
+            && !matches!(
+                kind,
+                SyntaxKind::COMMENT
+                    | SyntaxKind::INNER_DOC_COMMENT
+                    | SyntaxKind::OUTER_DOC_COMMENT
+                    | SyntaxKind::STRING
+                    | SyntaxKind::BYTE_STRING
+                    | SyntaxKind::C_STRING
+            )
+        {
+            let raw_kind = rowan::SyntaxKind(kind.into());
+            let slot_idx = hash_token_slot(kind, text);
+            if let Some(ref cached) = self.scratch.tokens[slot_idx]
+                && cached.kind() == raw_kind
+                && cached.text() == text
+            {
+                cached.clone()
+            } else {
+                let tok = rowan::GreenToken::new(raw_kind, text);
+                self.scratch.tokens[slot_idx] = Some(tok.clone());
+                self.scratch.tokens_dirty[slot_idx >> 6] |= 1u64 << (slot_idx & 63);
+                tok
+            }
+        } else {
+            rowan::GreenToken::new(rowan::SyntaxKind(kind.into()), text)
+        };
+        self.scratch.children.push(rowan::NodeOrToken::Token(tok));
+    }
+
+    #[inline]
+    fn finish_node(&mut self) {
+        let Some((kind, first_child)) = self.scratch.parents.pop() else {
+            return;
+        };
+        if self.scratch.children.len() - first_child == 1 {
+            let c0 = &self.scratch.children[first_child];
+            if green_elem_internable(c0) {
+                let child_ptr = green_elem_ptr(c0);
+                let slot_idx = hash_node1_slot(kind.0, child_ptr);
+                if let Some((ptr, ref cached)) = self.scratch.nodes1[slot_idx]
+                    && ptr == child_ptr
+                    && cached.kind() == kind
+                {
+                    let cached = cached.clone();
+                    self.scratch.children.truncate(first_child);
+                    self.scratch.children.push(rowan::NodeOrToken::Node(cached));
+                    return;
+                }
+                let node = rowan::GreenNode::new(kind, self.scratch.children.drain(first_child..));
+                self.scratch.nodes1[slot_idx] = Some((child_ptr, node.clone()));
+                self.scratch.nodes1_dirty[slot_idx >> 6] |= 1u64 << (slot_idx & 63);
+                self.scratch.children.push(rowan::NodeOrToken::Node(node));
+                return;
+            }
+        }
+        let node = rowan::GreenNode::new(kind, self.scratch.children.drain(first_child..));
+        self.scratch.children.push(rowan::NodeOrToken::Node(node));
+    }
+
+    fn finish(&mut self) -> rowan::GreenNode {
+        match self.scratch.children.pop() {
+            Some(rowan::NodeOrToken::Node(node)) => node,
+            _ => rowan::GreenNode::new(rowan::SyntaxKind(SyntaxKind::SOURCE_FILE.into()), []),
+        }
+    }
+}
+
+/// Walks `root.green()` iteratively with zero red-tree `SyntaxNode`/`SyntaxToken` allocations and
+/// zero identifier `String` allocations, populating token-kind bits, filter-ident bits, doc/macro
+/// presence flags, and optional string-literal byte ranges.
+pub(crate) fn scan_green_tree_summary(
+    root: &SyntaxNode,
+    collect_string_ranges: bool,
+    ident_lookup: &CompiledIdentTable,
+) -> GreenTokenSummaryData {
+    let mut out = GreenTokenSummaryData {
+        ident_bits: [0u64; 8],
+        token_kinds: [0u64; 8],
+        has_macro_or_attr_tt: false,
+        has_fenced_doc_comment: false,
+        has_msrv_attr_ident: false,
+        string_token_ranges: Vec::new(),
+    };
+
+    let green = root.green();
+    let root_kind = SyntaxKind::from(green.kind().0);
+    let mut stack = Vec::with_capacity(64);
+    stack.push((root_kind, green.children()));
+    let mut offset: u32 = 0;
+
+    while let Some((parent_kind, iter)) = stack.last_mut() {
+        let Some(child) = iter.next() else {
+            stack.pop();
+            continue;
+        };
+        match child {
+            rowan::NodeOrToken::Node(child_node) => {
+                let kind = SyntaxKind::from(child_node.kind().0);
+                if kind == SyntaxKind::TOKEN_TREE
+                    && (*parent_kind == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(*parent_kind))
+                {
+                    out.has_macro_or_attr_tt = true;
+                }
+                stack.push((kind, child_node.children()));
+            }
+            rowan::NodeOrToken::Token(tok) => {
+                let len: u32 = tok.text_len().into();
+                let kind = SyntaxKind::from(tok.kind().0);
+                let k_idx = kind as usize;
+                if k_idx < 512 {
+                    out.token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
+                }
+                match kind {
+                    k if is_ident_like(k) => {
+                        ident_lookup.record_ident(
+                            strip_raw_ident(tok.text()),
+                            &mut out.ident_bits,
+                            &mut out.has_msrv_attr_ident,
+                        );
+                    }
+                    SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING
+                        if collect_string_ranges =>
+                    {
+                        out.string_token_ranges
+                            .push(TextRange::new(offset.into(), (offset + len).into()));
+                    }
+                    SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT
+                        if !out.has_fenced_doc_comment && has_doc_fence_marker(tok.text()) =>
+                    {
+                        out.has_fenced_doc_comment = true;
+                    }
+                    _ => {}
+                }
+                offset += len;
+            }
+        }
+    }
+
+    out
+}
+
+/// Zero-allocation summary of a `METHOD_CALL_EXPR` green node for fast pre-filtering.
+#[derive(Clone, Copy)]
+pub(crate) struct MethodCallGreenInfo<'g> {
+    pub(crate) name: &'g str,
+    pub(crate) recv_peeled_kind: SyntaxKind,
+    pub(crate) recv_method_name: Option<&'g str>,
+    pub(crate) has_generic_args: bool,
+    pub(crate) arg_count: u8,
+    pub(crate) arg0_peeled_kind: Option<SyntaxKind>,
+    pub(crate) arg0_closure_body_is_block: bool,
+}
+
+#[inline]
+fn green_kind(n: &rowan::GreenNodeData) -> SyntaxKind {
+    SyntaxKind::from(n.kind().0)
+}
+
+#[inline]
+fn green_first_expr_child(node: &rowan::GreenNodeData) -> Option<&rowan::GreenNodeData> {
+    for ch in node.children() {
+        if let rowan::NodeOrToken::Node(n) = ch
+            && ast::Expr::can_cast(green_kind(n))
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+#[inline]
+fn peel_green_parens(mut node: &rowan::GreenNodeData) -> &rowan::GreenNodeData {
+    while green_kind(node) == SyntaxKind::PAREN_EXPR {
+        if let Some(inner) = green_first_expr_child(node) {
+            node = inner;
+        } else {
+            break;
+        }
+    }
+    node
+}
+
+fn green_block_single_tail_expr(block: &rowan::GreenNodeData) -> Option<&rowan::GreenNodeData> {
+    let mut stmt_list: Option<&rowan::GreenNodeData> = None;
+    for ch in block.children() {
+        match ch {
+            rowan::NodeOrToken::Token(t) => {
+                if !is_noise_kind(SyntaxKind::from(t.kind().0)) {
+                    return None;
+                }
+            }
+            rowan::NodeOrToken::Node(n) => {
+                let k = green_kind(n);
+                if k == SyntaxKind::STMT_LIST && stmt_list.is_none() {
+                    stmt_list = Some(n);
+                } else if k != SyntaxKind::ATTR {
+                    return None;
+                }
+            }
+        }
+    }
+    let sl = stmt_list?;
+    let mut single: Option<&rowan::GreenNodeData> = None;
+    for ch in sl.children() {
+        if let rowan::NodeOrToken::Node(n) = ch {
+            let k = green_kind(n);
+            if k == SyntaxKind::ATTR {
+                return None;
+            }
+            if single.is_some() {
+                return None;
+            }
+            single = Some(n);
+        }
+    }
+    let only = single?;
+    ast::Expr::can_cast(green_kind(only)).then_some(only)
+}
+
+#[inline]
+fn peel_green_blocks_and_parens(mut node: &rowan::GreenNodeData) -> &rowan::GreenNodeData {
+    loop {
+        match green_kind(node) {
+            SyntaxKind::PAREN_EXPR => {
+                if let Some(inner) = green_first_expr_child(node) {
+                    node = inner;
+                    continue;
+                }
+            }
+            SyntaxKind::BLOCK_EXPR => {
+                if let Some(tail) = green_block_single_tail_expr(node) {
+                    node = tail;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        return node;
+    }
+}
+
+#[inline]
+fn green_path_leaf_ident(path: &rowan::GreenNodeData) -> Option<&str> {
+    let seg_raw = rowan::SyntaxKind(SyntaxKind::PATH_SEGMENT.into());
+    let nr_raw = rowan::SyntaxKind(SyntaxKind::NAME_REF.into());
+    let seg = path.children().rev().find_map(|ch| match ch {
+        rowan::NodeOrToken::Node(n) if n.kind() == seg_raw => Some(n),
+        _ => None,
+    })?;
+    let nr = seg.children().find_map(|ch| match ch {
+        rowan::NodeOrToken::Node(n) if n.kind() == nr_raw => Some(n),
+        _ => None,
+    })?;
+    nr.children().find_map(|ch| match ch {
+        rowan::NodeOrToken::Token(t) if is_ident_like(SyntaxKind::from(t.kind().0)) => {
+            Some(strip_raw_ident(t.text()))
+        }
+        _ => None,
+    })
+}
+
+fn green_subtree_has_kind(node: &rowan::GreenNodeData, target: SyntaxKind) -> bool {
+    let raw = rowan::SyntaxKind(target.into());
+    let mut stack = [node; 16];
+    let mut sp = 1usize;
+    let mut overflow: Vec<&rowan::GreenNodeData> = Vec::new();
+    while sp > 0 {
+        sp -= 1;
+        let cur = if sp < stack.len() {
+            stack[sp]
+        } else {
+            overflow.pop().expect("overflow node")
+        };
+        if cur.kind() == raw {
+            return true;
+        }
+        for ch in cur.children() {
+            if let rowan::NodeOrToken::Node(cn) = ch {
+                if sp < stack.len() {
+                    stack[sp] = cn;
+                } else {
+                    overflow.push(cn);
+                }
+                sp += 1;
+            }
+        }
+    }
+    false
+}
+
+fn green_subtree_has_ident_in(node: &rowan::GreenNodeData, needles: &[&str]) -> bool {
+    let mut stack = [node; 16];
+    let mut sp = 1usize;
+    let mut overflow: Vec<&rowan::GreenNodeData> = Vec::new();
+    while sp > 0 {
+        sp -= 1;
+        let cur = if sp < stack.len() {
+            stack[sp]
+        } else {
+            overflow.pop().expect("overflow node")
+        };
+        for ch in cur.children() {
+            match ch {
+                rowan::NodeOrToken::Node(cn) => {
+                    if sp < stack.len() {
+                        stack[sp] = cn;
+                    } else {
+                        overflow.push(cn);
+                    }
+                    sp += 1;
+                }
+                rowan::NodeOrToken::Token(tok) if is_ident_like(SyntaxKind::from(tok.kind().0)) => {
+                    let norm = strip_raw_ident(tok.text());
+                    if needles.contains(&norm) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+#[inline]
+fn green_if_has_else(if_node: &rowan::GreenNodeData) -> bool {
+    let else_raw = rowan::SyntaxKind(SyntaxKind::ELSE_KW.into());
+    if_node
+        .children()
+        .any(|ch| matches!(ch, rowan::NodeOrToken::Token(t) if t.kind() == else_raw))
+}
+
+/// Read-only view of a `rowan::GreenNodeData` for zero-red-allocation pre-filtering during
+/// `walk_green_matching`.
+#[derive(Clone, Copy)]
+pub(crate) struct GreenNodeView<'g>(&'g rowan::GreenNodeData);
+
+impl<'g> GreenNodeView<'g> {
+    #[inline]
+    pub(crate) fn kind(&self) -> SyntaxKind {
+        SyntaxKind::from(self.0.kind().0)
+    }
+
+    #[inline]
+    pub(crate) fn has_child_kind(&self, target: SyntaxKind) -> bool {
+        let raw = rowan::SyntaxKind(target.into());
+        self.0.children().any(|ch| match ch {
+            rowan::NodeOrToken::Node(n) => n.kind() == raw,
+            rowan::NodeOrToken::Token(_) => false,
+        })
+    }
+
+    /// For a `MACRO_CALL` green node, returns the normalized final segment identifier of its `PATH`
+    /// (e.g. `"include"` for `std::include!(...)`) with zero red-node allocations.
+    #[inline]
+    pub(crate) fn macro_call_leaf_name(&self) -> Option<&'g str> {
+        let path_raw = rowan::SyntaxKind(SyntaxKind::PATH.into());
+        let path = self.0.children().find_map(|ch| match ch {
+            rowan::NodeOrToken::Node(n) if n.kind() == path_raw => Some(n),
+            _ => None,
+        })?;
+        green_path_leaf_ident(path)
+    }
+
+    /// For a `MACRO_CALL` green node, returns `true` iff its `TOKEN_TREE` contains `needle` as an
+    /// identifier token (`strip_raw_ident`).
+    #[inline]
+    pub(crate) fn macro_call_tt_contains_ident(&self, needle: &str) -> bool {
+        let tt_raw = rowan::SyntaxKind(SyntaxKind::TOKEN_TREE.into());
+        let Some(tt) = self.0.children().find_map(|ch| match ch {
+            rowan::NodeOrToken::Node(n) if n.kind() == tt_raw => Some(n),
+            _ => None,
+        }) else {
+            return false;
+        };
+        green_subtree_has_ident_in(tt, &[needle])
+    }
+
+    /// For a `CALL_EXPR` green node whose peeled callee is a qualified `PATH_EXPR` (`qual::leaf`),
+    /// returns the normalized final segment identifier `leaf` with zero red-node allocations.
+    #[inline]
+    pub(crate) fn call_expr_qualified_leaf_name(&self) -> Option<&'g str> {
+        let callee = peel_green_parens(green_first_expr_child(self.0)?);
+        if green_kind(callee) != SyntaxKind::PATH_EXPR {
+            return None;
+        }
+        let path_raw = rowan::SyntaxKind(SyntaxKind::PATH.into());
+        let path = callee.children().find_map(|ch| match ch {
+            rowan::NodeOrToken::Node(n) if n.kind() == path_raw => Some(n),
+            _ => None,
+        })?;
+        // Must have a qualifier (`PATH` child inside `PATH`).
+        if !path
+            .children()
+            .any(|ch| matches!(ch, rowan::NodeOrToken::Node(n) if n.kind() == path_raw))
+        {
+            return None;
+        }
+        green_path_leaf_ident(path)
+    }
+
+    /// For a `METHOD_CALL_EXPR` green node, returns the normalized method name (`strip_raw_ident`)
+    /// directly from its `NAME_REF -> IDENT` child with zero red-node allocations.
+    #[inline]
+    pub(crate) fn method_call_name(&self) -> Option<&'g str> {
+        for child in self.0.children() {
+            if let rowan::NodeOrToken::Node(n) = child
+                && SyntaxKind::from(n.kind().0) == SyntaxKind::NAME_REF
+            {
+                for tok_el in n.children() {
+                    if let rowan::NodeOrToken::Token(tok) = tok_el
+                        && SyntaxKind::from(tok.kind().0) == SyntaxKind::IDENT
+                    {
+                        return Some(strip_raw_ident(tok.text()));
+                    }
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Single-pass structural summary of a `METHOD_CALL_EXPR` green node for zero-allocation
+    /// receiver/argument prefiltering.
+    #[inline]
+    pub(crate) fn method_call_green_info(&self) -> Option<MethodCallGreenInfo<'g>> {
+        let mut recv: Option<&'g rowan::GreenNodeData> = None;
+        let mut name: Option<&'g str> = None;
+        let mut has_generic_args = false;
+        let mut arg_list: Option<&'g rowan::GreenNodeData> = None;
+
+        for ch in self.0.children() {
+            let rowan::NodeOrToken::Node(n) = ch else {
+                continue;
+            };
+            match green_kind(n) {
+                SyntaxKind::NAME_REF => {
+                    for tok_el in n.children() {
+                        if let rowan::NodeOrToken::Token(tok) = tok_el
+                            && SyntaxKind::from(tok.kind().0) == SyntaxKind::IDENT
+                        {
+                            name = Some(strip_raw_ident(tok.text()));
+                            break;
+                        }
+                    }
+                }
+                SyntaxKind::GENERIC_ARG_LIST => has_generic_args = true,
+                SyntaxKind::ARG_LIST => arg_list = Some(n),
+                k if recv.is_none() && ast::Expr::can_cast(k) => recv = Some(n),
+                _ => {}
+            }
+        }
+
+        let name = name?;
+        let recv_peeled = peel_green_parens(recv?);
+        let recv_peeled_kind = green_kind(recv_peeled);
+        let recv_method_name = if recv_peeled_kind == SyntaxKind::METHOD_CALL_EXPR {
+            GreenNodeView(recv_peeled).method_call_name()
+        } else {
+            None
+        };
+
+        let mut arg_count: u8 = 0;
+        let mut arg0: Option<&'g rowan::GreenNodeData> = None;
+        if let Some(al) = arg_list {
+            for ch in al.children() {
+                if let rowan::NodeOrToken::Node(n) = ch
+                    && ast::Expr::can_cast(green_kind(n))
+                {
+                    if arg_count == 0 {
+                        arg0 = Some(n);
+                    }
+                    arg_count = arg_count.saturating_add(1);
+                }
+            }
+        }
+        let arg0_peeled = arg0.map(peel_green_parens);
+        let arg0_peeled_kind = arg0_peeled.map(green_kind);
+        let arg0_closure_body_is_block = arg0_peeled.is_some_and(|a| {
+            green_kind(a) == SyntaxKind::CLOSURE_EXPR
+                && green_first_expr_child(a).is_some_and(|body| {
+                    green_kind(peel_green_parens(body)) == SyntaxKind::BLOCK_EXPR
+                })
+        });
+
+        Some(MethodCallGreenInfo {
+            name,
+            recv_peeled_kind,
+            recv_method_name,
+            has_generic_args,
+            arg_count,
+            arg0_peeled_kind,
+            arg0_closure_body_is_block,
+        })
+    }
+
+    /// `LET_STMT` prefilter for `let-else`: requires direct `MATCH_EXPR` initializer, no `LET_ELSE`,
+    /// and no explicit `: Type` annotation (`COLON` direct token).
+    #[inline]
+    pub(crate) fn let_stmt_is_match_without_else_or_ty(&self) -> bool {
+        let mut has_match = false;
+        for ch in self.0.children() {
+            match ch {
+                rowan::NodeOrToken::Token(t)
+                    if SyntaxKind::from(t.kind().0) == SyntaxKind::COLON =>
+                {
+                    return false;
+                }
+                rowan::NodeOrToken::Node(n) => match green_kind(n) {
+                    SyntaxKind::LET_ELSE => return false,
+                    SyntaxKind::MATCH_EXPR => has_match = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        has_match
+    }
+
+    /// `CAST_EXPR` prefilter for `ptr-from-ref`: requires peeled expr to be `REF_EXPR` and target
+    /// type to be `PTR_TYPE`.
+    #[inline]
+    pub(crate) fn cast_expr_is_ref_to_ptr(&self) -> bool {
+        let mut saw_ref = false;
+        let mut saw_ptr_ty = false;
+        for ch in self.0.children() {
+            if let rowan::NodeOrToken::Node(n) = ch {
+                let k = green_kind(n);
+                if !saw_ref && ast::Expr::can_cast(k) {
+                    if green_kind(peel_green_parens(n)) != SyntaxKind::REF_EXPR {
+                        return false;
+                    }
+                    saw_ref = true;
+                } else if !saw_ptr_ty && ast::Type::can_cast(k) {
+                    saw_ptr_ty = k == SyntaxKind::PTR_TYPE;
+                    break;
+                }
+            }
+        }
+        saw_ref && saw_ptr_ty
+    }
+
+    /// `MATCH_ARM` prefilter for `if-let-guard`: unguarded arm whose peeled body is an `IF_EXPR`
+    /// without `else` and whose condition contains a `LET_EXPR`.
+    #[inline]
+    pub(crate) fn match_arm_is_unguarded_if_let_no_else(&self) -> bool {
+        let mut body: Option<&rowan::GreenNodeData> = None;
+        for ch in self.0.children() {
+            if let rowan::NodeOrToken::Node(n) = ch {
+                let k = green_kind(n);
+                if k == SyntaxKind::MATCH_GUARD {
+                    return false;
+                }
+                if ast::Expr::can_cast(k) {
+                    body = Some(n);
+                }
+            }
+        }
+        let Some(body) = body else { return false };
+        let peeled = peel_green_blocks_and_parens(body);
+        if green_kind(peeled) != SyntaxKind::IF_EXPR || green_if_has_else(peeled) {
+            return false;
+        }
+        green_first_expr_child(peeled)
+            .is_some_and(|cond| green_subtree_has_kind(cond, SyntaxKind::LET_EXPR))
+    }
+
+    /// `ATTR` prefilter bitmask:
+    /// - bit 0 (`1`): exact `#[cfg(all())]` or `#[cfg(any())]` (`cfg-boolean-literals`)
+    /// - bit 1 (`2`): outer `#[no_mangle|export_name|link_section|cfg_attr(...)]` (`unsafe-attributes`)
+    #[inline]
+    pub(crate) fn attr_green_mask(&self) -> u8 {
+        // Direct L->R green token scan mirroring `check_cfg_boolean_literals` & `check_unsafe_attributes`.
+        #[derive(Clone, Copy)]
+        enum AttrState {
+            ExpectPound,
+            ExpectLBrack,
+            ExpectHead,
+            Cfg(u8),
+            CfgAttrWaitUnsafe,
+            Done(u8),
+            Reject,
+        }
+
+        fn visit(node: &rowan::GreenNodeData, st: &mut AttrState) {
+            for ch in node.children() {
+                if matches!(st, AttrState::Reject | AttrState::Done(_)) {
+                    return;
+                }
+                match ch {
+                    rowan::NodeOrToken::Node(cn) => visit(cn, st),
+                    rowan::NodeOrToken::Token(t) => {
+                        let k = SyntaxKind::from(t.kind().0);
+                        if is_noise_kind(k) {
+                            continue;
+                        }
+                        *st = match *st {
+                            AttrState::ExpectPound => {
+                                if k == SyntaxKind::POUND {
+                                    AttrState::ExpectLBrack
+                                } else {
+                                    AttrState::Reject
+                                }
+                            }
+                            AttrState::ExpectLBrack => {
+                                // Reject inner attributes `#![...]`.
+                                if k == SyntaxKind::L_BRACK {
+                                    AttrState::ExpectHead
+                                } else {
+                                    AttrState::Reject
+                                }
+                            }
+                            AttrState::ExpectHead => match t.text() {
+                                "cfg" => AttrState::Cfg(0),
+                                "no_mangle" | "export_name" | "link_section" => AttrState::Done(2),
+                                "cfg_attr" => AttrState::CfgAttrWaitUnsafe,
+                                _ => AttrState::Reject,
+                            },
+                            AttrState::Cfg(step) => {
+                                let ok = match step {
+                                    0 => k == SyntaxKind::L_PAREN,
+                                    1 => matches!(t.text(), "all" | "any"),
+                                    2 => k == SyntaxKind::L_PAREN,
+                                    3 => k == SyntaxKind::R_PAREN,
+                                    4 => k == SyntaxKind::R_PAREN,
+                                    5 => k == SyntaxKind::R_BRACK,
+                                    _ => false,
+                                };
+                                if ok {
+                                    AttrState::Cfg(step + 1)
+                                } else {
+                                    AttrState::Reject
+                                }
+                            }
+                            AttrState::CfgAttrWaitUnsafe => {
+                                if matches!(
+                                    strip_raw_ident(t.text()),
+                                    "no_mangle" | "export_name" | "link_section"
+                                ) {
+                                    AttrState::Done(2)
+                                } else {
+                                    AttrState::CfgAttrWaitUnsafe
+                                }
+                            }
+                            other => other,
+                        };
+                    }
+                }
+            }
+        }
+
+        let mut st = AttrState::ExpectPound;
+        visit(self.0, &mut st);
+        match st {
+            AttrState::Cfg(6) => 1,
+            AttrState::Done(m) => m,
+            _ => 0,
+        }
+    }
+
+    /// `BIN_EXPR` prefilter bitmask:
+    /// - bit 0 (`1`): `bool-toggle` (`x = !...`)
+    /// - bit 1 (`2`): `ptr-addr-eq` (`(... as ...) == (... as ...)`)
+    /// - bit 2 (`4`): `uint-bit-width` (`PATH_EXPR - _.leading_zeros()`)
+    /// - bit 3 (`8`): `strip-circumfix` (`_.starts_with(_) && _.ends_with(_)`)
+    #[inline]
+    pub(crate) fn bin_expr_green_mask(&self) -> u8 {
+        let mut lhs: Option<&rowan::GreenNodeData> = None;
+        let mut rhs: Option<&rowan::GreenNodeData> = None;
+        let mut op: Option<SyntaxKind> = None;
+        for ch in self.0.children() {
+            match ch {
+                rowan::NodeOrToken::Node(n) if ast::Expr::can_cast(green_kind(n)) => {
+                    if lhs.is_none() {
+                        lhs = Some(n);
+                    } else if rhs.is_none() {
+                        rhs = Some(n);
+                    }
+                }
+                rowan::NodeOrToken::Token(t) if op.is_none() => {
+                    let k = SyntaxKind::from(t.kind().0);
+                    if !is_noise_kind(k) {
+                        op = Some(k);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (Some(op), Some(lhs), Some(rhs)) = (op, lhs, rhs) else {
+            return 0;
+        };
+        match op {
+            SyntaxKind::EQ => {
+                let r = peel_green_parens(rhs);
+                if green_kind(r) == SyntaxKind::PREFIX_EXPR
+                    && r.children().any(|c| {
+                        matches!(c, rowan::NodeOrToken::Token(t) if SyntaxKind::from(t.kind().0) == SyntaxKind::BANG)
+                    })
+                {
+                    1
+                } else {
+                    0
+                }
+            }
+            SyntaxKind::EQ2 => {
+                if green_kind(peel_green_parens(lhs)) == SyntaxKind::CAST_EXPR
+                    && green_kind(peel_green_parens(rhs)) == SyntaxKind::CAST_EXPR
+                {
+                    2
+                } else {
+                    0
+                }
+            }
+            SyntaxKind::MINUS => {
+                let l = peel_green_parens(lhs);
+                let r = peel_green_parens(rhs);
+                if green_kind(l) == SyntaxKind::PATH_EXPR
+                    && green_kind(r) == SyntaxKind::METHOD_CALL_EXPR
+                    && GreenNodeView(r).method_call_name() == Some("leading_zeros")
+                {
+                    4
+                } else {
+                    0
+                }
+            }
+            SyntaxKind::AMP2 => {
+                let l = peel_green_parens(lhs);
+                let r = peel_green_parens(rhs);
+                if green_kind(l) == SyntaxKind::METHOD_CALL_EXPR
+                    && green_kind(r) == SyntaxKind::METHOD_CALL_EXPR
+                    && GreenNodeView(l).method_call_name() == Some("starts_with")
+                    && GreenNodeView(r).method_call_name() == Some("ends_with")
+                {
+                    8
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    /// `STMT_LIST` prefilter bitmask:
+    /// - bit 0 (`1`): `bool-ok-or` (last child is expr, second-to-last is un-elsed `IF_EXPR`)
+    /// - bit 1 (`2`): `io-read-to-string` (`LET_STMT` immediately followed by `EXPR_STMT(TRY_EXPR)`)
+    /// - bit 2 (`4`): `build-hasher-hash-one` (`>= 3` non-`ATTR` children including a `LET_STMT`)
+    #[inline]
+    pub(crate) fn stmt_list_green_mask(&self) -> u8 {
+        let mut count = 0usize;
+        let mut prev: Option<&rowan::GreenNodeData> = None;
+        let mut last: Option<&rowan::GreenNodeData> = None;
+        let mut has_let = false;
+        let mut has_let_then_try = false;
+        let mut prev_was_let = false;
+
+        for ch in self.0.children() {
+            let rowan::NodeOrToken::Node(n) = ch else {
+                continue;
+            };
+            let k = green_kind(n);
+            if k == SyntaxKind::ATTR {
+                continue;
+            }
+            count += 1;
+            if prev_was_let
+                && k == SyntaxKind::EXPR_STMT
+                && green_first_expr_child(n).is_some_and(|e| green_kind(e) == SyntaxKind::TRY_EXPR)
+            {
+                has_let_then_try = true;
+            }
+            prev_was_let = k == SyntaxKind::LET_STMT;
+            if prev_was_let {
+                has_let = true;
+            }
+            prev = last;
+            last = Some(n);
+        }
+
+        let mut mask = 0u8;
+        if count >= 2
+            && let (Some(p), Some(l)) = (prev, last)
+            && ast::Expr::can_cast(green_kind(l))
+        {
+            let if_cand = if green_kind(p) == SyntaxKind::EXPR_STMT {
+                green_first_expr_child(p)
+            } else {
+                Some(p)
+            };
+            if let Some(if_n) = if_cand
+                && green_kind(if_n) == SyntaxKind::IF_EXPR
+                && !green_if_has_else(if_n)
+            {
+                mask |= 1;
+            }
+        }
+        if has_let_then_try {
+            mask |= 2;
+        }
+        if count >= 3 && has_let {
+            mask |= 4;
+        }
+        mask
+    }
+
+    /// `IF_EXPR` prefilter bitmask:
+    /// - bit 0 (`1`): `let-chains` (no `else`, `then` block contains single nested `IF_EXPR` without `else`)
+    /// - bit 1 (`2`): `bool-ok-or` (`else` is `BLOCK_EXPR`, condition is not `LET_EXPR`)
+    /// - bit 2 (`4`): `trim-affix` (`else` is `BLOCK_EXPR`, peeled condition is `LET_EXPR`)
+    /// - bit 3 (`8`): `vec-pop-if` / `vec-deque-pop-if` / `option-take-if` (`else` is `BLOCK_EXPR`, cond is `_.is_some_and(_)`)
+    /// - bit 4 (`16`): `int-lowest-highest-one` (`else` is `BLOCK_EXPR`, cond is `==` / `!=` `BIN_EXPR`)
+    #[inline]
+    pub(crate) fn if_expr_green_mask(&self) -> u8 {
+        let mut cond: Option<&rowan::GreenNodeData> = None;
+        let mut then_blk: Option<&rowan::GreenNodeData> = None;
+        let mut has_else_kw = false;
+        let mut else_node: Option<&rowan::GreenNodeData> = None;
+
+        for ch in self.0.children() {
+            match ch {
+                rowan::NodeOrToken::Token(t)
+                    if SyntaxKind::from(t.kind().0) == SyntaxKind::ELSE_KW =>
+                {
+                    has_else_kw = true;
+                }
+                rowan::NodeOrToken::Node(n) if ast::Expr::can_cast(green_kind(n)) => {
+                    if cond.is_none() {
+                        cond = Some(n);
+                    } else if then_blk.is_none() {
+                        then_blk = Some(n);
+                    } else if else_node.is_none() {
+                        else_node = Some(n);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (Some(cond), Some(then_blk)) = (cond, then_blk) else {
+            return 0;
+        };
+
+        if !has_else_kw {
+            // Only `let-chains` accepts an `IF_EXPR` without `else`.
+            let mut stmt_list: Option<&rowan::GreenNodeData> = None;
+            for ch in then_blk.children() {
+                match ch {
+                    rowan::NodeOrToken::Token(t) if !SyntaxKind::from(t.kind().0).is_trivia() => {
+                        return 0;
+                    }
+                    rowan::NodeOrToken::Node(n) => {
+                        if green_kind(n) == SyntaxKind::STMT_LIST && stmt_list.is_none() {
+                            stmt_list = Some(n);
+                        } else {
+                            return 0;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(sl) = stmt_list else { return 0 };
+            let mut only: Option<&rowan::GreenNodeData> = None;
+            for ch in sl.children() {
+                if let rowan::NodeOrToken::Node(n) = ch {
+                    if green_kind(n) == SyntaxKind::ATTR || only.is_some() {
+                        return 0;
+                    }
+                    only = Some(n);
+                }
+            }
+            let Some(only) = only else { return 0 };
+            let inner = if green_kind(only) == SyntaxKind::EXPR_STMT {
+                let Some(e) = green_first_expr_child(only) else {
+                    return 0;
+                };
+                e
+            } else {
+                only
+            };
+            if green_kind(inner) == SyntaxKind::IF_EXPR && !green_if_has_else(inner) {
+                return 1;
+            }
+            return 0;
+        }
+
+        // All remaining `IF_EXPR` rules require `else { ... }` (`BLOCK_EXPR`).
+        if else_node.is_none_or(|e| green_kind(e) != SyntaxKind::BLOCK_EXPR) {
+            return 0;
+        }
+        let peeled_cond = peel_green_parens(cond);
+        let cond_kind = green_kind(peeled_cond);
+        let mut mask = 0u8;
+        if cond_kind == SyntaxKind::LET_EXPR {
+            mask |= 4;
+        } else {
+            if !green_subtree_has_kind(peeled_cond, SyntaxKind::LET_EXPR) {
+                mask |= 2;
+            }
+            if cond_kind == SyntaxKind::METHOD_CALL_EXPR
+                && GreenNodeView(peeled_cond).method_call_name() == Some("is_some_and")
+            {
+                mask |= 8;
+            } else if cond_kind == SyntaxKind::BIN_EXPR {
+                let is_eq_or_neq = peeled_cond.children().any(|ch| {
+                    matches!(
+                        ch,
+                        rowan::NodeOrToken::Token(t)
+                            if matches!(
+                                SyntaxKind::from(t.kind().0),
+                                SyntaxKind::EQ2 | SyntaxKind::NEQ
+                            )
+                    )
+                });
+                if is_eq_or_neq {
+                    mask |= 16;
+                }
+            }
+        }
+        mask
+    }
+
+    /// `BLOCK_EXPR` prefilter for `c-str-literals`: plain `unsafe { call(...) }` with single tail `CALL_EXPR`.
+    #[inline]
+    pub(crate) fn block_expr_is_plain_unsafe_single_call(&self) -> bool {
+        let mut has_unsafe = false;
+        let mut stmt_list: Option<&rowan::GreenNodeData> = None;
+        for ch in self.0.children() {
+            match ch {
+                rowan::NodeOrToken::Token(t) => match SyntaxKind::from(t.kind().0) {
+                    SyntaxKind::UNSAFE_KW => has_unsafe = true,
+                    SyntaxKind::ASYNC_KW
+                    | SyntaxKind::TRY_KW
+                    | SyntaxKind::CONST_KW
+                    | SyntaxKind::GEN_KW => return false,
+                    _ => {}
+                },
+                rowan::NodeOrToken::Node(n) => match green_kind(n) {
+                    SyntaxKind::LABEL => return false,
+                    SyntaxKind::STMT_LIST => stmt_list = Some(n),
+                    _ => {}
+                },
+            }
+        }
+        if !has_unsafe {
+            return false;
+        }
+        let Some(sl) = stmt_list else { return false };
+        let mut single: Option<&rowan::GreenNodeData> = None;
+        for ch in sl.children() {
+            if let rowan::NodeOrToken::Node(n) = ch {
+                if green_kind(n) == SyntaxKind::ATTR || single.is_some() {
+                    return false;
+                }
+                single = Some(n);
+            }
+        }
+        single.is_some_and(|n| green_kind(peel_green_parens(n)) == SyntaxKind::CALL_EXPR)
+    }
+
+    /// `TRY_EXPR` prefilter for `nonzero-min-max` / `nonzero-const-block`: inner expr is `.ok_or(...)`.
+    #[inline]
+    pub(crate) fn try_expr_wraps_ok_or_method(&self) -> bool {
+        green_first_expr_child(self.0).is_some_and(|inner| {
+            let p = peel_green_parens(inner);
+            green_kind(p) == SyntaxKind::METHOD_CALL_EXPR
+                && GreenNodeView(p).method_call_name() == Some("ok_or")
+        })
+    }
+
+    /// `PATH` prefilter for `core-ffi-c-types`: qualified path whose leaf segment starts with `"c_"`.
+    #[inline]
+    pub(crate) fn path_is_std_os_raw_c_type(&self) -> bool {
+        let path_raw = rowan::SyntaxKind(SyntaxKind::PATH.into());
+        if !self
+            .0
+            .children()
+            .any(|ch| matches!(ch, rowan::NodeOrToken::Node(n) if n.kind() == path_raw))
+        {
+            return false;
+        }
+        green_path_leaf_ident(self.0).is_some_and(|leaf| leaf.starts_with("c_"))
+    }
+
+    /// Returns `true` iff an `ATTR` green node contains any `META` descendant with a `TOKEN_TREE`
+    /// child whose path name is not on `fragments.rs`'s non-extractable attribute skip list.
+    pub(crate) fn attr_may_have_extractable_meta(&self) -> bool {
+        fn check_subtree(node: &rowan::GreenNodeData) -> bool {
+            let kind = SyntaxKind::from(node.kind().0);
+            if ast::Meta::can_cast(kind) {
+                let mut has_tt = false;
+                let mut path_node: Option<&rowan::GreenNodeData> = None;
+                for ch in node.children() {
+                    if let rowan::NodeOrToken::Node(cn) = ch {
+                        let ck = SyntaxKind::from(cn.kind().0);
+                        if ck == SyntaxKind::TOKEN_TREE {
+                            has_tt = true;
+                        } else if ck == SyntaxKind::PATH && path_node.is_none() {
+                            path_node = Some(cn);
+                        }
+                    }
+                }
+                if has_tt {
+                    let is_skipped = path_node.is_some_and(green_path_is_skipped_attr_name);
+                    if !is_skipped {
+                        return true;
+                    }
+                }
+            }
+            for ch in node.children() {
+                if let rowan::NodeOrToken::Node(cn) = ch
+                    && check_subtree(cn)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        check_subtree(self.0)
+    }
+}
+
+/// Extracts the normalized outer qualified call leaf name (`qual::leaf(...)`) directly from green children.
+#[inline]
+pub(crate) fn call_expr_qualified_leaf_name_fast(node: &SyntaxNode) -> Option<&str> {
+    GreenNodeView(node.green()).call_expr_qualified_leaf_name()
+}
+
+/// Extracts the normalized outer macro leaf name (`path::mac!(...)`) directly from green children.
+#[inline]
+pub(crate) fn macro_call_leaf_name_fast(node: &SyntaxNode) -> Option<&str> {
+    GreenNodeView(node.green()).macro_call_leaf_name()
+}
+
+fn green_path_is_skipped_attr_name(path: &rowan::GreenNodeData) -> bool {
+    let mut single_tok: Option<&str> = None;
+    let mut stack = [path; 8];
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let cur = stack[sp];
+        for ch in cur.children() {
+            match ch {
+                rowan::NodeOrToken::Node(cn) => {
+                    if sp < stack.len() {
+                        stack[sp] = cn;
+                        sp += 1;
+                    } else {
+                        return false;
+                    }
+                }
+                rowan::NodeOrToken::Token(tok) => {
+                    let k = SyntaxKind::from(tok.kind().0);
+                    if k.is_trivia() {
+                        continue;
+                    }
+                    if single_tok.is_some() {
+                        return false;
+                    }
+                    single_tok = Some(strip_raw_ident(tok.text()));
+                }
+            }
+        }
+    }
+    matches!(
+        single_tok,
+        Some("doc" | "cfg" | "derive" | "repr" | "allow" | "warn" | "deny" | "forbid" | "expect")
+    )
+}
+
+/// Extracts the normalized outer method name (`strip_raw_ident`) of a `METHOD_CALL_EXPR`
+/// directly from its immutable green children with zero red-node allocations.
+#[inline]
+pub(crate) fn method_call_name_fast(node: &SyntaxNode) -> Option<&str> {
+    GreenNodeView(node.green()).method_call_name()
+}
+
+/// Control decision returned by `walk_green_matching`'s zero-allocation green predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GreenDecision {
+    Descend,
+    Skip,
+    MatchAndDescend,
+    MatchAndSkip,
+}
+
+#[inline]
+fn materialize_green_child(
+    parent_red: &SyntaxNode,
+    child_green: &rowan::GreenNodeData,
+    child_idx: usize,
+    child_offset: u32,
+) -> SyntaxNode {
+    let child_len = child_green.text_len();
+    if child_len > 0.into()
+        && let Some(rowan::NodeOrToken::Node(n)) =
+            parent_red.child_or_token_at_range(TextRange::at(child_offset.into(), child_len))
+        && n.index() == child_idx
+    {
+        return n;
+    }
+    parent_red
+        .children_with_tokens()
+        .nth(child_idx)
+        .and_then(|el| el.into_node())
+        .expect("green child index must refer to a SyntaxNode")
+}
+
+#[inline]
+fn green_may_have_child_node(node: &rowan::GreenNodeData) -> bool {
+    let mut iter = node.children();
+    if iter.len() <= 2 {
+        iter.any(|el| matches!(el, rowan::NodeOrToken::Node(_)))
+    } else {
+        true
+    }
+}
+
+/// Walks `root`'s immutable green tree in exact preorder with zero red-tree allocations on
+/// non-matching nodes, lazily materializing red `SyntaxNode`s ONLY along active paths to matched
+/// nodes via O(log N) binary-search `child_or_token_at_range`.
+/// Returns the number of subtrees skipped because their 1-based depth exceeded `max_depth`.
+pub(crate) fn walk_green_matching(
+    root: &SyntaxNode,
+    max_depth: usize,
+    mut decide: impl FnMut(GreenNodeView<'_>) -> GreenDecision,
+    mut on_match: impl FnMut(SyntaxNode),
+) -> usize {
+    struct WalkFrame<'g> {
+        green: &'g rowan::GreenNodeData,
+        child_idx_in_parent: usize,
+        offset: u32,
+        children: rowan::Children<'g>,
+        next_child_idx: usize,
+        next_child_offset: u32,
+        red: Option<SyntaxNode>,
+    }
+
+    fn materialize_top(stack: &mut [WalkFrame<'_>]) -> SyntaxNode {
+        let mut ready = stack.len() - 1;
+        while stack[ready].red.is_none() {
+            ready -= 1;
+        }
+        for k in (ready + 1)..stack.len() {
+            let parent_red = stack[k - 1]
+                .red
+                .as_ref()
+                .expect("ancestor red node materialized");
+            let child_red = materialize_green_child(
+                parent_red,
+                stack[k].green,
+                stack[k].child_idx_in_parent,
+                stack[k].offset,
+            );
+            stack[k].red = Some(child_red);
+        }
+        stack
+            .last()
+            .and_then(|f| f.red.as_ref())
+            .expect("top red node materialized")
+            .clone()
+    }
+
+    if 1 > max_depth {
+        return 1;
+    }
+    let root_green = root.green();
+    let root_offset: u32 = root.text_range().start().into();
+    match decide(GreenNodeView(root_green)) {
+        GreenDecision::Skip => return 0,
+        GreenDecision::MatchAndSkip => {
+            on_match(root.clone());
+            return 0;
+        }
+        GreenDecision::MatchAndDescend => {
+            on_match(root.clone());
+        }
+        GreenDecision::Descend => {}
+    }
+
+    let mut skipped_deep = 0usize;
+    let mut stack: Vec<WalkFrame<'_>> = Vec::with_capacity(64);
+    stack.push(WalkFrame {
+        green: root_green,
+        child_idx_in_parent: 0,
+        offset: root_offset,
+        children: root_green.children(),
+        next_child_idx: 0,
+        next_child_offset: root_offset,
+        red: Some(root.clone()),
+    });
+
+    while let Some(top) = stack.last_mut() {
+        let Some(child) = top.children.next() else {
+            stack.pop();
+            continue;
+        };
+        let child_idx = top.next_child_idx;
+        let child_offset = top.next_child_offset;
+        top.next_child_idx += 1;
+        let child_len: u32 = child.text_len().into();
+        top.next_child_offset = child_offset + child_len;
+
+        let rowan::NodeOrToken::Node(child_green) = child else {
+            continue;
+        };
+
+        let child_depth = stack.len() + 1;
+        if child_depth > max_depth {
+            skipped_deep += 1;
+            continue;
+        }
+
+        match decide(GreenNodeView(child_green)) {
+            GreenDecision::Skip => {}
+            GreenDecision::Descend => {
+                if green_may_have_child_node(child_green) {
+                    stack.push(WalkFrame {
+                        green: child_green,
+                        child_idx_in_parent: child_idx,
+                        offset: child_offset,
+                        children: child_green.children(),
+                        next_child_idx: 0,
+                        next_child_offset: child_offset,
+                        red: None,
+                    });
+                }
+            }
+            GreenDecision::MatchAndSkip => {
+                let parent_red = materialize_top(&mut stack);
+                let child_red =
+                    materialize_green_child(&parent_red, child_green, child_idx, child_offset);
+                on_match(child_red);
+            }
+            GreenDecision::MatchAndDescend => {
+                if green_may_have_child_node(child_green) {
+                    stack.push(WalkFrame {
+                        green: child_green,
+                        child_idx_in_parent: child_idx,
+                        offset: child_offset,
+                        children: child_green.children(),
+                        next_child_idx: 0,
+                        next_child_offset: child_offset,
+                        red: None,
+                    });
+                    let node = materialize_top(&mut stack);
+                    on_match(node);
+                } else {
+                    let parent_red = materialize_top(&mut stack);
+                    let child_red =
+                        materialize_green_child(&parent_red, child_green, child_idx, child_offset);
+                    on_match(child_red);
+                }
+            }
+        }
+    }
+
+    skipped_deep
+}
+
+/// Zero-red-node green-tree collector for adjacent doc comment groups that contain at least one
+/// fenced code block marker (` ``` ` or `~~~`). Only materializes the enclosing non-`DOC_COMMENT`
+/// `host_node` for groups that actually have a fence marker, avoiding full-file red-tree traversal.
+pub(crate) fn for_each_fenced_doc_group_green(
+    file_root: &SyntaxNode,
+    mut on_group: impl FnMut(SyntaxNode, &[(usize, &str)]),
+) {
+    struct DocFrame<'g> {
+        green: &'g rowan::GreenNodeData,
+        child_idx: usize,
+        offset: u32,
+        children: rowan::Children<'g>,
+        next_child_idx: usize,
+        next_child_offset: u32,
+    }
+
+    let root_green = file_root.green();
+    let root_offset: u32 = file_root.text_range().start().into();
+    let mut stack: Vec<DocFrame<'_>> = Vec::with_capacity(64);
+    stack.push(DocFrame {
+        green: root_green,
+        child_idx: 0,
+        offset: root_offset,
+        children: root_green.children(),
+        next_child_idx: 0,
+        next_child_offset: root_offset,
+    });
+
+    let mut current_tokens: Vec<(usize, &str)> = Vec::new();
+    let mut current_kind: Option<SyntaxKind> = None;
+    let mut has_fence = false;
+    let mut owner_path: Vec<(usize, u32, &rowan::GreenNodeData)> = Vec::new();
+
+    let mut flush = |tokens: &mut Vec<(usize, &str)>,
+                     kind: &mut Option<SyntaxKind>,
+                     fence: &mut bool,
+                     path: &mut Vec<(usize, u32, &rowan::GreenNodeData)>| {
+        if !tokens.is_empty() && *fence {
+            let mut host = file_root.clone();
+            for &(c_idx, c_off, c_green) in path.iter() {
+                host = materialize_green_child(&host, c_green, c_idx, c_off);
+            }
+            on_group(host, tokens.as_slice());
+        }
+        tokens.clear();
+        *kind = None;
+        *fence = false;
+        path.clear();
+    };
+
+    while let Some(top) = stack.last_mut() {
+        let Some(child) = top.children.next() else {
+            stack.pop();
+            continue;
+        };
+        let child_idx = top.next_child_idx;
+        let child_offset = top.next_child_offset;
+        top.next_child_idx += 1;
+        let child_len: u32 = child.text_len().into();
+        top.next_child_offset = child_offset + child_len;
+
+        match child {
+            rowan::NodeOrToken::Node(child_green) => {
+                stack.push(DocFrame {
+                    green: child_green,
+                    child_idx,
+                    offset: child_offset,
+                    children: child_green.children(),
+                    next_child_idx: 0,
+                    next_child_offset: child_offset,
+                });
+            }
+            rowan::NodeOrToken::Token(tok) => {
+                let tk = SyntaxKind::from(tok.kind().0);
+                match tk {
+                    SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT => {
+                        if current_kind.is_some_and(|prev| prev != tk) {
+                            flush(
+                                &mut current_tokens,
+                                &mut current_kind,
+                                &mut has_fence,
+                                &mut owner_path,
+                            );
+                        }
+                        if current_tokens.is_empty() {
+                            current_kind = Some(tk);
+                            let mut owner_depth = 0usize;
+                            for (idx, frame) in stack.iter().enumerate().rev() {
+                                if SyntaxKind::from(frame.green.kind().0) != SyntaxKind::DOC_COMMENT
+                                {
+                                    owner_depth = idx;
+                                    break;
+                                }
+                            }
+                            owner_path.clear();
+                            for frame in &stack[1..=owner_depth] {
+                                owner_path.push((frame.child_idx, frame.offset, frame.green));
+                            }
+                        }
+                        let text = tok.text();
+                        if !has_fence && has_doc_fence_marker(text) {
+                            has_fence = true;
+                        }
+                        current_tokens.push((child_offset as usize, text));
+                    }
+                    SyntaxKind::WHITESPACE => {
+                        if !current_tokens.is_empty() {
+                            let mut nl = 0usize;
+                            for &b in tok.text().as_bytes() {
+                                if b == b'\n' {
+                                    nl += 1;
+                                    if nl >= 2 {
+                                        flush(
+                                            &mut current_tokens,
+                                            &mut current_kind,
+                                            &mut has_fence,
+                                            &mut owner_path,
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if !current_tokens.is_empty() {
+                            flush(
+                                &mut current_tokens,
+                                &mut current_kind,
+                                &mut has_fence,
+                                &mut owner_path,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    flush(
+        &mut current_tokens,
+        &mut current_kind,
+        &mut has_fence,
+        &mut owner_path,
+    );
+}
+
+#[inline]
+fn is_attachable_trivia_owner(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::CONST
+            | SyntaxKind::ENUM
+            | SyntaxKind::FN
+            | SyntaxKind::IMPL
+            | SyntaxKind::MACRO_CALL
+            | SyntaxKind::MACRO_DEF
+            | SyntaxKind::MACRO_RULES
+            | SyntaxKind::MODULE
+            | SyntaxKind::RECORD_FIELD
+            | SyntaxKind::STATIC
+            | SyntaxKind::STRUCT
+            | SyntaxKind::TRAIT
+            | SyntaxKind::TUPLE_FIELD
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::UNION
+            | SyntaxKind::USE
+            | SyntaxKind::VARIANT
+            | SyntaxKind::EXTERN_CRATE
+    )
+}
+
+#[inline]
+fn is_outer_comment(text: &str) -> bool {
+    if text.starts_with("////") || text.starts_with("/***") {
+        return false;
+    }
+    text.starts_with("///") || text.starts_with("/**")
+}
+
+#[inline]
+fn is_inner_comment(text: &str) -> bool {
+    text.starts_with("//!") || text.starts_with("/*!")
+}
+
+#[inline]
+fn count_attached_trivias(lexed: &LexedStr<'_>, start: usize, end: usize) -> usize {
+    let mut res = 0usize;
+    let mut i = 0usize;
+    let mut cur = end;
+    while cur > start {
+        cur -= 1;
+        let kind = lexed.kind(cur);
+        let text = lexed.text(cur);
+        match kind {
+            SyntaxKind::WHITESPACE if text.contains("\n\n") => {
+                if cur > start
+                    && lexed.kind(cur - 1) == SyntaxKind::COMMENT
+                    && is_outer_comment(lexed.text(cur - 1))
+                {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            SyntaxKind::COMMENT => {
+                if is_inner_comment(text) {
+                    break;
+                }
+                res = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    res
+}
+
+/// Static-dispatch equivalent of `LexedStr::intersperse_trivia` directly driving `FastGreenBuilder`
+/// without `dyn FnMut` indirect calls per token/node.
+fn build_green_from_lexed_output(
+    lexed: &LexedStr<'_>,
+    parser_output: &Output,
+    builder: &mut FastGreenBuilder<'_>,
+) -> usize {
+    #[derive(Clone, Copy)]
+    enum State {
+        PendingEnter,
+        Normal,
+        PendingExit,
+    }
+
+    let lexed_len = lexed.len();
+    let mut pos = 0usize;
+    let mut state = State::PendingEnter;
+    let mut error_count = 0usize;
+
+    #[inline]
+    fn eat_trivias(
+        lexed: &LexedStr<'_>,
+        lexed_len: usize,
+        pos: &mut usize,
+        builder: &mut FastGreenBuilder<'_>,
+    ) {
+        while *pos < lexed_len {
+            let kind = lexed.kind(*pos);
+            if !kind.is_trivia() {
+                break;
+            }
+            let text = lexed.range_text(*pos..*pos + 1);
+            *pos += 1;
+            builder.token(kind, text);
+        }
+    }
+
+    #[inline]
+    fn eat_n_trivias(
+        lexed: &LexedStr<'_>,
+        pos: &mut usize,
+        n: usize,
+        builder: &mut FastGreenBuilder<'_>,
+    ) {
+        for _ in 0..n {
+            let kind = lexed.kind(*pos);
+            debug_assert!(kind.is_trivia());
+            let text = lexed.range_text(*pos..*pos + 1);
+            *pos += 1;
+            builder.token(kind, text);
+        }
+    }
+
+    for event in parser_output.iter() {
+        match event {
+            Step::Token {
+                kind,
+                n_input_tokens,
+            } => {
+                match std::mem::replace(&mut state, State::Normal) {
+                    State::PendingEnter => unreachable!(),
+                    State::PendingExit => builder.finish_node(),
+                    State::Normal => (),
+                }
+                eat_trivias(lexed, lexed_len, &mut pos, builder);
+                let n = n_input_tokens as usize;
+                let text = lexed.range_text(pos..pos + n);
+                pos += n;
+                builder.token(kind, text);
+            }
+            Step::FloatSplit {
+                ends_in_dot: has_pseudo_dot,
+            } => {
+                match std::mem::replace(&mut state, State::Normal) {
+                    State::PendingEnter => unreachable!(),
+                    State::PendingExit => builder.finish_node(),
+                    State::Normal => (),
+                }
+                eat_trivias(lexed, lexed_len, &mut pos, builder);
+                let text = lexed.range_text(pos..pos + 1);
+                match text.split_once('.') {
+                    Some((left, right)) => {
+                        assert!(!left.is_empty());
+                        builder.start_node(SyntaxKind::NAME_REF);
+                        builder.token(SyntaxKind::INT_NUMBER, left);
+                        builder.finish_node();
+                        // Move exit up; original exit was elided by parser.
+                        builder.finish_node();
+                        builder.token(SyntaxKind::DOT, ".");
+                        if has_pseudo_dot {
+                            assert!(right.is_empty(), "{left}.{right}");
+                            state = State::Normal;
+                        } else {
+                            assert!(!right.is_empty(), "{left}.{right}");
+                            builder.start_node(SyntaxKind::NAME_REF);
+                            builder.token(SyntaxKind::INT_NUMBER, right);
+                            builder.finish_node();
+                            state = State::PendingExit;
+                        }
+                    }
+                    None => {
+                        error_count += 1;
+                        builder.start_node(SyntaxKind::ERROR);
+                        builder.token(SyntaxKind::FLOAT_NUMBER, text);
+                        builder.finish_node();
+                        builder.finish_node();
+                        state = if has_pseudo_dot {
+                            State::Normal
+                        } else {
+                            State::PendingExit
+                        };
+                    }
+                }
+                pos += 1;
+            }
+            Step::Enter { kind } => {
+                match std::mem::replace(&mut state, State::Normal) {
+                    State::PendingEnter => {
+                        builder.start_node(kind);
+                        continue;
+                    }
+                    State::PendingExit => builder.finish_node(),
+                    State::Normal => (),
+                }
+                if pos < lexed_len && lexed.kind(pos).is_trivia() {
+                    if is_attachable_trivia_owner(kind) {
+                        let mut end = pos + 1;
+                        while end < lexed_len && lexed.kind(end).is_trivia() {
+                            end += 1;
+                        }
+                        let n_trivias = end - pos;
+                        let n_attached = count_attached_trivias(lexed, pos, end);
+                        eat_n_trivias(lexed, &mut pos, n_trivias - n_attached, builder);
+                        builder.start_node(kind);
+                        eat_n_trivias(lexed, &mut pos, n_attached, builder);
+                    } else {
+                        eat_trivias(lexed, lexed_len, &mut pos, builder);
+                        builder.start_node(kind);
+                    }
+                } else {
+                    builder.start_node(kind);
+                }
+            }
+            Step::Exit => match std::mem::replace(&mut state, State::PendingExit) {
+                State::PendingEnter => unreachable!(),
+                State::PendingExit => builder.finish_node(),
+                State::Normal => (),
+            },
+            Step::Error { .. } => {
+                error_count += 1;
+            }
+        }
+    }
+
+    match state {
+        State::PendingExit => {
+            eat_trivias(lexed, lexed_len, &mut pos, builder);
+            builder.finish_node();
+        }
+        State::PendingEnter | State::Normal => unreachable!(),
+    }
+
+    error_count
+}
+
+/// Parses a complete Rust source text (after stripping UTF-8 BOM if any) using `edition`.
+///
+/// Builds the `rowan::GreenNode` via `FastGreenBuilder` instead of `ra_ap_syntax::Parse<T>`,
+/// avoiding `ParseNodeDropper`'s 100 ms deferred-drop memory retention thread,
+/// `ra_ap_syntax::validation::validate`'s extra full red-tree pass, and `NodeCache`'s recursive
+/// `node_hash` rehashing.
+pub(crate) fn parse_source_file(body: &str, edition: RustEdition) -> ParsedSource {
+    let ra_ed = edition.to_ra();
+    let lexed = LexedStr::new(ra_ed, body);
+    let parser_input = lexed.to_input(ra_ed);
+    let parser_output = TopEntryPoint::SourceFile.parse(&parser_input);
+    drop(parser_input);
+
+    let mut error_count = 0usize;
+    let green = with_fast_green_builder(lexed.len(), |builder| {
+        error_count = build_green_from_lexed_output(&lexed, &parser_output, builder);
+        builder.finish()
+    });
+    error_count += lexed.errors().count();
+
+    ParsedSource {
+        root: SyntaxNode::new_root(green),
+        error_count,
+    }
+}
+
+/// Result of lexing and parsing a source file into `ra_ap_parser::Output` plus a precomputed
+/// `GreenTokenSummaryData`, BEFORE building any `rowan::GreenNode` heap tree.
+///
+/// Callers can check whether any rule or doc pass actually needs the AST and drop this handle
+/// directly without ever running `FastGreenBuilder` or dropping a `GreenNode` tree.
+pub(crate) struct LazyParsedSource<'a> {
+    lexed: LexedStr<'a>,
+    parser_output: Output,
+    pub(crate) error_count: usize,
+    pub(crate) saw_float_split: bool,
+}
+
+impl LazyParsedSource<'_> {
+    /// Materializes the `rowan::GreenNode` and `SyntaxNode` root using static-dispatch
+    /// `build_green_from_lexed_output`.
+    pub(crate) fn materialize_green(self) -> ParsedSource {
+        let mut error_count = 0usize;
+        let green = with_fast_green_builder(self.lexed.len(), |builder| {
+            error_count = build_green_from_lexed_output(&self.lexed, &self.parser_output, builder);
+            builder.finish()
+        });
+        error_count += self.lexed.errors().count();
+        ParsedSource {
+            root: SyntaxNode::new_root(green),
+            error_count,
+        }
+    }
+}
+
+/// Fused lex -> `Input` + lexical summary + `TopEntryPoint::SourceFile.parse` + linear `Output`
+/// summary scan, deferring `rowan::GreenNode` construction until `LazyParsedSource::materialize_green`.
+pub(crate) fn parse_source_file_lazy<'a>(
+    body: &'a str,
+    edition: RustEdition,
+    collect_string_ranges: bool,
+    ident_lookup: &CompiledIdentTable,
+) -> (LazyParsedSource<'a>, GreenTokenSummaryData) {
+    let ra_ed = edition.to_ra();
+    let lexed = LexedStr::new(ra_ed, body);
+    let lexed_len = lexed.len();
+
+    let mut summary = GreenTokenSummaryData {
+        ident_bits: [0u64; 8],
+        token_kinds: [0u64; 8],
+        has_macro_or_attr_tt: false,
+        has_fenced_doc_comment: false,
+        has_msrv_attr_ident: false,
+        string_token_ranges: Vec::new(),
+    };
+
+    // Build `ra_ap_parser::Input` in the exact same loop as lexical summary collection so
+    // `LexedStr` is scanned once and `ident_lookup.record_ident` hits hot L1 token slices.
+    let mut input = Input::with_capacity(lexed_len);
+    let mut was_joint = false;
+    for i in 0..lexed_len {
+        let kind = lexed.kind(i);
+        if kind.is_trivia() {
+            was_joint = false;
+            let k_idx = kind as usize;
+            if k_idx < 512 {
+                summary.token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
+            }
+        } else if kind == SyntaxKind::IDENT {
+            let token_text = lexed.text(i);
+            ident_lookup.record_ident(
+                strip_raw_ident(token_text),
+                &mut summary.ident_bits,
+                &mut summary.has_msrv_attr_ident,
+            );
+            input.push_ident(
+                SyntaxKind::from_contextual_keyword(token_text, ra_ed).unwrap_or(SyntaxKind::IDENT),
+                ra_ed,
+            );
+        } else {
+            if is_ident_like(kind) {
+                ident_lookup.record_ident(
+                    strip_raw_ident(lexed.text(i)),
+                    &mut summary.ident_bits,
+                    &mut summary.has_msrv_attr_ident,
+                );
+            } else if collect_string_ranges
+                && matches!(
+                    kind,
+                    SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING
+                )
+            {
+                let r = lexed.text_range(i);
+                summary.string_token_ranges.push(TextRange::new(
+                    (r.start as u32).into(),
+                    (r.end as u32).into(),
+                ));
+            } else if !summary.has_fenced_doc_comment
+                && matches!(
+                    kind,
+                    SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT
+                )
+                && has_doc_fence_marker(lexed.text(i))
+            {
+                summary.has_fenced_doc_comment = true;
+            }
+            if was_joint {
+                input.was_joint();
+            }
+            input.push(kind, ra_ed);
+            if kind == SyntaxKind::FLOAT_NUMBER {
+                if !lexed.text(i).ends_with('.') {
+                    input.was_joint();
+                } else {
+                    was_joint = false;
+                }
+            } else {
+                was_joint = true;
+            }
+        }
+    }
+
+    let parser_output = TopEntryPoint::SourceFile.parse(&input);
+    drop(input);
+
+    // Linear scan over flat `Output` events to collect exact post-parse `token_kinds`,
+    // `has_macro_or_attr_tt`, `parser_errors`, and `saw_float_split` without allocating GreenNodes.
+    #[derive(Clone, Copy)]
+    enum ScanState {
+        PendingEnter,
+        Normal,
+        PendingExit,
+    }
+
+    let mut stack_inline = [SyntaxKind::TOMBSTONE; 128];
+    let mut stack_len = 0usize;
+    let mut stack_overflow: Vec<SyntaxKind> = Vec::new();
+    let mut state = ScanState::PendingEnter;
+    let mut parser_errors = 0usize;
+    let mut saw_float_split = false;
+
+    #[inline]
+    fn stack_push(
+        inline: &mut [SyntaxKind; 128],
+        len: &mut usize,
+        overflow: &mut Vec<SyntaxKind>,
+        k: SyntaxKind,
+    ) {
+        if *len < inline.len() {
+            inline[*len] = k;
+        } else {
+            overflow.push(k);
+        }
+        *len += 1;
+    }
+
+    #[inline]
+    fn stack_pop(len: &mut usize, overflow: &mut Vec<SyntaxKind>) {
+        if *len > 0 {
+            *len -= 1;
+            if *len >= 128 {
+                overflow.pop();
+            }
+        }
+    }
+
+    #[inline]
+    fn stack_last(
+        inline: &[SyntaxKind; 128],
+        len: usize,
+        overflow: &[SyntaxKind],
+    ) -> Option<SyntaxKind> {
+        if len == 0 {
+            None
+        } else if len <= inline.len() {
+            Some(inline[len - 1])
+        } else {
+            overflow.last().copied()
+        }
+    }
+
+    for event in parser_output.iter() {
+        match event {
+            Step::Token { kind, .. } => {
+                if matches!(state, ScanState::PendingExit) {
+                    stack_pop(&mut stack_len, &mut stack_overflow);
+                }
+                state = ScanState::Normal;
+                let k_idx = kind as usize;
+                if k_idx < 512 {
+                    summary.token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
+                }
+            }
+            Step::FloatSplit { ends_in_dot } => {
+                saw_float_split = true;
+                if matches!(state, ScanState::PendingExit) {
+                    stack_pop(&mut stack_len, &mut stack_overflow);
+                }
+                // `do_float_split` moves the enclosing exit up by one node.
+                stack_pop(&mut stack_len, &mut stack_overflow);
+                state = if ends_in_dot {
+                    ScanState::Normal
+                } else {
+                    ScanState::PendingExit
+                };
+                for tk in [
+                    SyntaxKind::INT_NUMBER,
+                    SyntaxKind::DOT,
+                    SyntaxKind::FLOAT_NUMBER,
+                ] {
+                    let k_idx = tk as usize;
+                    summary.token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
+                }
+            }
+            Step::Enter { kind } => {
+                if matches!(state, ScanState::PendingExit) {
+                    stack_pop(&mut stack_len, &mut stack_overflow);
+                }
+                state = ScanState::Normal;
+                if kind == SyntaxKind::TOKEN_TREE
+                    && let Some(parent_kind) = stack_last(&stack_inline, stack_len, &stack_overflow)
+                    && (parent_kind == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(parent_kind))
+                {
+                    summary.has_macro_or_attr_tt = true;
+                }
+                stack_push(&mut stack_inline, &mut stack_len, &mut stack_overflow, kind);
+            }
+            Step::Exit => {
+                if matches!(state, ScanState::PendingExit) {
+                    stack_pop(&mut stack_len, &mut stack_overflow);
+                }
+                state = ScanState::PendingExit;
+            }
+            Step::Error { .. } => {
+                parser_errors += 1;
+            }
+        }
+    }
+
+    let error_count = parser_errors + lexed.errors().count();
+    (
+        LazyParsedSource {
+            lexed,
+            parser_output,
+            error_count,
+            saw_float_split,
+        },
+        summary,
+    )
+}
+
+/// Single-pass fused parse + token summary builder (eagerly materializing the `GreenNode` tree).
+#[cfg(test)]
+pub(crate) fn parse_source_file_with_summary(
+    body: &str,
+    edition: RustEdition,
+    collect_string_ranges: bool,
+    ident_lookup: &CompiledIdentTable,
+) -> (ParsedSource, GreenTokenSummaryData) {
+    let (lazy, summary) =
+        parse_source_file_lazy(body, edition, collect_string_ranges, ident_lookup);
+    (lazy.materialize_green(), summary)
 }
 
 /// Entry points used for fragment parsing.
@@ -295,8 +2622,66 @@ pub(crate) fn parse_snippet(
         .ok_or_else(|| format!("failed to parse snippet as {entry:?}"))
 }
 
+/// Reusable scratch stacks for fragment green-tree construction within a file or macro.
+/// Eliminates both per-fragment Vec allocations and `rowan::NodeCache`'s recursive `node_hash`.
+pub(crate) struct FragmentNodeCache {
+    parents: Vec<(rowan::SyntaxKind, usize)>,
+    children: Vec<RowanGreenElement>,
+}
+
+impl FragmentNodeCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            parents: Vec::with_capacity(32),
+            children: Vec::with_capacity(128),
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.parents.clear();
+        self.children.clear();
+    }
+
+    #[inline]
+    fn start_node(&mut self, kind: SyntaxKind) {
+        let len = self.children.len();
+        self.parents.push((rowan::SyntaxKind(kind.into()), len));
+    }
+
+    #[inline]
+    fn token(&mut self, caches: &ThreadTokenCaches, kind: SyntaxKind, text: &str) {
+        let tok = caches
+            .lookup(kind, text)
+            .unwrap_or_else(|| rowan::GreenToken::new(rowan::SyntaxKind(kind.into()), text));
+        self.children.push(rowan::NodeOrToken::Token(tok));
+    }
+
+    #[inline]
+    fn finish_node(&mut self) -> bool {
+        let Some((kind, first_child)) = self.parents.pop() else {
+            return false;
+        };
+        let node = rowan::GreenNode::new(kind, self.children.drain(first_child..));
+        self.children.push(rowan::NodeOrToken::Node(node));
+        true
+    }
+
+    #[inline]
+    fn finish(&mut self) -> Option<rowan::GreenNode> {
+        if !self.parents.is_empty() || self.children.len() != 1 {
+            self.clear();
+            return None;
+        }
+        match self.children.pop() {
+            Some(rowan::NodeOrToken::Node(node)) => Some(node),
+            _ => None,
+        }
+    }
+}
+
 /// Single-lex token buffer over a `&str` (`LexedStr`), supporting O(1)-sliced fragment parsing
-/// that checks `Output` errors BEFORE allocating `SyntaxTreeBuilder`.
+/// that checks `Output` errors BEFORE allocating `GreenNodeBuilder`.
 pub(crate) struct LexedBuffer<'a> {
     raw: &'a str,
     lexed: LexedStr<'a>,
@@ -328,6 +2713,40 @@ impl<'a> LexedBuffer<'a> {
     }
 
     #[inline]
+    pub(crate) fn has_error(&self, idx: usize) -> bool {
+        self.lexed.error(idx).is_some()
+    }
+
+    /// Returns `true` when token `idx` is a single atomic literal guaranteed to parse cleanly as
+    /// `TopEntryPoint::Expr` with zero errors (when `has_error(idx)` is false).
+    #[inline]
+    pub(crate) fn is_atomic_literal(&self, idx: usize) -> bool {
+        !self.has_error(idx)
+            && matches!(
+                self.lexed.kind(idx),
+                SyntaxKind::INT_NUMBER
+                    | SyntaxKind::FLOAT_NUMBER
+                    | SyntaxKind::STRING
+                    | SyntaxKind::BYTE_STRING
+                    | SyntaxKind::C_STRING
+                    | SyntaxKind::CHAR
+                    | SyntaxKind::BYTE
+                    | SyntaxKind::TRUE_KW
+                    | SyntaxKind::FALSE_KW
+            )
+    }
+
+    /// Returns `true` when token `idx` is a plain non-contextual `IDENT` guaranteed to parse cleanly
+    /// as a single-segment `PATH_EXPR` under `TopEntryPoint::Expr`.
+    #[inline]
+    pub(crate) fn is_plain_ident(&self, idx: usize) -> bool {
+        !self.has_error(idx)
+            && self.lexed.kind(idx) == SyntaxKind::IDENT
+            && SyntaxKind::from_contextual_keyword(self.lexed.text(idx), self.edition.to_ra())
+                .is_none()
+    }
+
+    #[inline]
     pub(crate) fn text(&self, idx: usize) -> &'a str {
         &self.raw[self.lexed.text_range(idx)]
     }
@@ -336,17 +2755,82 @@ impl<'a> LexedBuffer<'a> {
     pub(crate) fn text_range(&self, idx: usize) -> Range<usize> {
         self.lexed.text_range(idx)
     }
+}
 
-    /// Parses a token subrange `tok_range` (`tok_lo..tok_hi`) using `entry`.
-    /// Increments `budget_counter` by the number of tokens inspected (`tok_hi - tok_lo`).
-    /// Returns `Some((root_node, byte_start_in_buffer))` iff zero lex errors and zero parser
-    /// errors occurred, without allocating `SyntaxTreeBuilder` on failed candidates.
+/// Active rule filter passed into `LexedBuffer::parse_slice_checked` so fragments that parse
+/// cleanly with zero errors, zero nested `MACRO_CALL`/`ATTR`, depth <= `MAX_AST_DEPTH`, and zero
+/// active rule root kinds skip `GreenNode`/`SyntaxNode` allocation completely while keeping exact
+/// fragment accounting.
+#[derive(Clone, Copy)]
+pub(crate) struct FragmentFilter<'a> {
+    pub active_kinds_mask: [u64; 8],
+    pub method_wildcard: bool,
+    pub method_names: &'a [(&'static str, u16, u16)],
+}
+
+/// Outcome of `LexedBuffer::parse_slice_checked`.
+pub(crate) enum SliceParseOutcome {
+    /// Failed to lex/parse cleanly over the full slice.
+    Failed,
+    /// Parsed cleanly over the full slice with zero errors, depth <= `MAX_AST_DEPTH`, no nested
+    /// `MACRO_CALL`/`ATTR`, and no possible active rule match; `GreenNode`/`SyntaxNode` was skipped.
+    ParsedSkipped,
+    /// Parsed cleanly and materialized as a `SyntaxNode`.
+    ParsedNode {
+        root: SyntaxNode,
+        byte_start: usize,
+        has_nested_macro_or_attr: bool,
+    },
+}
+
+#[inline]
+fn slice_has_any_method_name(
+    lexed: &LexedStr<'_>,
+    tok_range: Range<usize>,
+    method_names: &[(&'static str, u16, u16)],
+) -> bool {
+    for idx in tok_range {
+        if is_ident_like(lexed.kind(idx)) {
+            let norm = strip_raw_ident(lexed.text(idx));
+            let nlen = norm.len();
+            if method_names
+                .iter()
+                .any(|&(m, _, _)| m.len() == nlen && m == norm)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl<'a> LexedBuffer<'a> {
+    /// Parses a token subrange `tok_range` (`tok_lo..tok_hi`) using `entry` with an ephemeral cache.
     pub(crate) fn parse_slice(
+        &self,
+        tok_range: Range<usize>,
+        entry: FragmentEntryPoint,
+        budget_counter: &mut usize,
+    ) -> Option<(SyntaxNode, usize)> {
+        let mut cache = FragmentNodeCache::new();
+        match self.parse_slice_checked(tok_range, entry, budget_counter, &mut cache, None) {
+            SliceParseOutcome::ParsedNode {
+                root, byte_start, ..
+            } => Some((root, byte_start)),
+            SliceParseOutcome::Failed | SliceParseOutcome::ParsedSkipped => None,
+        }
+    }
+
+    /// Parses a token subrange `tok_range` (`tok_lo..tok_hi`) using `entry`, reusing `cache`
+    /// across fragments, checking `Output` errors and `filter` BEFORE building any `GreenNode`.
+    pub(crate) fn parse_slice_checked(
         &self,
         mut tok_range: Range<usize>,
         entry: FragmentEntryPoint,
         budget_counter: &mut usize,
-    ) -> Option<(SyntaxNode, usize)> {
+        cache: &mut FragmentNodeCache,
+        filter: Option<&FragmentFilter<'_>>,
+    ) -> SliceParseOutcome {
         let ra_ed = self.edition.to_ra();
         // Trim leading and trailing trivia so `root.text_range()` starts at the first real token
         // (or outer doc comment) and ends at the last real token.
@@ -357,7 +2841,7 @@ impl<'a> LexedBuffer<'a> {
             tok_range.end -= 1;
         }
         if tok_range.is_empty() {
-            return None;
+            return SliceParseOutcome::Failed;
         }
 
         let span_tokens = tok_range.end - tok_range.start;
@@ -366,7 +2850,7 @@ impl<'a> LexedBuffer<'a> {
         // Reject slices containing lexer errors immediately.
         for idx in tok_range.clone() {
             if self.lexed.error(idx).is_some() {
-                return None;
+                return SliceParseOutcome::Failed;
             }
         }
 
@@ -401,25 +2885,187 @@ impl<'a> LexedBuffer<'a> {
             }
         }
 
-        if input.len() == 0 {
-            return None;
+        let input_len = input.len();
+        if input_len == 0 {
+            return SliceParseOutcome::Failed;
         }
 
         let output = entry.to_ra().parse(&input);
 
-        // Check `Output` for ANY grammar error BEFORE allocating `SyntaxTreeBuilder`!
+        // Single linear pass over `Output`: verify zero grammar errors, full token consumption,
+        // balanced single-root tree, max depth, nested `MACRO_CALL`/`ATTR` presence, and active
+        // rule root-kind overlap BEFORE allocating any `GreenNode` / `SyntaxNode`.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum CheckState {
+            PendingEnter,
+            Normal,
+            PendingExit,
+        }
+
+        let mut state = CheckState::PendingEnter;
+        let mut depth = 0usize;
+        let mut max_depth = 0usize;
+        let mut top_level_items = 0usize;
+        let mut consumed_input = 0usize;
+        let mut saw_float_split = false;
+        let mut has_nested_macro_or_attr = false;
+        let mut saw_active_non_method = false;
+        let mut saw_method_call = false;
+        let mut root_kind: Option<SyntaxKind> = None;
+
         for step in output.iter() {
-            if matches!(step, Step::Error { .. }) {
-                return None;
+            match step {
+                Step::Error { .. } => return SliceParseOutcome::Failed,
+                Step::Enter { kind } => {
+                    if kind == SyntaxKind::ERROR {
+                        return SliceParseOutcome::Failed;
+                    }
+                    match state {
+                        CheckState::PendingEnter => {
+                            root_kind = Some(kind);
+                            top_level_items += 1;
+                            depth = 1;
+                            max_depth = 1;
+                            state = CheckState::Normal;
+                        }
+                        CheckState::PendingExit => {
+                            if depth == 0 {
+                                return SliceParseOutcome::Failed;
+                            }
+                            depth -= 1;
+                            if depth == 0 {
+                                top_level_items += 1;
+                            }
+                            depth += 1;
+                            max_depth = max_depth.max(depth);
+                            state = CheckState::Normal;
+                        }
+                        CheckState::Normal => {
+                            if depth == 0 {
+                                top_level_items += 1;
+                            }
+                            depth += 1;
+                            max_depth = max_depth.max(depth);
+                        }
+                    }
+                    if matches!(kind, SyntaxKind::MACRO_CALL | SyntaxKind::ATTR) {
+                        has_nested_macro_or_attr = true;
+                    }
+                    if let Some(f) = filter {
+                        let k_idx = kind as usize;
+                        if k_idx < 512
+                            && (f.active_kinds_mask[k_idx / 64] & (1u64 << (k_idx % 64))) != 0
+                        {
+                            if kind == SyntaxKind::METHOD_CALL_EXPR {
+                                saw_method_call = true;
+                            } else {
+                                saw_active_non_method = true;
+                            }
+                        }
+                    }
+                }
+                Step::Token {
+                    kind,
+                    n_input_tokens,
+                } => {
+                    if kind == SyntaxKind::ERROR {
+                        return SliceParseOutcome::Failed;
+                    }
+                    match state {
+                        CheckState::PendingEnter => return SliceParseOutcome::Failed,
+                        CheckState::PendingExit => {
+                            if depth == 0 {
+                                return SliceParseOutcome::Failed;
+                            }
+                            depth -= 1;
+                            state = CheckState::Normal;
+                        }
+                        CheckState::Normal => {}
+                    }
+                    if depth == 0 {
+                        top_level_items += 1;
+                    }
+                    consumed_input += n_input_tokens as usize;
+                }
+                Step::FloatSplit { ends_in_dot } => {
+                    saw_float_split = true;
+                    match state {
+                        CheckState::PendingEnter => return SliceParseOutcome::Failed,
+                        CheckState::PendingExit => {
+                            if depth == 0 {
+                                return SliceParseOutcome::Failed;
+                            }
+                            depth -= 1;
+                        }
+                        CheckState::Normal => {}
+                    }
+                    if depth == 0 {
+                        return SliceParseOutcome::Failed;
+                    }
+                    // FloatSplit always closes the preceding inner field expr immediately (`depth -= 1`),
+                    // and when `!ends_in_dot` sets `PendingExit` to close the outer node on the next step.
+                    depth -= 1;
+                    state = if ends_in_dot {
+                        CheckState::Normal
+                    } else {
+                        CheckState::PendingExit
+                    };
+                    consumed_input += 1;
+                }
+                Step::Exit => match state {
+                    CheckState::PendingEnter => return SliceParseOutcome::Failed,
+                    CheckState::PendingExit => {
+                        if depth == 0 {
+                            return SliceParseOutcome::Failed;
+                        }
+                        depth -= 1;
+                    }
+                    CheckState::Normal => {
+                        state = CheckState::PendingExit;
+                    }
+                },
+            }
+        }
+
+        if state != CheckState::PendingExit
+            || depth != 1
+            || top_level_items != 1
+            || root_kind.is_none_or(|k| k == SyntaxKind::ERROR)
+            || (!saw_float_split && consumed_input != input_len)
+        {
+            return SliceParseOutcome::Failed;
+        }
+
+        if let Some(f) = filter
+            && !has_nested_macro_or_attr
+            && !saw_float_split
+            && max_depth <= MAX_AST_DEPTH
+        {
+            let may_match = saw_active_non_method
+                || (saw_method_call
+                    && (f.method_wildcard
+                        || slice_has_any_method_name(
+                            &self.lexed,
+                            tok_range.clone(),
+                            f.method_names,
+                        )));
+            if !may_match {
+                return SliceParseOutcome::ParsedSkipped;
             }
         }
 
         let byte_start = self.lexed.text_start(tok_range.start);
-        let node = build_slice_syntax_node(&self.lexed, tok_range, &output)?;
-        if node.kind() == SyntaxKind::ERROR {
-            return None;
+        let Some(root) = build_slice_syntax_node(&self.lexed, tok_range, &output, cache) else {
+            return SliceParseOutcome::Failed;
+        };
+        if root.kind() == SyntaxKind::ERROR {
+            return SliceParseOutcome::Failed;
         }
-        Some((node, byte_start))
+        SliceParseOutcome::ParsedNode {
+            root,
+            byte_start,
+            has_nested_macro_or_attr,
+        }
     }
 }
 
@@ -427,6 +3073,19 @@ fn build_slice_syntax_node(
     lexed: &LexedStr<'_>,
     tok_range: Range<usize>,
     output: &Output,
+    builder: &mut FragmentNodeCache,
+) -> Option<SyntaxNode> {
+    THREAD_TOKEN_CACHES.with(|caches| {
+        build_slice_syntax_node_with_caches(lexed, tok_range, output, builder, caches)
+    })
+}
+
+fn build_slice_syntax_node_with_caches(
+    lexed: &LexedStr<'_>,
+    tok_range: Range<usize>,
+    output: &Output,
+    builder: &mut FragmentNodeCache,
+    caches: &ThreadTokenCaches,
 ) -> Option<SyntaxNode> {
     #[derive(Clone, Copy)]
     enum BuildState {
@@ -435,13 +3094,13 @@ fn build_slice_syntax_node(
         PendingExit,
     }
 
-    let mut builder = ra_ap_syntax::SyntaxTreeBuilder::default();
+    builder.clear();
     let mut pos = tok_range.start;
     let end = tok_range.end;
     let mut state = BuildState::PendingEnter;
     let mut had_error = false;
 
-    let eat_trivias = |pos: &mut usize, builder: &mut ra_ap_syntax::SyntaxTreeBuilder| {
+    let eat_trivias = |pos: &mut usize, builder: &mut FragmentNodeCache| {
         while *pos < end {
             let kind = lexed.kind(*pos);
             if !kind.is_trivia() {
@@ -449,7 +3108,7 @@ fn build_slice_syntax_node(
             }
             let text = lexed.range_text(*pos..*pos + 1);
             *pos += 1;
-            builder.token(kind, text);
+            builder.token(caches, kind, text);
         }
     };
 
@@ -461,27 +3120,35 @@ fn build_slice_syntax_node(
             } => {
                 match std::mem::replace(&mut state, BuildState::Normal) {
                     BuildState::PendingEnter => return None,
-                    BuildState::PendingExit => builder.finish_node(),
+                    BuildState::PendingExit => {
+                        if !builder.finish_node() {
+                            return None;
+                        }
+                    }
                     BuildState::Normal => (),
                 }
-                eat_trivias(&mut pos, &mut builder);
+                eat_trivias(&mut pos, builder);
                 let n = n_input_tokens as usize;
                 if pos + n > end {
                     return None;
                 }
                 let text = lexed.range_text(pos..pos + n);
                 pos += n;
-                builder.token(kind, text);
+                builder.token(caches, kind, text);
             }
             Step::FloatSplit {
                 ends_in_dot: has_pseudo_dot,
             } => {
                 match std::mem::replace(&mut state, BuildState::Normal) {
                     BuildState::PendingEnter => return None,
-                    BuildState::PendingExit => builder.finish_node(),
+                    BuildState::PendingExit => {
+                        if !builder.finish_node() {
+                            return None;
+                        }
+                    }
                     BuildState::Normal => (),
                 }
-                eat_trivias(&mut pos, &mut builder);
+                eat_trivias(&mut pos, builder);
                 if pos + 1 > end {
                     return None;
                 }
@@ -490,10 +3157,11 @@ fn build_slice_syntax_node(
                 match text.split_once('.') {
                     Some((left, right)) if !left.is_empty() => {
                         builder.start_node(SyntaxKind::NAME_REF);
-                        builder.token(SyntaxKind::INT_NUMBER, left);
-                        builder.finish_node();
-                        builder.finish_node();
-                        builder.token(SyntaxKind::DOT, ".");
+                        builder.token(caches, SyntaxKind::INT_NUMBER, left);
+                        if !builder.finish_node() || !builder.finish_node() {
+                            return None;
+                        }
+                        builder.token(caches, SyntaxKind::DOT, ".");
                         if has_pseudo_dot {
                             if !right.is_empty() {
                                 return None;
@@ -504,8 +3172,10 @@ fn build_slice_syntax_node(
                                 return None;
                             }
                             builder.start_node(SyntaxKind::NAME_REF);
-                            builder.token(SyntaxKind::INT_NUMBER, right);
-                            builder.finish_node();
+                            builder.token(caches, SyntaxKind::INT_NUMBER, right);
+                            if !builder.finish_node() {
+                                return None;
+                            }
                             state = BuildState::PendingExit;
                         }
                     }
@@ -518,15 +3188,23 @@ fn build_slice_syntax_node(
                         builder.start_node(kind);
                         continue;
                     }
-                    BuildState::PendingExit => builder.finish_node(),
+                    BuildState::PendingExit => {
+                        if !builder.finish_node() {
+                            return None;
+                        }
+                    }
                     BuildState::Normal => (),
                 }
-                eat_trivias(&mut pos, &mut builder);
+                eat_trivias(&mut pos, builder);
                 builder.start_node(kind);
             }
             Step::Exit => match std::mem::replace(&mut state, BuildState::PendingExit) {
                 BuildState::PendingEnter => return None,
-                BuildState::PendingExit => builder.finish_node(),
+                BuildState::PendingExit => {
+                    if !builder.finish_node() {
+                        return None;
+                    }
+                }
                 BuildState::Normal => (),
             },
             Step::Error { .. } => {
@@ -542,8 +3220,10 @@ fn build_slice_syntax_node(
 
     match state {
         BuildState::PendingExit => {
-            eat_trivias(&mut pos, &mut builder);
-            builder.finish_node();
+            eat_trivias(&mut pos, builder);
+            if !builder.finish_node() {
+                return None;
+            }
         }
         BuildState::PendingEnter | BuildState::Normal => return None,
     }
@@ -552,18 +3232,8 @@ fn build_slice_syntax_node(
         return None;
     }
 
-    let parsed = builder.finish();
-    if !parsed.errors().is_empty() {
-        return None;
-    }
-    let root = parsed.syntax_node();
-    if root
-        .descendants_with_tokens()
-        .any(|el| el.kind() == SyntaxKind::ERROR)
-    {
-        return None;
-    }
-    Some(root)
+    let green = builder.finish()?;
+    Some(SyntaxNode::new_root(green))
 }
 
 /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
@@ -877,22 +3547,52 @@ pub(crate) mod ast_utils {
 
     /// Computes `node.text_range()` excluding leading outer attributes, doc comments, and trivia.
     pub(crate) fn non_attr_range(node: &SyntaxNode) -> TextRange {
-        let mut start = node.text_range().start();
-        for el in node.children_with_tokens() {
-            match el {
-                NodeOrToken::Node(ref n)
-                    if matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT) =>
-                {
-                    continue;
-                }
-                NodeOrToken::Token(ref t) if is_noise_kind(t.kind()) => continue,
-                other => {
-                    start = other.text_range().start();
-                    break;
+        let mut cur = node.clone();
+        let end = node.text_range().end();
+        let start = loop {
+            let mut next_node = None;
+            let mut found_start = None;
+            for el in cur.children_with_tokens() {
+                match el {
+                    NodeOrToken::Node(ref n)
+                        if matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT) =>
+                    {
+                        continue;
+                    }
+                    NodeOrToken::Token(ref t) if is_noise_kind(t.kind()) => continue,
+                    NodeOrToken::Node(n) => {
+                        next_node = Some(n);
+                        break;
+                    }
+                    NodeOrToken::Token(t) => {
+                        found_start = Some(t.text_range().start());
+                        break;
+                    }
                 }
             }
+            if let Some(s) = found_start {
+                break s;
+            }
+            match next_node {
+                Some(n) => cur = n,
+                None => break node.text_range().start(),
+            }
+        };
+        TextRange::new(start.min(end), end)
+    }
+
+    /// Clips `child.text_range()` to start no earlier than `outer_span.start()` so leading outer
+    /// attributes attached by `ra_ap_parser` to a leftmost operand (and already excluded from
+    /// `outer_span = non_attr_range(outer)`) are not duplicated into replacements. Interior
+    /// attributes whose ranges start inside `outer_span` remain untouched.
+    #[inline]
+    pub(crate) fn range_within_outer(outer_span: TextRange, child: &SyntaxNode) -> TextRange {
+        let r = child.text_range();
+        if r.start() < outer_span.start() {
+            TextRange::new(outer_span.start().min(r.end()), r.end())
+        } else {
+            r
         }
-        TextRange::new(start.min(node.text_range().end()), node.text_range().end())
     }
 
     /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
@@ -971,17 +3671,14 @@ pub(crate) mod ast_utils {
 
     /// Extracts `(callee_expr, args)` from a `CALL_EXPR` node (peeling outer plain parens).
     pub(crate) fn match_call(node: &SyntaxNode) -> Option<(SyntaxNode, Vec<SyntaxNode>)> {
+        use ra_ap_syntax::ast::HasArgList;
         let stripped = strip_plain_parens(node);
-        if stripped.kind() != SyntaxKind::CALL_EXPR {
-            return None;
-        }
-        let callee = stripped.first_child()?;
-        let arg_list = stripped
-            .children()
-            .find(|c| c.kind() == SyntaxKind::ARG_LIST)?;
-        let args = arg_list
-            .children()
-            .filter(|c| ast::Expr::can_cast(c.kind()))
+        let call = ast::CallExpr::cast(stripped)?;
+        let callee = call.expr()?.syntax().clone();
+        let args = call
+            .arg_list()?
+            .args()
+            .map(|a| a.syntax().clone())
             .collect();
         Some((callee, args))
     }
@@ -995,6 +3692,24 @@ pub(crate) mod ast_utils {
         let mc = ast::MethodCallExpr::cast(stripped)?;
         let recv = mc.receiver()?.syntax().clone();
         let name_tok = mc.name_ref()?.ident_token()?;
+        let args = mc.arg_list()?.args().map(|a| a.syntax().clone()).collect();
+        Some((recv, name_tok, args))
+    }
+
+    /// Fast zero-allocation pre-check variant of `match_method_call`: checks the normalized method
+    /// name against `allowed` BEFORE inspecting the receiver or allocating the argument `Vec`.
+    pub(crate) fn match_method_call_if_name(
+        node: &SyntaxNode,
+        allowed: &[&str],
+    ) -> Option<(SyntaxNode, SyntaxToken, Vec<SyntaxNode>)> {
+        use ra_ap_syntax::ast::HasArgList;
+        let stripped = strip_plain_parens(node);
+        let mc = ast::MethodCallExpr::cast(stripped)?;
+        let name_tok = mc.name_ref()?.ident_token()?;
+        if !allowed.contains(&strip_raw_ident(name_tok.text())) {
+            return None;
+        }
+        let recv = mc.receiver()?.syntax().clone();
         let args = mc.arg_list()?.args().map(|a| a.syntax().clone()).collect();
         Some((recv, name_tok, args))
     }
@@ -1127,9 +3842,16 @@ pub(crate) mod ast_utils {
 
     /// Checks whether two AST nodes have identical non-noise token sequences (normalizing `r#ident`).
     pub(crate) fn same_tokens(a: &SyntaxNode, b: &SyntaxNode) -> bool {
+        same_tokens_in_range(a, a.text_range(), b)
+    }
+
+    /// Like `same_tokens`, but restricts tokens considered from `a` to those starting at or after
+    /// `a_range.start()` (useful when `ra_ap_parser` attached an outer `BIN_EXPR` attribute onto
+    /// `a` before `outer_span.start()`).
+    pub(crate) fn same_tokens_in_range(a: &SyntaxNode, a_range: TextRange, b: &SyntaxNode) -> bool {
         let pa = strip_plain_parens(a);
         let pb = strip_plain_parens(b);
-        let mut ta = non_noise_tokens(&pa);
+        let mut ta = non_noise_tokens(&pa).filter(|t| t.text_range().start() >= a_range.start());
         let mut tb = non_noise_tokens(&pb);
         loop {
             match (ta.next(), tb.next()) {
@@ -1484,5 +4206,230 @@ mod tests {
             RustEdition::Edition2024,
         );
         assert!(err_2024.is_err());
+    }
+
+    #[test]
+    fn fused_parse_with_summary_matches_green_tree_summary_and_walk_matches_preorder() {
+        let src = r#"
+/// Doc comment with fenced code:
+/// ```rust
+/// let x = 1;
+/// ```
+#[rustversion::since(1.80)]
+#[cfg(unix)]
+#[my_attr(a + b)]
+pub fn demo(v: Option<i32>) -> i32 {
+    let s = "hello";
+    let b = b"bytes";
+    let c = c"cstr";
+    let _ = stringify!(foo);
+    let _ = std::include!("other.rs");
+    if let Some(x) = v {
+        x.wrapping_add(1)
+    } else {
+        ((((((0))))))
+    }
+}
+"#;
+        let lookup = crate::rules::filter_ident_table();
+        let (parsed_fused, sum_fused) =
+            parse_source_file_with_summary(src, RustEdition::Edition2024, true, lookup);
+        let parsed_plain = parse_source_file(src, RustEdition::Edition2024);
+        let sum_green = scan_green_tree_summary(&parsed_plain.root, true, lookup);
+
+        assert_eq!(parsed_fused.error_count, parsed_plain.error_count);
+        assert_eq!(parsed_fused.root.text().to_string(), src);
+        assert_eq!(sum_fused.ident_bits, sum_green.ident_bits);
+        assert_eq!(sum_fused.token_kinds, sum_green.token_kinds);
+        assert_eq!(
+            sum_fused.has_macro_or_attr_tt,
+            sum_green.has_macro_or_attr_tt
+        );
+        assert_eq!(
+            sum_fused.has_fenced_doc_comment,
+            sum_green.has_fenced_doc_comment
+        );
+        assert_eq!(sum_fused.has_msrv_attr_ident, sum_green.has_msrv_attr_ident);
+        assert_eq!(sum_fused.string_token_ranges, sum_green.string_token_ranges);
+        assert!(sum_fused.has_msrv_attr_ident);
+        assert!(sum_fused.has_fenced_doc_comment);
+        assert!(sum_fused.has_macro_or_attr_tt);
+        assert_eq!(sum_fused.string_token_ranges.len(), 4);
+
+        // Verify green doc collector matches host node & token count.
+        let mut doc_groups = Vec::new();
+        for_each_fenced_doc_group_green(&parsed_fused.root, |host, toks| {
+            doc_groups.push((host.kind(), toks.len()));
+        });
+        assert_eq!(doc_groups, vec![(SyntaxKind::FN, 4)]);
+
+        // Verify `walk_green_matching` matches `root.preorder()` node-for-node and depth-for-depth.
+        for max_depth in [1usize, 3, 6, 32] {
+            let mut expected = Vec::new();
+            let mut expected_skipped = 0usize;
+            let mut depth = 0usize;
+            let mut pre = parsed_fused.root.preorder();
+            while let Some(ev) = pre.next() {
+                match ev {
+                    WalkEvent::Enter(n) => {
+                        depth += 1;
+                        if depth > max_depth {
+                            expected_skipped += 1;
+                            pre.skip_subtree();
+                            continue;
+                        }
+                        if matches!(
+                            n.kind(),
+                            SyntaxKind::METHOD_CALL_EXPR
+                                | SyntaxKind::MACRO_CALL
+                                | SyntaxKind::ATTR
+                        ) {
+                            expected.push((n.kind(), n.text_range(), n.index()));
+                        }
+                    }
+                    WalkEvent::Leave(_) => {
+                        depth -= 1;
+                    }
+                }
+            }
+
+            let mut actual = Vec::new();
+            let actual_skipped = walk_green_matching(
+                &parsed_fused.root,
+                max_depth,
+                |view| match view.kind() {
+                    SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::MACRO_CALL | SyntaxKind::ATTR => {
+                        GreenDecision::MatchAndDescend
+                    }
+                    _ => GreenDecision::Descend,
+                },
+                |n| actual.push((n.kind(), n.text_range(), n.index())),
+            );
+            assert_eq!(actual_skipped, expected_skipped, "max_depth={max_depth}");
+            assert_eq!(actual, expected, "max_depth={max_depth}");
+        }
+
+        // Verify malformed/empty syntax never panics in `walk_green_matching`.
+        let malformed = parse_source_file("fn broken( { let x = ;;;", RustEdition::Edition2024);
+        assert!(malformed.error_count > 0);
+        let mut visited = 0usize;
+        let _ = walk_green_matching(
+            &malformed.root,
+            MAX_AST_DEPTH,
+            |_| GreenDecision::MatchAndDescend,
+            |_| visited += 1,
+        );
+        assert!(visited > 0);
+    }
+
+    #[test]
+    fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() {
+        use ra_ap_parser::StrStep;
+
+        let cases = [
+            // Attached line/block comments, blank-line separation, inner comments, doc comments.
+            (
+                RustEdition::Edition2024,
+                "// leading comment\nfn a() {}\n\n// outer\n\n/* block */\nstruct S { /* field */ x: i32 }\n//! inner\nfn b() {}\n",
+            ),
+            // Tuple field access FloatSplit (`t.0.1`) and pseudo-dot (`t.0.`).
+            (
+                RustEdition::Edition2024,
+                "fn tuples(t: ((i32, i32),)) -> i32 { let _ = t.0.1; t.0. }\n",
+            ),
+            // Illegal float literal without dot (`x.1e0`) triggering FloatSplit None error.
+            (
+                RustEdition::Edition2024,
+                "fn bad(x: i32) { let _ = x.1e0; }\n",
+            ),
+            // Contextual keywords across Edition 2015 vs 2024.
+            (
+                RustEdition::Edition2015,
+                "fn f(dyn: i32, async: i32) { let raw = union; default + dyn + async; }\n",
+            ),
+            (
+                RustEdition::Edition2024,
+                "fn f(x: &dyn Send) { let p = &raw const x; }\n",
+            ),
+            // Broken syntax recovery.
+            (
+                RustEdition::Edition2021,
+                "fn broken( { let x = ;;; struct Foo { a: , }\n",
+            ),
+        ];
+
+        for (edition, src) in cases {
+            let ra_ed = edition.to_ra();
+            let lexed = LexedStr::new(ra_ed, src);
+            let input = lexed.to_input(ra_ed);
+            let output = TopEntryPoint::SourceFile.parse(&input);
+
+            let mut ref_errors = lexed.errors().count();
+            let ref_green = with_fast_green_builder(lexed.len(), |b| {
+                let _ = lexed.intersperse_trivia(&output, &mut |step| match step {
+                    StrStep::Token { kind, text } => b.token(kind, text),
+                    StrStep::Enter { kind } => b.start_node(kind),
+                    StrStep::Exit => b.finish_node(),
+                    StrStep::Error { .. } => ref_errors += 1,
+                });
+                b.finish()
+            });
+            let ref_root = SyntaxNode::new_root(ref_green);
+
+            let (lazy, sum_lazy) =
+                parse_source_file_lazy(src, edition, true, crate::rules::filter_ident_table());
+            let saw_float_split = lazy.saw_float_split;
+            let lazy_pre_errors = lazy.error_count;
+            let actual = lazy.materialize_green();
+
+            assert_eq!(
+                actual.error_count, ref_errors,
+                "errors mismatch for {src:?}"
+            );
+            if !saw_float_split {
+                assert_eq!(
+                    lazy_pre_errors, ref_errors,
+                    "pre-materialize errors mismatch for {src:?}"
+                );
+            }
+            assert_eq!(
+                format!("{:#?}", actual.root),
+                format!("{:#?}", ref_root),
+                "tree mismatch for {src:?}"
+            );
+
+            let ref_sum =
+                scan_green_tree_summary(&ref_root, true, crate::rules::filter_ident_table());
+            assert_eq!(
+                sum_lazy.ident_bits, ref_sum.ident_bits,
+                "ident_bits for {src:?}"
+            );
+            assert_eq!(
+                sum_lazy.has_macro_or_attr_tt, ref_sum.has_macro_or_attr_tt,
+                "has_macro_or_attr_tt for {src:?}"
+            );
+            assert_eq!(
+                sum_lazy.has_fenced_doc_comment, ref_sum.has_fenced_doc_comment,
+                "has_fenced_doc_comment for {src:?}"
+            );
+            assert_eq!(
+                sum_lazy.has_msrv_attr_ident, ref_sum.has_msrv_attr_ident,
+                "has_msrv_attr_ident for {src:?}"
+            );
+            assert_eq!(
+                sum_lazy.string_token_ranges, ref_sum.string_token_ranges,
+                "string_token_ranges for {src:?}"
+            );
+            if !saw_float_split {
+                assert_eq!(
+                    sum_lazy.token_kinds, ref_sum.token_kinds,
+                    "token_kinds for {src:?}"
+                );
+            } else {
+                for (a, b) in sum_lazy.token_kinds.iter().zip(ref_sum.token_kinds.iter()) {
+                    assert_eq!(a & b, *b, "token_kinds must be a superset for {src:?}");
+                }
+            }
+        }
     }
 }

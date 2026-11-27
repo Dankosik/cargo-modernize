@@ -14,7 +14,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Rustc/rustfix suggestion applicability vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -344,6 +344,22 @@ pub enum BehaviorSpec {
 }
 
 impl BehaviorSpec {
+    pub(crate) fn from_precomputed(pb: cargo_modernize_catalog::PrecomputedBehavior) -> Self {
+        match pb {
+            cargo_modernize_catalog::PrecomputedBehavior::None => Self::Keyword("none".to_string()),
+            cargo_modernize_catalog::PrecomputedBehavior::Classes(c) => {
+                Self::Classes(BehaviorClasses {
+                    evaluation: c.evaluation.to_string(),
+                    drop_order: c.drop_order.to_string(),
+                    panic_overflow: c.panic_overflow.to_string(),
+                    evaluation_count: c.evaluation_count.to_string(),
+                    type_inference: c.type_inference.to_string(),
+                    const_eval: c.const_eval.to_string(),
+                })
+            }
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         match self {
             Self::Keyword(s) => s.trim() == "none",
@@ -576,6 +592,7 @@ impl RuleMeta {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn from_precomputed(
         pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
         inventory: &InventoryIndex,
@@ -637,12 +654,71 @@ impl RuleMeta {
         };
         Self::from_raw(raw, inventory)
     }
+
+    /// Fast startup loader using build-time derived metadata from `PrecomputedRuleEntry`
+    /// without materializing `InventoryIndex::builtin()` in heap memory.
+    pub(crate) fn from_precomputed_direct(
+        pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
+    ) -> Result<Self, String> {
+        let behavior = BehaviorSpec::from_precomputed(pe.behavior);
+        let mut clippy_lints = Vec::with_capacity(pe.clippy_lints.len());
+        for cl in pe.clippy_lints {
+            clippy_lints.push(ClippyLintSpec {
+                name: cl.name.to_string(),
+                relation: cl.relation.parse()?,
+            });
+        }
+        let mut targets = Vec::with_capacity(pe.targets.len());
+        for t in pe.targets {
+            targets.push(parse_target_kind_str(t)?);
+        }
+        let crate_tier = parse_crate_tier_str(pe.derived_crate_tier).ok_or_else(|| {
+            format!(
+                "invalid derived crate tier `{}` for rule `{}`",
+                pe.derived_crate_tier, pe.id
+            )
+        })?;
+        Ok(Self {
+            id: pe.id.to_string(),
+            aliases: pe.aliases.iter().map(|s| (*s).to_string()).collect(),
+            class: pe.class.parse()?,
+            impact: pe.impact.parse()?,
+            track: pe.track.parse()?,
+            summary: pe.summary.to_string(),
+            message: pe.message.to_string(),
+            requires: pe.requires.iter().map(|s| (*s).to_string()).collect(),
+            requires_dependency: pe.requires_dependency.map(str::to_string),
+            since: RustMinorVersion::new(pe.derived_since.0, pe.derived_since.1),
+            const_since: pe
+                .derived_const_since
+                .map(|(ma, mi)| RustMinorVersion::new(ma, mi)),
+            const_allowed: pe.derived_const_allowed,
+            crate_tier,
+            edition: pe.derived_edition.map(str::parse).transpose()?,
+            targets,
+            supersedes: pe.supersedes.iter().map(|s| (*s).to_string()).collect(),
+            semver: pe.semver.parse()?,
+            confidence: pe.confidence.parse()?,
+            status: pe.status.parse()?,
+            default: pe.default.parse()?,
+            earned: pe.earned.map(str::parse).transpose()?,
+            check_message: pe.check.map(str::to_string),
+            verified_by: pe.verified_by.map(str::parse).transpose()?,
+            behavior,
+            keep_when: pe.keep_when.map(str::to_string),
+            clippy_lints,
+            introduces_new_syntax: pe.derived_introduces_new_syntax,
+            before_example: pe.before_example.map(str::to_string),
+            after_example: pe.after_example.map(str::to_string),
+            clippy_candidate_note: pe.clippy_candidate_note.map(str::to_string),
+        })
+    }
 }
 
 /// Executable Rust CST rule pairing its declarative `RuleMeta` passport with a static `RuleSpec`.
 #[derive(Debug, Clone)]
 pub struct CompiledRule {
-    pub meta: RuleMeta,
+    pub meta: Arc<RuleMeta>,
     pub spec: &'static RuleSpec,
 }
 
@@ -1139,6 +1215,7 @@ fn derive_metadata_from_requires(
                                         | ItemKind::Enum
                                         | ItemKind::Union
                                         | ItemKind::Macro
+                                        | ItemKind::TraitImpl
                                         | ItemKind::Reexport
                                         | ItemKind::CratePromotion
                                 )
@@ -1189,7 +1266,7 @@ fn derive_metadata_from_requires(
             (true, Some(cs))
         }
         None => {
-            if all_lib_reqs_const {
+            if has_lib_req && all_lib_reqs_const {
                 let cs = max_const_since.map_or(since, |c| c.max(since));
                 (true, Some(cs))
             } else {
@@ -1275,5 +1352,54 @@ mod tests {
         let a = make("rule-a", vec!["rule-b"]);
         let b = make("rule-b", vec!["rule-a"]);
         assert!(validate_rule_metas(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn precomputed_direct_rule_meta_matches_runtime_inventory_derivation() {
+        let inv = InventoryIndex::builtin();
+        for pe in cargo_modernize_catalog::PRECOMPUTED_RULE_ENTRIES {
+            let direct = RuleMeta::from_precomputed_direct(pe)
+                .unwrap_or_else(|e| panic!("direct load failed for `{}`: {e}", pe.id));
+            let runtime = RuleMeta::from_precomputed(pe, inv)
+                .unwrap_or_else(|e| panic!("runtime load failed for `{}`: {e}", pe.id));
+            assert_eq!(direct.since, runtime.since, "since mismatch for {}", pe.id);
+            assert_eq!(
+                direct.const_since, runtime.const_since,
+                "const_since mismatch for {}",
+                pe.id
+            );
+            assert_eq!(
+                direct.const_allowed, runtime.const_allowed,
+                "const_allowed mismatch for {}",
+                pe.id
+            );
+            assert_eq!(
+                direct.crate_tier, runtime.crate_tier,
+                "crate_tier mismatch for {}",
+                pe.id
+            );
+            assert_eq!(
+                direct.edition, runtime.edition,
+                "edition mismatch for {}",
+                pe.id
+            );
+            assert_eq!(
+                direct.introduces_new_syntax, runtime.introduces_new_syntax,
+                "introduces_new_syntax mismatch for {}",
+                pe.id
+            );
+        }
+        let triage =
+            crate::triage::TriageFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TRIAGE_TOML)
+                .expect("parse embedded triage.toml");
+        let ((min_ma, min_mi), (max_ma, max_mi)) =
+            cargo_modernize_catalog::PRECOMPUTED_TRIAGE_COVERS;
+        assert_eq!(
+            triage.covers,
+            [
+                RustMinorVersion::new(min_ma, min_mi),
+                RustMinorVersion::new(max_ma, max_mi)
+            ]
+        );
     }
 }

@@ -9,8 +9,28 @@ use crate::context::{EnvTier, FileContext};
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
 use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode};
-use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Stack-borrowed cycle-detection frame (`depth <= 12` => zero heap allocation across all branches).
+struct VisitedFrame<'a> {
+    scope_key: &'a str,
+    segs: &'a [&'a str],
+    prev: Option<&'a VisitedFrame<'a>>,
+}
+
+#[inline]
+fn visited_contains(mut head: Option<&VisitedFrame<'_>>, scope_key: &str, segs: &[&str]) -> bool {
+    while let Some(frame) = head {
+        if frame.scope_key == scope_key && frame.segs == segs {
+            return true;
+        }
+        head = frame.prev;
+    }
+    false
+}
 
 /// Shared read-only environment threaded through recursive scope resolution.
 struct ResolveCtx<'a> {
@@ -25,9 +45,9 @@ struct ResolveCtx<'a> {
 /// `file_scope` (the file's pre-built `ModuleScopeSummary`), `effective_env_tier`,
 /// `effective_msrv`, `file_ctx`, and lazy `parent_loader`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_path_at(
+pub(crate) fn resolve_path_at<S: AsRef<str>>(
     leading_coloncolon: bool,
-    segs: &[String],
+    segs: &[S],
     at_main_node: &SyntaxNode,
     file_scope: &Arc<ModuleScopeSummary>,
     effective_env_tier: &EnvTier,
@@ -42,19 +62,26 @@ pub(crate) fn resolve_path_at(
         file_ctx,
         parent_loader,
     };
-    let mut visited = BTreeSet::new();
-    ctx.resolve_at(leading_coloncolon, segs, at_main_node, &mut visited)
+    if segs.len() <= 8 {
+        let mut buf = [""; 8];
+        for (i, s) in segs.iter().enumerate() {
+            buf[i] = s.as_ref();
+        }
+        ctx.resolve_at(leading_coloncolon, &buf[..segs.len()], at_main_node)
+    } else {
+        let vec: Vec<&str> = segs.iter().map(AsRef::as_ref).collect();
+        ctx.resolve_at(leading_coloncolon, &vec, at_main_node)
+    }
 }
 
 impl ResolveCtx<'_> {
     fn resolve_at(
         &self,
         leading_coloncolon: bool,
-        segs: &[String],
+        segs: &[&str],
         at_main_node: &SyntaxNode,
-        visited: &mut BTreeSet<(String, Vec<String>)>,
     ) -> Res {
-        let Some(first) = segs.first() else {
+        let Some(&first) = segs.first() else {
             return Res::Local;
         };
         let rest = &segs[1..];
@@ -66,44 +93,80 @@ impl ResolveCtx<'_> {
         if leading_coloncolon && self.file_ctx.edition >= RustEdition::Edition2018 {
             return Res::Path(apply_dep_rename(first, rest, &self.file_ctx.dep_renames));
         }
-        if matches!(first.as_str(), "std" | "core" | "alloc") && segs.len() >= 2 {
-            return Res::Path(segs.join("::"));
+        if matches!(first, "std" | "core" | "alloc") && segs.len() >= 2 {
+            return Res::Path(join_segs(segs));
         }
 
-        // Walk enclosing `STMT_LIST` blocks and locate the innermost inline module.
+        let is_anchored_rel = !leading_coloncolon && matches!(first, "crate" | "self" | "super");
+        let check_type_param = !is_anchored_rel && segs.len() <= 2;
+
+        // Single ancestor pass collecting enclosing `STMT_LIST` blocks, inline `MODULE` chain,
+        // and generic `TYPE_PARAM`/`CONST_PARAM` shadowing.
         let mut enclosing_module_chain: Vec<String> = Vec::new();
         let mut block_scopes: Vec<SyntaxNode> = Vec::new();
         let mut hit_module = false;
+        let mut shadowed_by_type_param = false;
 
         for anc in at_main_node.ancestors() {
-            match anc.kind() {
-                SyntaxKind::STMT_LIST if !hit_module => block_scopes.push(anc),
+            let k = anc.kind();
+            match k {
+                SyntaxKind::STMT_LIST if !hit_module => {
+                    if stmt_list_has_scope_items(&anc) {
+                        block_scopes.push(anc);
+                    }
+                }
                 SyntaxKind::MODULE => {
                     hit_module = true;
                     if let Some(mod_name) = item_defined_name(&anc) {
                         enclosing_module_chain.push(mod_name);
                     }
                 }
+                SyntaxKind::FN
+                | SyntaxKind::STRUCT
+                | SyntaxKind::ENUM
+                | SyntaxKind::UNION
+                | SyntaxKind::TRAIT
+                | SyntaxKind::TYPE_ALIAS
+                | SyntaxKind::IMPL
+                | SyntaxKind::CONST
+                | SyntaxKind::FOR_BINDER
+                    if check_type_param
+                        && !shadowed_by_type_param
+                        && node_defines_generic_param(&anc, first) =>
+                {
+                    shadowed_by_type_param = true;
+                }
+                SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED
+                    if check_type_param
+                        && !shadowed_by_type_param
+                        && anc
+                            .children()
+                            .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
+                            .is_some_and(|fb| node_defines_generic_param(&fb, first)) =>
+                {
+                    shadowed_by_type_param = true;
+                }
                 _ => {}
             }
         }
-        enclosing_module_chain.reverse();
 
-        let mut start_mod: Option<Arc<ModuleScopeSummary>> = Some(Arc::clone(self.file_scope));
-        for mod_name in &enclosing_module_chain {
-            start_mod = start_mod.and_then(|m| m.inline_children.get(mod_name).cloned());
-        }
+        let start_mod: Option<Arc<ModuleScopeSummary>> = if enclosing_module_chain.is_empty() {
+            None
+        } else {
+            let mut cur = Some(Arc::clone(self.file_scope));
+            for mod_name in enclosing_module_chain.iter().rev() {
+                cur = cur.and_then(|m| m.inline_children.get(mod_name).cloned());
+            }
+            cur
+        };
         let current_mod = start_mod.as_ref().unwrap_or(self.file_scope);
 
-        if !leading_coloncolon && matches!(first.as_str(), "crate" | "self" | "super") {
-            return self.resolve_anchored_module_path(segs, current_mod, 0, visited);
+        if is_anchored_rel {
+            return self.resolve_anchored_module_path(segs, current_mod, 0, None);
         }
 
         let mut shadowed_by_block_glob = false;
         for (idx, block) in block_scopes.iter().enumerate() {
-            if !stmt_list_has_scope_items(block) {
-                continue;
-            }
             let block_key = format!("{}::__block_{idx}", current_mod.scope_key);
             let block_summary = build_scope_summary_recursive(
                 block,
@@ -115,7 +178,7 @@ impl ResolveCtx<'_> {
                 if shadowed_by_block_glob {
                     return Res::Unknown;
                 }
-                return self.finish_binding(binding, first, rest, &block_summary, 0, visited);
+                return self.finish_binding(binding, first, rest, &block_summary, 0, None);
             }
             shadowed_by_block_glob |= block_summary.has_glob_other
                 || block_summary.has_glob_super
@@ -123,11 +186,11 @@ impl ResolveCtx<'_> {
         }
 
         // Check if `first` is shadowed by a generic type or const parameter on an enclosing item.
-        if (rest.is_empty() || segs.len() <= 2) && is_shadowed_by_type_param(at_main_node, first) {
+        if shadowed_by_type_param {
             return Res::Local;
         }
 
-        if let Some(found) = self.lookup_in_module(segs, current_mod, 0, visited) {
+        if let Some(found) = self.lookup_in_module(segs, current_mod, 0, None) {
             if shadowed_by_block_glob && found != Res::Unknown {
                 return Res::Unknown;
             }
@@ -141,14 +204,16 @@ impl ResolveCtx<'_> {
         self.resolve_prelude_or_external(first, rest)
     }
 
-    fn resolve_prelude_or_external(&self, first: &str, rest: &[String]) -> Res {
+    fn resolve_prelude_or_external(&self, first: &str, rest: &[&str]) -> Res {
         if let Some(prelude_path) = lookup_prelude_item(
             first,
             self.file_ctx.edition,
             self.effective_env_tier,
             self.effective_msrv,
         ) {
-            let mut full = prelude_path.to_string();
+            let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
+            let mut full = String::with_capacity(prelude_path.len() + tail_len);
+            full.push_str(prelude_path);
             for seg in rest {
                 full.push_str("::");
                 full.push_str(seg);
@@ -165,18 +230,18 @@ impl ResolveCtx<'_> {
 
     fn resolve_anchored_module_path(
         &self,
-        segs: &[String],
+        segs: &[&str],
         current_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
-        visited: &mut BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Res {
         if depth > 12 {
             return Res::Unknown;
         }
-        let Some(head) = segs.first() else {
+        let Some(&head) = segs.first() else {
             return Res::Local;
         };
-        match head.as_str() {
+        match head {
             "self" => {
                 let rem = &segs[1..];
                 if rem.is_empty() {
@@ -186,7 +251,7 @@ impl ResolveCtx<'_> {
                     .unwrap_or(Res::Local)
             }
             "super" => {
-                let super_count = segs.iter().take_while(|s| s.as_str() == "super").count();
+                let super_count = segs.iter().take_while(|&&s| s == "super").count();
                 let rem = &segs[super_count..];
                 if rem.is_empty() {
                     return Res::Local;
@@ -238,19 +303,23 @@ impl ResolveCtx<'_> {
 
     fn lookup_across_frontier(
         &self,
-        segs: &[String],
+        segs: &[&str],
         frontier: &[Arc<ModuleScopeSummary>],
         depth: usize,
-        visited: &BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Res {
-        let results: Vec<Res> = frontier
-            .iter()
-            .map(|m| {
-                let mut branch_vis = visited.clone();
-                self.lookup_in_module(segs, m, depth, &mut branch_vis)
-                    .unwrap_or(Res::Local)
-            })
-            .collect();
+        if frontier.len() == 1 {
+            return self
+                .lookup_in_module(segs, &frontier[0], depth, visited)
+                .unwrap_or(Res::Local);
+        }
+        let mut results = Vec::with_capacity(frontier.len());
+        for m in frontier {
+            results.push(
+                self.lookup_in_module(segs, m, depth, visited)
+                    .unwrap_or(Res::Local),
+            );
+        }
         merge_branch_resolutions(&results)
     }
 
@@ -260,7 +329,7 @@ impl ResolveCtx<'_> {
     ) -> Vec<Arc<ModuleScopeSummary>> {
         if !self.file_ctx.crate_root_keys.is_empty() {
             let mut out = Vec::with_capacity(self.file_ctx.crate_root_keys.len());
-            for key in &self.file_ctx.crate_root_keys {
+            for key in self.file_ctx.crate_root_keys.iter() {
                 if key == &self.file_scope.scope_key {
                     out.push(Arc::clone(self.file_scope));
                 } else if let Some(loaded) = self.parent_loader.load_crate_root_scope(key) {
@@ -275,7 +344,7 @@ impl ResolveCtx<'_> {
         // Fallback: climb parent scopes up to any root (`inline_parent.is_none() && external_parent_key.is_none()`).
         let mut roots = Vec::new();
         let mut stack = vec![Arc::clone(current_mod)];
-        let mut seen = BTreeSet::new();
+        let mut seen: FxHashSet<String> = FxHashSet::default();
         while let Some(m) = stack.pop() {
             if !seen.insert(m.scope_key.clone()) {
                 continue;
@@ -299,24 +368,31 @@ impl ResolveCtx<'_> {
     /// is bound directly or via globs (or hits an unresolved glob/cycle), or `None` if absent.
     fn lookup_in_module(
         &self,
-        segs: &[String],
+        segs: &[&str],
         mod_scope: &Arc<ModuleScopeSummary>,
         depth: usize,
-        visited: &mut BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Option<Res> {
         if depth > 12 {
             return Some(Res::Unknown);
         }
-        let head = segs.first()?;
+        let &head = segs.first()?;
         let tail = &segs[1..];
 
-        if !visited.insert((mod_scope.scope_key.clone(), segs.to_vec())) {
+        if visited_contains(visited, &mod_scope.scope_key, segs) {
             return Some(Res::Unknown);
         }
 
+        let frame = VisitedFrame {
+            scope_key: &mod_scope.scope_key,
+            segs,
+            prev: visited,
+        };
+        let next_visited = Some(&frame);
+
         // 1. Direct binding in `mod_scope` takes precedence over glob imports.
         if let Some(binding) = mod_scope.bindings.get(head) {
-            return Some(self.finish_binding(binding, head, tail, mod_scope, depth, visited));
+            return Some(self.finish_binding(binding, head, tail, mod_scope, depth, next_visited));
         }
 
         // Check macro-declared out-of-line `mod child;` (e.g. inside `cfg_if!`) when stepping into `child::...`.
@@ -327,7 +403,12 @@ impl ResolveCtx<'_> {
             if children.is_empty() {
                 return Some(Res::Unknown);
             }
-            return Some(self.lookup_across_frontier(tail, &children, depth + 1, visited));
+            return Some(self.lookup_across_frontier(tail, &children, depth + 1, next_visited));
+        }
+
+        // Fast-exit when no glob imports exist in `mod_scope`.
+        if !mod_scope.has_glob_super && mod_scope.local_globs.is_empty() {
+            return mod_scope.has_glob_other.then_some(Res::Unknown);
         }
 
         // 2. Glob imports: `local_globs` (`use super::super::*;`, `use crate::prelude::*;`) and `use super::*;`.
@@ -336,7 +417,8 @@ impl ResolveCtx<'_> {
         let mut unconditional_super_hit: Option<Res> = None;
 
         for glob_prefix in &mod_scope.local_globs {
-            match self.lookup_via_glob_prefix(glob_prefix, segs, mod_scope, depth + 1, visited) {
+            match self.lookup_via_glob_prefix(glob_prefix, segs, mod_scope, depth + 1, next_visited)
+            {
                 Some(Res::Unknown) => unknown_glob = true,
                 Some(hit) => glob_hits.push(hit),
                 None => {}
@@ -345,8 +427,7 @@ impl ResolveCtx<'_> {
 
         if mod_scope.has_glob_super {
             if let Some(ref inline_par) = mod_scope.inline_parent {
-                let mut branch_vis = visited.clone();
-                match self.lookup_in_module(segs, inline_par, depth + 1, &mut branch_vis) {
+                match self.lookup_in_module(segs, inline_par, depth + 1, next_visited) {
                     Some(Res::Unknown) => unknown_glob = true,
                     Some(hit) => {
                         if mod_scope.has_unconditional_glob_super
@@ -368,7 +449,7 @@ impl ResolveCtx<'_> {
                 if parents.is_empty() {
                     unknown_glob = true;
                 } else {
-                    match self.lookup_via_scopes(segs, &parents, depth + 1, visited) {
+                    match self.lookup_via_scopes(segs, &parents, depth + 1, next_visited) {
                         Some(Res::Unknown) => unknown_glob = true,
                         Some(hit) => {
                             let all_parents_uncond = mod_scope.has_unconditional_glob_super
@@ -408,16 +489,18 @@ impl ResolveCtx<'_> {
 
     fn lookup_via_scopes(
         &self,
-        segs: &[String],
+        segs: &[&str],
         scopes: &[Arc<ModuleScopeSummary>],
         depth: usize,
-        visited: &BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Option<Res> {
-        let mut hits = Vec::new();
+        if scopes.len() == 1 {
+            return self.lookup_in_module(segs, &scopes[0], depth, visited);
+        }
+        let mut hits = Vec::with_capacity(scopes.len());
         let mut any_found = false;
         for scope in scopes {
-            let mut branch_vis = visited.clone();
-            if let Some(r) = self.lookup_in_module(segs, scope, depth, &mut branch_vis) {
+            if let Some(r) = self.lookup_in_module(segs, scope, depth, visited) {
                 any_found = true;
                 hits.push(r);
             } else {
@@ -430,15 +513,24 @@ impl ResolveCtx<'_> {
     fn lookup_via_glob_prefix(
         &self,
         glob_prefix: &[String],
-        item_segs: &[String],
+        item_segs: &[&str],
         current_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
-        visited: &BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Option<Res> {
         if depth > 12 || glob_prefix.is_empty() {
             return Some(Res::Unknown);
         }
-        let target_mods = self.resolve_module_targets(glob_prefix, current_mod, depth)?;
+        let target_mods = if glob_prefix.len() <= 8 {
+            let mut buf = [""; 8];
+            for (i, s) in glob_prefix.iter().enumerate() {
+                buf[i] = s.as_str();
+            }
+            self.resolve_module_targets(&buf[..glob_prefix.len()], current_mod, depth)?
+        } else {
+            let v: Vec<&str> = glob_prefix.iter().map(String::as_str).collect();
+            self.resolve_module_targets(&v, current_mod, depth)?
+        };
         if target_mods.is_empty() {
             return Some(Res::Unknown);
         }
@@ -450,20 +542,17 @@ impl ResolveCtx<'_> {
     /// (e.g. `Enum::*`), or `Some(vec![])` if an external parent/child scope could not be loaded.
     fn resolve_module_targets(
         &self,
-        mod_path: &[String],
+        mod_path: &[&str],
         current_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
     ) -> Option<Vec<Arc<ModuleScopeSummary>>> {
         if depth > 12 || mod_path.is_empty() {
             return Some(Vec::new());
         }
-        let (mut frontier, rem) = match mod_path[0].as_str() {
+        let (mut frontier, rem) = match mod_path[0] {
             "self" => (vec![Arc::clone(current_mod)], &mod_path[1..]),
             "super" => {
-                let k = mod_path
-                    .iter()
-                    .take_while(|s| s.as_str() == "super")
-                    .count();
+                let k = mod_path.iter().take_while(|&&s| s == "super").count();
                 let Some(cur) = self.step_super_scopes(current_mod, k) else {
                     return Some(Vec::new());
                 };
@@ -479,7 +568,7 @@ impl ResolveCtx<'_> {
             _ => return Some(Vec::new()),
         };
 
-        for seg in rem {
+        for &seg in rem {
             let mut next = Vec::new();
             for m in &frontier {
                 match m.bindings.get(seg) {
@@ -495,13 +584,27 @@ impl ResolveCtx<'_> {
                         }
                     }
                     Some(ScopeBinding::Use(reexported)) => {
-                        let re_segs: Vec<String> =
-                            reexported.split("::").map(str::to_string).collect();
-                        if matches!(
-                            re_segs.first().map(String::as_str),
-                            Some("crate" | "self" | "super")
-                        ) {
-                            let sub = self.resolve_module_targets(&re_segs, m, depth + 1)?;
+                        let mut stack_buf = [""; 8];
+                        let mut spill: Vec<&str> = Vec::new();
+                        let mut len = 0usize;
+                        for part in reexported.split("::") {
+                            if spill.is_empty() && len < stack_buf.len() {
+                                stack_buf[len] = part;
+                                len += 1;
+                            } else {
+                                if spill.is_empty() {
+                                    spill.extend_from_slice(&stack_buf[..len]);
+                                }
+                                spill.push(part);
+                            }
+                        }
+                        let re_segs: &[&str] = if spill.is_empty() {
+                            &stack_buf[..len]
+                        } else {
+                            &spill
+                        };
+                        if matches!(re_segs.first().copied(), Some("crate" | "self" | "super")) {
+                            let sub = self.resolve_module_targets(re_segs, m, depth + 1)?;
                             if sub.is_empty() {
                                 return Some(Vec::new());
                             }
@@ -539,10 +642,10 @@ impl ResolveCtx<'_> {
         &self,
         binding: &ScopeBinding,
         bound_ident: &str,
-        rest: &[String],
+        rest: &[&str],
         defining_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
-        visited: &mut BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Res {
         match binding {
             ScopeBinding::LocalDef => Res::Local,
@@ -572,16 +675,34 @@ impl ResolveCtx<'_> {
                 if head == "Self" {
                     return Res::Local;
                 }
-                let tail: Vec<String> = base_segs
-                    .map(str::to_string)
-                    .chain(rest.iter().cloned())
-                    .collect();
+                // Stack-collect `[head, base_segs..., rest...]` without String allocations.
+                let mut stack_buf = [""; 12];
+                let mut spill: Vec<&str> = Vec::new();
+                let mut len = 0usize;
+                for s in std::iter::once(head)
+                    .chain(base_segs)
+                    .chain(rest.iter().copied())
+                {
+                    if spill.is_empty() && len < stack_buf.len() {
+                        stack_buf[len] = s;
+                        len += 1;
+                    } else {
+                        if spill.is_empty() {
+                            spill.extend_from_slice(&stack_buf[..len]);
+                        }
+                        spill.push(s);
+                    }
+                }
+                let combined: &[&str] = if spill.is_empty() {
+                    &stack_buf[..len]
+                } else {
+                    &spill
+                };
+                let tail = &combined[1..];
+
                 if matches!(head, "crate" | "self" | "super") {
-                    let mut combined = Vec::with_capacity(1 + tail.len());
-                    combined.push(head.to_string());
-                    combined.extend(tail);
                     return self.resolve_anchored_module_path(
-                        &combined,
+                        combined,
                         defining_mod,
                         depth + 1,
                         visited,
@@ -591,18 +712,19 @@ impl ResolveCtx<'_> {
                 if !matches!(head, "std" | "core" | "alloc")
                     && defining_mod.bindings.get(head) == Some(&ScopeBinding::Module)
                 {
-                    if self
-                        .file_ctx
-                        .known_deps
-                        .as_ref()
-                        .is_some_and(|deps| deps.contains(&head.replace('-', "_")))
-                    {
+                    if self.file_ctx.known_deps.as_ref().is_some_and(|deps| {
+                        if head.contains('-') {
+                            deps.contains(&head.replace('-', "_"))
+                        } else {
+                            deps.contains(head)
+                        }
+                    }) {
                         return Res::Unknown;
                     }
                     return self.finish_binding(
                         &ScopeBinding::Module,
                         head,
-                        &tail,
+                        tail,
                         defining_mod,
                         depth + 1,
                         visited,
@@ -616,44 +738,57 @@ impl ResolveCtx<'_> {
                 {
                     return Res::Path(apply_dep_rename(
                         alias_target,
-                        &tail,
+                        tail,
                         &self.file_ctx.dep_renames,
                     ));
                 }
-                Res::Path(apply_dep_rename(head, &tail, &self.file_ctx.dep_renames))
+                Res::Path(apply_dep_rename(head, tail, &self.file_ctx.dep_renames))
             }
             ScopeBinding::TypeAlias(alias_segs) => {
                 if alias_segs.is_empty() {
                     return Res::Local;
                 }
-                let mut combined = alias_segs.clone();
-                combined.extend(rest.iter().cloned());
-                self.resolve_type_alias(&combined, defining_mod, depth + 1, visited)
+                let total = alias_segs.len() + rest.len();
+                if total <= 12 {
+                    let mut buf = [""; 12];
+                    for (i, s) in alias_segs.iter().enumerate() {
+                        buf[i] = s.as_str();
+                    }
+                    for (j, &s) in rest.iter().enumerate() {
+                        buf[alias_segs.len() + j] = s;
+                    }
+                    self.resolve_type_alias(&buf[..total], defining_mod, depth + 1, visited)
+                } else {
+                    let mut combined = Vec::with_capacity(total);
+                    combined.extend(alias_segs.iter().map(String::as_str));
+                    combined.extend(rest.iter().copied());
+                    self.resolve_type_alias(&combined, defining_mod, depth + 1, visited)
+                }
             }
         }
     }
 
     fn resolve_type_alias(
         &self,
-        segs: &[String],
+        segs: &[&str],
         defining_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
-        visited: &mut BTreeSet<(String, Vec<String>)>,
+        visited: Option<&VisitedFrame<'_>>,
     ) -> Res {
         if depth > 12 {
             return Res::Unknown;
         }
-        let Some(first) = segs.first() else {
+        let Some(&first) = segs.first() else {
             return Res::Local;
         };
         let rest = &segs[1..];
         if first == "Self" {
             return Res::Local;
         }
-        if matches!(first.as_str(), "std" | "core" | "alloc") && segs.len() >= 2 {
-            return Res::Path(segs.join("::"));
+        if matches!(first, "std" | "core" | "alloc") && segs.len() >= 2 {
+            return Res::Path(join_segs(segs));
         }
-        if matches!(first.as_str(), "crate" | "self" | "super") {
+        if matches!(first, "crate" | "self" | "super") {
             return self.resolve_anchored_module_path(segs, defining_mod, depth, visited);
         }
         if let Some(found) = self.lookup_in_module(segs, defining_mod, depth, visited) {
@@ -661,6 +796,20 @@ impl ResolveCtx<'_> {
         }
         self.resolve_prelude_or_external(first, rest)
     }
+}
+
+#[inline]
+fn join_segs(segs: &[&str]) -> String {
+    let cap: usize = segs.iter().map(|s| s.len()).sum::<usize>()
+        + segs.len().saturating_sub(1).saturating_mul(2);
+    let mut out = String::with_capacity(cap);
+    for (i, seg) in segs.iter().enumerate() {
+        if i > 0 {
+            out.push_str("::");
+        }
+        out.push_str(seg);
+    }
+    out
 }
 
 fn stmt_list_has_scope_items(block: &SyntaxNode) -> bool {
@@ -702,10 +851,13 @@ fn merge_branch_resolutions(results: &[Res]) -> Res {
             }
         }
         Res::Path(p0) => {
-            let c0 = reexports.canonicalize_path(p0);
-            let all_match = results
-                .iter()
-                .all(|r| matches!(r, Res::Path(pi) if reexports.canonicalize_path(pi) == c0));
+            let c0 = reexports.canonicalize_path_cow(p0);
+            let all_match = results.iter().all(|r| {
+                matches!(
+                    r,
+                    Res::Path(pi) if reexports.canonicalize_path_cow(pi).as_ref() == c0.as_ref()
+                )
+            });
             if all_match {
                 Res::Path(p0.clone())
             } else {
@@ -715,18 +867,22 @@ fn merge_branch_resolutions(results: &[Res]) -> Res {
     }
 }
 
-fn apply_dep_rename(
-    first: &str,
-    rest: &[String],
-    dep_renames: &BTreeMap<String, String>,
-) -> String {
-    let norm_first = first.replace('-', "_");
-    let mapped_head = dep_renames
-        .get(&norm_first)
-        .or_else(|| dep_renames.get(first))
-        .map(|s| s.replace('-', "_"))
-        .unwrap_or(norm_first);
-    let mut out = mapped_head;
+fn apply_dep_rename(first: &str, rest: &[&str], dep_renames: &BTreeMap<String, String>) -> String {
+    let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
+    let mapped_head: Cow<'_, str> = if dep_renames.is_empty() && !first.contains('-') {
+        Cow::Borrowed(first)
+    } else {
+        let norm_first = first.replace('-', "_");
+        match dep_renames
+            .get(&norm_first)
+            .or_else(|| dep_renames.get(first))
+        {
+            Some(s) => Cow::Owned(s.replace('-', "_")),
+            None => Cow::Owned(norm_first),
+        }
+    };
+    let mut out = String::with_capacity(mapped_head.len() + tail_len);
+    out.push_str(&mapped_head);
     for seg in rest {
         out.push_str("::");
         out.push_str(seg);
@@ -734,20 +890,18 @@ fn apply_dep_rename(
     out
 }
 
-fn is_shadowed_by_type_param(node: &SyntaxNode, ident: &str) -> bool {
-    for anc in node.ancestors() {
-        if let Some(gpl) = anc
-            .children()
-            .find(|c| c.kind() == SyntaxKind::GENERIC_PARAM_LIST)
-        {
-            for param in gpl.children() {
-                if matches!(
-                    param.kind(),
-                    SyntaxKind::TYPE_PARAM | SyntaxKind::CONST_PARAM
-                ) && item_defined_name(&param).as_deref() == Some(ident)
-                {
-                    return true;
-                }
+fn node_defines_generic_param(anc: &SyntaxNode, ident: &str) -> bool {
+    if let Some(gpl) = anc
+        .children()
+        .find(|c| c.kind() == SyntaxKind::GENERIC_PARAM_LIST)
+    {
+        for param in gpl.children() {
+            if matches!(
+                param.kind(),
+                SyntaxKind::TYPE_PARAM | SyntaxKind::CONST_PARAM
+            ) && item_defined_name(&param).as_deref() == Some(ident)
+            {
+                return true;
             }
         }
     }

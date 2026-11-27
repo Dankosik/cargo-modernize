@@ -2,13 +2,12 @@
 //! declarative `C1 + C3 + C4` rule passports, Rust CST rules, manifest rules, and text rules).
 
 use crate::error::ModernizeError;
-use crate::manifest_rules::{ManifestRuleSpec, ManifestRulesFile};
-use crate::rule::{CompiledRule, InventoryIndex, RuleMeta, RuleTrackKind, validate_rule_metas};
+use crate::inventory::RustMinorVersion;
+use crate::manifest_rules::ManifestRuleSpec;
+use crate::rule::{CompiledRule, InventoryIndex, RuleMeta, RuleTrackKind};
 use crate::rules::{TEST_PANIC_RULE_ID, TEST_PANIC_RULE_SPEC, find_rule_spec};
-use crate::text_rules::{CompiledTextRule, TextRulesFile};
-use crate::triage::TriageFile;
+use crate::text_rules::CompiledTextRule;
 use cargo_modernize_catalog as embedded;
-use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 /// Reference to a resolved catalog rule across all knowledge and execution tracks.
@@ -28,13 +27,13 @@ pub(crate) struct ResolvedCatalogRule<'a> {
     pub rule: CatalogRuleRef<'a>,
 }
 
-/// Complete compiled catalog bundle (`entries` [100% C1+C3+C4] + executable `AST` / `Cargo.toml` / `text` + `triage` + `inventory` + `fixtures`).
+/// Complete compiled catalog bundle (`entries` [100% C1+C3+C4] + executable `AST` / `Cargo.toml` / `text` + `covers` + `fixtures`).
+/// Full `InventoryIndex` is loaded lazily on demand via `inventory()` so startup avoids multi-megabyte heap materialization.
 #[derive(Debug, Clone)]
 pub struct CatalogBundle {
-    pub inventory: Arc<InventoryIndex>,
-    pub triage: TriageFile,
+    pub covers: [RustMinorVersion; 2],
     /// All declarative rule passports (`C1 + C3 + C4`) loaded from `catalog/entries/**/*.toml`.
-    pub entries: Vec<RuleMeta>,
+    pub entries: Vec<Arc<RuleMeta>>,
     /// Executable Rust CST rules (`C1` and safe `C3`) paired with their static `RuleSpec`.
     pub ast_rules: Vec<CompiledRule>,
     pub manifest_rules: Vec<ManifestRuleSpec>,
@@ -46,26 +45,52 @@ pub struct CatalogBundle {
 static BUILTIN_BUNDLE: OnceLock<Result<CatalogBundle, String>> = OnceLock::new();
 
 impl CatalogBundle {
-    /// Iterates `(rel_path, content)` over embedded paired fixtures with zero heap cloning.
-    pub(crate) fn iter_fixtures(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
-        self.embedded_fixtures.iter().copied()
+    #[inline]
+    pub const fn min_covered(&self) -> RustMinorVersion {
+        self.covers[0]
     }
 
-    /// Loads and validates the built-in embedded catalog once (`&'static`, zero startup TOML parsing for inventory & entries).
+    #[inline]
+    pub const fn max_covered(&self) -> RustMinorVersion {
+        self.covers[1]
+    }
+
+    /// Lazily initializes and returns the full built-in `InventoryIndex` when needed.
+    pub fn inventory(&self) -> &'static InventoryIndex {
+        InventoryIndex::builtin()
+    }
+
+    /// Loads the built-in embedded catalog once (`&'static`, zero startup TOML parsing and lazy text regex/glob compilation).
     pub fn builtin() -> Result<&'static Self, ModernizeError> {
         match BUILTIN_BUNDLE.get_or_init(|| {
-            let inventory = Arc::new(InventoryIndex::builtin().clone());
-            let triage = TriageFile::parse_toml(embedded::EMBEDDED_TRIAGE_TOML)?;
-            let manifest_file =
-                ManifestRulesFile::parse_toml(embedded::EMBEDDED_MANIFEST_RULES_TOML)?;
-            let text_file = TextRulesFile::parse_toml(embedded::EMBEDDED_TEXT_RULES_TOML)?;
-            let text_rules = text_file.compile_all()?;
+            let ((min_maj, min_min), (max_maj, max_min)) = embedded::PRECOMPUTED_TRIAGE_COVERS;
+            let covers = [
+                RustMinorVersion::new(min_maj, min_min),
+                RustMinorVersion::new(max_maj, max_min),
+            ];
+            let mut manifest_rules =
+                Vec::with_capacity(embedded::PRECOMPUTED_MANIFEST_RULES.len());
+            for pm in embedded::PRECOMPUTED_MANIFEST_RULES {
+                manifest_rules.push(
+                    ManifestRuleSpec::from_precomputed(pm)
+                        .map_err(|e| format!("failed to load embedded manifest rule `{}`: {e}", pm.id))?,
+                );
+            }
+            let mut text_rules = Vec::with_capacity(embedded::PRECOMPUTED_TEXT_RULES.len());
+            for pt in embedded::PRECOMPUTED_TEXT_RULES {
+                text_rules.push(
+                    CompiledTextRule::from_precomputed_lazy(pt)
+                        .map_err(|e| format!("failed to load embedded text rule `{}`: {e}", pt.id))?,
+                );
+            }
 
             let mut entries = Vec::with_capacity(embedded::PRECOMPUTED_RULE_ENTRIES.len());
-            let mut ast_rules = Vec::new();
+            let mut ast_rules = Vec::with_capacity(embedded::PRECOMPUTED_RULE_ENTRIES.len());
             for pe in embedded::PRECOMPUTED_RULE_ENTRIES {
-                let meta = RuleMeta::from_precomputed(pe, &inventory)
-                    .map_err(|e| format!("failed to load embedded rule `{}`: {e}", pe.id))?;
+                let meta = Arc::new(
+                    RuleMeta::from_precomputed_direct(pe)
+                        .map_err(|e| format!("failed to load embedded rule `{}`: {e}", pe.id))?,
+                );
                 if meta.track == RuleTrackKind::RustAst {
                     let Some(spec) = find_rule_spec(&meta.id) else {
                         return Err(format!(
@@ -74,22 +99,18 @@ impl CatalogBundle {
                         ));
                     };
                     ast_rules.push(CompiledRule {
-                        meta: meta.clone(),
+                        meta: Arc::clone(&meta),
                         spec,
                     });
                 }
                 entries.push(meta);
             }
 
-            validate_rule_metas(&entries)?;
-            validate_cross_track_rule_ids(&entries, &manifest_file.rules, &text_rules)?;
-
             Ok(Self {
-                inventory,
-                triage,
+                covers,
                 entries,
                 ast_rules,
-                manifest_rules: manifest_file.rules,
+                manifest_rules,
                 text_rules,
                 embedded_fixtures: embedded::EMBEDDED_FIXTURES,
             })
@@ -107,7 +128,7 @@ impl CatalogBundle {
             BehaviorSpec, Confidence, RuleClass, RuleDefault, RuleImpact, RuleStatus, SemverImpact,
         };
         let mut cloned = self.clone();
-        let meta = RuleMeta {
+        let meta = Arc::new(RuleMeta {
             id: TEST_PANIC_RULE_ID.to_string(),
             aliases: Vec::new(),
             class: RuleClass::C1,
@@ -138,9 +159,9 @@ impl CatalogBundle {
             before_example: None,
             after_example: None,
             clippy_candidate_note: None,
-        };
+        });
         cloned.ast_rules.push(CompiledRule {
-            meta: meta.clone(),
+            meta: Arc::clone(&meta),
             spec: &TEST_PANIC_RULE_SPEC,
         });
         cloned.entries.push(meta);
@@ -179,14 +200,14 @@ impl CatalogBundle {
                 return Some(ResolvedCatalogRule {
                     canonical_id: &e.id,
                     matched_via_alias: None,
-                    rule: CatalogRuleRef::Guideline(e),
+                    rule: CatalogRuleRef::Guideline(e.as_ref()),
                 });
             }
             if let Some(alias) = e.aliases.iter().find(|a| a.as_str() == query) {
                 return Some(ResolvedCatalogRule {
                     canonical_id: &e.id,
                     matched_via_alias: Some(alias.as_str()),
-                    rule: CatalogRuleRef::Guideline(e),
+                    rule: CatalogRuleRef::Guideline(e.as_ref()),
                 });
             }
         }
@@ -226,49 +247,88 @@ impl CatalogBundle {
     }
 }
 
-fn validate_cross_track_rule_ids(
-    entries: &[RuleMeta],
-    manifest_rules: &[ManifestRuleSpec],
-    text_rules: &[CompiledTextRule],
-) -> Result<(), String> {
-    let mut seen = BTreeSet::new();
-    for r in entries {
-        seen.insert(r.id.clone());
-        for a in &r.aliases {
-            seen.insert(a.clone());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest_rules::ManifestRulesFile;
+    use crate::rule::validate_rule_metas;
+    use crate::text_rules::TextRulesFile;
+    use rustc_hash::FxHashSet;
+
+    fn validate_cross_track_rule_ids(
+        entries: &[Arc<RuleMeta>],
+        manifest_rules: &[ManifestRuleSpec],
+        text_rules: &[CompiledTextRule],
+    ) -> Result<(), String> {
+        let mut seen: FxHashSet<&str> = FxHashSet::default();
+        for r in entries {
+            seen.insert(r.id.as_str());
+            for a in &r.aliases {
+                seen.insert(a.as_str());
+            }
         }
-    }
-    for m in manifest_rules {
-        if !seen.insert(m.id.clone()) {
-            return Err(format!(
-                "duplicate rule id `{}` across entries/manifest rules",
-                m.id
-            ));
-        }
-        for a in &m.aliases {
-            if !seen.insert(a.clone()) {
+        for m in manifest_rules {
+            if !seen.insert(m.id.as_str()) {
                 return Err(format!(
-                    "duplicate rule alias `{a}` in manifest rule `{}`",
+                    "duplicate rule id `{}` across entries/manifest rules",
                     m.id
                 ));
             }
+            for a in &m.aliases {
+                if !seen.insert(a.as_str()) {
+                    return Err(format!(
+                        "duplicate rule alias `{a}` in manifest rule `{}`",
+                        m.id
+                    ));
+                }
+            }
         }
-    }
-    for t in text_rules {
-        if !seen.insert(t.spec.id.clone()) {
-            return Err(format!(
-                "duplicate rule id `{}` across entries/manifest/text rules",
-                t.spec.id
-            ));
-        }
-        for a in &t.spec.aliases {
-            if !seen.insert(a.clone()) {
+        for t in text_rules {
+            if !seen.insert(t.spec.id.as_str()) {
                 return Err(format!(
-                    "duplicate rule alias `{a}` in text rule `{}`",
+                    "duplicate rule id `{}` across entries/manifest/text rules",
                     t.spec.id
                 ));
             }
+            for a in &t.spec.aliases {
+                if !seen.insert(a.as_str()) {
+                    return Err(format!(
+                        "duplicate rule alias `{a}` in text rule `{}`",
+                        t.spec.id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn builtin_catalog_passes_full_validation_and_matches_embedded_tomls() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let owned_metas: Vec<RuleMeta> = cat.entries.iter().map(|m| (**m).clone()).collect();
+        validate_rule_metas(&owned_metas).expect("valid rule metas");
+        validate_cross_track_rule_ids(&cat.entries, &cat.manifest_rules, &cat.text_rules)
+            .expect("unique cross-track IDs");
+
+        let mf = ManifestRulesFile::parse_toml(embedded::EMBEDDED_MANIFEST_RULES_TOML)
+            .expect("parse manifest-rules.toml");
+        assert_eq!(cat.manifest_rules.len(), mf.rules.len());
+        for (a, b) in cat.manifest_rules.iter().zip(&mf.rules) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.since, b.since);
+            assert_eq!(a.edition, b.edition);
+            assert_eq!(a.detector, b.detector);
+            assert_eq!(a.summary, b.summary);
+        }
+
+        let tf = TextRulesFile::parse_toml(embedded::EMBEDDED_TEXT_RULES_TOML)
+            .expect("parse text-rules.toml");
+        assert_eq!(cat.text_rules.len(), tf.rules.len());
+        for (a, b) in cat.text_rules.iter().zip(&tf.rules) {
+            assert_eq!(a.spec.id, b.id);
+            assert_eq!(a.spec.since, b.since);
+            assert_eq!(a.spec.pattern, b.pattern);
+            assert_eq!(a.spec.files, b.files);
         }
     }
-    Ok(())
 }

@@ -77,6 +77,136 @@ pub(crate) fn parse_clippy_msrvs(src: &str) -> BTreeMap<RustMinorVersion, Vec<St
     map
 }
 
+fn camel_to_snake(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn owner_prefixes_for_path(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let segs: Vec<&str> = path.split("::").collect();
+    if segs.len() < 2 {
+        return out;
+    }
+    for &raw_seg in &segs[..segs.len() - 1] {
+        let seg = raw_seg
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .split('<')
+            .next()
+            .unwrap_or(raw_seg)
+            .trim();
+        if seg.is_empty() {
+            continue;
+        }
+        if seg.starts_with("*const") || seg.starts_with("*mut") {
+            out.push("ptr".to_string());
+            out.push("raw_ptr".to_string());
+            out.push("pointer".to_string());
+            continue;
+        }
+        if seg.starts_with('[') {
+            out.push("slice".to_string());
+            continue;
+        }
+        let lower = seg.to_ascii_lowercase();
+        let snake = camel_to_snake(seg);
+        match lower.as_str() {
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => {
+                out.push("uint".to_string());
+                out.push("unsigned".to_string());
+                out.push("int".to_string());
+            }
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => {
+                out.push("int".to_string());
+                out.push("signed".to_string());
+            }
+            "f16" | "f32" | "f64" | "f128" => {
+                out.push("float".to_string());
+            }
+            _ => {}
+        }
+        out.push(lower);
+        if snake != out.last().map(String::as_str).unwrap_or("") {
+            out.push(snake);
+        }
+    }
+    out
+}
+
+fn is_type_family_token(tok: &str) -> bool {
+    matches!(
+        tok,
+        "int"
+            | "uint"
+            | "signed"
+            | "unsigned"
+            | "float"
+            | "option"
+            | "result"
+            | "slice"
+            | "str"
+            | "char"
+            | "ptr"
+            | "raw"
+            | "pointer"
+    )
+}
+
+fn gate_matches_path(g_stripped: &str, path: &str) -> bool {
+    let Some(tail) = path.rsplit("::").next() else {
+        return false;
+    };
+    let t = tail.to_ascii_lowercase();
+    if t.len() < 4 {
+        return false;
+    }
+    if g_stripped == t {
+        return true;
+    }
+    let owners = owner_prefixes_for_path(path);
+    if let Some(prefix) = g_stripped
+        .strip_suffix(&t)
+        .and_then(|p| p.strip_suffix('_'))
+    {
+        if owners.iter().any(|o| o == prefix) {
+            return true;
+        }
+        // Composite family prefixes like `UINT_FLOAT_MIDPOINT` or `OPTION_RESULT_INSPECT`.
+        let parts: Vec<&str> = prefix.split('_').collect();
+        if parts.len() >= 2
+            && parts.iter().all(|p| is_type_family_token(p))
+            && parts.iter().any(|p| owners.iter().any(|o| o == p))
+        {
+            return true;
+        }
+    }
+    // Abbreviated plural method stems under matching owner prefix (e.g. `DURATION_FROM_MINUTES_HOURS` -> `Duration::from_mins`).
+    if let Some(stem) = t.strip_suffix('s')
+        && stem.len() >= 6
+        && owners.iter().any(|o| {
+            g_stripped
+                .strip_prefix(o)
+                .and_then(|r| r.strip_prefix('_'))
+                .is_some_and(|rest| rest.contains(stem))
+        })
+    {
+        return true;
+    }
+    false
+}
+
 /// Matches Clippy MSRV gate constants from `ver` to a feature name or canonical item paths.
 pub(crate) fn match_msrvs_for_entry(
     gates_in_release: &[String],
@@ -87,11 +217,6 @@ pub(crate) fn match_msrvs_for_entry(
         return Vec::new();
     }
     let feat_lower = feature.unwrap_or("").to_ascii_lowercase();
-    let tail_tokens: Vec<String> = paths
-        .iter()
-        .filter_map(|p| p.rsplit("::").next())
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
 
     let mut matched = Vec::new();
     for gate in gates_in_release {
@@ -102,9 +227,7 @@ pub(crate) fn match_msrvs_for_entry(
                 || g_stripped == feat_lower
                 || feat_lower.contains(g_stripped)
                 || g_stripped.contains(&feat_lower)))
-            || tail_tokens
-                .iter()
-                .any(|t| t.len() >= 4 && (g_stripped == t || g_stripped.ends_with(t)));
+            || paths.iter().any(|p| gate_matches_path(g_stripped, p));
         if hit {
             matched.push(gate.clone());
         }
@@ -141,5 +264,37 @@ msrv_aliases! {
             &["u32::cast_signed".to_string()],
         );
         assert_eq!(hits, vec!["INTEGER_SIGN_CAST"]);
+
+        // Regression: `ISOLATE_LOWEST_ONE` must NOT match `u32::lowest_one`, only `u32::isolate_lowest_one`.
+        let gates_97 = vec!["ISOLATE_LOWEST_ONE".to_string(), "BIT_WIDTH".to_string()];
+        assert!(
+            match_msrvs_for_entry(
+                &gates_97,
+                Some("int_lowest_highest_one"),
+                &[
+                    "u32::lowest_one".to_string(),
+                    "u32::highest_one".to_string()
+                ],
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            match_msrvs_for_entry(
+                &gates_97,
+                Some("isolate_most_least_significant_one"),
+                &["u32::isolate_lowest_one".to_string()],
+            ),
+            vec!["ISOLATE_LOWEST_ONE"]
+        );
+
+        // Positive: `DURATION_FROM_MINUTES_HOURS` matches `Duration::from_mins` / `from_hours`.
+        assert_eq!(
+            match_msrvs_for_entry(
+                &map[&RustMinorVersion::new(1, 91)],
+                Some("duration_constructors_lite"),
+                &["core::time::Duration::from_mins".to_string()],
+            ),
+            vec!["DURATION_FROM_MINUTES_HOURS"]
+        );
     }
 }

@@ -3,12 +3,14 @@
 
 use super::FindingOrigin;
 use crate::context::{
-    FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
+    EnvTier, FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
     apply_lint_attr_to_allowed_clippy, check_in_const, compact_attr_tokens,
     compute_node_effective_context, compute_node_effective_context_with_extras,
     detect_crate_root_env_tier,
 };
 use crate::docs::ExtractedDocBlock;
+use crate::fragments::FragmentSourceKind;
+use crate::inventory::RustMinorVersion;
 use crate::syntax_adapter::{LineIndex, SyntaxKind, SyntaxNode, TextRange, Utf8BomText};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -20,9 +22,9 @@ pub(crate) enum CoordMapper<'a> {
     Fragment {
         bom: Utf8BomText<'a>,
         body_offset: usize,
-        host_main_node: SyntaxNode,
+        host_main_node: &'a SyntaxNode,
         intermediate_hosts: &'a [SyntaxNode],
-        origin: FindingOrigin,
+        source_kind: &'a FragmentSourceKind,
         inherited_in_const: Option<bool>,
     },
     Doc {
@@ -49,12 +51,24 @@ impl CoordMapper<'_> {
             Self::Fragment {
                 bom,
                 body_offset,
-                origin,
+                source_kind,
                 ..
             } => {
                 let start = body_offset.checked_add(usize::from(tree_range.start()))?;
                 let end = body_offset.checked_add(usize::from(tree_range.end()))?;
-                (bom.to_disk_range(start..end), origin.clone())
+                let origin = match source_kind {
+                    FragmentSourceKind::MacroArg {
+                        macro_name,
+                        allowlisted_pure_macro,
+                    } => FindingOrigin::MacroArg {
+                        macro_name: macro_name.to_string(),
+                        allowlisted_pure_macro: *allowlisted_pure_macro,
+                    },
+                    FragmentSourceKind::AttrArg { attr_name } => FindingOrigin::AttrArg {
+                        attr_name: attr_name.to_string(),
+                    },
+                };
+                (bom.to_disk_range(start..end), origin)
             }
             Self::Doc {
                 bom,
@@ -95,7 +109,7 @@ impl CoordMapper<'_> {
             Self::Fragment {
                 bom,
                 host_main_node,
-                origin: FindingOrigin::MacroArg { .. },
+                source_kind: FragmentSourceKind::MacroArg { .. },
                 ..
             } => {
                 let tr = host_main_node.text_range();
@@ -182,6 +196,60 @@ impl CoordMapper<'_> {
         &prefix[..indent_len]
     }
 
+    /// O(1) fast-path for `RuleCtx::supports_std`: avoids full ancestor/attribute/SemVer walking
+    /// whenever the enclosing crate target is unconditionally `EnvTier::Std` (or a doc block lacks `no_std`).
+    #[inline]
+    pub(crate) fn supports_std(&self, node_in_tree: &SyntaxNode, file_ctx: &FileContext) -> bool {
+        match self {
+            Self::Main { .. } | Self::Fragment { .. } => {
+                if file_ctx.env_tier == EnvTier::Std {
+                    return true;
+                }
+            }
+            Self::Doc { doc_block, .. } => {
+                if !doc_block.parse_src.contains("no_std") {
+                    return true;
+                }
+                let (doc_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
+                return doc_tier == EnvTier::Std;
+            }
+        }
+        self.compute_effective_context(node_in_tree, file_ctx)
+            .effective_env_tier
+            == EnvTier::Std
+    }
+
+    /// Lightweight `(effective_env_tier, effective_msrv)` query for path/prelude resolution.
+    /// Avoids walking ancestors, compacting attributes, and classifying SemVer position on the
+    /// 99%+ common case (`EnvTier::Std` with no `rustversion`/`clippy::msrv` attributes in the tree).
+    #[inline]
+    pub(crate) fn compute_env_and_msrv(
+        &self,
+        node_in_tree: &SyntaxNode,
+        file_ctx: &FileContext,
+        has_msrv_attr_in_tree: bool,
+    ) -> (EnvTier, RustMinorVersion) {
+        if !has_msrv_attr_in_tree {
+            match self {
+                Self::Main { .. } | Self::Fragment { .. } => {
+                    if file_ctx.env_tier == EnvTier::Std {
+                        return (EnvTier::Std, file_ctx.msrv);
+                    }
+                }
+                Self::Doc { doc_block, .. } => {
+                    if !doc_block.parse_src.contains("no_std") {
+                        return (EnvTier::Std, file_ctx.msrv);
+                    }
+                    let (doc_tier, _) =
+                        detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
+                    return (doc_tier, file_ctx.msrv);
+                }
+            }
+        }
+        let nctx = self.compute_effective_context(node_in_tree, file_ctx);
+        (nctx.effective_env_tier, nctx.effective_msrv)
+    }
+
     pub(crate) fn compute_effective_context(
         &self,
         node_in_tree: &SyntaxNode,
@@ -234,8 +302,8 @@ impl CoordMapper<'_> {
             } => check_in_const(node),
             Self::Fragment {
                 host_main_node,
-                origin:
-                    FindingOrigin::MacroArg {
+                source_kind:
+                    FragmentSourceKind::MacroArg {
                         allowlisted_pure_macro,
                         ..
                     },
@@ -281,7 +349,7 @@ impl CoordMapper<'_> {
         node_in_tree: &SyntaxNode,
         file_ctx: &FileContext,
     ) -> BTreeSet<String> {
-        let mut allowed = file_ctx.crate_allowed_clippy_lints.clone();
+        let mut allowed = (*file_ctx.crate_allowed_clippy_lints).clone();
         apply_ancestor_clippy_attrs(self.main_node_for(node_in_tree), &mut allowed);
         if let Self::Doc {
             frag_host_in_doc: Some(host),

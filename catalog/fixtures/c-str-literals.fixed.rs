@@ -1,7 +1,18 @@
 use core::ffi::CStr;
 
-pub fn positive() -> &'static CStr {
-    c"hello" //~ c-str-literals
+pub fn positive() -> (&'static CStr, &'static CStr, &'static CStr) {
+    let a = c"hello"; //~ c-str-literals
+    let b = c"static_msg"; //~ c-str-literals
+    let c = c"\xff\x80"; //~ c-str-literals
+    (a, b, c)
+}
+
+fn dynamic_msg() -> &'static str {
+    "side-effecting expect message"
+}
+
+pub fn negative_dynamic_expect() -> &'static CStr {
+    CStr::from_bytes_with_nul(b"hello\0").expect(dynamic_msg())
 }
 
 pub fn negative(bytes: &[u8]) -> (Option<&CStr>, Option<&'static CStr>, Option<&'static CStr>) {

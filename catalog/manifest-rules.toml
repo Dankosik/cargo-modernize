@@ -12,8 +12,8 @@ behavior = "none"
 semver = "none"
 detector = "workspace_dependency_inheritance"
 summary = "Inherit matching dependencies from `[workspace.dependencies]` via `workspace = true`"
-explanation = "Since Rust 1.64, workspace members can inherit dependencies declared in `[workspace.dependencies]` instead of duplicating version requirements."
-keep-when = "a member intentionally pins a different version or independent feature set from the workspace root"
+explanation = "Since Rust 1.64, workspace members can inherit dependencies declared in `[workspace.dependencies]` instead of duplicating version requirements (Cargo 1.99 + Edition 2024 also allows `default-features = false` overrides per RFC 3945)."
+keep-when = "a member intentionally pins a different version or independent feature set from the workspace root (or needs `default-features = false` overrides below Cargo 1.99 / Edition 2024)"
 verified-by = "build"
 requires = ["1.64::note::cargo::pr10859"]
 

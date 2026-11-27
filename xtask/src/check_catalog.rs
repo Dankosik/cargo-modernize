@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 pub(crate) fn cmd_check_catalog(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut filter_rule: Option<String> = None;
@@ -94,7 +95,7 @@ OPTIONS:
             };
             bound_spec_ids.insert(spec.id);
             ast_rules.push(CompiledRule {
-                meta: meta.clone(),
+                meta: Arc::new(meta.clone()),
                 spec,
             });
         }
@@ -201,6 +202,7 @@ OPTIONS:
         }
         let before_src = fs::read_to_string(&before_path)
             .map_err(|e| format!("failed to read {}: {e}", before_path.display()))?;
+        let scan_src = strip_fixture_markers(&before_src);
         let cfg = parse_fixture_headers(&before_src, &rule.meta);
 
         let mut file_ctx = FileContext::default_for_tests(cfg.msrv, cfg.edition);
@@ -208,7 +210,7 @@ OPTIONS:
         file_ctx.env_tier = cfg.env_tier;
         file_ctx.target_kind = cfg.target_kind;
         file_ctx.has_links = cfg.has_links;
-        let out = scan_file_default(&before_src, &file_ctx, std::slice::from_ref(rule));
+        let out = scan_file_default(&scan_src, &file_ctx, std::slice::from_ref(rule));
 
         // Expected positive counts per line: each occurrence of `//~ <id>` on a line expects one finding.
         let marker = format!("//~ {}", rule.meta.id);
@@ -257,7 +259,7 @@ OPTIONS:
         if fixed_path.is_file() {
             let expected_fixed = fs::read_to_string(&fixed_path)
                 .map_err(|e| format!("failed to read {}: {e}", fixed_path.display()))?;
-            let actual_fixed = apply_replacements(&before_src, &out.findings);
+            let actual_fixed = apply_replacements(&scan_src, &out.findings);
             if normalize_fixture_text(&actual_fixed) != normalize_fixture_text(&expected_fixed) {
                 return Err(format!(
                     "fixed fixture mismatch for `{}`:\n--- expected ({}) ---\n{}\n--- actual ---\n{}",
@@ -275,7 +277,8 @@ OPTIONS:
                 .count();
             let mut fixed_ctx = file_ctx.clone();
             fixed_ctx.display_path = fixed_path.to_string_lossy().to_string();
-            let rescan = scan_file_default(&expected_fixed, &fixed_ctx, std::slice::from_ref(rule));
+            let fixed_scan_src = strip_fixture_markers(&expected_fixed);
+            let rescan = scan_file_default(&fixed_scan_src, &fixed_ctx, std::slice::from_ref(rule));
             if rescan.findings.len() != expected_remaining {
                 let rescan_lines: Vec<usize> =
                     rescan.findings.iter().map(|f| f.start.line).collect();
@@ -399,6 +402,26 @@ fn apply_replacements(src: &str, findings: &[cargo_modernize_core::Finding]) -> 
             out.replace_range(s..e, repl);
             last_start = s;
         }
+    }
+    out
+}
+
+fn strip_fixture_markers(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for chunk in src.split_inclusive('\n') {
+        let (line, nl) = if let Some(l) = chunk.strip_suffix("\r\n") {
+            (l, "\r\n")
+        } else if let Some(l) = chunk.strip_suffix('\n') {
+            (l, "\n")
+        } else {
+            (chunk, "")
+        };
+        if let Some((code, _)) = line.split_once("//~") {
+            out.push_str(code.trim_end());
+        } else {
+            out.push_str(line);
+        }
+        out.push_str(nl);
     }
     out
 }

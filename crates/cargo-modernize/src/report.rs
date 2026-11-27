@@ -8,7 +8,10 @@ use cargo_modernize_core::{
     compute_rustfix_deferred_indices,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
+use std::io::{self, Write};
 
 pub(crate) const TEXT_REPORT_FORMAT_VERSION: u32 = 1;
 pub(crate) const TABLE_COLLAPSE_THRESHOLD: usize = 50;
@@ -56,31 +59,51 @@ impl ApplicabilityBucket {
     }
 }
 
-pub(crate) fn render_text_report(
+#[inline]
+fn decimal_digits(mut n: usize) -> usize {
+    let mut digits = 1usize;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn write_spaces(w: &mut impl Write, count: usize) -> io::Result<()> {
+    const SPACES: &[u8; 64] = b"                                                                ";
+    let mut rem = count;
+    while rem > 0 {
+        let chunk = rem.min(SPACES.len());
+        w.write_all(&SPACES[..chunk])?;
+        rem -= chunk;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_text_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     opts: ReportRenderOptions,
-) -> String {
-    let mut out = String::new();
-
+    w: &mut impl Write,
+) -> io::Result<()> {
     // 1. Strict header order:
     //    Line 1: `format 1`
     //    Lines 2..: `basis:` (one per package group)
     //    Next lines: `warning:`
-    out.push_str(&format!("format {TEXT_REPORT_FORMAT_VERSION}\n"));
+    writeln!(w, "format {TEXT_REPORT_FORMAT_VERSION}")?;
 
     let min_cov = report.covers[0];
     let max_cov = report.covers[1];
     let multi_group = report.basis_groups.len() > 1;
     for bg in &report.basis_groups {
-        out.push_str(&format_basis_line(bg, multi_group, min_cov, max_cov));
-        out.push('\n');
+        write_basis_line(w, bg, multi_group, min_cov, max_cov)?;
+        w.write_all(b"\n")?;
     }
 
     for warn in &report.warnings {
-        out.push_str("warning: ");
-        out.push_str(warn);
-        out.push('\n');
+        w.write_all(b"warning: ")?;
+        w.write_all(warn.as_bytes())?;
+        w.write_all(b"\n")?;
     }
 
     // Group displayed findings by `rule_id`.
@@ -103,49 +126,47 @@ pub(crate) fn render_text_report(
             && !opts.is_check_mode);
 
     if !ordered_groups.is_empty() {
-        out.push('\n');
+        w.write_all(b"\n")?;
         if collapse_to_table {
-            render_rule_table(&ordered_groups, &mut out);
+            write_rule_table(&ordered_groups, w)?;
             if !opts.summary_only && displayed_findings.len() > TABLE_COLLAPSE_THRESHOLD {
-                out.push_str(
-                    "\nhint: >50 sites matched; narrow with --rule <id>, --since <1.NN>, <path>, -p <pkg>, or --limit <n>, or baseline with --write-keep --reason \"...\"\n",
-                );
+                w.write_all(
+                    b"\nhint: >50 sites matched; narrow with --rule <id>, --since <1.NN>, <path>, -p <pkg>, or --limit <n>, or baseline with --write-keep --reason \"...\"\n",
+                )?;
             }
         } else {
             for (idx, (_, sites)) in ordered_groups.iter().enumerate() {
                 if idx > 0 {
-                    out.push('\n');
+                    w.write_all(b"\n")?;
                 }
-                render_detailed_rule_block(sites, &mut out);
+                write_detailed_rule_block(sites, w)?;
             }
         }
     }
 
-    out.push('\n');
-    out.push_str(&format_summary_line(
+    w.write_all(b"\n")?;
+    write_summary_line(
+        w,
         displayed_findings.len(),
         ordered_groups.len(),
         &report.stats,
         opts.clippy_messages_supplied,
-    ));
-    out.push('\n');
-
-    out
+    )?;
+    w.write_all(b"\n")
 }
 
 /// Renders one non-collapsing line per site (`path:line:col: rule-id [since 1.NN, Applicability, fp8] old -> new`)
 /// plus `warning:` lines and the `summary:` footer (`--format compact`).
-pub(crate) fn render_compact_report(
+pub(crate) fn write_compact_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     opts: ReportRenderOptions,
-) -> String {
-    let mut out = String::new();
-
+    w: &mut impl Write,
+) -> io::Result<()> {
     for warn in &report.warnings {
-        out.push_str("warning: ");
-        out.push_str(warn);
-        out.push('\n');
+        w.write_all(b"warning: ")?;
+        w.write_all(warn.as_bytes())?;
+        w.write_all(b"\n")?;
     }
 
     let mut distinct_rules = BTreeSet::new();
@@ -158,52 +179,51 @@ pub(crate) fn render_compact_report(
             let app_label = ApplicabilityBucket::from_opt(f.applicability).label();
             let fp8 = f.fingerprint.short_hex();
             let old_one = collapse_inline_snippet(&f.matched_text, 120);
-            out.push_str(&format!(
+            write!(
+                w,
                 "{}:{}:{}: {} [since {}, {}, {}] ",
                 f.rel_path, f.start.line, f.start.column, f.rule_id, f.since, app_label, fp8
-            ));
+            )?;
             match &f.suggested_replacement {
                 Some(repl) if !repl.trim().is_empty() => {
                     let new_one = collapse_inline_snippet(repl, 120);
-                    out.push_str(&old_one);
-                    out.push_str(" -> ");
-                    out.push_str(&new_one);
+                    w.write_all(old_one.as_bytes())?;
+                    w.write_all(b" -> ")?;
+                    w.write_all(new_one.as_bytes())?;
                 }
                 _ => {
                     if !old_one.is_empty() {
-                        out.push_str(&old_one);
+                        w.write_all(old_one.as_bytes())?;
                     } else {
-                        out.push_str(first_line_trimmed(&f.message));
+                        w.write_all(first_line_trimmed(&f.message).as_bytes())?;
                     }
                 }
             }
-            out.push('\n');
+            w.write_all(b"\n")?;
         }
     }
 
-    out.push_str(&format_summary_line(
+    write_summary_line(
+        w,
         displayed_findings.len(),
         distinct_rules.len(),
         &report.stats,
         opts.clippy_messages_supplied,
-    ));
-    out.push('\n');
-
-    out
+    )?;
+    w.write_all(b"\n")
 }
 
 /// Renders non-collapsing native GitHub Actions workflow commands (`--format github`).
-pub(crate) fn render_github_report(
+pub(crate) fn write_github_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     opts: ReportRenderOptions,
-) -> String {
-    let mut out = String::new();
-
+    w: &mut impl Write,
+) -> io::Result<()> {
     for warn in &report.warnings {
-        out.push_str("::warning title=cargo-modernize::");
-        out.push_str(&escape_github_data(warn));
-        out.push('\n');
+        w.write_all(b"::warning title=cargo-modernize::")?;
+        write_escaped_github_data(w, warn)?;
+        w.write_all(b"\n")?;
     }
 
     if !opts.summary_only {
@@ -211,44 +231,90 @@ pub(crate) fn render_github_report(
             let app_label = ApplicabilityBucket::from_opt(f.applicability).label();
             let fp8 = f.fingerprint.short_hex();
             let base_msg = first_line_trimmed(&f.message);
-            let mut full_msg = format!("{base_msg} [since {}, {app_label}, {fp8}]", f.since);
+
+            w.write_all(b"::warning file=")?;
+            write_escaped_github_property(w, &f.rel_path)?;
+            write!(
+                w,
+                ",line={},col={},endLine={},endColumn={},title=",
+                f.start.line, f.start.column, f.end.line, f.end.column
+            )?;
+            write_escaped_github_property(w, &f.rule_id)?;
+            w.write_all(b"::")?;
+            write_escaped_github_data(w, base_msg)?;
+            write!(w, " [since {}, {app_label}, {fp8}]", f.since)?;
             if let Some(ref repl) = f.suggested_replacement
                 && !repl.trim().is_empty()
             {
                 let old_one = collapse_inline_snippet(&f.matched_text, 80);
                 let new_one = collapse_inline_snippet(repl, 80);
                 if !old_one.is_empty() {
-                    full_msg.push_str(&format!(" (`{old_one}` -> `{new_one}`)"));
+                    w.write_all(b" (`")?;
+                    write_escaped_github_data(w, &old_one)?;
+                    w.write_all(b"` -> `")?;
+                    write_escaped_github_data(w, &new_one)?;
+                    w.write_all(b"`)")?;
                 } else {
-                    full_msg.push_str(&format!(" (-> `{new_one}`)"));
+                    w.write_all(b" (-> `")?;
+                    write_escaped_github_data(w, &new_one)?;
+                    w.write_all(b"`)")?;
                 }
             }
-            out.push_str(&format!(
-                "::warning file={},line={},col={},endLine={},endColumn={},title={}::{}\n",
-                escape_github_property(&f.rel_path),
-                f.start.line,
-                f.start.column,
-                f.end.line,
-                f.end.column,
-                escape_github_property(&f.rule_id),
-                escape_github_data(&full_msg),
-            ));
+            w.write_all(b"\n")?;
         }
     }
 
-    out
+    Ok(())
 }
 
-fn escape_github_data(s: &str) -> String {
-    s.replace('%', "%25")
-        .replace('\r', "%0D")
-        .replace('\n', "%0A")
+fn write_escaped_github_data(w: &mut impl Write, s: &str) -> io::Result<()> {
+    let bytes = s.as_bytes();
+    let mut last = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: Option<&[u8]> = match b {
+            b'%' => Some(b"%25"),
+            b'\r' => Some(b"%0D"),
+            b'\n' => Some(b"%0A"),
+            _ => None,
+        };
+        if let Some(rep) = esc {
+            if i > last {
+                w.write_all(&bytes[last..i])?;
+            }
+            w.write_all(rep)?;
+            last = i + 1;
+        }
+    }
+    if last < bytes.len() {
+        w.write_all(&bytes[last..])?;
+    }
+    Ok(())
 }
 
-fn escape_github_property(s: &str) -> String {
-    escape_github_data(s)
-        .replace(':', "%3A")
-        .replace(',', "%2C")
+fn write_escaped_github_property(w: &mut impl Write, s: &str) -> io::Result<()> {
+    let bytes = s.as_bytes();
+    let mut last = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: Option<&[u8]> = match b {
+            b'%' => Some(b"%25"),
+            b'\r' => Some(b"%0D"),
+            b'\n' => Some(b"%0A"),
+            b':' => Some(b"%3A"),
+            b',' => Some(b"%2C"),
+            _ => None,
+        };
+        if let Some(rep) = esc {
+            if i > last {
+                w.write_all(&bytes[last..i])?;
+            }
+            w.write_all(rep)?;
+            last = i + 1;
+        }
+    }
+    if last < bytes.len() {
+        w.write_all(&bytes[last..])?;
+    }
+    Ok(())
 }
 
 fn collapse_inline_snippet(raw: &str, max_chars: usize) -> String {
@@ -301,31 +367,45 @@ fn dedent_continuation_lines<'a>(snippet: &'a str, base_line_indent: usize) -> V
     out
 }
 
-fn format_basis_line(
+fn write_basis_line(
+    w: &mut impl Write,
     bg: &BasisGroup,
     multi_group: bool,
     min_cov: cargo_modernize_core::inventory::RustMinorVersion,
     max_cov: cargo_modernize_core::inventory::RustMinorVersion,
-) -> String {
-    let mut prov = bg.basis.source_label.clone();
-    if bg.static_manifest && !prov.contains("static-manifest") {
-        prov.push_str(", static-manifest");
-    }
+) -> io::Result<()> {
+    let prov = &bg.basis.source_label;
+    let extra_static = if bg.static_manifest && !prov.contains("static-manifest") {
+        ", static-manifest"
+    } else {
+        ""
+    };
     if multi_group {
-        let pkgs = bg.packages.join(", ");
-        format!(
-            "basis: [{pkgs}] Rust {} ({prov}), edition {}; catalog covers Rust {min_cov}-{max_cov}",
+        w.write_all(b"basis: [")?;
+        for (idx, p) in bg.packages.iter().enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            w.write_all(p.as_bytes())?;
+        }
+        write!(
+            w,
+            "] Rust {} ({prov}{extra_static}), edition {}; catalog covers Rust {min_cov}-{max_cov}",
             bg.basis.version, bg.edition
         )
     } else {
-        format!(
-            "basis: Rust {} ({prov}), edition {}; catalog covers Rust {min_cov}-{max_cov}",
+        write!(
+            w,
+            "basis: Rust {} ({prov}{extra_static}), edition {}; catalog covers Rust {min_cov}-{max_cov}",
             bg.basis.version, bg.edition
         )
     }
 }
 
-fn render_rule_table(groups: &[(&str, Vec<&WorkspaceFinding>)], out: &mut String) {
+fn write_rule_table(
+    groups: &[(&str, Vec<&WorkspaceFinding>)],
+    w: &mut impl Write,
+) -> io::Result<()> {
     let id_width = groups
         .iter()
         .map(|(id, _)| id.len())
@@ -334,35 +414,52 @@ fn render_rule_table(groups: &[(&str, Vec<&WorkspaceFinding>)], out: &mut String
         .min(40);
     for (rule_id, sites) in groups {
         let first = sites[0];
-        let count_str = pluralize(sites.len(), "site", "sites");
         let fixable_count = sites
             .iter()
             .filter(|s| s.applicability == Some(Applicability::MachineApplicable))
             .count();
-        let fixable_str = format!("{fixable_count} fixable");
         let summary = first_line_trimmed(&first.message);
-        let since_str = first.since.to_string();
-        out.push_str(&format!(
-            "{rule_id:<id_width$}  since {since_str:<5}  {count_str:>10}  {fixable_str:>11}  {summary}\n"
-        ));
+
+        w.write_all(rule_id.as_bytes())?;
+        write_spaces(w, id_width.saturating_sub(rule_id.len()))?;
+        w.write_all(b"  since ")?;
+        let since_len = decimal_digits(first.since.major as usize)
+            + 1
+            + decimal_digits(first.since.minor as usize);
+        write!(w, "{}", first.since)?;
+        write_spaces(w, 5usize.saturating_sub(since_len))?;
+        w.write_all(b"  ")?;
+
+        let count_unit = if sites.len() == 1 { "site" } else { "sites" };
+        let count_len = decimal_digits(sites.len()) + 1 + count_unit.len();
+        write_spaces(w, 10usize.saturating_sub(count_len))?;
+        write!(w, "{} {count_unit}  ", sites.len())?;
+
+        let fixable_len = decimal_digits(fixable_count) + " fixable".len();
+        write_spaces(w, 11usize.saturating_sub(fixable_len))?;
+        writeln!(w, "{fixable_count} fixable  {summary}")?;
     }
+    Ok(())
 }
 
-fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
+fn write_detailed_rule_block(sites: &[&WorkspaceFinding], w: &mut impl Write) -> io::Result<()> {
     let first = sites[0];
-    let count_str = pluralize(sites.len(), "site", "sites");
-    out.push_str(&format!(
-        "{}  since {}  {count_str}\n",
-        first.rule_id, first.since
-    ));
-    out.push_str("  ");
-    out.push_str(first_line_trimmed(&first.message));
-    out.push('\n');
+    let count_unit = if sites.len() == 1 { "site" } else { "sites" };
+    writeln!(
+        w,
+        "{}  since {}  {} {count_unit}",
+        first.rule_id,
+        first.since,
+        sites.len()
+    )?;
+    w.write_all(b"  ")?;
+    w.write_all(first_line_trimmed(&first.message).as_bytes())?;
+    w.write_all(b"\n")?;
 
     if let Some(ref kw) = first.keep_when {
-        out.push_str("  keep when: ");
-        out.push_str(first_line_trimmed(kw));
-        out.push('\n');
+        w.write_all(b"  keep when: ")?;
+        w.write_all(first_line_trimmed(kw).as_bytes())?;
+        w.write_all(b"\n")?;
     }
 
     // Show rule-level `check by ...:` in the header only for clauses shared across ALL displayed
@@ -372,14 +469,19 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
         let needs_build = sites
             .iter()
             .any(|s| s.verified_by == Some(VerifiedBy::Build));
-        let check_prefix = if needs_build {
-            "  check by build: "
+        let check_prefix: &[u8] = if needs_build {
+            b"  check by build: "
         } else {
-            "  check by reading: "
+            b"  check by reading: "
         };
-        out.push_str(check_prefix);
-        out.push_str(&header_checks.join("; "));
-        out.push('\n');
+        w.write_all(check_prefix)?;
+        for (idx, hc) in header_checks.iter().enumerate() {
+            if idx > 0 {
+                w.write_all(b"; ")?;
+            }
+            w.write_all(hc.as_bytes())?;
+        }
+        w.write_all(b"\n")?;
     }
 
     let mut buckets: BTreeMap<ApplicabilityBucket, Vec<&WorkspaceFinding>> = BTreeMap::new();
@@ -391,20 +493,20 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
     }
 
     for (bucket, b_sites) in buckets {
-        out.push_str("  ");
-        out.push_str(bucket.label());
-        out.push('\n');
+        w.write_all(b"  ")?;
+        w.write_all(bucket.label().as_bytes())?;
+        w.write_all(b"\n")?;
 
         let loc_width = b_sites
             .iter()
-            .map(|s| format!("{}:{}", s.rel_path, s.start.line).len())
+            .map(|s| s.rel_path.len() + 1 + decimal_digits(s.start.line))
             .max()
             .unwrap_or(12)
             .min(48);
 
         for s in b_sites {
             let fp8 = s.fingerprint.short_hex();
-            let loc = format!("{}:{}", s.rel_path, s.start.line);
+            let loc_len = s.rel_path.len() + 1 + decimal_digits(s.start.line);
             let old_trimmed = s.matched_text.trim_end_matches(['\r', '\n']);
 
             let base_indent = s
@@ -421,278 +523,280 @@ fn render_detailed_rule_block(sites: &[&WorkspaceFinding], out: &mut String) {
                         && !repl_trimmed.is_empty()
                         && old_trimmed.len() + repl_trimmed.len() <= 120;
                     if single_line {
-                        out.push_str(&format!(
-                            "  {fp8}  {loc:<loc_width$}  {}  ->  {}\n",
-                            old_trimmed.trim(),
-                            repl_trimmed.trim()
-                        ));
+                        write!(w, "  {fp8}  {}:{}", s.rel_path, s.start.line)?;
+                        write_spaces(w, loc_width.saturating_sub(loc_len))?;
+                        writeln!(w, "  {}  ->  {}", old_trimmed.trim(), repl_trimmed.trim())?;
                     } else {
-                        out.push_str(&format!("  {fp8}  {loc}\n"));
+                        writeln!(w, "  {fp8}  {}:{}", s.rel_path, s.start.line)?;
                         for l in dedent_continuation_lines(old_trimmed, base_indent) {
-                            out.push_str("    - ");
-                            out.push_str(l);
-                            out.push('\n');
+                            w.write_all(b"    - ")?;
+                            w.write_all(l.as_bytes())?;
+                            w.write_all(b"\n")?;
                         }
                         if !repl_trimmed.is_empty() {
                             for l in dedent_continuation_lines(repl_trimmed, base_indent) {
-                                out.push_str("    + ");
-                                out.push_str(l);
-                                out.push('\n');
+                                w.write_all(b"    + ")?;
+                                w.write_all(l.as_bytes())?;
+                                w.write_all(b"\n")?;
                             }
                         }
                     }
                 }
                 None => {
                     if !old_trimmed.contains('\n') && old_trimmed.len() <= 120 {
-                        out.push_str(&format!(
-                            "  {fp8}  {loc:<loc_width$}  {}\n",
-                            old_trimmed.trim()
-                        ));
+                        write!(w, "  {fp8}  {}:{}", s.rel_path, s.start.line)?;
+                        write_spaces(w, loc_width.saturating_sub(loc_len))?;
+                        writeln!(w, "  {}", old_trimmed.trim())?;
                     } else {
-                        out.push_str(&format!("  {fp8}  {loc}\n"));
+                        writeln!(w, "  {fp8}  {}:{}", s.rel_path, s.start.line)?;
                         for l in dedent_continuation_lines(old_trimmed, base_indent) {
-                            out.push_str("    | ");
-                            out.push_str(l);
-                            out.push('\n');
+                            w.write_all(b"    | ")?;
+                            w.write_all(l.as_bytes())?;
+                            w.write_all(b"\n")?;
                         }
                     }
                 }
             }
 
             if bucket != ApplicabilityBucket::MachineApplicable {
-                let site_notes: Vec<&str> =
-                    collect_distinct_check_clauses(s.check_condition.as_deref())
-                        .into_iter()
-                        .filter(|c| !header_checks.contains(c))
-                        .collect();
-                if !site_notes.is_empty() {
-                    out.push_str("    note: ");
-                    out.push_str(&site_notes.join("; "));
-                    out.push('\n');
+                let mut wrote_note = false;
+                for c in collect_distinct_check_clauses(s.check_condition.as_deref()) {
+                    if !header_checks.contains(&c) {
+                        if !wrote_note {
+                            w.write_all(b"    note: ")?;
+                            wrote_note = true;
+                        } else {
+                            w.write_all(b"; ")?;
+                        }
+                        w.write_all(c.as_bytes())?;
+                    }
+                }
+                if wrote_note {
+                    w.write_all(b"\n")?;
                 }
             }
         }
     }
+    Ok(())
 }
 
-fn format_summary_line(
+fn write_plural(w: &mut impl Write, n: usize, singular: &str, plural: &str) -> io::Result<()> {
+    if n == 1 {
+        write!(w, "1 {singular}")
+    } else {
+        write!(w, "{n} {plural}")
+    }
+}
+
+fn write_summary_line(
+    w: &mut impl Write,
     total_sites: usize,
     distinct_rules: usize,
     stats: &WorkspaceScanStats,
     clippy_messages_supplied: bool,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    parts.push(format!(
-        "{} in {}",
-        pluralize(total_sites, "site", "sites"),
-        pluralize(distinct_rules, "rule", "rules")
-    ));
+) -> io::Result<()> {
+    w.write_all(b"summary: ")?;
+    write_plural(w, total_sites, "site", "sites")?;
+    w.write_all(b" in ")?;
+    write_plural(w, distinct_rules, "rule", "rules")?;
 
     if stats.suppressed_by_keep > 0 {
-        parts.push(format!(
-            "suppressed by keep: {}",
-            pluralize(stats.suppressed_by_keep, "site", "sites")
-        ));
+        w.write_all(b"; suppressed by keep: ")?;
+        write_plural(w, stats.suppressed_by_keep, "site", "sites")?;
     }
 
     if stats.suppressed_by_clippy > 0 {
-        parts.push(format!(
-            "suppressed by Clippy: {}",
-            pluralize(stats.suppressed_by_clippy, "site", "sites")
-        ));
+        w.write_all(b"; suppressed by Clippy: ")?;
+        write_plural(w, stats.suppressed_by_clippy, "site", "sites")?;
     }
 
     if !stats.off_by_default_rule_sites.is_empty() {
         let off_rules_count = stats.off_by_default_rule_sites.len();
         let off_sites_total: usize = stats.off_by_default_rule_sites.values().sum();
-        parts.push(format!(
-            "{} off by default ({})",
-            pluralize(off_rules_count, "rule", "rules"),
-            pluralize(off_sites_total, "site", "sites")
-        ));
+        w.write_all(b"; ")?;
+        write_plural(w, off_rules_count, "rule", "rules")?;
+        w.write_all(b" off by default (")?;
+        write_plural(w, off_sites_total, "site", "sites")?;
+        w.write_all(b")")?;
     }
 
     if !clippy_messages_supplied {
-        parts.push("Clippy messages not supplied".to_string());
+        w.write_all(b"; Clippy messages not supplied")?;
     }
 
     if stats.stale_fingerprint_count > 0 {
-        let stale_desc: Vec<String> = stats
-            .stale_fingerprints
-            .iter()
-            .take(5)
-            .map(|sf| format!("{}:{} {}", sf.rel_path, sf.line, sf.rule_id))
-            .collect();
-        let suffix = if stats.stale_fingerprints.len() > 5 {
-            ", ..."
-        } else {
-            ""
-        };
-        parts.push(format!(
-            "stale-fingerprint: {} ({}{suffix})",
-            stats.stale_fingerprint_count,
-            stale_desc.join(", ")
-        ));
+        write!(
+            w,
+            "; stale-fingerprint: {} (",
+            stats.stale_fingerprint_count
+        )?;
+        for (idx, sf) in stats.stale_fingerprints.iter().take(5).enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            write!(w, "{}:{} {}", sf.rel_path, sf.line, sf.rule_id)?;
+        }
+        if stats.stale_fingerprints.len() > 5 {
+            w.write_all(b", ...")?;
+        }
+        w.write_all(b")")?;
     }
 
     if stats.unused_keep_count > 0 {
-        let unused_desc: Vec<String> = stats.unused_keeps.iter().take(5).cloned().collect();
-        let suffix = if stats.unused_keeps.len() > 5 {
-            ", ..."
-        } else {
-            ""
-        };
-        parts.push(format!(
-            "unused keep: {} ({}{suffix})",
-            stats.unused_keep_count,
-            unused_desc.join(", ")
-        ));
+        write!(w, "; unused keep: {} (", stats.unused_keep_count)?;
+        for (idx, uk) in stats.unused_keeps.iter().take(5).enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            w.write_all(uk.as_bytes())?;
+        }
+        if stats.unused_keeps.len() > 5 {
+            w.write_all(b", ...")?;
+        }
+        w.write_all(b")")?;
     }
 
     if stats.outside_module_tree_files > 0 {
-        let dirs_desc: Vec<String> = stats
-            .outside_module_tree_dirs
-            .iter()
-            .take(5)
-            .map(|(d, c)| format!("{d}: {c}"))
-            .collect();
-        let suffix = if stats.outside_module_tree_dirs.len() > 5 {
-            ", ..."
-        } else {
-            ""
-        };
-        parts.push(format!(
-            "outside module tree: {} ({}{suffix})",
-            pluralize(stats.outside_module_tree_files, "file", "files"),
-            dirs_desc.join(", ")
-        ));
+        w.write_all(b"; outside module tree: ")?;
+        write_plural(w, stats.outside_module_tree_files, "file", "files")?;
+        w.write_all(b" (")?;
+        for (idx, (d, c)) in stats.outside_module_tree_dirs.iter().take(5).enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            write!(w, "{d}: {c}")?;
+        }
+        if stats.outside_module_tree_dirs.len() > 5 {
+            w.write_all(b", ...")?;
+        }
+        w.write_all(b")")?;
     }
     if stats.included_via_include_files > 0 {
-        parts.push(format!(
-            "included via include!: {}",
-            pluralize(stats.included_via_include_files, "file", "files")
-        ));
+        w.write_all(b"; included via include!: ")?;
+        write_plural(w, stats.included_via_include_files, "file", "files")?;
     }
     if stats.hidden_by_env_tier > 0 {
-        parts.push(format!(
-            "hidden by no_std/env_tier: {}",
-            pluralize(stats.hidden_by_env_tier, "site", "sites")
-        ));
+        w.write_all(b"; hidden by no_std/env_tier: ")?;
+        write_plural(w, stats.hidden_by_env_tier, "site", "sites")?;
     }
     if stats.skipped_generated_files > 0 {
-        parts.push(format!(
-            "skipped generated: {}",
-            pluralize(stats.skipped_generated_files, "file", "files")
-        ));
+        w.write_all(b"; skipped generated: ")?;
+        write_plural(w, stats.skipped_generated_files, "file", "files")?;
     }
     if stats.skipped_non_utf8_files > 0 {
-        parts.push(format!(
-            "skipped non-UTF-8: {}",
-            pluralize(stats.skipped_non_utf8_files, "file", "files")
-        ));
+        w.write_all(b"; skipped non-UTF-8: ")?;
+        write_plural(w, stats.skipped_non_utf8_files, "file", "files")?;
     }
     if !stats.skipped_large_files.is_empty() {
-        parts.push(format!(
-            "skipped >2 MiB: {} ({})",
-            pluralize(stats.skipped_large_files.len(), "file", "files"),
-            stats.skipped_large_files.join(", ")
-        ));
+        w.write_all(b"; skipped >2 MiB: ")?;
+        write_plural(w, stats.skipped_large_files.len(), "file", "files")?;
+        w.write_all(b" (")?;
+        for (idx, f) in stats.skipped_large_files.iter().enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            w.write_all(f.as_bytes())?;
+        }
+        w.write_all(b")")?;
     }
     if stats.skipped_deep_subtrees > 0 {
-        parts.push(format!(
-            "skipped deep subtrees (>500): {}",
+        write!(
+            w,
+            "; skipped deep subtrees (>500): {}",
             stats.skipped_deep_subtrees
-        ));
+        )?;
     }
     if stats.budget_skipped_macros > 0 {
-        parts.push(format!(
-            "budget_skipped_macros: {}",
+        write!(
+            w,
+            "; budget_skipped_macros: {}",
             stats.budget_skipped_macros
-        ));
+        )?;
     }
     if stats.files_with_parse_errors > 0 {
-        parts.push(format!(
-            "parsed with errors: {}",
-            pluralize(stats.files_with_parse_errors, "file", "files")
-        ));
+        w.write_all(b"; parsed with errors: ")?;
+        write_plural(w, stats.files_with_parse_errors, "file", "files")?;
     }
     if stats.unparsed_macro_fragments > 0 {
-        parts.push(format!(
-            "unparsed macro fragments: {}",
+        write!(
+            w,
+            "; unparsed macro fragments: {}",
             stats.unparsed_macro_fragments
-        ));
+        )?;
     }
     if stats.has_placeholders_count > 0 {
-        parts.push(format!("HasPlaceholders: {}", stats.has_placeholders_count));
+        write!(w, "; HasPlaceholders: {}", stats.has_placeholders_count)?;
     }
     if !stats.panicked_locations.is_empty() {
-        parts.push(format!(
-            "panics caught (please report): {} [{}]",
-            stats.panicked_locations.len(),
-            stats.panicked_locations.join(", ")
-        ));
+        write!(
+            w,
+            "; panics caught (please report): {} [",
+            stats.panicked_locations.len()
+        )?;
+        for (idx, loc) in stats.panicked_locations.iter().enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            w.write_all(loc.as_bytes())?;
+        }
+        w.write_all(b"]")?;
     }
-
-    format!("summary: {}", parts.join("; "))
+    Ok(())
 }
 
 fn first_line_trimmed(s: &str) -> &str {
     s.lines().next().unwrap_or_default().trim()
 }
 
-fn pluralize(n: usize, singular: &str, plural: &str) -> String {
-    if n == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{n} {plural}")
-    }
-}
-
 // ============================================================================
 // Cargo `compiler-message` JSON Stream (`--format json`)
 // ============================================================================
 
+fn serialize_display<T: Display, S: serde::Serializer>(val: &T, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(val)
+}
+
 #[derive(Serialize)]
 struct CargoCompilerMessageEnvelope<'a> {
     reason: &'static str,
-    package_id: String,
-    manifest_path: String,
-    target: CargoJsonTarget,
-    message: RustcDiagnostic,
+    package_id: Cow<'a, str>,
+    manifest_path: Cow<'a, str>,
+    target: CargoJsonTarget<'a>,
+    message: RustcDiagnostic<'a>,
     modernize: ModernizeRuleMetadata<'a>,
 }
 
 #[derive(Serialize)]
-struct CargoJsonTarget {
-    kind: Vec<&'static str>,
-    crate_types: Vec<&'static str>,
-    name: String,
-    src_path: String,
-    edition: String,
+struct CargoJsonTarget<'a> {
+    kind: [&'static str; 1],
+    crate_types: [&'static str; 1],
+    name: &'a str,
+    src_path: Cow<'a, str>,
+    edition: &'static str,
     doc: bool,
     doctest: bool,
     test: bool,
 }
 
 #[derive(Serialize)]
-struct RustcDiagnostic {
-    message: String,
+struct RustcDiagnostic<'a> {
+    message: Cow<'a, str>,
     code: Option<RustcDiagnosticCode>,
     level: &'static str,
-    spans: Vec<RustcDiagnosticSpan>,
-    children: Vec<RustcDiagnostic>,
+    spans: Vec<RustcDiagnosticSpan<'a>>,
+    children: Vec<RustcDiagnostic<'a>>,
     rendered: Option<String>,
 }
 
 #[derive(Serialize)]
 struct RustcDiagnosticCode {
     code: String,
-    explanation: Option<String>,
+    explanation: Option<&'static str>,
 }
 
-#[derive(Clone, Serialize)]
-struct RustcDiagnosticSpan {
-    file_name: String,
+#[derive(Serialize)]
+struct RustcDiagnosticSpan<'a> {
+    file_name: &'a str,
     byte_start: usize,
     byte_end: usize,
     line_start: usize,
@@ -700,16 +804,16 @@ struct RustcDiagnosticSpan {
     column_start: usize,
     column_end: usize,
     is_primary: bool,
-    text: Vec<RustcDiagnosticSpanLine>,
-    label: Option<String>,
-    suggested_replacement: Option<String>,
+    text: &'a [RustcDiagnosticSpanLine<'a>],
+    label: Option<&'static str>,
+    suggested_replacement: Option<&'a str>,
     suggestion_applicability: Option<&'static str>,
     expansion: Option<serde_json::Value>,
 }
 
-#[derive(Clone, Serialize)]
-struct RustcDiagnosticSpanLine {
-    text: String,
+#[derive(Serialize)]
+struct RustcDiagnosticSpanLine<'a> {
+    text: &'a str,
     highlight_start: usize,
     highlight_end: usize,
 }
@@ -719,8 +823,9 @@ struct ModernizeRuleMetadata<'a> {
     rule_id: &'a str,
     aliases: &'a [String],
     track: RuleTrack,
-    since: String,
-    requires: Vec<String>,
+    #[serde(serialize_with = "serialize_display")]
+    since: cargo_modernize_core::inventory::RustMinorVersion,
+    requires: &'a [String],
     crate_tier: Option<CrateTier>,
     confidence: cargo_modernize_core::Confidence,
     applicability: Option<&'static str>,
@@ -755,34 +860,36 @@ struct ModernizeSummaryEnvelope<'a> {
 #[derive(Serialize)]
 struct JsonBasisEntry<'a> {
     packages: &'a [String],
-    rust_version: String,
+    #[serde(serialize_with = "serialize_display")]
+    rust_version: cargo_modernize_core::inventory::RustMinorVersion,
     reliable: bool,
     source: &'a str,
-    edition: String,
+    edition: &'static str,
     static_manifest: bool,
 }
 
-pub(crate) fn render_json_report(
+pub(crate) fn write_json_report(
     report: &WorkspaceScanReport,
     displayed_findings: &[WorkspaceFinding],
     catalog: &CatalogBundle,
     opts: ReportRenderOptions,
-) -> String {
-    let mut out = String::new();
-
-    // Build quick lookup map for `(requires, crate_tier)` by `rule_id`.
-    let mut rule_req_tier: BTreeMap<&str, (Vec<String>, Option<CrateTier>)> = BTreeMap::new();
+    w: &mut impl Write,
+) -> io::Result<()> {
+    // Build zero-clone lookup map for `(&[String], Option<CrateTier>)` by `rule_id`.
+    let mut rule_req_tier: HashMap<&str, (&[String], Option<CrateTier>)> = HashMap::with_capacity(
+        catalog.ast_rules.len() + catalog.manifest_rules.len() + catalog.text_rules.len(),
+    );
     for r in &catalog.ast_rules {
         rule_req_tier.insert(
             r.meta.id.as_str(),
-            (r.meta.requires.clone(), Some(r.meta.crate_tier)),
+            (r.meta.requires.as_slice(), Some(r.meta.crate_tier)),
         );
     }
     for mr in &catalog.manifest_rules {
-        rule_req_tier.insert(mr.id.as_str(), (mr.requires.clone(), None));
+        rule_req_tier.insert(mr.id.as_str(), (mr.requires.as_slice(), None));
     }
     for tr in &catalog.text_rules {
-        rule_req_tier.insert(tr.spec.id.as_str(), (Vec::new(), None));
+        rule_req_tier.insert(tr.spec.id.as_str(), (&[][..], None));
     }
 
     let mut distinct_rules = BTreeSet::new();
@@ -818,14 +925,9 @@ pub(crate) fn render_json_report(
         for (idx, f) in displayed_findings.iter().enumerate() {
             let (requires, crate_tier) = rule_req_tier
                 .get(f.rule_id.as_str())
-                .cloned()
-                .unwrap_or_else(|| (Vec::new(), None));
-            let env =
-                build_compiler_message_envelope(f, requires, crate_tier, finding_deferred[idx]);
-            if let Ok(line) = serde_json::to_string(&env) {
-                out.push_str(&line);
-                out.push('\n');
-            }
+                .copied()
+                .unwrap_or((&[], None));
+            write_compiler_message_envelope(w, f, requires, crate_tier, finding_deferred[idx])?;
         }
     }
 
@@ -834,10 +936,10 @@ pub(crate) fn render_json_report(
         .iter()
         .map(|bg| JsonBasisEntry {
             packages: &bg.packages,
-            rust_version: bg.basis.version.to_string(),
+            rust_version: bg.basis.version,
             reliable: bg.basis.reliable,
             source: &bg.basis.source_label,
-            edition: bg.edition.to_string(),
+            edition: bg.edition.as_str(),
             static_manifest: bg.static_manifest,
         })
         .collect();
@@ -853,30 +955,28 @@ pub(crate) fn render_json_report(
         clippy_messages_supplied: opts.clippy_messages_supplied,
         stats: &report.stats,
     };
-    if let Ok(line) = serde_json::to_string(&summary_env) {
-        out.push_str(&line);
-        out.push('\n');
-    }
-
-    out
+    serde_json::to_writer(&mut *w, &summary_env).map_err(io::Error::other)?;
+    w.write_all(b"\n")
 }
 
-fn build_compiler_message_envelope<'a>(
-    f: &'a WorkspaceFinding,
-    requires: Vec<String>,
+fn write_compiler_message_envelope(
+    w: &mut impl Write,
+    f: &WorkspaceFinding,
+    requires: &[String],
     crate_tier: Option<CrateTier>,
     rustfix_deferred: bool,
-) -> CargoCompilerMessageEnvelope<'a> {
-    let package_id = f.package_id.clone().unwrap_or_else(|| {
-        format!(
+) -> io::Result<()> {
+    let package_id: Cow<'_, str> = match f.package_id.as_deref() {
+        Some(id) => Cow::Borrowed(id),
+        None => Cow::Owned(format!(
             "path+file://{}#{}@0.0.0",
             f.manifest_path
                 .parent()
                 .unwrap_or(f.manifest_path.as_path())
                 .display(),
             f.package_name
-        )
-    });
+        )),
+    };
 
     let (kind_str, crate_type_str) = match f.target_kind.unwrap_or(TargetKind::Lib) {
         TargetKind::Lib => ("lib", "lib"),
@@ -889,32 +989,25 @@ fn build_compiler_message_envelope<'a>(
     };
 
     let target = CargoJsonTarget {
-        kind: vec![kind_str],
-        crate_types: vec![crate_type_str],
-        name: f
-            .target_name
-            .clone()
-            .unwrap_or_else(|| f.package_name.clone()),
+        kind: [kind_str],
+        crate_types: [crate_type_str],
+        name: f.target_name.as_deref().unwrap_or(&f.package_name),
         src_path: f
             .target_src_path
             .as_ref()
             .unwrap_or(&f.disk_path)
-            .to_string_lossy()
-            .into_owned(),
-        edition: f
-            .target_edition
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "2021".to_string()),
+            .to_string_lossy(),
+        edition: f.target_edition.map_or("2021", |e| e.as_str()),
         doc: matches!(f.target_kind, Some(TargetKind::Lib | TargetKind::Bin)),
         doctest: f.target_kind == Some(TargetKind::Lib),
         test: true,
     };
 
-    let span_lines: Vec<RustcDiagnosticSpanLine> = f
+    let span_lines: Vec<RustcDiagnosticSpanLine<'_>> = f
         .context_lines
         .iter()
         .map(|(line_no, raw_line)| {
-            let clean_line = raw_line.trim_end_matches('\r').to_string();
+            let clean_line = raw_line.trim_end_matches('\r');
             let char_len = clean_line.chars().count();
             let hl_start = if *line_no == f.start.line {
                 f.start.column.min(char_len + 1).max(1)
@@ -935,7 +1028,7 @@ fn build_compiler_message_envelope<'a>(
         .collect();
 
     let primary_span = RustcDiagnosticSpan {
-        file_name: f.rel_path.clone(),
+        file_name: &f.rel_path,
         byte_start: f.byte_range.start,
         byte_end: f.byte_range.end,
         line_start: f.start.line,
@@ -943,7 +1036,7 @@ fn build_compiler_message_envelope<'a>(
         column_start: f.start.column,
         column_end: f.end.column,
         is_primary: true,
-        text: span_lines,
+        text: &span_lines,
         label: None,
         // Critical invariant: keep `suggested_replacement = None` on top-level `message.spans` and place
         // the replacement inside `message.children` (`level: "help"`), matching `rustc` and `rustfix::collect_suggestions`.
@@ -955,11 +1048,23 @@ fn build_compiler_message_envelope<'a>(
     let mut children = Vec::new();
     let app_str = f.applicability.map(applicability_rustc_str);
     if !rustfix_deferred && let Some(ref repl) = f.suggested_replacement {
-        let mut help_span = primary_span.clone();
-        help_span.suggested_replacement = Some(repl.clone());
-        help_span.suggestion_applicability = Some(app_str.unwrap_or("MaybeIncorrect"));
+        let help_span = RustcDiagnosticSpan {
+            file_name: &f.rel_path,
+            byte_start: f.byte_range.start,
+            byte_end: f.byte_range.end,
+            line_start: f.start.line,
+            line_end: f.end.line,
+            column_start: f.start.column,
+            column_end: f.end.column,
+            is_primary: true,
+            text: &span_lines,
+            label: None,
+            suggested_replacement: Some(repl.as_str()),
+            suggestion_applicability: Some(app_str.unwrap_or("MaybeIncorrect")),
+            expansion: None,
+        };
         children.push(RustcDiagnostic {
-            message: "replace with the modernized form".to_string(),
+            message: Cow::Borrowed("replace with the modernized form"),
             code: None,
             level: "help",
             spans: vec![help_span],
@@ -969,7 +1074,7 @@ fn build_compiler_message_envelope<'a>(
     }
     if let Some(ref kw) = f.keep_when {
         children.push(RustcDiagnostic {
-            message: format!("keep when: {kw}"),
+            message: Cow::Owned(format!("keep when: {kw}")),
             code: None,
             level: "note",
             spans: Vec::new(),
@@ -979,7 +1084,7 @@ fn build_compiler_message_envelope<'a>(
     }
     if let Some(ref cc) = f.check_condition {
         children.push(RustcDiagnostic {
-            message: format!("check: {cc}"),
+            message: Cow::Owned(format!("check: {cc}")),
             code: None,
             level: "note",
             spans: Vec::new(),
@@ -998,7 +1103,7 @@ fn build_compiler_message_envelope<'a>(
     );
 
     let message = RustcDiagnostic {
-        message: f.message.clone(),
+        message: Cow::Borrowed(&f.message),
         code: Some(RustcDiagnosticCode {
             code: format!("cargo_modernize::{}", f.rule_id),
             explanation: None,
@@ -1009,17 +1114,17 @@ fn build_compiler_message_envelope<'a>(
         rendered: Some(rendered),
     };
 
-    CargoCompilerMessageEnvelope {
+    let env = CargoCompilerMessageEnvelope {
         reason: "compiler-message",
         package_id,
-        manifest_path: f.manifest_path.to_string_lossy().into_owned(),
+        manifest_path: f.manifest_path.to_string_lossy(),
         target,
         message,
         modernize: ModernizeRuleMetadata {
             rule_id: &f.rule_id,
             aliases: &f.rule_aliases,
             track: f.track,
-            since: f.since.to_string(),
+            since: f.since,
             requires,
             crate_tier,
             confidence: f.confidence,
@@ -1037,7 +1142,9 @@ fn build_compiler_message_envelope<'a>(
             fingerprint: f.fingerprint.as_str(),
             rustfix_deferred,
         },
-    }
+    };
+    serde_json::to_writer(&mut *w, &env).map_err(io::Error::other)?;
+    w.write_all(b"\n")
 }
 
 fn applicability_rustc_str(app: Applicability) -> &'static str {

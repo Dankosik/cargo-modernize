@@ -5,7 +5,6 @@ use cargo_modernize_core::{
     CatalogBundle, EnvTier, FileContext, InheritedModContext, RustEdition, ScanFileOptions,
     TargetKind, scan_file_with_options,
 };
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -300,11 +299,11 @@ fn run_one_buffer(
         is_published_api_target: true,
         has_links: target_kind == TargetKind::CustomBuild,
         prefer_core_prefix: false,
-        dep_renames: BTreeMap::new(),
+        dep_renames: std::sync::Arc::default(),
         known_deps: None,
-        crate_allowed_clippy_lints: std::collections::BTreeSet::new(),
+        crate_allowed_clippy_lints: std::sync::Arc::default(),
         inherited: InheritedModContext::default(),
-        crate_root_keys: Vec::new(),
+        crate_root_keys: std::sync::Arc::default(),
     };
 
     let t0 = Instant::now();

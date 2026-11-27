@@ -10,11 +10,12 @@ use self::discovery::{
     to_ws_rel_unix,
 };
 use self::mod_tree::get_or_parse_discovery_file;
-pub(crate) use self::runner::has_generated_marker_in_first_30_lines;
+pub(crate) use self::runner::{
+    BoundedRead, has_generated_marker_in_first_30_lines, read_bounded_utf8,
+};
 use self::runner::{
-    RustTaskResult, ScanAccumulator, TextTargetMeta, build_scope_cache,
-    evaluate_text_rules_on_source, run_manifest_file_scan, run_parallel_rust_scans,
-    run_text_file_scan,
+    LazyWorkerPool, RustTaskResult, ScanAccumulator, build_scope_cache, run_manifest_file_scan,
+    run_parallel_rust_scans, run_text_file_scan,
 };
 use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
@@ -298,8 +299,8 @@ pub fn scan_workspace(
 
     // Build `basis:` groups and check catalog ceiling (`covers[1]`).
     let basis_groups = build_basis_groups(&active_packages, ws, scope);
-    let max_cov = catalog.triage.max_covered();
-    let min_cov = catalog.triage.min_covered();
+    let max_cov = catalog.max_covered();
+    let min_cov = catalog.min_covered();
     let mut warned_newer = BTreeSet::new();
     for bg in &basis_groups {
         if bg.basis.version > max_cov && warned_newer.insert(bg.basis.version) {
@@ -323,26 +324,40 @@ pub fn scan_workspace(
         });
     }
 
+    // Lazily initialize a shared 16 MiB-stack worker pool only when a discovery wave has enough work;
+    // small crates and restricted scans cap their thread count to actual file count.
+    let is_restricted = scope.paths_are_exhaustive || !explicit_paths.is_empty();
+    let mut shared_pool = LazyWorkerPool::new();
+
     // 3. Plan Rust module files, manifests, and text files!
     let plan = plan_workspace_files(
         ws,
         &active_packages,
         config,
+        &catalog.text_rules,
         &explicit_paths,
         scope.paths_are_exhaustive,
         &mut stats,
+        (!is_restricted && !active_packages.is_empty()).then_some(&mut shared_pool),
     );
 
-    // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`).
+    // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`),
+    // pre-seeded with crate-root & parent module scopes built during discovery.
     let scope_cache = build_scope_cache(
         &plan.all_known_mod_files,
-        &plan.preloaded_buffers,
+        &plan.precomputed_scopes,
         plan.parent_attachments,
     );
 
-    // 5. Execute AST scans across `plan.rust_files` on a 16 MiB `rayon` worker pool with `catch_unwind`.
-    let ast_outcomes =
-        run_parallel_rust_scans(&plan.rust_files, &catalog.ast_rules, config, &scope_cache)?;
+    // 5. Execute AST + in-worker `.rs` text-rule scans across `plan.rust_files` on the 16 MiB `rayon` pool.
+    let ast_outcomes = run_parallel_rust_scans(
+        plan.rust_files,
+        &catalog.ast_rules,
+        &catalog.text_rules,
+        config,
+        &scope_cache,
+        shared_pool.as_ref(),
+    )?;
 
     let mut acc = ScanAccumulator {
         stats,
@@ -371,12 +386,11 @@ pub fn scan_workspace(
             RustTaskResult::Scanned(done) => {
                 acc.stats.rust_files_scanned += 1;
                 for rid in done.scanned_rules {
-                    acc.scanned_file_rules
-                        .insert((done.planned.rel_path.clone(), rid));
+                    acc.scanned_file_rules.insert((done.rel_path.clone(), rid));
                 }
                 if !done.inline_keeps.is_empty() {
                     acc.inline_keeps_by_file
-                        .insert(done.planned.rel_path.clone(), done.inline_keeps);
+                        .insert(done.rel_path, done.inline_keeps);
                 }
                 if done.file_stats.parse_errors > 0 {
                     acc.stats.files_with_parse_errors += 1;
@@ -397,7 +411,7 @@ pub fn scan_workspace(
                 }
                 if !done.unconditional_root_lints.is_empty() {
                     crate_root_unconditional_lints
-                        .entry(done.planned.manifest_path.clone())
+                        .entry(done.manifest_path)
                         .or_default()
                         .extend(done.unconditional_root_lints);
                 }
@@ -406,33 +420,6 @@ pub fn scan_workspace(
                         acc.stats.has_placeholders_count += 1;
                     }
                     acc.findings.push(wf);
-                }
-
-                // Also run `text-rules.toml` across attached `.rs` files, restricted to string literals.
-                if !catalog.text_rules.is_empty() {
-                    let meta = TextTargetMeta {
-                        disk_path: &done.planned.disk_path,
-                        rel_path: &done.planned.rel_path,
-                        pkg_rel_path: &done.planned.pkg_rel_path,
-                        pkg_dir: Some(done.planned.pkg_dir.as_path()),
-                        package_id: Some(done.planned.package_id.as_str()),
-                        package_name: &done.planned.package_name,
-                        manifest_path: &done.planned.manifest_path,
-                        target_name: Some(done.planned.primary_target_name.as_str()),
-                        target_kind: Some(done.planned.primary_target_kind),
-                        target_src_path: Some(done.planned.primary_target_src_path.as_path()),
-                        effective_msrv: done.planned.file_ctx.msrv,
-                        msrv_reliable: done.planned.file_ctx.is_msrv_reliable,
-                        effective_edition: Some(done.planned.file_ctx.edition),
-                    };
-                    evaluate_text_rules_on_source(
-                        &meta,
-                        &done.raw_text,
-                        Some(&done.string_literal_disk_ranges),
-                        &catalog.text_rules,
-                        config,
-                        &mut acc,
-                    );
                 }
             }
         }
@@ -467,7 +454,7 @@ pub fn scan_workspace(
     });
 
     Ok(WorkspaceScanReport {
-        covers: catalog.triage.covers,
+        covers: catalog.covers,
         basis_groups,
         warnings,
         findings: acc.findings,
@@ -546,15 +533,18 @@ pub(crate) fn attach_single_file_in_workspace(
                     t.kind,
                     TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
                 ) && t.src_path.is_file()
-                    && let Some(disc) = get_or_parse_discovery_file(
+                {
+                    let root_disp = to_ws_rel_unix(&ws.workspace_root, &t.src_path);
+                    if let Some(disc) = get_or_parse_discovery_file(
                         &t.src_path,
+                        &root_disp,
                         t.edition,
                         true,
                         &mut dummy_cache,
                         &mut dummy_stats,
-                    )
-                {
-                    root_lints.extend(disc.unconditional_root_lints.iter().cloned());
+                    ) {
+                        root_lints.extend(disc.unconditional_root_lints.iter().cloned());
+                    }
                 }
             }
         }
@@ -581,9 +571,11 @@ pub(crate) fn attach_single_file_in_workspace(
             ws,
             &active_packages,
             &unexcluded,
+            &[],
             &explicit,
             true,
             &mut stats,
+            None,
         );
 
         if let Some(rf) = plan
@@ -603,7 +595,7 @@ pub(crate) fn attach_single_file_in_workspace(
                 });
             let scope_cache = build_scope_cache(
                 &plan.all_known_mod_files,
-                &plan.preloaded_buffers,
+                &plan.precomputed_scopes,
                 plan.parent_attachments,
             );
             return SingleFileAttachment::RustModule {

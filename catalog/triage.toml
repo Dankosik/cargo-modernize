@@ -1463,8 +1463,8 @@ checked-sources = ["catalog/inventory/1.70.toml"]
 [[entry]]
 key = "1.70::lib::arc_into_inner"
 since = "1.70"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "rule"
+rules = ["arc-into-inner"]
 checked-sources = ["catalog/inventory/1.70.toml"]
 
 [[entry]]
@@ -1533,8 +1533,8 @@ checked-sources = ["catalog/inventory/1.70.toml"]
 [[entry]]
 key = "1.70::lib::rc_into_inner"
 since = "1.70"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["arc-into-inner"]
 checked-sources = ["catalog/inventory/1.70.toml"]
 
 [[entry]]
@@ -1827,8 +1827,8 @@ checked-sources = ["catalog/inventory/1.71.toml"]
 [[entry]]
 key = "1.71::lib::build_hasher_simple_hash_one"
 since = "1.71"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["build-hasher-hash-one"]
 checked-sources = ["catalog/inventory/1.71.toml"]
 
 [[entry]]
@@ -3077,7 +3077,8 @@ checked-sources = ["catalog/inventory/1.75.toml"]
 key = "1.75::lib::file_set_times"
 since = "1.75"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["std-fs-set-times"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.75.toml"]
 
 [[entry]]
@@ -3357,8 +3358,8 @@ checked-sources = ["catalog/inventory/1.76.toml"]
 [[entry]]
 key = "1.76::lib::ptr_from_ref"
 since = "1.76"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["ptr-from-ref"]
 checked-sources = ["catalog/inventory/1.76.toml"]
 
 [[entry]]
@@ -3631,7 +3632,8 @@ checked-sources = ["catalog/inventory/1.77.toml"]
 key = "1.77::lib::slice_first_last_chunk"
 since = "1.77"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["slice-first-last-chunk"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.77.toml"]
 
 [[entry]]
@@ -4564,8 +4566,9 @@ checked-sources = ["catalog/inventory/1.80.toml"]
 [[entry]]
 key = "1.80::lang::exclusive_range_pattern"
 since = "1.80"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "needs-types"
+rules = ["exclusive-range-pattern"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.80.toml"]
 
 [[entry]]
@@ -5301,7 +5304,8 @@ checked-sources = ["catalog/inventory/1.82.toml"]
 key = "1.82::lib::new_uninit"
 since = "1.82"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["new-zeroed-uninit-alloc"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.82.toml"]
 
 [[entry]]
@@ -6783,8 +6787,8 @@ checked-sources = ["catalog/inventory/1.85.toml"]
 [[entry]]
 key = "1.85::lib::noop_waker"
 since = "1.85"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["waker-noop"]
 checked-sources = ["catalog/inventory/1.85.toml"]
 
 [[entry]]
@@ -7466,7 +7470,8 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 key = "1.87::lib::box_uninit_write"
 since = "1.87"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["new-zeroed-uninit-alloc"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -9620,14 +9625,16 @@ checked-sources = ["catalog/inventory/1.92.toml"]
 key = "1.92::lib::new_zeroed_alloc"
 since = "1.92"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["new-zeroed-uninit-alloc"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.92.toml"]
 
 [[entry]]
 key = "1.92::lib::rwlock_downgrade"
 since = "1.92"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "needs-types"
+rules = ["rwlock-downgrade"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.92.toml"]
 
 [[entry]]
@@ -10422,7 +10429,8 @@ checked-sources = ["catalog/inventory/1.95.toml"]
 key = "1.95::lib::push_mut"
 since = "1.95"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["vec-push-mut"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.95.toml"]
 
 [[entry]]
@@ -12196,7 +12204,8 @@ checked-sources = ["catalog/inventory/1.99.toml"]
 key = "1.99::lib::fs_set_times"
 since = "1.99"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["std-fs-set-times"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.99.toml"]
 
 [[entry]]
@@ -12592,13 +12601,6 @@ key = "1.100::lib::drop_guard"
 since = "1.100"
 outcome = "rule"
 rules = ["drop-guard"]
-checked-sources = ["catalog/inventory/1.100.toml"]
-
-[[entry]]
-key = "1.100::lib::fmt_numbuffer"
-since = "1.100"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
 checked-sources = ["catalog/inventory/1.100.toml"]
 
 [[entry]]

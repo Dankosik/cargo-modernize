@@ -11,7 +11,8 @@ use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, literal_pattern_bytes,
-    parse_int_literal_node, parse_snippet, parse_string_token_value, strip_raw_ident,
+    parse_int_literal_node, parse_snippet, parse_string_literal_value, parse_string_token_value,
+    strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -204,7 +205,7 @@ fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.{replacement_method}({})", sugg::recv(&s), a1[0].text());
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![s.text_range(), a1[0].text_range()]);
 }
@@ -582,7 +583,7 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     sugg::reindent_node(p, target_indent, ctx),
                     sugg::reindent_node(q, target_indent, ctx)
                 );
-                ctx.emit(n.text_range(), Some(repl))
+                ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                     .verified_by(VerifiedBy::Build)
                     .preserved_holes(vec![s.text_range(), p.text_range(), q.text_range()]);
             }
@@ -620,7 +621,7 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 sugg::reindent_node(&a1[0], target_indent, ctx),
                 sugg::reindent_node(&args[0], target_indent, ctx)
             );
-            ctx.emit(n.text_range(), Some(repl))
+            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                 .verified_by(VerifiedBy::Build)
                 .preserved_holes(vec![
                     s.text_range(),
@@ -662,7 +663,7 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::reindent_node(&a1[0], target_indent, ctx),
             sugg::reindent_node(&a2[0], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Reading)
             .preserved_holes(vec![
                 s1.text_range(),
@@ -801,8 +802,12 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             };
             let m_name = strip_raw_ident(m.text());
-            let valid_unwrap =
-                (m_name == "unwrap" && args.is_empty()) || (m_name == "expect" && args.len() == 1);
+            // Only drop `.expect(msg)` under MachineApplicable when `msg` is a pure string literal
+            // (never drop arbitrary side-effecting expressions!).
+            let valid_unwrap = (m_name == "unwrap" && args.is_empty())
+                || (m_name == "expect"
+                    && args.len() == 1
+                    && parse_string_literal_value(&args[0]).is_some());
             if valid_unwrap {
                 emit_cstr_from_bytes_call(n, &recv, "from_bytes_with_nul", ctx);
             }
@@ -830,7 +835,12 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             };
             let Some(path) = mc.path() else { return };
-            if ctx.resolves_to(path.syntax(), &["cstr::cstr"]) != Tri::Yes {
+            let resolved = ctx.resolves_to(path.syntax(), &["cstr::cstr"]);
+            let is_cstr_macro = resolved == Tri::Yes
+                || (ast_utils::path_eq_segments(path.syntax(), &["cstr"])
+                    && (resolved == Tri::Unknown
+                        || ctx.resolves_to(path.syntax(), &["cstr"]) == Tri::Yes));
+            if !is_cstr_macro {
                 return;
             }
             let Some(raw_tt) = mc.token_tree().map(|tt| tt.syntax().text().to_string()) else {
@@ -849,23 +859,77 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             let Some(tok) = lit_expr.first_token() else {
                 return;
             };
-            if tok.kind() != SyntaxKind::STRING {
-                return;
-            }
-            let Some(unescaped) = parse_string_token_value(&tok) else {
-                return;
+            let repl = match tok.kind() {
+                SyntaxKind::STRING => {
+                    let Some(unescaped) = parse_string_token_value(&tok) else {
+                        return;
+                    };
+                    if unescaped.contains('\0') {
+                        ctx.reject(n, "`cstr!` string literal contains an interior NUL");
+                        return;
+                    }
+                    format!("c{}", tok.text())
+                }
+                SyntaxKind::BYTE_STRING => {
+                    let txt = tok.text();
+                    let Some(after_b) = txt.strip_prefix('b') else {
+                        return;
+                    };
+                    let ok = if after_b.starts_with('r') {
+                        !after_b.contains('\0')
+                    } else if let Some(body) = after_b.strip_circumfix('"', '"') {
+                        byte_literal_body_has_no_nul(body)
+                    } else {
+                        false
+                    };
+                    if !ok {
+                        ctx.reject(n, "`cstr!` byte string literal contains an interior NUL");
+                        return;
+                    }
+                    format!("c{after_b}")
+                }
+                _ => return,
             };
-            if unescaped.contains('\0') {
-                ctx.reject(n, "`cstr!` string literal contains an interior NUL");
-                return;
-            }
-            let trimmed_tok = tok.text();
-            let repl = format!("c{trimmed_tok}");
-            ctx.emit(ast_utils::non_attr_range(&macro_expr), Some(repl))
+            let mut eb = ctx
+                .emit(ast_utils::non_attr_range(&macro_expr), Some(repl))
                 .const_ok(true);
+            if resolved != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check("verify `cstr!` resolves to `cstr::cstr`")
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
         _ => {}
     }
+}
+
+fn byte_literal_body_has_no_nul(inner: &str) -> bool {
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0 {
+            return false;
+        }
+        if bytes[i] == b'\\' {
+            if i + 1 >= bytes.len() {
+                return false;
+            }
+            match bytes[i + 1] {
+                b'0' => return false,
+                b'x' => {
+                    if i + 3 >= bytes.len() || (bytes[i + 2] == b'0' && bytes[i + 3] == b'0') {
+                        return false;
+                    }
+                    i += 4;
+                }
+                _ => i += 2,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    true
 }
 
 /// Validates a non-raw byte string literal `b"..."` for conversion to `c"..."`:
@@ -1019,7 +1083,7 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         qual.syntax().text(),
         owned.text()
     );
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![owned.text_range()]);
 }
@@ -1117,7 +1181,7 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.leak()", sugg::recv(&s_recv));
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![s_recv.text_range()]);
 }

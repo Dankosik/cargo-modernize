@@ -59,4 +59,4 @@ files = [
     "*.bash",
     "*.zsh",
 ]
-pattern = "RUSTFLAGS\\s*[:=]\\s*[\"']?[^\"'\\n]*-D\\s*warnings\\b"
+pattern = "\\b(?:CARGO_(?:BUILD|TARGET_[A-Z0-9_]+)_)?RUSTFLAGS\\s*(?:[:+?]?=|:)\\s*[\"']?[^\"'\\n]*-(?:D\\s*|-deny[=\\s]+)warnings\\b"

@@ -7,16 +7,16 @@ use crate::cli::{
     CliArgs, GuidelinesFormat, GuidelinesSubcommand, ModernizeSubcommand, OutputFormat,
 };
 use crate::report::{
-    ReportRenderOptions, render_compact_report, render_github_report, render_json_report,
-    render_text_report,
+    ReportRenderOptions, write_compact_report, write_github_report, write_json_report,
+    write_text_report,
 };
 use cargo_modernize_core::{
     BaselineKeepEntry, CONFIG_FILE_NAME, CatalogBundle, ClippyMessagesIndex, DiffSpec,
     DiscoveryOptions, EffectiveConfig, GuidelinesFilter, ModernizeError, PostScanFilterOptions,
-    ScanScope, VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters, explain_rules,
-    explain_why_not_matched, install_cli_silent_panic_hook, list_guidelines,
-    render_guidelines_json, render_guidelines_text, resolve_diff, scan_workspace,
-    write_keep_entries_to_config,
+    ScanScope, VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters,
+    explain_builtin_rules, explain_why_not_matched, install_cli_silent_panic_hook,
+    list_builtin_guidelines, render_guidelines_json, render_guidelines_text, resolve_diff,
+    scan_workspace, write_keep_entries_to_config,
 };
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -37,10 +37,8 @@ fn main() -> ExitCode {
 }
 
 fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
-    // 1. Load built-in `&'static CatalogBundle` (zero startup TOML parsing for inventory & entries).
-    let catalog: &CatalogBundle = CatalogBundle::builtin()?;
-
-    // 1b. Handle `guidelines`, `explain`, and `why` subcommands.
+    // 1. Handle `guidelines`, `explain`, and `why` subcommands (`guidelines` and `explain` read
+    //    precompiled `&'static` tables directly without materializing `CatalogBundle::builtin()`).
     if let Some(ref subcmd) = args.command {
         if args.write_keep || args.reason.is_some() || args.check {
             return Err(ModernizeError::Usage(
@@ -71,15 +69,16 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
                         class: *class,
                         include_preview: true,
                     };
-                    let rows = list_guidelines(catalog, &filter);
+                    let rows = list_builtin_guidelines(&filter);
                     match format {
                         GuidelinesFormat::Text => render_guidelines_text(&rows, &filter),
                         GuidelinesFormat::Json => render_guidelines_json(&rows)?,
                     }
                 }
             },
-            ModernizeSubcommand::Explain { ids } => explain_rules(catalog, ids)?,
+            ModernizeSubcommand::Explain { ids } => explain_builtin_rules(ids)?,
             ModernizeSubcommand::Why { id, location } => {
+                let catalog: &CatalogBundle = CatalogBundle::builtin()?;
                 let cwd = std::env::current_dir().map_err(|e| {
                     ModernizeError::io("failed to determine current working directory", e)
                 })?;
@@ -105,6 +104,9 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
             .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;
         return Ok(ExitCode::SUCCESS);
     }
+
+    // 1b. Load built-in `&'static CatalogBundle` for workspace scanning (zero startup TOML parsing).
+    let catalog: &CatalogBundle = CatalogBundle::builtin()?;
 
     // 2. Validate `--write-keep` / `--reason`, `--rule <id>` filters, and stdin flag exclusivity.
     if args.write_keep && args.reason.as_deref().is_none_or(|s| s.trim().is_empty()) {
@@ -317,26 +319,33 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // 10. Format and write report (`text`, `compact`, `github`, or Cargo `compiler-message` `json`).
+    // 10. Stream formatted report (`text`, `compact`, `github`, or Cargo `compiler-message` `json`) directly to buffered stdout.
     let render_opts = ReportRenderOptions {
         summary_only: args.summary,
         is_narrowed: args.is_narrowed(),
         is_check_mode: args.check,
         clippy_messages_supplied: clippy_index.is_some(),
     };
-    let rendered = match args.format {
-        OutputFormat::Text => render_text_report(&scan_report, displayed_slice, render_opts),
-        OutputFormat::Compact => render_compact_report(&scan_report, displayed_slice, render_opts),
-        OutputFormat::Github => render_github_report(&scan_report, displayed_slice, render_opts),
-        OutputFormat::Json => {
-            render_json_report(&scan_report, displayed_slice, catalog, render_opts)
+    let mut stdout = io::BufWriter::with_capacity(64 * 1024, io::stdout().lock());
+    let write_res = match args.format {
+        OutputFormat::Text => {
+            write_text_report(&scan_report, displayed_slice, render_opts, &mut stdout)
         }
+        OutputFormat::Compact => {
+            write_compact_report(&scan_report, displayed_slice, render_opts, &mut stdout)
+        }
+        OutputFormat::Github => {
+            write_github_report(&scan_report, displayed_slice, render_opts, &mut stdout)
+        }
+        OutputFormat::Json => write_json_report(
+            &scan_report,
+            displayed_slice,
+            catalog,
+            render_opts,
+            &mut stdout,
+        ),
     };
-
-    let mut stdout = io::stdout().lock();
-    stdout
-        .write_all(rendered.as_bytes())
-        .map_err(|e| ModernizeError::io("failed to write report to stdout", e))?;
+    write_res.map_err(|e| ModernizeError::io("failed to write report to stdout", e))?;
     stdout
         .flush()
         .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;

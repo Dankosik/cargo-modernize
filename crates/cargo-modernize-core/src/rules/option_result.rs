@@ -125,7 +125,7 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.flatten()", sugg::recv(&recv));
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![recv.text_range()]);
 }
@@ -198,7 +198,7 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::recv(&inner_recv),
             sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
@@ -209,7 +209,7 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::recv(&recv),
             sugg::reindent_node(&args[1], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
     }
@@ -227,9 +227,6 @@ pub(crate) const OPTION_TAKE_IF: RuleSpec = RuleSpec {
 };
 
 fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.is_unshadowed_prelude("None", n) == Tri::No {
-        return;
-    }
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -247,32 +244,37 @@ fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ) else {
         return;
     };
-    let Some((as_ref_call, cm, c_args)) = ast_utils::match_method_call(cond.syntax()) else {
+    let Some((as_ref_call, _, c_args)) =
+        ast_utils::match_method_call_if_name(cond.syntax(), &["is_some_and"])
+    else {
         return;
     };
-    if strip_raw_ident(cm.text()) != "is_some_and" || c_args.len() != 1 {
+    if c_args.len() != 1 {
         return;
     }
-    let Some((opt_recv, am, a_args)) = ast_utils::match_method_call(&as_ref_call) else {
+    let Some((opt_recv, _, a_args)) =
+        ast_utils::match_method_call_if_name(&as_ref_call, &["as_ref"])
+    else {
         return;
     };
-    if strip_raw_ident(am.text()) != "as_ref" || !a_args.is_empty() {
+    if !a_args.is_empty() {
         return;
     }
     let then_inner = ast_utils::peel_blocks_and_parens(then_b.syntax());
-    let Some((take_recv, tm, t_args)) = ast_utils::match_method_call(&then_inner) else {
+    let Some((take_recv, _, t_args)) = ast_utils::match_method_call_if_name(&then_inner, &["take"])
+    else {
         return;
     };
-    if strip_raw_ident(tm.text()) != "take"
-        || !t_args.is_empty()
-        || !same_pure_expr(&opt_recv, &take_recv)
-    {
+    if !t_args.is_empty() || !same_pure_expr(&opt_recv, &take_recv) {
         return;
     }
     if !ast_utils::path_eq_segments(
         &ast_utils::peel_blocks_and_parens(else_b.syntax()),
         &["None"],
     ) {
+        return;
+    }
+    if ctx.is_unshadowed_prelude("None", n) == Tri::No {
         return;
     }
     let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
@@ -314,7 +316,7 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::recv(&recv),
             sugg::reindent_node(&args[1], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
     } else if m_name == "unwrap_or"
@@ -330,7 +332,7 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::recv(&inner_recv),
             sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
@@ -360,7 +362,7 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::recv(&recv),
             sugg::reindent_node(&args[1], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
     } else if m_name == "unwrap_or"
@@ -376,7 +378,7 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             sugg::recv(&inner_recv),
             sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
@@ -409,7 +411,7 @@ fn check_option_get_or_insert_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}.get_or_insert_default()", sugg::recv(&recv));
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![recv.text_range()]);
 }
@@ -495,7 +497,7 @@ fn peel_borrow_recv(expr: &SyntaxNode, want_mut: bool) -> SyntaxNode {
         let has_mut = peeled
             .children_with_tokens()
             .any(|el| el.kind() == SyntaxKind::MUT_KW);
-        if has_mut == want_mut
+        if (!want_mut || has_mut)
             && let Some(inner) = peeled.last_child()
         {
             return inner;
@@ -566,24 +568,17 @@ fn check_option_as_slice(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             None
         };
 
-        if let Some((want_mut, is_ref)) = matched {
-            let scrut_peeled = ast_utils::peel_parens(scrut.syntax());
-            let scrut_is_ref = scrut_peeled.kind() == SyntaxKind::REF_EXPR;
-            // Require either `ref`/`ref mut` binding on owned `opt`, or matching `&`/`&mut` scrutinee.
-            if !is_ref && !scrut_is_ref {
-                return;
-            }
-            let base = if is_ref {
-                scrut.syntax().clone()
-            } else {
-                peel_borrow_recv(scrut.syntax(), want_mut)
-            };
+        if let Some((want_mut, _is_ref)) = matched {
+            // Peel leading `&` (or `&mut` for `as_slice`) so `&mut opt` -> `opt.as_slice()` and `&opt` -> `opt.as_slice()`.
+            // Also accepts Edition 2024 match-ergonomics `match opt { Some(x) => slice::from_ref(x), None => &[] }`
+            // where `opt: &Option<T>` cannot write `Some(ref x)`.
+            let base = peel_borrow_recv(scrut.syntax(), want_mut);
             let method = if want_mut { "as_mut_slice" } else { "as_slice" };
             let repl = format!("{}.{method}()", sugg::recv(&base));
-            ctx.emit(n.text_range(), Some(repl))
+            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                 .specificity(30)
                 .verified_by(VerifiedBy::Build)
-                .preserved_holes(vec![scrut.syntax().text_range()]);
+                .preserved_holes(vec![base.text_range()]);
         }
         return;
     }
@@ -651,7 +646,7 @@ fn check_option_as_slice(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if let Some((opt_recv, want_mut)) = unwrap_kind {
         let method = if want_mut { "as_mut_slice" } else { "as_slice" };
         let repl = format!("{}.{method}()", sugg::recv(&opt_recv));
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .specificity(30)
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![opt_recv.text_range()]);
@@ -700,7 +695,68 @@ const UNAMBIGUOUS_ITER_PRODUCERS: &[&str] = &[
     "map_while",
 ];
 
-fn stmt_mutates_or_shadows_ident(stmt: &SyntaxNode, ident: &str) -> bool {
+const KNOWN_MUTATING_METHODS: &[&str] = &[
+    "push",
+    "push_str",
+    "push_front",
+    "push_back",
+    "pop",
+    "pop_front",
+    "pop_back",
+    "clear",
+    "insert",
+    "remove",
+    "swap_remove",
+    "extend",
+    "extend_from_slice",
+    "extend_from_within",
+    "append",
+    "retain",
+    "truncate",
+    "resize",
+    "resize_with",
+    "shrink_to_fit",
+    "shrink_to",
+    "reserve",
+    "reserve_exact",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "sort_unstable_by",
+    "sort_unstable_by_key",
+    "reverse",
+    "rotate_left",
+    "rotate_right",
+    "dedup",
+    "dedup_by",
+    "dedup_by_key",
+    "drain",
+    "splice",
+    "fill",
+    "fill_with",
+    "copy_from_slice",
+    "clone_from_slice",
+    "swap",
+    "take",
+    "replace",
+    "set",
+    "update",
+    "toggle",
+    "write",
+    "write_all",
+    "write_fmt",
+    "flush",
+    "read",
+    "read_exact",
+    "read_to_end",
+    "read_to_string",
+    "seek",
+    "make_ascii_lowercase",
+    "make_ascii_uppercase",
+];
+
+fn stmt_mutates_consumes_or_shadows_ident(stmt: &SyntaxNode, ident: &str) -> bool {
     for sub in stmt.descendants() {
         match sub.kind() {
             SyntaxKind::IDENT_PAT => {
@@ -715,6 +771,32 @@ fn stmt_mutates_or_shadows_ident(stmt: &SyntaxNode, ident: &str) -> bool {
                     .children_with_tokens()
                     .any(|el| el.kind() == SyntaxKind::MUT_KW)
                     && ast_utils::mentions_ident(&sub, ident)
+                {
+                    return true;
+                }
+            }
+            SyntaxKind::METHOD_CALL_EXPR => {
+                if let Some((recv, m, args)) = ast_utils::match_method_call(&sub) {
+                    let m_name = strip_raw_ident(m.text());
+                    if (m_name.ends_with("_mut") || KNOWN_MUTATING_METHODS.contains(&m_name))
+                        && ast_utils::mentions_ident(&recv, ident)
+                    {
+                        return true;
+                    }
+                    // Passing bare `ident` by value (e.g. `sink.record(v)` on Copy `v`) changes `T` -> `&T` (E0308).
+                    if args
+                        .iter()
+                        .any(|a| ast_utils::path_eq_segments(&ast_utils::peel_parens(a), &[ident]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            SyntaxKind::CALL_EXPR => {
+                if let Some((_, args)) = ast_utils::match_call(&sub)
+                    && args
+                        .iter()
+                        .any(|a| ast_utils::path_eq_segments(&ast_utils::peel_parens(a), &[ident]))
                 {
                     return true;
                 }
@@ -797,7 +879,8 @@ fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(param_tok) = ip.name().and_then(|nm| nm.ident_token()) else {
         return;
     };
-    let param = strip_raw_ident(param_tok.text());
+    let param_raw = param_tok.text();
+    let param = strip_raw_ident(param_raw);
     if param == "_" {
         return;
     }
@@ -833,13 +916,23 @@ fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if stmts.is_empty() {
         return;
     }
+    if !stmts
+        .iter()
+        .any(|s| ast_utils::mentions_ident(s.syntax(), param))
+    {
+        ctx.reject(
+            n,
+            "closure statements do not inspect the bound value (likely an adapter such as `FutureExt::map`)",
+        );
+        return;
+    }
     if stmts.iter().any(|s| {
         subtree_has_escaping_control_flow(s.syntax())
-            || stmt_mutates_or_shadows_ident(s.syntax(), param)
+            || stmt_mutates_consumes_or_shadows_ident(s.syntax(), param)
     }) {
         ctx.reject(
             n,
-            "closure mutates, shadows, or escapes with control flow around the inspected binding",
+            "closure mutates, passes by value, shadows, or escapes with control flow around the inspected binding",
         );
         return;
     }
@@ -875,10 +968,10 @@ fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut holes = vec![recv.text_range()];
     holes.extend(stmts.iter().map(|s| s.syntax().text_range()));
     let repl = format!(
-        "{}.{inspect_method}({move_prefix}|{param}| {new_block})",
+        "{}.{inspect_method}({move_prefix}|{param_raw}| {new_block})",
         sugg::recv(&recv)
     );
-    ctx.emit(n.text_range(), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(holes);
 }

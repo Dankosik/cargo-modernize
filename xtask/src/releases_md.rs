@@ -64,7 +64,7 @@ pub(crate) fn parse_releases_md(src: &str) -> BTreeMap<RustMinorVersion, Release
     let mut out: BTreeMap<RustMinorVersion, ReleaseNotesSectionData> = BTreeMap::new();
     for (ver, patch, start, end) in blocks {
         let slice = &lines[start..end];
-        let parsed = parse_single_release_block(slice);
+        let parsed = parse_single_release_block(slice, patch > 0);
         if patch == 0 || !parsed.notes.is_empty() || !parsed.stabilized_api_bullets.is_empty() {
             let entry = out.entry(ver).or_insert_with(|| ReleaseNotesSectionData {
                 status: parsed.status,
@@ -146,7 +146,7 @@ fn is_any_section_header<'a>(line: &'a str, next_line: Option<&str>) -> Option<&
     None
 }
 
-fn parse_single_release_block(lines: &[&str]) -> ReleaseNotesSectionData {
+fn parse_single_release_block(lines: &[&str], is_patch: bool) -> ReleaseNotesSectionData {
     // Collect reference-style links `[label]: url` across the block first.
     let mut ref_links: BTreeMap<String, String> = BTreeMap::new();
     for raw in lines {
@@ -167,7 +167,13 @@ fn parse_single_release_block(lines: &[&str]) -> ReleaseNotesSectionData {
         stabilized_api_bullets: Vec::new(),
     };
 
-    let mut current_sec: Option<(&'static str, &'static str, bool)> = None;
+    // Patch releases (`Version 1.NN.P`, P > 0) typically list bullets directly without
+    // `Compiler` / `Libraries` subheadings; default to a `Patch` section until a subheading appears.
+    let mut current_sec: Option<(&'static str, &'static str, bool)> = if is_patch {
+        Some(("Patch", "patch", false))
+    } else {
+        None
+    };
     let mut active_bullet: Option<String> = None;
     let mut in_fenced_code = false;
 
@@ -202,7 +208,11 @@ fn parse_single_release_block(lines: &[&str]) -> ReleaseNotesSectionData {
         }
     };
 
-    let mut idx = 2; // skip Version header + ===
+    let mut idx = if lines.first().is_some_and(|l| l.trim().starts_with('#')) {
+        1
+    } else {
+        2
+    }; // skip Version header (+ === underline when Setext-style)
     while idx < lines.len() {
         let raw = lines[idx];
         let trimmed = raw.trim();
@@ -290,14 +300,30 @@ fn extract_pr_link(
     text: &str,
     ref_links: &BTreeMap<String, String>,
 ) -> (Option<String>, Option<u32>) {
-    // 1. Inline `(https://github.com/rust-lang/.../pull/12345)`
+    let mut best: Option<(u8, String, Option<u32>)> = None;
+    let mut consider = |url: &str| {
+        let clean = url.trim_end_matches('/');
+        let is_rfcs = clean.contains("github.com/rust-lang/rfcs/");
+        let (prio, num) = if let Some(pr) = parse_gh_number(clean, "/pull/") {
+            (if is_rfcs { 2 } else { 0 }, Some(pr))
+        } else if let Some(iss) = parse_gh_number(clean, "/issues/") {
+            (if is_rfcs { 2 } else { 1 }, Some(iss))
+        } else {
+            (3, None)
+        };
+        if best.as_ref().is_none_or(|(p, _, _)| prio < *p) {
+            best = Some((prio, clean.to_string(), num));
+        }
+    };
+
+    // 1. Inline `(https://github.com/rust-lang/.../(pull|issues)/12345)`
     let mut rest = text;
     while let Some(pos) = rest.find("https://github.com/rust-lang/") {
         let sub = &rest[pos..];
         let end = sub.find([')', ' ', ']', '>']).unwrap_or(sub.len());
-        let url = sub[..end].trim_end_matches('/');
-        if let Some(pr) = parse_pull_number(url) {
-            return (Some(url.to_string()), Some(pr));
+        let url = &sub[..end];
+        if parse_gh_number(url, "/pull/").is_some() || parse_gh_number(url, "/issues/").is_some() {
+            consider(url);
         }
         rest = &sub[end..];
     }
@@ -308,24 +334,22 @@ fn extract_pr_link(
         if let Some(close) = after.find(']') {
             let label = after[..close].trim().to_ascii_lowercase();
             if let Some(url) = ref_links.get(&label) {
-                let clean = url.trim_end_matches('/');
-                let pr = parse_pull_number(clean);
-                return (Some(clean.to_string()), pr);
+                consider(url);
             }
             scan = &after[close + 1..];
         } else {
             break;
         }
     }
-    (None, None)
+    match best {
+        Some((_, url, num)) => (Some(url), num),
+        None => (None, None),
+    }
 }
 
-fn parse_pull_number(url: &str) -> Option<u32> {
-    let (_, after_pull) = url.split_once("/pull/")?;
-    let digits: String = after_pull
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
+fn parse_gh_number(url: &str, marker: &str) -> Option<u32> {
+    let (_, after) = url.split_once(marker)?;
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }
 
@@ -481,6 +505,38 @@ Compiler
                 && d.notes[1].text.contains("Second sub-bullet"),
             "nested sub-bullets must fold into parent bullet: {}",
             d.notes[1].text
+        );
+    }
+
+    #[test]
+    fn parses_headerless_patch_releases_issues_and_prefers_non_rfc_pr() {
+        let md = r#"
+Version 1.99.1 (2026-10-05)
+===========================
+
+- [Fix regression in solver](https://github.com/rust-lang/rust/issues/155555)
+
+Version 1.99.0 (2026-09-24)
+===========================
+
+Cargo
+-----
+- Implement [RFC 3945](https://github.com/rust-lang/rfcs/pull/3945) via [cargo#16800](https://github.com/rust-lang/cargo/pull/16800)
+"#;
+        let map = parse_releases_md(md);
+        let d = &map[&RustMinorVersion::new(1, 99)];
+        assert_eq!(d.notes.len(), 2);
+        assert_eq!(d.notes[0].section, "Patch");
+        assert_eq!(d.notes[0].pr_number, Some(155555));
+        assert_eq!(
+            d.notes[0].pr_url.as_deref(),
+            Some("https://github.com/rust-lang/rust/issues/155555")
+        );
+        assert_eq!(d.notes[1].section, "Cargo");
+        assert_eq!(d.notes[1].pr_number, Some(16800));
+        assert_eq!(
+            d.notes[1].pr_url.as_deref(),
+            Some("https://github.com/rust-lang/cargo/pull/16800")
         );
     }
 }

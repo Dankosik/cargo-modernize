@@ -20,7 +20,6 @@ since = "1.97"
 const_since = "1.97"
 available_in = "core"
 triage_hint = "has_trivial_body"
-clippy_msrvs = ["ISOLATE_LOWEST_ONE"]
 
 [[entry.items]]
 item_kind = "assoc_fn"

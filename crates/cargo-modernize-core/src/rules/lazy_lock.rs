@@ -43,8 +43,9 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let Some(path) = mc.path() else { return };
         let resolved = ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]);
         if resolved == Tri::Yes
-            || (resolved == Tri::Unknown
-                && ast_utils::path_eq_segments(path.syntax(), &["lazy_static"]))
+            || (ast_utils::path_eq_segments(path.syntax(), &["lazy_static"])
+                && (resolved == Tri::Unknown
+                    || ctx.resolves_to(path.syntax(), &["lazy_static"]) == Tri::Yes))
         {
             ctx.emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Reading);
@@ -60,10 +61,12 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let Some(path) = path_ty.path() else { return };
-        let is_unsync = ctx.resolves_to(path.syntax(), &["once_cell::unsync::Lazy"]) == Tri::Yes;
-        let is_sync = ctx.supports_std(n)
-            && ctx.resolves_to(path.syntax(), &["once_cell::sync::Lazy"]) == Tri::Yes;
-        if is_unsync || is_sync {
+        let targets: &[&str] = if ctx.supports_std(n) {
+            &["once_cell::unsync::Lazy", "once_cell::sync::Lazy"]
+        } else {
+            &["once_cell::unsync::Lazy"]
+        };
+        if ctx.resolves_to(path.syntax(), targets) == Tri::Yes {
             ctx.emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Build);
         }
@@ -81,14 +84,19 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let Some(path) = path_ty.path() else { return };
 
-    // Form 1: `static X: once_cell::sync::Lazy<T> = Lazy::new(|| ...);` -> `std::sync::LazyLock<T>`
-    if ctx.file_ctx.has_dependency("once_cell")
-        && ctx.supports_std(n)
-        && ctx.resolves_to(path.syntax(), &["once_cell::sync::Lazy"]) == Tri::Yes
-    {
-        ctx.emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Build);
-        return;
+    // Form 1: `static X: once_cell::{sync,unsync}::Lazy<T> = Lazy::new(|| ...);`
+    // (including `thread_local! { static X: once_cell::unsync::Lazy<T> = ...; }`).
+    if ctx.file_ctx.has_dependency("once_cell") {
+        let targets: &[&str] = if ctx.supports_std(n) {
+            &["once_cell::unsync::Lazy", "once_cell::sync::Lazy"]
+        } else {
+            &["once_cell::unsync::Lazy"]
+        };
+        if ctx.resolves_to(path.syntax(), targets) == Tri::Yes {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Build);
+            return;
+        }
     }
 
     // Form 2: Private `static X: std::sync::OnceLock<T> = OnceLock::new();` with a single
@@ -1036,19 +1044,23 @@ fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if !args.is_empty() || parent_binding_has_explicit_ty(n) {
+    if parent_binding_has_explicit_ty(n) {
         return;
     }
     let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
         return;
     };
     let Some(path) = pe.path() else { return };
-    if !path
+    let valid_ctor = path
         .segment()
         .and_then(|s| s.name_ref())
         .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "new")
-    {
+        .is_some_and(|t| match strip_raw_ident(t.text()) {
+            "new" => args.is_empty(),
+            "with_value" => args.len() == 1,
+            _ => false,
+        });
+    if !valid_ctor {
         return;
     }
     let Some(qual) = path.qualifier() else { return };

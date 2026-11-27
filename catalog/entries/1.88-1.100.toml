@@ -4,7 +4,7 @@
 # and `xtask export-clippy-candidates`.
 
 # ============================================================================
-# Executable Rust CST Rules (22 rules for 1.88..=1.100)
+# Executable Rust CST Rules (28 rules for 1.88..=1.100)
 # ============================================================================
 
 [[entry]]
@@ -209,6 +209,7 @@ track = "rust-ast"
 summary = "Use `match` `if let` guard instead of nested `if let` with repeated fallback arm"
 message = "use an `if let` match guard instead of duplicating fallback logic inside a match arm"
 requires = ["1.95::lang::if_let_guard"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -240,6 +241,7 @@ track = "rust-ast"
 summary = "Use `s.trim_prefix(p)` / `s.trim_suffix(p)` instead of `s.strip_prefix(p).unwrap_or(s)`"
 message = "use `trim_prefix` / `trim_suffix` instead of `strip_prefix`/`strip_suffix` followed by `unwrap_or`"
 requires = ["1.100::lib::trim_prefix_suffix"]
+crate-tier = "core"
 confidence = "check"
 status = "stable"
 default = "on"
@@ -337,6 +339,7 @@ track = "rust-ast"
 summary = "Use `#[cfg(true)]` / `#[cfg(false)]` instead of `#[cfg(all())]` / `#[cfg(any())]`"
 message = "use `#[cfg(true)]` or `#[cfg(false)]` instead of empty `all()` / `any()`"
 requires = ["1.88::lang::cfg_boolean_literals"]
+const = true
 confidence = "exact"
 status = "stable"
 default = "on"
@@ -530,6 +533,7 @@ track = "rust-ast"
 summary = "Use standard `cfg_select!` instead of external `cfg_if::cfg_if!`"
 message = "replace `cfg_if!` with standard library `core::cfg_select!`"
 requires = ["1.95::lib::cfg_select", "1.95::lang::cfg_select"]
+crate-tier = "core"
 const = true
 confidence = "check"
 status = "stable"
@@ -623,16 +627,13 @@ verified-by = "build"
 behavior = "none"
 semver = "none"
 keep-when = "supporting MSRV < 1.93 or the predicate mutates external state differently before popping"
+clippy-lint = { name = "clippy::manual_pop_if", relation = "same-fix" }
 before-example = """
 let next = if q.front().is_some_and(|x| x.is_ready()) { q.pop_front() } else { None };
 """
 after-example = """
 let next = q.pop_front_if(|x| x.is_ready());
 """
-
-# ============================================================================
-# C4 Guideline-Only Passports for Rust 1.88..=1.100 (15 entries — type-wall)
-# ============================================================================
 
 [[entry]]
 id = "let-chains"
@@ -642,6 +643,7 @@ track = "rust-ast"
 summary = "Collapse nested `if let` / `if` checks into Edition 2024 `let` chains (`if let Some(x) = a && cond`)"
 message = "combine nested `if let` and boolean conditions with `let` chains in Rust 1.88+ (Edition 2024)"
 requires = ["1.88::lang::let_chains", "edition-2024::let-chains"]
+const = true
 edition = "2024"
 confidence = "check"
 status = "stable"
@@ -670,6 +672,84 @@ panic-overflow = "same"
 evaluation-count = "same"
 type-inference = "same"
 const-eval = "same"
+
+[[entry]]
+id = "int-lowest-highest-one"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `x.lowest_one()` / `x.highest_one()` instead of `if x == 0 { None } else { Some(x.trailing_zeros()) }`"
+message = "use `lowest_one` / `highest_one` instead of zero-checking around `trailing_zeros` / `leading_zeros`"
+requires = ["1.97::lib::int_lowest_highest_one"]
+supersedes = ["uint-bit-width"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is a primitive integer and `T::BITS` matches its exact bit width (a mismatched width like `u64::BITS - 1 - x_u32.leading_zeros()` compiles but silently changes the result)"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "the value is guaranteed non-zero and `trailing_zeros()` without `Option` is preferred, or `T::BITS` intentionally differs from the receiver's integer width"
+before-example = """
+let lsb = (bits != 0).then(|| bits.trailing_zeros());
+let msb = (bits != 0).then(|| u64::BITS - 1 - bits.leading_zeros());
+"""
+after-example = """
+let lsb = bits.lowest_one();
+let msb = bits.highest_one();
+"""
+
+[[entry]]
+id = "uint-bit-width"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `x.bit_width()` instead of `T::BITS - x.leading_zeros()`"
+message = "use `bit_width()` instead of `T::BITS - x.leading_zeros()` on unsigned integers"
+requires = ["1.97::lib::uint_bit_width"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is an unsigned integer whose width matches `T::BITS` (a mismatched width like `u64::BITS - x_u32.leading_zeros()` compiles but silently changes the result)"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "the expression uses signed integers, custom bit widths, or `T::BITS` intentionally differs from the receiver's integer width"
+clippy-lint = { name = "clippy::manual_bit_width", relation = "same-fix" }
+before-example = """
+let width = u64::BITS - n.leading_zeros();
+"""
+after-example = """
+let width = n.bit_width();
+"""
+
+[[entry]]
+id = "drop-guard"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use standard `core::mem::DropGuard` instead of `scopeguard::guard` / `defer!` or hand-rolled RAII defer structs"
+message = "use `core::mem::DropGuard` instead of `scopeguard::guard` / `scopeguard::defer!`"
+requires = ["1.100::lib::drop_guard"]
+requires-dependency = "scopeguard"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "confirm cleanup should run on both normal exit and unwind (unlike `scopeguard::guard_on_unwind` / `guard_on_success`)"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "cleanup requires `scopeguard::guard_on_unwind` / `guard_on_success` semantics, multiple fields, or MSRV < 1.100"
+before-example = """
+let _guard = scopeguard::guard(file, |f| cleanup(f));
+"""
+after-example = """
+let _guard = core::mem::DropGuard::new(file, |f| cleanup(f));
+"""
+
+# ============================================================================
+# C4 Guideline-Only Passports for Rust 1.88..=1.100 (22 entries — type-wall)
+# ============================================================================
 
 [[entry]]
 id = "hash-extract-if"
@@ -881,58 +961,6 @@ let prev_infallible = atom.update(Ordering::SeqCst, Ordering::SeqCst, |x| x + 1)
 """
 
 [[entry]]
-id = "int-lowest-highest-one"
-class = "c3"
-impact = "medium"
-track = "rust-ast"
-summary = "Use `x.lowest_one()` / `x.highest_one()` instead of `if x == 0 { None } else { Some(x.trailing_zeros()) }`"
-message = "use `lowest_one` / `highest_one` instead of zero-checking around `trailing_zeros` / `leading_zeros`"
-requires = ["1.97::lib::int_lowest_highest_one"]
-supersedes = ["uint-bit-width"]
-confidence = "check"
-status = "stable"
-default = "on"
-check = "verify receiver is a primitive integer and `T::BITS` matches its bit width"
-verified-by = "build"
-behavior = "none"
-semver = "none"
-keep-when = "the value is guaranteed non-zero and `trailing_zeros()` without `Option` is preferred"
-clippy-candidate-note = "Detect `(x != 0).then(|| x.trailing_zeros())` and `(x != 0).then(|| T::BITS - 1 - x.leading_zeros())` on primitive integers."
-before-example = """
-let lsb = (bits != 0).then(|| bits.trailing_zeros());
-let msb = (bits != 0).then(|| u64::BITS - 1 - bits.leading_zeros());
-"""
-after-example = """
-let lsb = bits.lowest_one();
-let msb = bits.highest_one();
-"""
-
-[[entry]]
-id = "uint-bit-width"
-class = "c3"
-impact = "medium"
-track = "rust-ast"
-summary = "Use `x.bit_width()` instead of `T::BITS - x.leading_zeros()`"
-message = "use `bit_width()` instead of `T::BITS - x.leading_zeros()` on unsigned integers"
-requires = ["1.97::lib::uint_bit_width"]
-confidence = "check"
-status = "stable"
-default = "on"
-check = "verify receiver is an unsigned integer matching `T::BITS`"
-verified-by = "build"
-behavior = "none"
-semver = "none"
-keep-when = "the expression uses signed integers or custom bit widths"
-clippy-lint = { name = "clippy::manual_bit_width", relation = "same-fix" }
-clippy-candidate-note = "Detect `uN::BITS - x.leading_zeros()` on unsigned integers."
-before-example = """
-let width = u64::BITS - n.leading_zeros();
-"""
-after-example = """
-let width = n.bit_width();
-"""
-
-[[entry]]
 id = "substr-range"
 class = "c4"
 impact = "medium"
@@ -1015,31 +1043,6 @@ let b2 = Box::map(b, transform);
 """
 
 [[entry]]
-id = "drop-guard"
-class = "c1"
-impact = "high"
-track = "rust-ast"
-summary = "Use standard `core::mem::DropGuard` instead of `scopeguard::guard` / `defer!` or hand-rolled RAII defer structs"
-message = "use `core::mem::DropGuard` instead of `scopeguard::guard` / `scopeguard::defer!`"
-requires = ["1.100::lib::drop_guard"]
-requires-dependency = "scopeguard"
-confidence = "check"
-status = "stable"
-default = "on"
-check = "confirm cleanup should run on both normal exit and unwind (unlike `scopeguard::guard_on_unwind` / `guard_on_success`)"
-verified-by = "reading"
-behavior = "none"
-semver = "none"
-keep-when = "cleanup requires `scopeguard::guard_on_unwind` / `guard_on_success` semantics, multiple fields, or MSRV < 1.100"
-clippy-candidate-note = "Detect `scopeguard::guard(val, |v| ...)` / `scopeguard::defer!(...)`; hand-rolled `struct Guard` RAII types remain a C4 guideline pattern."
-before-example = """
-let _guard = scopeguard::guard(file, |f| cleanup(f));
-"""
-after-example = """
-let _guard = core::mem::DropGuard::new(file, |f| cleanup(f));
-"""
-
-[[entry]]
 id = "generic-arg-infer"
 class = "c4"
 impact = "medium"
@@ -1047,6 +1050,7 @@ track = "guideline-only"
 summary = "Use `_` to infer const generic arguments (`[0; _]`, `slice.as_chunks::<_>()`) instead of repeating lengths"
 message = "use `_` for inferred const generic arguments (Rust 1.89) instead of duplicating array lengths"
 requires = ["1.89::lang::generic_arg_infer"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1116,9 +1120,10 @@ id = "core-range-copy"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use `Copy`-implementing `core::range::Range` / `RangeInclusive` (1.96) instead of `core::ops::Range` in `Copy` structs"
-message = "use `core::range::Range` / `RangeInclusive` (which implement `Copy`, unlike `core::ops::Range`) for stored span ranges"
+summary = "Use `Copy`-implementing `core::range::RangeInclusive` (1.95) and `Range` / `RangeFrom` (1.96) instead of `core::ops::Range` in `Copy` structs"
+message = "use `core::range::RangeInclusive` (1.95) / `core::range::Range` / `RangeFrom` (1.96) — which implement `Copy` and support direct slice/str/Vec indexing `s[r]` — instead of non-`Copy` `core::ops::Range`"
 requires = ["1.96::lib::new_range_api"]
+crate-tier = "core"
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1126,7 +1131,7 @@ check = "changing public struct/API fields from `core::ops::Range<T>` to `core::
 verified-by = "build"
 behavior = "none"
 semver = "breaking"
-keep-when = "supporting MSRV < 1.96, matching slice indexing syntax `s[ops_range]` without `.into()`, or preserving public `ops::Range` signatures"
+keep-when = "supporting MSRV < 1.96 (or < 1.95 for `RangeInclusive`), passing the range directly as an `Iterator` without `.iter()`, or preserving public `ops::Range` signatures"
 before-example = """
 #[derive(Clone)]
 struct Span(core::ops::Range<usize>);
@@ -1141,13 +1146,14 @@ id = "int-format-into"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `n.format_into(&mut NumBuffer::new())` (1.98) for zero-alloc stack integer formatting instead of `itoa` or `.to_string()`"
-message = "use `int::format_into` with `core::fmt::NumBuffer` (Rust 1.98+) instead of `itoa::Buffer` or heap `.to_string()`"
+summary = "Use `n.format_into(&mut core::fmt::NumBuffer::new())` (1.98; `std::fmt::NumBuffer` 1.99+) for zero-alloc stack integer formatting instead of `itoa` or `.to_string()`"
+message = "use `int::format_into` with `core::fmt::NumBuffer` (Rust 1.98; re-exported as `std::fmt::NumBuffer` in Rust 1.99+) instead of `itoa::Buffer` or heap `.to_string()`"
 requires = ["1.98::lib::int_format_into"]
+const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm integer type and verify callers only need a borrowed `&str` tied to the stack `NumBuffer`"
+check = "requires `TyCtxt` to confirm integer type and verify callers only need a borrowed `&str` tied to the stack `NumBuffer` (use `core::fmt::NumBuffer` on Rust 1.98; `std::fmt::NumBuffer` is only available since 1.99)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -1166,13 +1172,14 @@ id = "never-type"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use stabilized `!` (`never_type`, 1.100) instead of custom `enum Never {}` or `core::convert::Infallible`"
-message = "use the stabilized `!` never type (Rust 1.100; `Infallible` is now an alias to `!`) instead of custom empty enums"
+summary = "Use stabilized `!` (`never_type`, 1.100) and exhaustive pattern omission (`min_exhaustive_patterns`, 1.82) instead of custom `enum Never {}` or unreachable `Err(inf)` arms"
+message = "use the stabilized `!` never type (Rust 1.100; `Infallible` is now an alias to `!`) instead of custom empty enums, and omit unreachable `!`/`Infallible` match arms (Rust 1.82+)"
 requires = ["1.100::lang::never_type", "1.100::lib::never_type"]
+const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify type inference and trait impl coherence (changing public `enum Never {}` types is SemVer-breaking)"
+check = "verify type inference and trait impl coherence (changing public `enum Never {}` types is SemVer-breaking; note omitting unreachable `Infallible`/`!` match arms already works since Rust 1.82)"
 verified-by = "build"
 behavior = "none"
 semver = "breaking"
@@ -1193,6 +1200,7 @@ track = "guideline-only"
 summary = "Use standard `core::alloc::Allocator` with `Box::new_in` / `Vec::new_in` (1.100) instead of `allocator-api2` or nightly flags"
 message = "use stabilized `core::alloc::Allocator` (`Box::new_in`, `Vec::with_capacity_in`) instead of `allocator-api2` or `#![feature(allocator_api)]`"
 requires = ["1.100::lib::allocator_api"]
+crate-tier = "core"
 confidence = "check"
 status = "stable"
 default = "on"
@@ -1241,8 +1249,8 @@ id = "cargo-min-publish-age"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Configure `registry.global-min-publish-age` / `min-publish-age` in `.cargo/config.toml` (1.100) for dependency cooldowns"
-message = "configure `registry.global-min-publish-age` / `registry.<name>.min-publish-age` (Cargo 1.100) to mitigate supply-chain risks on fresh crates.io releases"
+summary = "Configure `registry.global-min-publish-age` / `registries.<name>.min-publish-age` in `.cargo/config.toml` (1.100) for dependency cooldowns"
+message = "configure `registry.global-min-publish-age` / `registries.<name>.min-publish-age` (Cargo 1.100) to mitigate supply-chain risks on fresh crates.io releases"
 requires = ["1.100::note::cargo::pr17335"]
 confidence = "check"
 status = "stable"
@@ -1257,5 +1265,56 @@ before-example = """
 """
 after-example = """
 [registry]
-global-min-publish-age = "7d"
+global-min-publish-age = "7 days"
+"""
+
+[[entry]]
+id = "rwlock-downgrade"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Use `RwLockWriteGuard::downgrade(w)` (1.92) instead of racy `drop(w); lock.read()?` TOCTOU unlock-and-relock"
+message = "use `std::sync::RwLockWriteGuard::downgrade` (Rust 1.92) to atomically convert a write lock into a read lock without releasing exclusive ownership"
+requires = ["1.92::lib::rwlock_downgrade"]
+crate-tier = "std"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `std::sync::RwLockWriteGuard` and verify poison handling matches callers"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "another writer is intentionally allowed to interleave before reacquiring the read lock, or supporting MSRV < 1.92"
+before-example = """
+drop(write_guard);
+let read_guard = lock.read()?;
+"""
+after-example = """
+let read_guard = std::sync::RwLockWriteGuard::downgrade(write_guard);
+"""
+
+[[entry]]
+id = "vec-push-mut"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `let slot = items.push_mut(item);` (1.95) instead of `items.push(item); let slot = items.last_mut().unwrap();`"
+message = "use `Vec::push_mut` (Rust 1.95) to push an element and immediately borrow `&mut T` without an extra `last_mut().unwrap()`"
+requires = ["1.95::lib::push_mut"]
+crate-tier = "alloc"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `Vec<T>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the pushed element is not borrowed immediately afterward or supporting MSRV < 1.95"
+clippy-candidate-note = "Detect `v.push(x); let r = v.last_mut().unwrap();` on `Vec<T>`."
+before-example = """
+items.push(item);
+let slot = items.last_mut().unwrap();
+"""
+after-example = """
+let slot = items.push_mut(item);
 """

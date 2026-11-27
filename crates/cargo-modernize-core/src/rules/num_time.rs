@@ -804,7 +804,9 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let repl = format!("{}::{method}({rendered_arg})", qual.syntax().text());
-    let mut eb = ctx.emit(n.text_range(), Some(repl)).specificity(30);
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .specificity(30);
     if res == Tri::Unknown {
         eb = eb
             .downgrade_to_check("verify `Duration` resolves to `core::time::Duration`")
@@ -949,9 +951,9 @@ fn check_int_lowest_highest_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let repl = format!("{}.{method}()", sugg::recv(&target_x));
-        ctx.emit(n.text_range(), Some(repl))
+        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .specificity(30)
-            .verified_by(VerifiedBy::Build)
+            .verified_by(VerifiedBy::Reading)
             .preserved_holes(vec![target_x.text_range()]);
         return;
     }
@@ -959,6 +961,13 @@ fn check_int_lowest_highest_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
+    if super::is_else_if_branch(n) {
+        ctx.reject(
+            n,
+            "cannot replace an `else if` branch with a bare expression",
+        );
+        return;
+    }
     let (Some(cond), Some(then_blk), Some(ast::ElseBranch::Block(else_blk))) = (
         if_expr.condition(),
         if_expr.then_branch(),
@@ -979,7 +988,18 @@ fn check_int_lowest_highest_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         return;
     };
-    if !ast_utils::path_eq_segments(&ast_utils::peel_blocks_and_parens(zero_node), &["None"]) {
+    let zero_peeled = ast_utils::peel_blocks_and_parens(zero_node);
+    let zero_is_none = ast::PathExpr::cast(zero_peeled.clone())
+        .and_then(|pe| pe.path())
+        .and_then(|p| p.segment())
+        .and_then(|s| s.name_ref())
+        .and_then(|nr| nr.ident_token())
+        .is_some_and(|t| strip_raw_ident(t.text()) == "None")
+        && ctx.resolves_to(
+            &zero_peeled,
+            &["core::option::Option::None", "std::option::Option::None"],
+        ) != Tri::No;
+    if !zero_is_none {
         return;
     }
     let some_peeled = ast_utils::peel_blocks_and_parens(some_node);
@@ -1003,7 +1023,7 @@ fn check_int_lowest_highest_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let repl = format!("{}.{method}()", sugg::recv(&target_x));
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .specificity(30)
-        .verified_by(VerifiedBy::Build)
+        .verified_by(VerifiedBy::Reading)
         .preserved_holes(vec![target_x.text_range()]);
 }
 
@@ -1018,7 +1038,7 @@ fn check_uint_bit_width(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let repl = format!("{}.bit_width()", sugg::recv(&recv));
-    ctx.emit(n.text_range(), Some(repl))
-        .verified_by(VerifiedBy::Build)
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Reading)
         .preserved_holes(vec![recv.text_range()]);
 }

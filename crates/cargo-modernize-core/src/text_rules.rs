@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// Raw text rule definition in `catalog/text-rules.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +46,33 @@ pub struct TextRuleSpec {
     pub replacement: Option<String>,
 }
 
+impl TextRuleSpec {
+    pub(crate) fn from_precomputed(
+        pt: &cargo_modernize_catalog::PrecomputedTextRule,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            id: pt.id.to_string(),
+            aliases: pt.aliases.iter().map(|s| (*s).to_string()).collect(),
+            requires: pt.requires.iter().map(|s| (*s).to_string()).collect(),
+            since: RustMinorVersion::new(pt.since.0, pt.since.1),
+            edition: pt.edition.map(str::parse).transpose()?,
+            confidence: pt.confidence.parse()?,
+            status: pt.status.parse()?,
+            default: pt.default.parse()?,
+            behavior: BehaviorSpec::from_precomputed(pt.behavior),
+            summary: pt.summary.to_string(),
+            explanation: pt.explanation.map(str::to_string),
+            keep_when: pt.keep_when.map(str::to_string),
+            check_message: pt.check_message.map(str::to_string),
+            verified_by: pt.verified_by.map(str::parse).transpose()?,
+            files: pt.files.iter().map(|s| (*s).to_string()).collect(),
+            exclude_files: pt.exclude_files.iter().map(|s| (*s).to_string()).collect(),
+            pattern: pt.pattern.to_string(),
+            replacement: pt.replacement.map(str::to_string),
+        })
+    }
+}
+
 /// Top-level `catalog/text-rules.toml` document.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -69,12 +97,34 @@ impl TextRulesFile {
     }
 }
 
+#[derive(Debug)]
+struct CompiledTextGlobs {
+    include_globs: GlobSet,
+    exclude_globs: GlobSet,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledTextRule {
     pub spec: TextRuleSpec,
-    include_globs: GlobSet,
-    exclude_globs: GlobSet,
-    regex: Regex,
+    globs: Arc<OnceLock<CompiledTextGlobs>>,
+    regex: Arc<OnceLock<Regex>>,
+    can_match_rs: bool,
+    matches_all_rs: bool,
+}
+
+fn glob_pattern_can_match_rs(pattern: &str) -> bool {
+    let file_part = pattern.rsplit('/').next().unwrap_or(pattern);
+    if file_part.ends_with(".rs") {
+        return true;
+    }
+    if let Some((_, ext)) = file_part.rsplit_once('.') {
+        if !ext.is_empty() && !ext.contains(['*', '?', '[', ']', '{', '}']) {
+            return false;
+        }
+    } else if !file_part.contains(['*', '?', '[', ']', '{', '}']) {
+        return false;
+    }
+    true
 }
 
 impl CompiledTextRule {
@@ -101,12 +151,62 @@ impl CompiledTextRule {
         let exclude_globs = build_file_globset(&spec.exclude_files, &spec.id)?;
         let regex = Regex::new(&spec.pattern)
             .map_err(|e| format!("invalid regex in text rule `{}`: {e}", spec.id))?;
+        let can_match_rs = spec.files.iter().any(|f| glob_pattern_can_match_rs(f));
+        let matches_all_rs =
+            spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
+
+        let globs_cell = OnceLock::new();
+        let _ = globs_cell.set(CompiledTextGlobs {
+            include_globs,
+            exclude_globs,
+        });
+        let regex_cell = OnceLock::new();
+        let _ = regex_cell.set(regex);
 
         Ok(Self {
             spec: spec.clone(),
-            include_globs,
-            exclude_globs,
-            regex,
+            globs: Arc::new(globs_cell),
+            regex: Arc::new(regex_cell),
+            can_match_rs,
+            matches_all_rs,
+        })
+    }
+
+    /// Fast startup loader for built-in precompiled text rules; compiles `GlobSet` and `Regex` lazily
+    /// on first use so scans with no matching non-Rust files avoid regex/glob compilation overhead.
+    pub(crate) fn from_precomputed_lazy(
+        pt: &cargo_modernize_catalog::PrecomputedTextRule,
+    ) -> Result<Self, String> {
+        let spec = TextRuleSpec::from_precomputed(pt)?;
+        let can_match_rs = spec.files.iter().any(|f| glob_pattern_can_match_rs(f));
+        let matches_all_rs =
+            spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
+        Ok(Self {
+            spec,
+            globs: Arc::new(OnceLock::new()),
+            regex: Arc::new(OnceLock::new()),
+            can_match_rs,
+            matches_all_rs,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn can_match_rs_path(&self) -> bool {
+        self.can_match_rs
+    }
+
+    fn globs(&self) -> &CompiledTextGlobs {
+        self.globs.get_or_init(|| CompiledTextGlobs {
+            include_globs: build_file_globset(&self.spec.files, &self.spec.id)
+                .expect("built-in text rule include_globs validated by catalog"),
+            exclude_globs: build_file_globset(&self.spec.exclude_files, &self.spec.id)
+                .expect("built-in text rule exclude_globs validated by catalog"),
+        })
+    }
+
+    fn regex(&self) -> &Regex {
+        self.regex.get_or_init(|| {
+            Regex::new(&self.spec.pattern).expect("built-in text rule regex validated by catalog")
         })
     }
 
@@ -115,15 +215,36 @@ impl CompiledTextRule {
         if is_hard_excluded_from_text_rules(file_name) {
             return false;
         }
-        if self.exclude_globs.is_match(rel_path_unix) || self.exclude_globs.is_match(file_name) {
+        if file_name.ends_with(".rs") {
+            if self.matches_all_rs {
+                return true;
+            }
+            if !self.can_match_rs {
+                return false;
+            }
+        }
+        let globs = self.globs();
+        if !self.spec.exclude_files.is_empty()
+            && (globs.exclude_globs.is_match(rel_path_unix)
+                || globs.exclude_globs.is_match(file_name))
+        {
             return false;
         }
-        self.include_globs.is_match(rel_path_unix) || self.include_globs.is_match(file_name)
+        globs.include_globs.is_match(rel_path_unix) || globs.include_globs.is_match(file_name)
     }
 
     pub(crate) fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
+        if self.spec.exclude_files.is_empty() {
+            return false;
+        }
         let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
-        self.exclude_globs.is_match(rel_path_unix) || self.exclude_globs.is_match(file_name)
+        let globs = self.globs();
+        globs.exclude_globs.is_match(rel_path_unix) || globs.exclude_globs.is_match(file_name)
+    }
+
+    #[inline]
+    pub(crate) fn is_match(&self, raw_text: &str) -> bool {
+        self.regex().is_match(raw_text)
     }
 }
 
@@ -176,6 +297,67 @@ pub(crate) struct TextFinding {
     pub structural_sketch: String,
 }
 
+fn uses_hash_line_comments(rel_path_unix: &str) -> bool {
+    let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
+    matches!(
+        file_name,
+        "Makefile" | "GNUmakefile" | "justfile" | "Justfile" | ".justfile"
+    ) || file_name.ends_with(".yml")
+        || file_name.ends_with(".yaml")
+        || file_name.ends_with(".mk")
+        || file_name.ends_with(".just")
+        || file_name.ends_with(".sh")
+        || file_name.ends_with(".bash")
+        || file_name.ends_with(".zsh")
+}
+
+fn is_in_hash_comment(raw_text: &str, byte_pos: usize) -> bool {
+    let prefix = &raw_text[..byte_pos.min(raw_text.len())];
+    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let bytes = &prefix.as_bytes()[line_start..];
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'\\' if i + 1 < bytes.len() => {
+                i += 2;
+                continue;
+            }
+            b'#' => {
+                let prev = i.checked_sub(1).map(|p| bytes[p]);
+                if prev.is_none() || matches!(prev, Some(b' ' | b'\t' | b';')) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(crate) fn scan_text_file(
     raw_text: &str,
     rel_path_unix: &str,
@@ -204,16 +386,23 @@ pub(crate) fn scan_text_file(
         return Vec::new();
     }
 
-    let line_index = LineIndex::new(raw_text);
+    let check_hash_comments = uses_hash_line_comments(rel_path_unix);
+    let mut line_index: Option<LineIndex> = None;
     let mut out = Vec::new();
 
     for rule in eligible {
-        for caps in rule.regex.captures_iter(raw_text) {
+        for caps in rule.regex().captures_iter(raw_text) {
             let Some(m) = caps.get(0) else {
                 continue;
             };
             let disk_range = m.start()..m.end();
             if disk_range.is_empty() {
+                continue;
+            }
+            if check_hash_comments
+                && (is_in_hash_comment(raw_text, disk_range.start)
+                    || is_in_hash_comment(raw_text, disk_range.end.saturating_sub(1)))
+            {
                 continue;
             }
             let suggested_replacement = rule.spec.replacement.as_ref().map(|rep_tpl| {
@@ -229,8 +418,9 @@ pub(crate) fn scan_text_file(
                 notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
             }
 
-            let start = line_index.line_col(raw_text, disk_range.start);
-            let end = line_index.line_col(raw_text, disk_range.end);
+            let li = line_index.get_or_insert_with(|| LineIndex::new(raw_text));
+            let start = li.line_col(raw_text, disk_range.start);
+            let end = li.line_col(raw_text, disk_range.end);
 
             out.push(TextFinding {
                 rule_id: rule.spec.id.clone(),
@@ -272,5 +462,97 @@ mod tests {
         assert!(is_hard_excluded_from_text_rules("a.expect"));
         assert!(is_hard_excluded_from_text_rules("Cargo.toml"));
         assert!(!is_hard_excluded_from_text_rules("Makefile"));
+    }
+
+    #[test]
+    fn cargo_build_warnings_ignores_comments_and_other_vars_and_matches_deny() {
+        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
+            .expect("parse embedded text-rules.toml");
+        let compiled = tf.compile_all().expect("compile text rules");
+        let refs: Vec<&CompiledTextRule> = compiled
+            .iter()
+            .filter(|r| r.spec.id == "cargo-build-warnings")
+            .collect();
+        assert_eq!(refs.len(), 1);
+
+        let yml = "\
+env:
+  # Previously we used RUSTFLAGS=\"-Dwarnings\"
+  # RUSTFLAGS: \"-D warnings\"
+  MY_RUSTFLAGS: \"-Dwarnings\"
+  RUSTDOCFLAGS: \"-Dwarnings\"
+  RUSTFLAGS: -W clippy::all # previously -Dwarnings
+  RUSTFLAGS: \"-Dwarnings\" # inline comment
+  RUSTFLAGS: \"--deny warnings\"
+  RUSTFLAGS: \"--deny=warnings\"
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: \"-D warnings\"
+  CARGO_BUILD_RUSTFLAGS: \"-Dwarnings\"
+";
+        let findings = scan_text_file(
+            yml,
+            ".github/workflows/ci.yml",
+            RustMinorVersion::new(1, 100),
+            Some(RustEdition::Edition2024),
+            true,
+            &refs,
+        );
+        let lines: Vec<usize> = findings.iter().map(|f| f.start.line).collect();
+        assert_eq!(lines, vec![7, 8, 9, 10, 11]);
+
+        let makefile = "\
+RUSTFLAGS := -W clippy::all # no -Dwarnings here
+RUSTFLAGS := \"-Dwarnings\"
+RUSTFLAGS ?= \"--deny=warnings\"
+RUSTFLAGS += \"-D warnings\"
+";
+        let mk_findings = scan_text_file(
+            makefile,
+            "Makefile",
+            RustMinorVersion::new(1, 100),
+            Some(RustEdition::Edition2024),
+            true,
+            &refs,
+        );
+        let mk_lines: Vec<usize> = mk_findings.iter().map(|f| f.start.line).collect();
+        assert_eq!(mk_lines, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn precomputed_builtin_text_rules_compile_globs_and_regex_cleanly() {
+        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
+            .expect("parse embedded text-rules.toml");
+        assert_eq!(
+            cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES.len(),
+            tf.rules.len()
+        );
+        for (pt, raw_spec) in cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+            .iter()
+            .zip(&tf.rules)
+        {
+            let lazy =
+                CompiledTextRule::from_precomputed_lazy(pt).expect("load precomputed text rule");
+            assert_eq!(lazy.spec.id, raw_spec.id);
+            assert_eq!(lazy.spec.pattern, raw_spec.pattern);
+            // Force lazy compilation of both `GlobSet`s and `Regex`.
+            let _ = lazy.globs();
+            let _ = lazy.regex();
+            let eager = CompiledTextRule::compile(raw_spec).expect("eager compile");
+            assert_eq!(lazy.can_match_rs, eager.can_match_rs);
+            assert_eq!(lazy.matches_all_rs, eager.matches_all_rs);
+            for sample in [
+                "src/lib.rs",
+                "Makefile",
+                ".github/workflows/ci.yml",
+                "README.md",
+                "foo.json",
+            ] {
+                assert_eq!(
+                    lazy.matches_rel_path(sample),
+                    eager.matches_rel_path(sample),
+                    "path match mismatch on `{sample}` for rule `{}`",
+                    lazy.spec.id
+                );
+            }
+        }
     }
 }
