@@ -1,4 +1,4 @@
-use cargo_renew_core::inventory::RustMinorVersion;
+use cargo_modernize_core::inventory::RustMinorVersion;
 use std::collections::BTreeMap;
 
 /// Parses `msrv_aliases! { 1,99,0 { BOX_INTO_NON_NULL } ... }` from `clippy_utils/src/msrvs.rs`.

@@ -9,7 +9,7 @@ mod normalize;
 mod releases_md;
 mod stress_ui;
 
-use cargo_renew_core::inventory::{
+use cargo_modernize_core::inventory::{
     EntryKind, InventoryEntry, InventoryFile, ReleasesMdStatus, RustMinorVersion,
 };
 use lib_scan::{
@@ -63,7 +63,7 @@ fn run() -> Result<(), String> {
 fn print_help() {
     println!(
         "\
-cargo xtask — internal maintainer tooling for cargo-renew
+cargo xtask — internal maintainer tooling for cargo-modernize
 
 USAGE:
     cargo xtask inventory <TARGET> [OPTIONS]
@@ -75,7 +75,7 @@ SUBCOMMANDS:
     inventory                 Extract versioned Rust release & edition inventories from rust-lang/rust
     check-catalog             Verify catalog entries, triage coverage, and paired compilable fixtures from disk
     export-clippy-candidates  Export C4 (needs-types) catalog entries as Markdown for rust-clippy
-    stress-ui                 Stress-test cargo-renew-core on rustc tests/ui, tests/rustdoc-ui, and tests/crashes
+    stress-ui                 Stress-test cargo-modernize-core on rustc tests/ui, tests/rustdoc-ui, and tests/crashes
 
 INVENTORY TARGETS:
     1.NN            Generate catalog/inventory/1.NN.toml (with 1.(NN-1).0 -> 1.NN.0 AST diff)

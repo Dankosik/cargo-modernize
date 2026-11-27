@@ -11,7 +11,7 @@ the timestamp matches the value, that the value is fresh, or that concurrent
 publication is coherent; those rules remain with the producer and publication
 boundary. In this workspace, a finding's span, replacement text, and the rule
 `requires` gate that admitted it are one such coupled fact; examine the
-producer in `crates/cargo-renew-core` together with the conflict resolver and
+producer in `crates/cargo-modernize-core` together with the conflict resolver and
 renderer that consume it. Check the intended contract; existing layout is not
 itself that contract.
 

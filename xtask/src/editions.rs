@@ -1,5 +1,5 @@
 use crate::normalize::collapse_ws_outside_strings;
-use cargo_renew_core::inventory::{
+use cargo_modernize_core::inventory::{
     EditionChangeEntry, EditionInventoryFile, RustMinorVersion, TriageHint,
 };
 use std::fs;

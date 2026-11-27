@@ -1,4 +1,4 @@
-use cargo_renew_core::inventory::RustMinorVersion;
+use cargo_modernize_core::inventory::RustMinorVersion;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

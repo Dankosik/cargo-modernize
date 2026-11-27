@@ -1,0 +1,31 @@
+[package]
+name = "cargo-modernize-core"
+description = "Core CST rules, scope resolution, guidelines index, and workspace engine for cargo-modernize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "../../README.md"
+keywords = ["rust", "modernize", "ast", "msrv"]
+categories = ["development-tools"]
+
+[dependencies]
+cargo-modernize-catalog.workspace = true
+cargo_metadata.workspace = true
+globset.workspace = true
+ignore.workspace = true
+ra_ap_parser.workspace = true
+ra_ap_syntax.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

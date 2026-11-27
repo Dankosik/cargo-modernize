@@ -34,7 +34,7 @@ borrow-checker diagnostic.
 For traits, establish the required dependency direction and variation before
 using the consumer as evidence. In this workspace, catalog rules name
 detectors by string and `run_detector` in
-`crates/cargo-renew-core/src/detectors.rs` dispatches them with a closed
+`crates/cargo-modernize-core/src/detectors.rs` dispatches them with a closed
 `match`; examine that choice against the requirement before replacing it with
 a trait or registry. Neither existing `dyn` usage nor the number of
 implementations proves the abstraction necessary. One implementation can

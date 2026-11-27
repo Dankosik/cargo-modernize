@@ -3,12 +3,12 @@
 //! `catalog/text-rules.toml`, 1-to-1 correspondence with compiled `RuleSpec`s, paired `<id>.rs` /
 //! `<id>.fixed.rs` fixtures (`//~ <id>` positive & negative twins), and optional `rustc` compilation.
 
-use cargo_renew_core::inventory::RustMinorVersion;
-use cargo_renew_core::rule::{
+use cargo_modernize_core::inventory::RustMinorVersion;
+use cargo_modernize_core::rule::{
     CompiledRule, InventoryIndex, RawRuleEntryFile, RuleMeta, RuleTrackKind, validate_rule_metas,
 };
-use cargo_renew_core::triage::TriageFile;
-use cargo_renew_core::{
+use cargo_modernize_core::triage::TriageFile;
+use cargo_modernize_core::{
     EnvTier, FileContext, ManifestRulesFile, RustEdition, TargetKind, TextRulesFile,
     all_rule_specs, find_rule_spec, scan_file_default,
 };
@@ -88,7 +88,7 @@ OPTIONS:
         if meta.track == RuleTrackKind::RustAst {
             let Some(spec) = find_rule_spec(&meta.id) else {
                 return Err(format!(
-                    "catalog entry `{}` has track = \"rust-ast\" without a matching `RuleSpec` in `cargo-renew-core::rules`",
+                    "catalog entry `{}` has track = \"rust-ast\" without a matching `RuleSpec` in `cargo-modernize-core::rules`",
                     meta.id
                 ));
             };
@@ -102,7 +102,7 @@ OPTIONS:
     for spec in all_rule_specs() {
         if !bound_spec_ids.contains(spec.id) {
             return Err(format!(
-                "orphan Rust `RuleSpec` `{}` in `cargo-renew-core::rules` has no declarative passport in `catalog/entries/`",
+                "orphan Rust `RuleSpec` `{}` in `cargo-modernize-core::rules` has no declarative passport in `catalog/entries/`",
                 spec.id
             ));
         }
@@ -175,7 +175,7 @@ OPTIONS:
     let mut checked_fixtures = 0usize;
     let mut compiled_count = 0usize;
     let rustc_bin = find_best_rustc();
-    let fixture_out_dir = TempOutDir::new("cargo-renew-fixture-check")?;
+    let fixture_out_dir = TempOutDir::new("cargo-modernize-fixture-check")?;
 
     for rule in &ast_rules {
         if let Some(ref only) = filter_rule
@@ -374,7 +374,7 @@ fn parse_fixture_headers(src: &str, meta: &RuleMeta) -> FixtureConfig {
     cfg
 }
 
-fn apply_replacements(src: &str, findings: &[cargo_renew_core::Finding]) -> String {
+fn apply_replacements(src: &str, findings: &[cargo_modernize_core::Finding]) -> String {
     let mut edits: Vec<(usize, usize, &str)> = findings
         .iter()
         .filter_map(|f| {

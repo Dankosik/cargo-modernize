@@ -169,19 +169,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "cargo-platform"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35af189006b9c0f00a064685c727031e3ed2d8020f7ba284d78cc2671bd36ea"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "cargo-renew"
+name = "cargo-modernize"
 version = "0.1.0"
 dependencies = [
- "cargo-renew-core",
+ "cargo-modernize-core",
  "cargo_metadata",
  "clap",
  "serde",
@@ -190,7 +181,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cargo-renew-catalog"
+name = "cargo-modernize-catalog"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -198,10 +189,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "cargo-renew-core"
+name = "cargo-modernize-core"
 version = "0.1.0"
 dependencies = [
- "cargo-renew-catalog",
+ "cargo-modernize-catalog",
  "cargo_metadata",
  "globset",
  "ignore",
@@ -218,6 +209,15 @@ dependencies = [
  "thiserror",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "cargo-platform"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35af189006b9c0f00a064685c727031e3ed2d8020f7ba284d78cc2671bd36ea"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -1502,7 +1502,7 @@ dependencies = [
 name = "xtask"
 version = "0.0.0"
 dependencies = [
- "cargo-renew-core",
+ "cargo-modernize-core",
  "ra_ap_mbe",
  "ra_ap_parser",
  "ra_ap_span",

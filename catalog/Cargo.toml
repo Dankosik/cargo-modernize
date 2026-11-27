@@ -1,6 +1,6 @@
 [package]
-name = "cargo-renew-catalog"
-description = "Zero-dependency embedded Rust release inventories, triage records, and modernization guidelines for cargo-renew"
+name = "cargo-modernize-catalog"
+description = "Zero-dependency embedded Rust release inventories, triage records, and modernization guidelines for cargo-modernize"
 version.workspace = true
 edition.workspace = true
 rust-version = "1.85"

@@ -1,5 +1,5 @@
 # Structural Cargo.toml modernization rules (outside Cargo 1.100's 15 native `[lints.cargo]` lints).
-# Evaluated via lossless `toml_edit::Document` spans in `cargo_renew_core::manifest_rules`.
+# Evaluated via lossless `toml_edit::Document` spans in `cargo_modernize_core::manifest_rules`.
 
 [[rule]]
 id = "cargo-workspace-dep-inherit"

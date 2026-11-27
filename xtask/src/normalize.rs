@@ -1,4 +1,4 @@
-use cargo_renew_core::inventory::{CrateTier, ItemKind, RustMinorVersion};
+use cargo_modernize_core::inventory::{CrateTier, ItemKind, RustMinorVersion};
 use ra_ap_syntax::{
     AstNode, SyntaxKind,
     ast::{self, HasGenericParams, HasName, HasVisibility},

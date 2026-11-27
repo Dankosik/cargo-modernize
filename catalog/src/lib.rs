@@ -1,5 +1,5 @@
 //! Self-contained embedded release inventories, precomputed static inventory & rule passport tables,
-//! re-export mappings, triage records, manifest/text rules, and fixtures for `cargo-renew`.
+//! re-export mappings, triage records, manifest/text rules, and fixtures for `cargo-modernize`.
 #![no_std]
 
 #[derive(Debug, Clone, Copy)]

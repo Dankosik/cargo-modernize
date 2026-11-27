@@ -1,4 +1,4 @@
-# One-way canonical path & re-export table for `resolves_to(...)` in `cargo-renew`.
+# One-way canonical path & re-export table for `resolves_to(...)` in `cargo-modernize`.
 #
 # Re-exports are mapped ONE-WAY to their canonical lowest-tier definition path (`core::`,
 # `alloc::`, or `std::`). Items that share a leaf name across crates without being the same

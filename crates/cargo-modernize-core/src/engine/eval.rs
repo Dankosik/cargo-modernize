@@ -1,0 +1,648 @@
+//! AST traversal, per-emission gating, replacement post-validation,
+//! escaping control-flow checks, and `Applicability` classification.
+
+use super::{CoordMapper, DispatchEntry, DispatchTable, Finding, FindingOrigin};
+use crate::context::{
+    FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
+};
+use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
+use crate::fragments::is_allowlisted_control_flow_macro;
+use crate::rule::{
+    Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
+};
+use crate::rules::{RawEmission, RuleCtx, WhyReject};
+use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
+use crate::sugg::validate_replacement;
+use crate::syntax_adapter::{
+    LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, WalkEvent,
+    non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
+};
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::sync::Arc;
+
+pub(super) struct TreeScanEnv<'a> {
+    pub(super) raw_text: &'a str,
+    pub(super) tree_text: &'a str,
+    pub(super) line_index: &'a LineIndex,
+    pub(super) file_ctx: &'a FileContext,
+    pub(super) edition: RustEdition,
+    pub(super) file_scope: &'a Arc<ModuleScopeSummary>,
+    pub(super) parent_loader: &'a dyn ParentScopeLoader,
+    pub(super) coord: &'a CoordMapper<'a>,
+    pub(super) hidden_by_env_tier: &'a std::cell::Cell<usize>,
+}
+
+pub(super) fn scan_syntax_tree(
+    root: &SyntaxNode,
+    dispatch: &DispatchTable<'_>,
+    env: &TreeScanEnv<'_>,
+    active_out: &mut Vec<Finding>,
+    off_out: &mut Vec<Finding>,
+) -> usize {
+    let mut skipped_deep = 0usize;
+    let mut depth = 0usize;
+    let mut preorder = root.preorder();
+
+    while let Some(ev) = preorder.next() {
+        match ev {
+            WalkEvent::Enter(node) => {
+                depth += 1;
+                if depth > MAX_AST_DEPTH {
+                    skipped_deep += 1;
+                    preorder.skip_subtree();
+                    depth -= 1;
+                    continue;
+                }
+
+                let kind = node.kind();
+                if matches!(kind, SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                    preorder.skip_subtree();
+                    depth -= 1;
+                    continue;
+                }
+
+                if let Some(entries) = dispatch.by_kind.get(&kind) {
+                    for entry in entries {
+                        run_rule_on_node(entry, &node, env, active_out, off_out);
+                    }
+                }
+            }
+            WalkEvent::Leave(_) => {
+                depth = depth.saturating_sub(1);
+            }
+        }
+    }
+
+    skipped_deep
+}
+
+fn run_rule_on_node(
+    entry: &DispatchEntry<'_>,
+    node: &SyntaxNode,
+    env: &TreeScanEnv<'_>,
+    active_out: &mut Vec<Finding>,
+    off_out: &mut Vec<Finding>,
+) {
+    let mut rctx = RuleCtx {
+        file_ctx: env.file_ctx,
+        file_scope: env.file_scope,
+        parent_loader: env.parent_loader,
+        edition: env.edition,
+        tree_text: env.tree_text,
+        coord: env.coord,
+        emissions: Vec::new(),
+        why_rejects: None,
+    };
+    (entry.rule.spec.check)(node, &mut rctx);
+    for em in rctx.emissions {
+        if let Some(finding) =
+            evaluate_emission(entry.rule, node, em, env, !entry.is_off_probe, None)
+        {
+            if entry.is_off_probe {
+                off_out.push(finding);
+            } else {
+                active_out.push(finding);
+            }
+        }
+    }
+}
+
+/// Borrowed evaluation context for `run_rule_on_node_for_why`.
+pub(crate) struct WhyEvalCtx<'a> {
+    pub raw_text: &'a str,
+    pub tree_text: &'a str,
+    pub line_index: &'a LineIndex,
+    pub file_ctx: &'a FileContext,
+    pub edition: RustEdition,
+    pub file_scope: &'a Arc<ModuleScopeSummary>,
+    pub parent_loader: &'a dyn ParentScopeLoader,
+    pub coord: &'a CoordMapper<'a>,
+}
+
+/// Evaluates a single rule on a candidate node while capturing `WhyReject` notes (`cargo modernize why`).
+pub(crate) fn run_rule_on_node_for_why(
+    rule: &CompiledRule,
+    node: &SyntaxNode,
+    wctx: &WhyEvalCtx<'_>,
+) -> (Vec<Finding>, Vec<WhyReject>) {
+    let mut rejects = Vec::new();
+    let mut rctx = RuleCtx {
+        file_ctx: wctx.file_ctx,
+        file_scope: wctx.file_scope,
+        parent_loader: wctx.parent_loader,
+        edition: wctx.edition,
+        tree_text: wctx.tree_text,
+        coord: wctx.coord,
+        emissions: Vec::new(),
+        why_rejects: Some(&mut rejects),
+    };
+    (rule.spec.check)(node, &mut rctx);
+
+    let hidden = std::cell::Cell::new(0usize);
+    let env = TreeScanEnv {
+        raw_text: wctx.raw_text,
+        tree_text: wctx.tree_text,
+        line_index: wctx.line_index,
+        file_ctx: wctx.file_ctx,
+        edition: wctx.edition,
+        file_scope: wctx.file_scope,
+        parent_loader: wctx.parent_loader,
+        coord: wctx.coord,
+        hidden_by_env_tier: &hidden,
+    };
+
+    let mut findings = Vec::new();
+    for em in rctx.emissions {
+        if let Some(f) = evaluate_emission(rule, node, em, &env, false, Some(&mut rejects)) {
+            findings.push(f);
+        }
+    }
+    (findings, rejects)
+}
+
+fn evaluate_emission(
+    rule: &CompiledRule,
+    node: &SyntaxNode,
+    em: RawEmission,
+    env: &TreeScanEnv<'_>,
+    count_hidden: bool,
+    why_rejects: Option<&mut Vec<WhyReject>>,
+) -> Option<Finding> {
+    let meta = &rule.meta;
+
+    // 1. Edition gate
+    if let Some(min_ed) = meta.edition
+        && env.edition < min_ed
+    {
+        if let Some(rej) = why_rejects {
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "edition {} < rule minimum edition {}",
+                    env.edition.as_str(),
+                    min_ed.as_str()
+                ),
+            });
+        }
+        return None;
+    }
+
+    let nctx = env.coord.compute_effective_context(node, env.file_ctx);
+
+    // 2. Effective MSRV gate (`#[rustversion::since]` / `#[clippy::msrv]`)
+    if nctx.effective_msrv < meta.since {
+        if let Some(rej) = why_rejects {
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "effective MSRV {} < rule minimum Rust {}",
+                    nctx.effective_msrv, meta.since
+                ),
+            });
+        }
+        return None;
+    }
+
+    // 3. Crate tier (`core` / `alloc` / `std`) gate
+    if !nctx
+        .effective_env_tier
+        .supports(meta.crate_tier, env.file_ctx.target_kind)
+    {
+        if count_hidden {
+            env.hidden_by_env_tier.set(env.hidden_by_env_tier.get() + 1);
+        }
+        if let Some(rej) = why_rejects {
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: format!(
+                    "crate tier `{}` is unavailable under `{:?}` environment",
+                    meta.crate_tier, nctx.effective_env_tier
+                ),
+            });
+        }
+        return None;
+    }
+
+    // 4. `const` context gate
+    let in_const = env.coord.compute_in_const(node);
+    let const_allowed = em.const_allowed_override.unwrap_or(meta.const_allowed);
+    if in_const == Some(true) {
+        if !const_allowed {
+            if let Some(rej) = why_rejects {
+                rej.push(WhyReject {
+                    tree_range: em.tree_range,
+                    reason: "rule replacement is not allowed in `const` context".to_string(),
+                });
+            }
+            return None;
+        }
+        if let Some(cs) = meta.const_since
+            && nctx.effective_msrv < cs
+        {
+            if let Some(rej) = why_rejects {
+                rej.push(WhyReject {
+                    tree_range: em.tree_range,
+                    reason: format!(
+                        "effective MSRV {} < rule const-stabilization Rust {cs}",
+                        nctx.effective_msrv
+                    ),
+                });
+            }
+            return None;
+        }
+    }
+
+    // 5. Map tree range -> disk range
+    let (disk_range, origin) = env
+        .coord
+        .map_tree_range_to_disk(em.tree_range, env.raw_text)?;
+    let start = env.line_index.line_col(env.raw_text, disk_range.start);
+    let end = env.line_index.line_col(env.raw_text, disk_range.end);
+
+    // 6. Map preserved hole ranges -> disk byte ranges
+    let preserved_hole_ranges: Vec<Range<usize>> = em
+        .preserved_hole_ranges
+        .iter()
+        .filter_map(|&hr| {
+            env.coord
+                .map_tree_range_to_disk(hr, env.raw_text)
+                .map(|(dr, _)| dr)
+        })
+        .collect();
+
+    // 7. Scan skeleton flags (inner `#[cfg]`, `#[expect]`, comments, `&expr`)
+    let skeleton_flags = scan_skeleton_flags(node, em.tree_range, &em.preserved_hole_ranges);
+
+    // 8. 2-step syntax post-validation for rendered replacement
+    let enclosing_macro_range = env.coord.enclosing_macro_disk_range(env.raw_text);
+    let suggested_replacement = em.replacement.and_then(|repl| {
+        validate_replacement(
+            env.raw_text,
+            disk_range.clone(),
+            &repl,
+            env.edition,
+            em.replacement_kind,
+            enclosing_macro_range,
+        )
+        .then_some(repl)
+    });
+
+    // 9. Check notes, `dbg!` cap, proc-macro `introduces_new_syntax` cap, and `Applicability`
+    let mut notes = Vec::new();
+    if let Some(ref cm) = meta.check_message {
+        notes.push(cm.clone());
+    }
+    if let Some(ref dn) = em.downgrade_note {
+        notes.push(dn.clone());
+    }
+    let in_dbg_macro = matches!(
+        &origin,
+        FindingOrigin::MacroArg { macro_name, .. }
+            if macro_name == "dbg" || macro_name.ends_with("::dbg")
+    );
+    if in_dbg_macro {
+        notes.push("inside `dbg!(...)`: rewriting changes printed expression text".to_string());
+    }
+    let proc_macro_syn_risk = meta.introduces_new_syntax
+        && (nctx.under_proc_macro_attr || nctx.under_cfg_proc_macro_attr);
+    if proc_macro_syn_risk {
+        notes.push(
+            "under proc-macro attribute: verify the macro parser supports the new syntax"
+                .to_string(),
+        );
+    }
+    if !env.file_ctx.is_msrv_reliable {
+        notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
+    }
+    let matched_clippy_expects =
+        matching_enclosing_clippy_expects(&nctx.enclosing_clippy_expects, &meta.clippy_lints);
+    let has_related_clippy_expect = !matched_clippy_expects.is_empty();
+
+    // Always surface lint-expectation and HasPlaceholders hazards on replacement suggestions
+    // (both C1 and C3 rules) so `text`/`why`/`json` reports never hide an unfulfilled `#[expect]`.
+    if suggested_replacement.is_some() {
+        if skeleton_flags.has_inner_cfg {
+            notes.push("span contains inner #[cfg(...)] attribute (HasPlaceholders)".to_string());
+        }
+        if matches!(
+            origin,
+            FindingOrigin::DocExample {
+                crosses_hidden_line: true,
+                ..
+            }
+        ) {
+            notes.push("span crosses hidden `# ` doc-example line (HasPlaceholders)".to_string());
+        }
+        if has_related_clippy_expect {
+            notes.push(format!(
+                "under enclosing #[expect({})]: verify rewriting does not leave an unfulfilled lint expectation",
+                matched_clippy_expects.join(", ")
+            ));
+        }
+        if nctx.enclosing_rustdoc_expect {
+            notes.push(
+                "under enclosing #[expect(rustdoc::...)]: verify rewriting does not leave an unfulfilled lint expectation"
+                    .to_string(),
+            );
+        }
+    }
+
+    // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
+    // rule with a replacement is downgraded by macro/attr/doc origins, comments, attributes, or `&`.
+    if suggested_replacement.is_some()
+        && meta.earned == Some(Applicability::MachineApplicable)
+        && meta.behavior.is_none()
+    {
+        match &origin {
+            FindingOrigin::MacroArg {
+                macro_name,
+                allowlisted_pure_macro: false,
+            } if !in_dbg_macro => {
+                notes.push(format!(
+                    "inside `{macro_name}!` macro argument: verify macro accepts the rewritten expression"
+                ));
+            }
+            FindingOrigin::AttrArg { attr_name } => {
+                notes.push(format!("inside `#[{attr_name}(...)]` attribute argument"));
+            }
+            FindingOrigin::DocExample {
+                crosses_hidden_line: false,
+                ..
+            } => {
+                notes.push("inside rustdoc code example".to_string());
+            }
+            _ => {}
+        }
+        if skeleton_flags.has_non_hole_comments {
+            notes.push("span contains inline comments that would be dropped".to_string());
+        }
+        if skeleton_flags.has_inner_expect {
+            notes.push("span contains inner #[expect(...)] attribute".to_string());
+        }
+        if skeleton_flags.has_inner_other_attr {
+            notes.push("span contains inner attribute".to_string());
+        }
+        if skeleton_flags.under_ref_expr {
+            notes.push("matched expression is directly borrowed (`&...`)".to_string());
+        }
+        if em.via_ufcs {
+            notes.push("matched via UFCS call syntax".to_string());
+        }
+    }
+
+    let check_condition = (!notes.is_empty()).then(|| notes.join("; "));
+    let effective_verified_by = em.verified_by_override.or(meta.verified_by);
+    let effective_confidence = if em.downgrade_note.is_some() {
+        Confidence::Check
+    } else {
+        meta.confidence
+    };
+
+    let applicability = suggested_replacement.as_ref().map(|_| {
+        compute_applicability(
+            rule,
+            effective_confidence,
+            &check_condition,
+            effective_verified_by,
+            &nctx,
+            env.file_ctx,
+            &origin,
+            em.via_ufcs,
+            &skeleton_flags,
+            proc_macro_syn_risk || in_dbg_macro || has_related_clippy_expect,
+        )
+    });
+
+    let scope_chain = compute_scope_chain(
+        env.coord.main_node_for(node),
+        matches!(origin, FindingOrigin::DocExample { .. }),
+    );
+    let structural_sketch = compute_structural_sketch(node, em.tree_range);
+    let allowed_clippy_lints = env.coord.compute_allowed_clippy_lints(node, env.file_ctx);
+    let enclosing_anchor_lines =
+        env.coord
+            .compute_enclosing_anchor_lines(node, start.line, env.line_index, env.raw_text);
+
+    Some(Finding {
+        rule_id: meta.id.clone(),
+        rule_aliases: meta.aliases.clone(),
+        supersedes: meta.supersedes.clone(),
+        message: em.message_override.unwrap_or_else(|| meta.message.clone()),
+        byte_range: disk_range,
+        start,
+        end,
+        since: meta.since,
+        crate_tier: meta.crate_tier,
+        confidence: effective_confidence,
+        status: meta.status,
+        default: meta.default,
+        semver: meta.semver,
+        semver_position: nctx.semver_position,
+        in_opaque_pub_body: nctx.in_opaque_pub_body,
+        cfg_guarded: nctx.cfg_guarded,
+        under_cfg_test: nctx.under_cfg_test,
+        in_const,
+        origin,
+        via_ufcs: em.via_ufcs,
+        via_return_pair: em.via_return_pair,
+        skeleton_flags,
+        applicability,
+        verified_by: effective_verified_by,
+        check_condition,
+        keep_when: meta.keep_when.clone(),
+        behavior: meta.behavior.clone(),
+        clippy_lints: meta.clippy_lints.clone(),
+        suggested_replacement,
+        preserved_hole_ranges,
+        specificity: em.specificity,
+        scope_chain,
+        structural_sketch,
+        allowed_clippy_lints,
+        enclosing_anchor_lines,
+        needs_clippy: has_related_clippy_expect,
+    })
+}
+
+/// Checks if `node` contains control-flow constructs (`?`, `.await`, `return`, `break`, `continue`,
+/// `yield`, `yeet`, `become`, or non-pure macro calls) outside nested closures or loops.
+pub(crate) fn subtree_has_escaping_control_flow(node: &SyntaxNode) -> bool {
+    check_control_flow_rec(node, false)
+}
+
+fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
+    match node.kind() {
+        SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => return false,
+        SyntaxKind::BLOCK_EXPR
+            if node
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::ASYNC_KW) =>
+        {
+            return false;
+        }
+        SyntaxKind::TRY_EXPR
+        | SyntaxKind::AWAIT_EXPR
+        | SyntaxKind::RETURN_EXPR
+        | SyntaxKind::YIELD_EXPR
+        | SyntaxKind::YEET_EXPR
+        | SyntaxKind::BECOME_EXPR => return true,
+        SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR => {
+            let has_label = node
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::LIFETIME_IDENT);
+            if !inside_loop || has_label {
+                return true;
+            }
+        }
+        SyntaxKind::MACRO_CALL => {
+            let mac_name = node
+                .children()
+                .find(|c| c.kind() == SyntaxKind::PATH)
+                .map(|p| {
+                    non_noise_tokens(&p)
+                        .map(|t| strip_raw_ident(t.text()).to_string())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            if !is_allowlisted_control_flow_macro(&mac_name) {
+                return true;
+            }
+            if let Some(tt) = node.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
+                && token_tree_has_control_flow_tokens(&tt)
+            {
+                return true;
+            }
+            return false;
+        }
+        _ => {}
+    }
+
+    let next_in_loop = inside_loop
+        || matches!(
+            node.kind(),
+            SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
+        );
+    for child in node.children() {
+        if check_control_flow_rec(&child, next_in_loop) {
+            return true;
+        }
+    }
+    false
+}
+
+fn token_tree_has_control_flow_tokens(tt: &SyntaxNode) -> bool {
+    for tok in non_noise_tokens(tt) {
+        match tok.kind() {
+            SyntaxKind::QUESTION
+            | SyntaxKind::AWAIT_KW
+            | SyntaxKind::RETURN_KW
+            | SyntaxKind::BREAK_KW
+            | SyntaxKind::CONTINUE_KW
+            | SyntaxKind::YIELD_KW
+            | SyntaxKind::BECOME_KW => return true,
+            SyntaxKind::IDENT if matches!(strip_raw_ident(tok.text()), "yeet" | "asm") => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Returns enclosing `#[expect(clippy::...)]` lints that could become unfulfilled when applying
+/// a rule: broad Clippy lint groups (`clippy::all`, `clippy::pedantic`, etc.) or lints explicitly
+/// associated with the rule in `meta.clippy_lints` (`same-fix` or `risk`).
+fn matching_enclosing_clippy_expects<'a>(
+    expected: &'a BTreeSet<String>,
+    rule_lints: &[ClippyLintSpec],
+) -> Vec<&'a str> {
+    if expected.is_empty() {
+        return Vec::new();
+    }
+    let rule_norm: Vec<String> = rule_lints
+        .iter()
+        .map(|cl| normalize_clippy_lint_name(&cl.name))
+        .collect();
+    expected
+        .iter()
+        .filter(|exp| {
+            matches!(
+                exp.as_str(),
+                "clippy::all"
+                    | "clippy::pedantic"
+                    | "clippy::complexity"
+                    | "clippy::style"
+                    | "clippy::perf"
+                    | "clippy::nursery"
+                    | "clippy::correctness"
+                    | "clippy::suspicious"
+                    | "clippy::restriction"
+                    | "clippy::cargo"
+            ) || rule_norm.iter().any(|rl| rl == *exp)
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_applicability(
+    rule: &CompiledRule,
+    effective_confidence: Confidence,
+    check_condition: &Option<String>,
+    effective_verified_by: Option<VerifiedBy>,
+    node_ctx: &NodeEffectiveContext,
+    file_ctx: &FileContext,
+    origin: &FindingOrigin,
+    via_ufcs: bool,
+    flags: &SkeletonFlags,
+    force_maybe_incorrect: bool,
+) -> Applicability {
+    let meta = &rule.meta;
+    let crosses_hidden_doc = matches!(
+        origin,
+        FindingOrigin::DocExample {
+            crosses_hidden_line: true,
+            ..
+        }
+    );
+    if flags.has_inner_cfg || crosses_hidden_doc {
+        return Applicability::HasPlaceholders;
+    }
+
+    let semver_safe = meta.semver == SemverImpact::None
+        || node_ctx.semver_position == SemverPosition::Body
+        || (node_ctx.semver_position == SemverPosition::InternalItem
+            && !node_ctx.in_opaque_pub_body);
+
+    let origin_allows_machine = match origin {
+        FindingOrigin::Ast => true,
+        FindingOrigin::MacroArg {
+            allowlisted_pure_macro,
+            ..
+        } => *allowlisted_pure_macro,
+        FindingOrigin::AttrArg { .. } | FindingOrigin::DocExample { .. } => false,
+    };
+
+    let skeleton_clean = !flags.has_inner_expect
+        && !flags.has_inner_other_attr
+        && !flags.has_non_hole_comments
+        && !flags.under_ref_expr
+        && !node_ctx.enclosing_rustdoc_expect
+        && !force_maybe_incorrect;
+
+    if effective_confidence == Confidence::Exact
+        && check_condition.is_none()
+        && meta.behavior.is_none()
+        && semver_safe
+        && meta.earned == Some(Applicability::MachineApplicable)
+        && file_ctx.is_msrv_reliable
+        && origin_allows_machine
+        && skeleton_clean
+        && !via_ufcs
+        && effective_verified_by.is_none()
+    {
+        Applicability::MachineApplicable
+    } else {
+        Applicability::MaybeIncorrect
+    }
+}

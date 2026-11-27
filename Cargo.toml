@@ -1,8 +1,8 @@
 [workspace]
 members = [
     "catalog",
-    "crates/cargo-renew-core",
-    "crates/cargo-renew",
+    "crates/cargo-modernize-core",
+    "crates/cargo-modernize",
     "xtask",
 ]
 resolver = "3"
@@ -14,8 +14,8 @@ rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-cargo-renew-catalog = { path = "catalog", version = "0.1.0" }
-cargo-renew-core = { path = "crates/cargo-renew-core", version = "0.1.0" }
+cargo-modernize-catalog = { path = "catalog", version = "0.1.0" }
+cargo-modernize-core = { path = "crates/cargo-modernize-core", version = "0.1.0" }
 cargo_metadata = "0.19.2"
 clap = { version = "4.5.32", features = ["derive"] }
 globset = "0.4.16"

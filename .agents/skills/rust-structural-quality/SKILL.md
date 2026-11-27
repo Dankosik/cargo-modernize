@@ -7,7 +7,7 @@ description: "Deletion test. Use when adding a crate, module, trait, layer, help
 
 **Deletion test.** Judge every structure by the responsibility it owns and the facts a reader or caller must coordinate. Keep it when its interface makes that responsibility easier to understand, preserve, or change; collapse it when it merely relocates the same reasoning.
 
-**Crate and module boundaries.** Follow the workspace structure in [`AGENTS.md`](../../../AGENTS.md): engine logic in `cargo-renew-core`, CLI orchestration in `cargo-renew`, maintainer tooling in `xtask`, and rule data in `catalog/`. Add a crate only for a present dependency-direction, compile-time, or lifecycle boundary; split modules by coherent responsibility or authority rather than line count, and create directories alongside their first real artifact.
+**Crate and module boundaries.** Follow the workspace structure in [`AGENTS.md`](../../../AGENTS.md): engine logic in `cargo-modernize-core`, CLI orchestration in `cargo-modernize`, maintainer tooling in `xtask`, and rule data in `catalog/`. Add a crate only for a present dependency-direction, compile-time, or lifecycle boundary; split modules by coherent responsibility or authority rather than line count, and create directories alongside their first real artifact.
 
 **Polymorphism.** Choose a concrete type for fixed behavior, an enum for closed alternatives, generics for required static variation, and `dyn` when consumers need type erasure or heterogeneous storage, weighing API, binary-size, and compile-time trade-offs. Reuse fitting standard traits, collapse single-implementation traits introduced solely for internal mocking, and require macros to earn what functions, generics, or traits cannot express cleanly.
 

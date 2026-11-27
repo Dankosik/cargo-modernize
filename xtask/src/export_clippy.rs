@@ -1,10 +1,10 @@
 //! Local exporter for `C4` (`needs-types`) modernization entries targeting upstream `rust-clippy`
 //! (`cargo xtask export-clippy-candidates [--out <PATH>]`).
 
-use cargo_renew_core::rule::{
+use cargo_modernize_core::rule::{
     ClippyRelation, InventoryIndex, RawRuleEntryFile, RuleClass, RuleMeta,
 };
-use cargo_renew_core::triage::{TriageFile, TriageOutcome};
+use cargo_modernize_core::triage::{TriageFile, TriageOutcome};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ OPTIONS:
     let mut md = String::new();
     let _ = writeln!(
         md,
-        "# `cargo-renew` C4 (`needs-types`) Candidates for `rust-clippy`\n"
+        "# `cargo-modernize` C4 (`needs-types`) Candidates for `rust-clippy`\n"
     );
     let _ = writeln!(
         md,

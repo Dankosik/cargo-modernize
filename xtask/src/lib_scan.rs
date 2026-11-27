@@ -4,7 +4,7 @@ use crate::normalize::{
     normalize_generic_param_list, normalize_type_or_bounds, normalize_where_clause,
     strip_outer_attrs_from_node, tidy_rust_spacing,
 };
-use cargo_renew_core::inventory::{
+use cargo_modernize_core::inventory::{
     CrateTier, EntryKind, InventoryEntry, InventoryItem, ItemKind, RustMinorVersion, TriageHint,
 };
 use ra_ap_mbe::{DeclarativeMacro, MacroCallStyle};

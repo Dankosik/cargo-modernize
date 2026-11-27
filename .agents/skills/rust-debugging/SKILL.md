@@ -7,7 +7,7 @@ description: "Causality. Use for an uncertain Rust defect: failing or flaky test
 
 **Causality.** Locate the earliest observable divergence between intended and actual behavior, design one observation able to falsify the leading explanation, and keep symptom, evidence, hypothesis, and repair distinct.
 
-**Failure boundary.** Match the probe to the failure class: compiler/lint output for static errors; the lossless syntax tree from the `ra_ap_syntax` adapter for parse or span mismatches; the rule's `requires`, edition, `no_std`, and SemVer gates for missing or spurious findings; and `cargo renew explain`/`why` output for rule admission. Inspect structured error chains and run-summary accounting directly, since a panic caught by the scan worker can look like a silently skipped file.
+**Failure boundary.** Match the probe to the failure class: compiler/lint output for static errors; the lossless syntax tree from the `ra_ap_syntax` adapter for parse or span mismatches; the rule's `requires`, edition, `no_std`, and SemVer gates for missing or spurious findings; and `cargo modernize explain`/`why` output for rule admission. Inspect structured error chains and run-summary accounting directly, since a panic caught by the scan worker can look like a silently skipped file.
 
 **Smallest reproducer.** Reproduce at the narrowest layer preserving the failure—a pure function, a single snippet through the syntax adapter, one catalog fixture, a minimal `tempfile` workspace, or the full binary—recording exit status, finding order, and edition/MSRV inputs where discriminating. Remember that the scan worker's silent panic hook withholds panic output by design; reproduce outside the worker rather than weakening that isolation.
 

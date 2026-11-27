@@ -1,7 +1,7 @@
 use crate::git_repo;
-use cargo_renew_core::inventory::RustMinorVersion;
-use cargo_renew_core::rule::CompiledRule;
-use cargo_renew_core::{
+use cargo_modernize_core::inventory::RustMinorVersion;
+use cargo_modernize_core::rule::CompiledRule;
+use cargo_modernize_core::{
     CatalogBundle, EnvTier, FileContext, InheritedModContext, RustEdition, ScanFileOptions,
     TargetKind, scan_file_with_options,
 };
@@ -27,7 +27,7 @@ pub(crate) fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Resul
             "-h" | "--help" => {
                 println!(
                     "\
-cargo xtask stress-ui — run cargo-renew-core across rustc UI & crash test suites
+cargo xtask stress-ui — run cargo-modernize-core across rustc UI & crash test suites
 
 USAGE:
     cargo xtask stress-ui [OPTIONS]
