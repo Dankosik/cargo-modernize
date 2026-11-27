@@ -107,15 +107,24 @@ pub(super) fn run_parallel_rust_scans(
         return Ok(Vec::new());
     }
 
-    // Pre-partition AST rules ONCE per distinct package directory instead of per file.
-    let mut rules_by_pkg: FxHashMap<PathBuf, (Vec<&CompiledRule>, Vec<&CompiledRule>)> =
-        FxHashMap::default();
+    struct PkgRulePartition<'a> {
+        active_ast: Vec<&'a CompiledRule>,
+        off_ast: Vec<&'a CompiledRule>,
+        rs_text: Vec<&'a CompiledTextRule>,
+    }
+
+    // Pre-partition AST and `.rs` text rules ONCE per distinct package directory instead of per file.
+    let rs_text_candidates: Vec<&CompiledTextRule> = all_text_rules
+        .iter()
+        .filter(|r| r.can_match_rs_path())
+        .collect();
+    let mut rules_by_pkg: FxHashMap<PathBuf, PkgRulePartition<'_>> = FxHashMap::default();
     for planned in &files {
         rules_by_pkg
             .entry(planned.pkg_dir.clone())
             .or_insert_with(|| {
-                let mut active = Vec::with_capacity(all_ast_rules.len());
-                let mut off = Vec::new();
+                let mut active_ast = Vec::with_capacity(all_ast_rules.len());
+                let mut off_ast = Vec::new();
                 for r in all_ast_rules {
                     let (enabled, only_off_by_default) = config.is_rule_enabled(
                         &r.meta.id,
@@ -125,20 +134,31 @@ pub(super) fn run_parallel_rust_scans(
                         Some(&planned.pkg_dir),
                     );
                     if enabled {
-                        active.push(r);
+                        active_ast.push(r);
                     } else if only_off_by_default {
-                        off.push(r);
+                        off_ast.push(r);
                     }
                 }
-                (active, off)
+                let mut rs_text = Vec::with_capacity(rs_text_candidates.len());
+                for &tr in &rs_text_candidates {
+                    let (enabled, only_off) = config.is_rule_enabled(
+                        &tr.spec.id,
+                        &tr.spec.aliases,
+                        tr.spec.status,
+                        tr.spec.default,
+                        Some(&planned.pkg_dir),
+                    );
+                    if enabled || only_off {
+                        rs_text.push(tr);
+                    }
+                }
+                PkgRulePartition {
+                    active_ast,
+                    off_ast,
+                    rs_text,
+                }
             });
     }
-
-    // Pre-filter text rules that can match `.rs` paths ONCE per workspace scan.
-    let rs_text_rules: Vec<&CompiledTextRule> = all_text_rules
-        .iter()
-        .filter(|r| r.can_match_rs_path())
-        .collect();
 
     let has_config_keeps = config.has_keep_rules();
     let owned_pool;
@@ -154,14 +174,20 @@ pub(super) fn run_parallel_rust_scans(
         files
             .into_par_iter()
             .map(|planned| {
-                let (active_rules, off_rules) = rules_by_pkg
+                let (active_rules, off_rules, rs_text_rules) = rules_by_pkg
                     .get(&planned.pkg_dir)
-                    .map_or((&[][..], &[][..]), |(a, o)| (a.as_slice(), o.as_slice()));
+                    .map_or((&[][..], &[][..], &[][..]), |p| {
+                        (
+                            p.active_ast.as_slice(),
+                            p.off_ast.as_slice(),
+                            p.rs_text.as_slice(),
+                        )
+                    });
                 execute_single_rust_file(
                     planned,
                     active_rules,
                     off_rules,
-                    &rs_text_rules,
+                    rs_text_rules,
                     config,
                     has_config_keeps,
                     scope_cache.as_ref(),
@@ -418,7 +444,7 @@ fn execute_single_rust_file(
             &meta,
             raw_text,
             line_index_for_text.as_deref(),
-            &string_literal_disk_ranges,
+            Some(&string_literal_disk_ranges),
             rs_text_rules,
             config,
             need_scanned_rules,
@@ -551,7 +577,11 @@ pub(super) fn run_manifest_file_scan(
     let raw_text = raw_owned.as_str();
 
     acc.stats.manifest_files_scanned += 1;
-    let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Manifest);
+    let inline_keeps = if raw_text.contains("cargo-modernize:") {
+        extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Manifest)
+    } else {
+        FileInlineKeeps::default()
+    };
     if !inline_keeps.is_empty() {
         acc.inline_keeps_by_file
             .insert(task.rel_path.clone(), inline_keeps);
@@ -716,43 +746,89 @@ pub(crate) fn read_bounded_utf8(path: &Path, max_bytes: usize) -> BoundedRead {
     }
 }
 
-pub(super) fn run_text_file_scan(
-    task: &PlannedTextFile,
+pub(super) struct ScannedTextDone {
+    pub(super) rel_path: String,
+    pub(super) findings: Vec<WorkspaceFinding>,
+    pub(super) off_by_default_counts: BTreeMap<String, usize>,
+    pub(super) scanned_rules: Vec<String>,
+    pub(super) inline_keeps: FileInlineKeeps,
+}
+
+pub(super) enum TextTaskResult {
+    Skipped,
+    SkippedLarge { rel_path: String },
+    SkippedNonUtf8,
+    SkippedGenerated,
+    Scanned(Box<ScannedTextDone>),
+}
+
+pub(super) fn run_parallel_text_scans(
+    tasks: &[PlannedTextFile],
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
-    acc: &mut ScanAccumulator,
-) {
+    shared_pool: Option<&rayon::ThreadPool>,
+) -> Result<Vec<TextTaskResult>, crate::error::ModernizeError> {
+    if tasks.is_empty() || all_text_rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rule_refs: Vec<&CompiledTextRule> = all_text_rules.iter().collect();
+    let has_config_keeps = config.has_keep_rules();
+    if tasks.len() < 4 {
+        return Ok(tasks
+            .iter()
+            .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps))
+            .collect());
+    }
+    let owned_pool;
+    let pool = match shared_pool {
+        Some(p) => p,
+        None => {
+            owned_pool = build_worker_pool(tasks.len())?;
+            &owned_pool
+        }
+    };
+    Ok(pool.install(|| {
+        tasks
+            .par_iter()
+            .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps))
+            .collect()
+    }))
+}
+
+fn execute_single_text_file(
+    task: &PlannedTextFile,
+    all_text_rules: &[&CompiledTextRule],
+    config: &EffectiveConfig,
+    has_config_keeps: bool,
+) -> TextTaskResult {
     if !all_text_rules
         .iter()
         .any(|r| r.matches_rel_path(&task.rel_path))
     {
-        return;
+        return TextTaskResult::Skipped;
     }
 
     let raw_owned = match read_bounded_utf8(&task.disk_path, MAX_FILE_BYTES) {
         BoundedRead::Ok(s) => s,
         BoundedRead::TooLarge => {
-            acc.stats.skipped_large_files.push(task.rel_path.clone());
-            return;
+            return TextTaskResult::SkippedLarge {
+                rel_path: task.rel_path.clone(),
+            };
         }
-        BoundedRead::NonUtf8 => {
-            acc.stats.skipped_non_utf8_files += 1;
-            return;
-        }
-        BoundedRead::IoErr => return,
+        BoundedRead::NonUtf8 => return TextTaskResult::SkippedNonUtf8,
+        BoundedRead::IoErr => return TextTaskResult::Skipped,
     };
     let raw_text = raw_owned.as_str();
     if has_generated_marker_in_first_30_lines(raw_text) {
-        acc.stats.skipped_generated_files += 1;
-        return;
+        return TextTaskResult::SkippedGenerated;
     }
 
-    acc.stats.text_files_scanned += 1;
-    let inline_keeps = extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Text);
-    if !inline_keeps.is_empty() {
-        acc.inline_keeps_by_file
-            .insert(task.rel_path.clone(), inline_keeps);
-    }
+    let inline_keeps = if raw_text.contains("cargo-modernize:") {
+        extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Text)
+    } else {
+        FileInlineKeeps::default()
+    };
+    let need_scanned_rules = has_config_keeps || !inline_keeps.is_empty();
 
     let meta = TextTargetMeta {
         disk_path: &task.disk_path,
@@ -769,152 +845,30 @@ pub(super) fn run_text_file_scan(
         msrv_reliable: task.msrv_reliable,
         effective_edition: task.effective_edition,
     };
-    evaluate_text_rules_on_source(&meta, raw_text, None, all_text_rules, config, acc);
-}
 
-pub(super) fn evaluate_text_rules_on_source(
-    meta: &TextTargetMeta<'_>,
-    raw_text: &str,
-    restrict_to_ranges: Option<&[Range<usize>]>,
-    all_text_rules: &[CompiledTextRule],
-    config: &EffectiveConfig,
-    acc: &mut ScanAccumulator,
-) {
-    let mut active: Vec<&CompiledTextRule> = Vec::new();
-    let mut off_rules: Vec<&CompiledTextRule> = Vec::new();
-    for r in all_text_rules
-        .iter()
-        .filter(|r| r.matches_rel_path(meta.rel_path))
-    {
-        let (en, only_off) = config.is_rule_enabled(
-            &r.spec.id,
-            &r.spec.aliases,
-            r.spec.status,
-            r.spec.default,
-            meta.pkg_dir,
-        );
-        if en {
-            if meta.effective_msrv >= r.spec.since
-                && r.spec
-                    .edition
-                    .is_none_or(|min_ed| meta.effective_edition.is_none_or(|ed| ed >= min_ed))
-            {
-                acc.scanned_file_rules
-                    .insert((meta.rel_path.to_string(), r.spec.id.clone()));
-            }
-            active.push(r);
-        } else if only_off {
-            off_rules.push(r);
-        }
-    }
-
-    if restrict_to_ranges.is_some_and(|r| r.is_empty()) {
-        return;
-    }
-    let range_allowed = |byte_range: &Range<usize>| -> bool {
-        let Some(allowed) = restrict_to_ranges else {
-            return true;
-        };
-        let idx = allowed.partition_point(|lit| lit.start <= byte_range.start);
-        idx > 0 && byte_range.end <= allowed[idx - 1].end
-    };
-
-    if !off_rules.is_empty() {
-        for f in scan_text_file(
-            raw_text,
-            meta.rel_path,
-            meta.effective_msrv,
-            meta.effective_edition,
-            meta.msrv_reliable,
-            &off_rules,
-        ) {
-            if range_allowed(&f.byte_range) {
-                *acc.stats
-                    .off_by_default_rule_sites
-                    .entry(f.rule_id)
-                    .or_insert(0) += 1;
-            }
-        }
-    }
-    if active.is_empty() {
-        return;
-    }
-
-    let hits: Vec<TextFinding> = scan_text_file(
+    let mut findings = Vec::new();
+    let mut off_by_default_counts = BTreeMap::new();
+    let mut scanned_rules = Vec::new();
+    evaluate_text_rules_into_worker(
+        &meta,
         raw_text,
-        meta.rel_path,
-        meta.effective_msrv,
-        meta.effective_edition,
-        meta.msrv_reliable,
-        &active,
-    )
-    .into_iter()
-    .filter(|h| range_allowed(&h.byte_range))
-    .collect();
+        None,
+        None,
+        all_text_rules,
+        config,
+        need_scanned_rules,
+        &mut findings,
+        &mut off_by_default_counts,
+        &mut scanned_rules,
+    );
 
-    let pkg_rel_unix = normalize_pkg_rel_path_unix(meta.pkg_rel_path);
-    let mut ordinals: HashMap<(String, String), u32> = HashMap::new();
-
-    for h in hits {
-        let ord_key = (h.rule_id.clone(), h.structural_sketch.clone());
-        let ord = *ordinals.entry(ord_key).and_modify(|c| *c += 1).or_insert(0);
-        let fp = FingerprintV1::compute(
-            &h.rule_id,
-            meta.package_name,
-            &pkg_rel_unix,
-            "",
-            &h.structural_sketch,
-            ord,
-        );
-        let matched_text = raw_text
-            .get(h.byte_range.clone())
-            .unwrap_or_default()
-            .to_string();
-        let context_lines = extract_span_lines(raw_text, h.start.line, h.end.line);
-
-        acc.findings.push(WorkspaceFinding {
-            track: RuleTrack::Text,
-            fingerprint: fp,
-            rule_id: h.rule_id,
-            rule_aliases: h.rule_aliases,
-            since: h.since,
-            confidence: h.confidence,
-            status: h.status,
-            default: h.default,
-            message: h.message,
-            keep_when: h.keep_when,
-            check_condition: h.check_condition,
-            verified_by: h.verified_by,
-            behavior: h.behavior,
-            semver: SemverImpact::None,
-            semver_position: SemverPosition::InternalItem,
-            cfg_guarded: false,
-            origin: FindingOrigin::Ast,
-            applicability: h.applicability,
-            suggested_replacement: h.suggested_replacement,
-            package_id: meta.package_id.map(str::to_string),
-            package_name: meta.package_name.to_string(),
-            manifest_path: meta.manifest_path.to_path_buf(),
-            target_name: meta.target_name.map(str::to_string),
-            target_kind: meta.target_kind,
-            target_src_path: meta.target_src_path.map(Path::to_path_buf),
-            target_edition: meta.effective_edition,
-            disk_path: meta.disk_path.to_path_buf(),
-            rel_path: meta.rel_path.to_string(),
-            pkg_rel_path: pkg_rel_unix.clone(),
-            byte_range: h.byte_range,
-            start: h.start,
-            end: h.end,
-            matched_text,
-            context_lines,
-            scope_chain: String::new(),
-            structural_sketch: h.structural_sketch,
-            clippy_lints: Vec::new(),
-            allowed_clippy_lints: BTreeSet::new(),
-            enclosing_anchor_lines: vec![h.start.line],
-            msrv_reliable: meta.msrv_reliable,
-        });
-    }
+    TextTaskResult::Scanned(Box::new(ScannedTextDone {
+        rel_path: task.rel_path.clone(),
+        findings,
+        off_by_default_counts,
+        scanned_rules,
+        inline_keeps,
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -922,8 +876,8 @@ fn evaluate_text_rules_into_worker(
     meta: &TextTargetMeta<'_>,
     raw_text: &str,
     line_index: Option<&LineIndex>,
-    string_literal_disk_ranges: &[Range<usize>],
-    rs_text_rules: &[&CompiledTextRule],
+    restrict_to_ranges: Option<&[Range<usize>]>,
+    text_rules: &[&CompiledTextRule],
     config: &EffectiveConfig,
     need_scanned_rules: bool,
     findings_out: &mut Vec<WorkspaceFinding>,
@@ -932,7 +886,7 @@ fn evaluate_text_rules_into_worker(
 ) {
     let mut active: Vec<&CompiledTextRule> = Vec::new();
     let mut off_rules: Vec<&CompiledTextRule> = Vec::new();
-    for &r in rs_text_rules
+    for &r in text_rules
         .iter()
         .filter(|r| r.matches_rel_path(meta.rel_path))
     {
@@ -959,12 +913,15 @@ fn evaluate_text_rules_into_worker(
         }
     }
 
-    if string_literal_disk_ranges.is_empty() {
+    if restrict_to_ranges.is_some_and(|r| r.is_empty()) {
         return;
     }
     let range_allowed = |byte_range: &Range<usize>| -> bool {
-        let idx = string_literal_disk_ranges.partition_point(|lit| lit.start <= byte_range.start);
-        idx > 0 && byte_range.end <= string_literal_disk_ranges[idx - 1].end
+        let Some(allowed) = restrict_to_ranges else {
+            return true;
+        };
+        let idx = allowed.partition_point(|lit| lit.start <= byte_range.start);
+        idx > 0 && byte_range.end <= allowed[idx - 1].end
     };
 
     if !off_rules.is_empty() {

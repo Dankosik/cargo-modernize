@@ -48,6 +48,79 @@ impl<'a> StaticWorkspaceInherit<'a> {
 // Path B: Pure static `toml_edit` workspace & manifest loader (`static-manifest`)
 // ============================================================================
 
+pub(super) struct StaticGuidelinePkg {
+    pub(super) name: String,
+    pub(super) pkg_dir: PathBuf,
+    pub(super) edition: RustEdition,
+    pub(super) pkg_rv: Option<RustMinorVersion>,
+    pub(super) publish_is_false: bool,
+}
+
+/// Lightweight static-manifest loader for `guidelines list`: reads only `[workspace]` / `[package]`
+/// headers (skipping dependencies, targets, `[lints]`, and standalone nested crate walks).
+pub(super) fn load_static_guideline_packages(
+    nearest_manifest: &Path,
+) -> Result<(PathBuf, Vec<StaticGuidelinePkg>), String> {
+    let nearest_doc = read_toml_doc(nearest_manifest)?;
+    let nearest_dir = nearest_manifest
+        .parent()
+        .ok_or_else(|| "invalid manifest path".to_string())?;
+
+    let (workspace_root, root_manifest_path, root_doc) =
+        find_static_workspace_root(nearest_manifest, nearest_dir, &nearest_doc)?;
+    let member_manifests = discover_static_member_manifests(
+        &workspace_root,
+        &root_manifest_path,
+        &root_doc,
+        nearest_manifest,
+    );
+    let ws_pkg_tbl = root_doc
+        .get("workspace")
+        .and_then(Item::as_table_like)
+        .and_then(|w| w.get("package"))
+        .and_then(Item::as_table_like);
+
+    let mut packages = Vec::with_capacity(member_manifests.len());
+    for mem_manifest in member_manifests {
+        let doc = if mem_manifest == root_manifest_path {
+            root_doc.clone()
+        } else {
+            read_toml_doc(&mem_manifest)?
+        };
+        let Some(pkg_tbl) = doc
+            .get("package")
+            .or_else(|| doc.get("project"))
+            .and_then(Item::as_table_like)
+        else {
+            continue;
+        };
+        let pkg_dir = mem_manifest
+            .parent()
+            .unwrap_or(&workspace_root)
+            .to_path_buf();
+        let pkg_dir = pkg_dir.canonicalize().unwrap_or(pkg_dir);
+        let name = pkg_tbl
+            .get("name")
+            .and_then(Item::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let edition = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "edition")
+            .and_then(|s| s.parse::<RustEdition>().ok())
+            .unwrap_or(RustEdition::Edition2015);
+        let pkg_rv = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "rust-version")
+            .and_then(|s| RustMinorVersion::parse_relaxed(&s));
+        let publish_is_false = resolve_publish_is_false(pkg_tbl, ws_pkg_tbl);
+        packages.push(StaticGuidelinePkg {
+            name,
+            pkg_dir,
+            edition,
+            pkg_rv,
+            publish_is_false,
+        });
+    }
+    Ok((workspace_root, packages))
+}
+
 pub(super) fn build_from_static_manifests(
     nearest_manifest: &Path,
     opts: &DiscoveryOptions,

@@ -103,11 +103,217 @@ struct CompiledTextGlobs {
     exclude_globs: GlobSet,
 }
 
+/// Zero-regex/zero-GlobSet fast path for simple file globs (exact file names, `*.ext`, and
+/// single-`*` `prefix*suffix` patterns), matching `globset::Glob::new` (`literal_separator = false`)
+/// identically against `rel_path_unix` or `file_name`.
+#[derive(Debug, Clone)]
+enum FastGlobPattern {
+    ExactName(String),
+    WildcardSuffix(String),
+    PrefixWildcardSuffix { prefix: String, suffix: String },
+}
+
+impl FastGlobPattern {
+    fn try_parse(pattern: &str) -> Option<Self> {
+        const META: [char; 6] = ['?', '[', ']', '{', '}', '\\'];
+        if pattern.contains(META) {
+            return None;
+        }
+        let mut star_indices = pattern.match_indices('*').map(|(i, _)| i);
+        let Some(star_pos) = star_indices.next() else {
+            if pattern.contains('/') {
+                return None;
+            }
+            return Some(Self::ExactName(pattern.to_string()));
+        };
+        // Multiple `*` (including `**`) fall back to `GlobSet`.
+        if star_indices.next().is_some() {
+            return None;
+        }
+        let prefix = &pattern[..star_pos];
+        let suffix = &pattern[star_pos + 1..];
+        if prefix.is_empty() && !suffix.contains('/') {
+            return Some(Self::WildcardSuffix(suffix.to_string()));
+        }
+        Some(Self::PrefixWildcardSuffix {
+            prefix: prefix.to_string(),
+            suffix: suffix.to_string(),
+        })
+    }
+
+    #[inline]
+    fn matches(&self, rel_path_unix: &str, file_name: &str) -> bool {
+        match self {
+            Self::ExactName(name) => file_name == name,
+            Self::WildcardSuffix(suffix) => file_name.ends_with(suffix.as_str()),
+            Self::PrefixWildcardSuffix { prefix, suffix } => {
+                let min_len = prefix.len() + suffix.len();
+                let check = |s: &str| {
+                    s.len() >= min_len
+                        && s.starts_with(prefix.as_str())
+                        && s.ends_with(suffix.as_str())
+                };
+                check(rel_path_unix) || check(file_name)
+            }
+        }
+    }
+}
+
+fn compile_fast_patterns(patterns: &[String]) -> Option<Vec<FastGlobPattern>> {
+    patterns
+        .iter()
+        .map(|p| FastGlobPattern::try_parse(p))
+        .collect()
+}
+
+/// Conservatively extracts required ASCII literal substrings (`len >= 3`) guaranteed to appear in
+/// every match of `pattern`, allowing fast `str::contains` rejection before compiling `Regex`.
+/// Returns an empty `Vec` on any flag group (other than `(?:`), top-level `|`, nested char class,
+/// unicode/hex escape, or non-ASCII byte so false negatives are impossible.
+fn extract_required_literals(pattern: &str) -> Vec<String> {
+    let bytes = pattern.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut paren_depth = 0usize;
+    let mut in_class = false;
+    let mut class_first = false;
+    let mut cur = String::new();
+    let mut out: Vec<String> = Vec::new();
+
+    let flush = |cur: &mut String, out: &mut Vec<String>| {
+        if cur.len() >= 3 {
+            out.push(std::mem::take(cur));
+        } else {
+            cur.clear();
+        }
+    };
+
+    while i < len {
+        let b = bytes[i];
+        if !b.is_ascii() {
+            return Vec::new();
+        }
+        if in_class {
+            if b == b'\\' {
+                i += 2;
+                class_first = false;
+                continue;
+            }
+            if b == b'[' {
+                // Nested char class (`[[a-z]&&[^c]]` or POSIX class): bail conservatively.
+                return Vec::new();
+            }
+            if b == b']' && !class_first {
+                in_class = false;
+            } else {
+                class_first = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'\\' => {
+                if paren_depth == 0 {
+                    flush(&mut cur, &mut out);
+                }
+                let Some(&next) = bytes.get(i + 1) else {
+                    return Vec::new();
+                };
+                if !next.is_ascii() || matches!(next, b'p' | b'P' | b'x' | b'u' | b'U') {
+                    return Vec::new();
+                }
+                i += 2;
+            }
+            b'[' => {
+                if paren_depth == 0 {
+                    flush(&mut cur, &mut out);
+                }
+                in_class = true;
+                class_first = true;
+                i += 1;
+                if bytes.get(i) == Some(&b'^') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                if paren_depth == 0 {
+                    flush(&mut cur, &mut out);
+                }
+                if bytes.get(i + 1) == Some(&b'?') {
+                    // Only allow plain non-capturing `(?:...)`; bail on any flags (`(?i)`, `(?x)`, etc.).
+                    if bytes.get(i + 2) != Some(&b':') {
+                        return Vec::new();
+                    }
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+                paren_depth += 1;
+            }
+            b')' => {
+                if paren_depth == 0 {
+                    return Vec::new();
+                }
+                paren_depth -= 1;
+                i += 1;
+            }
+            b'|' => {
+                if paren_depth == 0 {
+                    // Top-level alternation: no single literal is guaranteed required.
+                    return Vec::new();
+                }
+                i += 1;
+            }
+            b'?' | b'*' => {
+                if paren_depth == 0 {
+                    cur.pop();
+                    flush(&mut cur, &mut out);
+                }
+                i += 1;
+            }
+            b'{' => {
+                if paren_depth == 0 {
+                    cur.pop();
+                    flush(&mut cur, &mut out);
+                }
+                let Some(close) = bytes[i + 1..].iter().position(|&c| c == b'}') else {
+                    return Vec::new();
+                };
+                i += close + 2;
+            }
+            b'+' | b'.' | b'^' | b'$' => {
+                if paren_depth == 0 {
+                    flush(&mut cur, &mut out);
+                }
+                i += 1;
+            }
+            _ => {
+                if paren_depth == 0 {
+                    cur.push(b as char);
+                }
+                i += 1;
+            }
+        }
+    }
+    if paren_depth != 0 || in_class {
+        return Vec::new();
+    }
+    flush(&mut cur, &mut out);
+    // Check longest (most selective) literal first.
+    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    out.dedup();
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledTextRule {
     pub spec: TextRuleSpec,
     globs: Arc<OnceLock<CompiledTextGlobs>>,
     regex: Arc<OnceLock<Regex>>,
+    include_fast: Option<Vec<FastGlobPattern>>,
+    exclude_fast: Option<Vec<FastGlobPattern>>,
+    required_literals: Vec<String>,
     can_match_rs: bool,
     matches_all_rs: bool,
 }
@@ -155,6 +361,9 @@ impl CompiledTextRule {
         let matches_all_rs =
             spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
 
+        let include_fast = compile_fast_patterns(&spec.files);
+        let exclude_fast = compile_fast_patterns(&spec.exclude_files);
+        let required_literals = extract_required_literals(&spec.pattern);
         let globs_cell = OnceLock::new();
         let _ = globs_cell.set(CompiledTextGlobs {
             include_globs,
@@ -167,6 +376,9 @@ impl CompiledTextRule {
             spec: spec.clone(),
             globs: Arc::new(globs_cell),
             regex: Arc::new(regex_cell),
+            include_fast,
+            exclude_fast,
+            required_literals,
             can_match_rs,
             matches_all_rs,
         })
@@ -178,6 +390,9 @@ impl CompiledTextRule {
         pt: &cargo_modernize_catalog::PrecomputedTextRule,
     ) -> Result<Self, String> {
         let spec = TextRuleSpec::from_precomputed(pt)?;
+        let include_fast = compile_fast_patterns(&spec.files);
+        let exclude_fast = compile_fast_patterns(&spec.exclude_files);
+        let required_literals = extract_required_literals(&spec.pattern);
         let can_match_rs = spec.files.iter().any(|f| glob_pattern_can_match_rs(f));
         let matches_all_rs =
             spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
@@ -185,6 +400,9 @@ impl CompiledTextRule {
             spec,
             globs: Arc::new(OnceLock::new()),
             regex: Arc::new(OnceLock::new()),
+            include_fast,
+            exclude_fast,
+            required_literals,
             can_match_rs,
             matches_all_rs,
         })
@@ -223,14 +441,27 @@ impl CompiledTextRule {
                 return false;
             }
         }
-        let globs = self.globs();
-        if !self.spec.exclude_files.is_empty()
-            && (globs.exclude_globs.is_match(rel_path_unix)
-                || globs.exclude_globs.is_match(file_name))
-        {
-            return false;
+        if !self.spec.exclude_files.is_empty() {
+            let excluded = match self.exclude_fast.as_deref() {
+                Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
+                None => {
+                    let globs = self.globs();
+                    globs.exclude_globs.is_match(rel_path_unix)
+                        || globs.exclude_globs.is_match(file_name)
+                }
+            };
+            if excluded {
+                return false;
+            }
         }
-        globs.include_globs.is_match(rel_path_unix) || globs.include_globs.is_match(file_name)
+        match self.include_fast.as_deref() {
+            Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
+            None => {
+                let globs = self.globs();
+                globs.include_globs.is_match(rel_path_unix)
+                    || globs.include_globs.is_match(file_name)
+            }
+        }
     }
 
     pub(crate) fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
@@ -238,13 +469,26 @@ impl CompiledTextRule {
             return false;
         }
         let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
-        let globs = self.globs();
-        globs.exclude_globs.is_match(rel_path_unix) || globs.exclude_globs.is_match(file_name)
+        match self.exclude_fast.as_deref() {
+            Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
+            None => {
+                let globs = self.globs();
+                globs.exclude_globs.is_match(rel_path_unix)
+                    || globs.exclude_globs.is_match(file_name)
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn passes_literal_prefilter(&self, raw_text: &str) -> bool {
+        self.required_literals
+            .iter()
+            .all(|lit| raw_text.contains(lit.as_str()))
     }
 
     #[inline]
     pub(crate) fn is_match(&self, raw_text: &str) -> bool {
-        self.regex().is_match(raw_text)
+        self.passes_literal_prefilter(raw_text) && self.regex().is_match(raw_text)
     }
 }
 
@@ -371,26 +615,21 @@ pub(crate) fn scan_text_file(
         return Vec::new();
     }
 
-    let eligible: Vec<&CompiledTextRule> = rules
-        .iter()
-        .copied()
-        .filter(|r| {
-            effective_msrv >= r.spec.since
-                && r.spec
-                    .edition
-                    .is_none_or(|req| effective_edition.is_some_and(|ed| ed >= req))
-                && r.matches_rel_path(rel_path_unix)
-        })
-        .collect();
-    if eligible.is_empty() {
-        return Vec::new();
-    }
-
     let check_hash_comments = uses_hash_line_comments(rel_path_unix);
     let mut line_index: Option<LineIndex> = None;
     let mut out = Vec::new();
 
-    for rule in eligible {
+    for &rule in rules {
+        if effective_msrv < rule.spec.since
+            || !rule
+                .spec
+                .edition
+                .is_none_or(|req| effective_edition.is_some_and(|ed| ed >= req))
+            || !rule.matches_rel_path(rel_path_unix)
+            || !rule.passes_literal_prefilter(raw_text)
+        {
+            continue;
+        }
         for caps in rule.regex().captures_iter(raw_text) {
             let Some(m) = caps.get(0) else {
                 continue;
@@ -554,5 +793,81 @@ RUSTFLAGS += \"-D warnings\"
                 );
             }
         }
+    }
+
+    #[test]
+    fn fast_path_matcher_and_literal_prefilter_match_globset_and_regex_semantics() {
+        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
+            .expect("parse embedded text-rules.toml");
+        let samples = [
+            "src/lib.rs",
+            "Makefile",
+            "sub/Makefile",
+            "GNUmakefile",
+            "ci/build.mk",
+            "justfile",
+            ".justfile",
+            "tasks.just",
+            ".github/workflows/ci.yml",
+            ".github/workflows/ci.yaml",
+            ".github/workflows/nested/ci.yml",
+            ".github/workflows/.yml",
+            "scripts/run.sh",
+            "a/.sh",
+            "a/h",
+            "README.md",
+            "foo.json",
+            "tests/out.stderr",
+            "Cargo.toml",
+        ];
+
+        for raw_spec in &tf.rules {
+            let compiled = CompiledTextRule::compile(raw_spec).expect("compile");
+            assert!(
+                compiled.include_fast.is_some() && compiled.exclude_fast.is_some(),
+                "built-in rule `{}` should use fast path matcher",
+                compiled.spec.id
+            );
+            assert!(
+                !compiled.required_literals.is_empty(),
+                "built-in rule `{}` should have required literal prefilter",
+                compiled.spec.id
+            );
+            let globs = compiled.globs();
+            for sample in samples {
+                let file_name = sample.rsplit('/').next().unwrap_or(sample);
+                let expected = !is_hard_excluded_from_text_rules(file_name)
+                    && !(!raw_spec.exclude_files.is_empty()
+                        && (globs.exclude_globs.is_match(sample)
+                            || globs.exclude_globs.is_match(file_name)))
+                    && (globs.include_globs.is_match(sample)
+                        || globs.include_globs.is_match(file_name));
+                assert_eq!(
+                    compiled.matches_rel_path(sample),
+                    expected,
+                    "FastPathMatcher mismatch on `{sample}` for `{}`",
+                    compiled.spec.id
+                );
+            }
+        }
+
+        // Overlapping prefix/suffix `a*a` must match `"aa"` and `"aba"`, NOT `"a"`.
+        let p = FastGlobPattern::try_parse("a*a").expect("parse a*a");
+        assert!(!p.matches("a", "a"));
+        assert!(p.matches("aa", "aa"));
+        assert!(p.matches("aba", "aba"));
+
+        // Conservative literal extraction edge cases.
+        assert_eq!(
+            extract_required_literals("--nocapture\\b"),
+            vec!["--nocapture"]
+        );
+        assert!(extract_required_literals("(?i)RUSTFLAGS").is_empty());
+        assert!(extract_required_literals("(?x)RUSTFLAGS").is_empty());
+        assert!(extract_required_literals("foo|bar").is_empty());
+        assert!(extract_required_literals("\\p{Greek}abc").is_empty());
+        assert_eq!(extract_required_literals("[^^]abc"), vec!["abc"]);
+        assert_eq!(extract_required_literals("[^]]abc"), vec!["abc"]);
+        assert_eq!(extract_required_literals("ab?cde"), vec!["cde"]);
     }
 }

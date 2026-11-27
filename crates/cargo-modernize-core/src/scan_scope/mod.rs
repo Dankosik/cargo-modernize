@@ -14,8 +14,8 @@ pub(crate) use self::runner::{
     BoundedRead, has_generated_marker_in_first_30_lines, read_bounded_utf8,
 };
 use self::runner::{
-    LazyWorkerPool, RustTaskResult, ScanAccumulator, build_scope_cache, run_manifest_file_scan,
-    run_parallel_rust_scans, run_text_file_scan,
+    LazyWorkerPool, RustTaskResult, ScanAccumulator, TextTaskResult, build_scope_cache,
+    run_manifest_file_scan, run_parallel_rust_scans, run_parallel_text_scans,
 };
 use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
@@ -437,10 +437,44 @@ pub fn scan_workspace(
         );
     }
 
-    // 7. Execute non-Rust text rules (`catalog/text-rules.toml`).
-    if !catalog.text_rules.is_empty() {
-        for tf_task in &plan.text_files {
-            run_text_file_scan(tf_task, &catalog.text_rules, config, &mut acc);
+    // 7. Execute non-Rust text rules (`catalog/text-rules.toml`) in parallel on the shared worker pool.
+    if !catalog.text_rules.is_empty() && !plan.text_files.is_empty() {
+        let text_outcomes = run_parallel_text_scans(
+            &plan.text_files,
+            &catalog.text_rules,
+            config,
+            shared_pool.as_ref(),
+        )?;
+        for outcome in text_outcomes {
+            match outcome {
+                TextTaskResult::Skipped => {}
+                TextTaskResult::SkippedLarge { rel_path } => {
+                    acc.stats.skipped_large_files.push(rel_path);
+                }
+                TextTaskResult::SkippedNonUtf8 => {
+                    acc.stats.skipped_non_utf8_files += 1;
+                }
+                TextTaskResult::SkippedGenerated => {
+                    acc.stats.skipped_generated_files += 1;
+                }
+                TextTaskResult::Scanned(done) => {
+                    acc.stats.text_files_scanned += 1;
+                    for rid in done.scanned_rules {
+                        acc.scanned_file_rules.insert((done.rel_path.clone(), rid));
+                    }
+                    if !done.inline_keeps.is_empty() {
+                        acc.inline_keeps_by_file
+                            .insert(done.rel_path, done.inline_keeps);
+                    }
+                    for (off_id, cnt) in done.off_by_default_counts {
+                        *acc.stats
+                            .off_by_default_rule_sites
+                            .entry(off_id)
+                            .or_insert(0) += cnt;
+                    }
+                    acc.findings.extend(done.findings);
+                }
+            }
         }
     }
 

@@ -69,6 +69,15 @@ fn decimal_digits(mut n: usize) -> usize {
     digits
 }
 
+#[inline]
+fn char_width(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
 fn write_spaces(w: &mut impl Write, count: usize) -> io::Result<()> {
     const SPACES: &[u8; 64] = b"                                                                ";
     let mut rem = count;
@@ -499,14 +508,14 @@ fn write_detailed_rule_block(sites: &[&WorkspaceFinding], w: &mut impl Write) ->
 
         let loc_width = b_sites
             .iter()
-            .map(|s| s.rel_path.len() + 1 + decimal_digits(s.start.line))
+            .map(|s| char_width(&s.rel_path) + 1 + decimal_digits(s.start.line))
             .max()
             .unwrap_or(12)
             .min(48);
 
         for s in b_sites {
             let fp8 = s.fingerprint.short_hex();
-            let loc_len = s.rel_path.len() + 1 + decimal_digits(s.start.line);
+            let loc_len = char_width(&s.rel_path) + 1 + decimal_digits(s.start.line);
             let old_trimmed = s.matched_text.trim_end_matches(['\r', '\n']);
 
             let base_indent = s
@@ -1291,5 +1300,12 @@ mod tests {
             ]),
             vec!["verify receiver is `Option<T>`"]
         );
+    }
+
+    #[test]
+    fn char_width_counts_unicode_scalars_not_utf8_bytes() {
+        assert_eq!(char_width("src/a.rs"), 8);
+        assert_eq!(char_width("src/модуль.rs"), 13);
+        assert_eq!("src/модуль.rs".len(), 19);
     }
 }

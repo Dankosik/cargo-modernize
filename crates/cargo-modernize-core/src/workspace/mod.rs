@@ -7,7 +7,7 @@ mod toolchain;
 
 use self::static_manifest::{
     build_from_static_manifests, discover_standalone_nested_packages,
-    parse_workspace_dependencies_table,
+    load_static_guideline_packages, parse_workspace_dependencies_table,
 };
 use crate::context::TargetKind;
 use crate::inventory::RustMinorVersion;
@@ -182,33 +182,106 @@ impl WorkspaceModel {
         self.exclude_matcher.is_excluded_rel_unix(&rel_unix)
     }
 
+    /// Fast static-manifest MSRV & edition detection for `guidelines list` without spawning
+    /// `cargo metadata` or scanning dependencies, targets, or standalone nested crates.
+    pub fn detect_guidelines_bounds(
+        opts: &DiscoveryOptions,
+        selected_packages: &[String],
+        need_msrv: bool,
+        need_edition: bool,
+    ) -> (Option<RustMinorVersion>, Option<RustEdition>) {
+        if !need_msrv && !need_edition {
+            return (None, None);
+        }
+        let Ok((start_dir, nearest_manifest)) = resolve_start_and_manifest(opts) else {
+            return (None, None);
+        };
+        let Ok((workspace_root, packages)) = load_static_guideline_packages(&nearest_manifest)
+        else {
+            return (None, None);
+        };
+        if packages.is_empty() {
+            return (None, None);
+        }
+
+        let canon_cwd = opts
+            .cwd
+            .as_ref()
+            .map(|c| c.canonicalize().unwrap_or_else(|_| c.clone()))
+            .unwrap_or(start_dir);
+        let canon_ws_root = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.clone());
+
+        let selected: Vec<&static_manifest::StaticGuidelinePkg> = if !selected_packages.is_empty() {
+            packages
+                .iter()
+                .filter(|p| selected_packages.iter().any(|req| req == &p.name))
+                .collect()
+        } else if packages.len() > 1 && canon_cwd != canon_ws_root {
+            let mut best: Option<(usize, &static_manifest::StaticGuidelinePkg)> = None;
+            for pkg in &packages {
+                if canon_cwd.starts_with(&pkg.pkg_dir) {
+                    let depth = pkg.pkg_dir.components().count();
+                    if best.is_none_or(|(d, _)| depth > d) {
+                        best = Some((depth, pkg));
+                    }
+                }
+            }
+            best.map(|(_, p)| vec![p])
+                .unwrap_or_else(|| packages.iter().collect())
+        } else {
+            packages.iter().collect()
+        };
+
+        let pkgs: Vec<&static_manifest::StaticGuidelinePkg> = if selected.is_empty() {
+            packages.iter().collect()
+        } else {
+            selected
+        };
+
+        let max_ed = if need_edition {
+            pkgs.iter().map(|p| p.edition).max()
+        } else {
+            None
+        };
+        if !need_msrv {
+            return (None, max_ed);
+        }
+
+        let vcs_root = find_vcs_root(&workspace_root);
+        let ceiling = search_ceiling(&workspace_root, vcs_root.as_deref());
+        let mut cached_rustc = None;
+        let mut warnings = Vec::new();
+        let mut ctx = DiscoveryCtx {
+            workspace_root: &workspace_root,
+            ceiling: &ceiling,
+            opts,
+            cached_rustc: &mut cached_rustc,
+            warnings: &mut warnings,
+        };
+        let mut max_msrv: Option<RustMinorVersion> = None;
+        for pkg in &pkgs {
+            let Ok(basis) = ctx.resolve_package_basis(
+                &pkg.name,
+                &pkg.pkg_dir,
+                pkg.pkg_rv,
+                pkg.publish_is_false,
+            ) else {
+                return (opts.assume_rust_version, max_ed);
+            };
+            max_msrv = Some(max_msrv.map_or(basis.version, |m| m.max(basis.version)));
+        }
+        (max_msrv, max_ed)
+    }
+
     /// Discovers the workspace, resolving MSRV, edition, dependencies, and targets safely.
     pub fn discover(opts: &DiscoveryOptions) -> Result<Self, crate::error::ModernizeError> {
         Self::discover_inner(opts).map_err(crate::error::ModernizeError::Workspace)
     }
 
     fn discover_inner(opts: &DiscoveryOptions) -> Result<Self, String> {
-        let start_dir = match (&opts.manifest_path, &opts.cwd) {
-            (Some(mp), _) => {
-                if !mp.is_file() {
-                    return Err(format!("manifest path `{}` does not exist", mp.display()));
-                }
-                let can = mp.canonicalize().unwrap_or_else(|_| mp.clone());
-                can.parent()
-                    .ok_or_else(|| format!("invalid manifest path `{}`", mp.display()))?
-                    .to_path_buf()
-            }
-            (None, Some(c)) => c.canonicalize().unwrap_or_else(|_| c.clone()),
-            (None, None) => env::current_dir()
-                .map_err(|e| format!("failed to determine current directory: {e}"))?
-                .canonicalize()
-                .unwrap_or_else(|_| PathBuf::from(".")),
-        };
-
-        let nearest_manifest = match opts.manifest_path.as_ref() {
-            Some(m) => m.canonicalize().unwrap_or_else(|_| m.clone()),
-            None => find_nearest_cargo_toml(&start_dir)?,
-        };
+        let (start_dir, nearest_manifest) = resolve_start_and_manifest(opts)?;
 
         let mut warnings = Vec::new();
         let mut cached_rustc: Option<Result<(RustMinorVersion, String), String>> = None;
@@ -230,6 +303,32 @@ impl WorkspaceModel {
             }
         }
     }
+}
+
+fn resolve_start_and_manifest(opts: &DiscoveryOptions) -> Result<(PathBuf, PathBuf), String> {
+    let start_dir = match (&opts.manifest_path, &opts.cwd) {
+        (Some(mp), _) => {
+            if !mp.is_file() {
+                return Err(format!("manifest path `{}` does not exist", mp.display()));
+            }
+            let can = mp.canonicalize().unwrap_or_else(|_| mp.clone());
+            can.parent()
+                .ok_or_else(|| format!("invalid manifest path `{}`", mp.display()))?
+                .to_path_buf()
+        }
+        (None, Some(c)) => c.canonicalize().unwrap_or_else(|_| c.clone()),
+        (None, None) => env::current_dir()
+            .map_err(|e| format!("failed to determine current directory: {e}"))?
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(".")),
+    };
+
+    let nearest_manifest = match opts.manifest_path.as_ref() {
+        Some(m) => m.canonicalize().unwrap_or_else(|_| m.clone()),
+        None => find_nearest_cargo_toml(&start_dir)?,
+    };
+
+    Ok((start_dir, nearest_manifest))
 }
 
 pub(super) struct DiscoveryCtx<'a> {

@@ -25,9 +25,8 @@ use crate::scope::{
     summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
-use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
-    AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
+    AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils,
 };
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
@@ -345,35 +344,181 @@ impl CompiledDetectorFilter {
     }
 }
 
-/// Returns the precompiled `CompiledDetectorFilter` for any static `RuleSpec` via an O(1)
+/// Precomputed static dispatch metadata for a `RuleSpec`, avoiding runtime `&str` rule-ID
+/// matching inside `DispatchTable::build_dual` on every file and doc block.
+#[derive(Clone, Copy)]
+pub(crate) struct CompiledSpecInfo {
+    pub(crate) filter: CompiledDetectorFilter,
+    pub(crate) method_names: &'static [&'static str],
+    pub(crate) call_names: &'static [&'static str],
+    pub(crate) macro_names_static: &'static [&'static str],
+    pub(crate) is_assert_matches: bool,
+    pub(crate) is_iter_repeat_n: bool,
+    pub(crate) is_inspect: bool,
+    pub(crate) attr_mask: u8,
+    pub(crate) bin_expr_mask: u8,
+    pub(crate) stmt_list_mask: u8,
+    pub(crate) if_expr_mask: u8,
+    pub(crate) is_let_else: bool,
+    pub(crate) is_ptr_from_ref: bool,
+    pub(crate) is_if_let_guard: bool,
+    pub(crate) is_c_str_literals: bool,
+    pub(crate) is_nonzero_try: bool,
+    pub(crate) is_core_ffi: bool,
+    pub(crate) has_dep_or_kind_gate: bool,
+}
+
+impl CompiledSpecInfo {
+    fn compile(spec: &'static RuleSpec) -> Self {
+        let id = spec.id;
+        Self {
+            filter: CompiledDetectorFilter::compile(&spec.filter),
+            method_names: method_call_names_for_rule(id),
+            call_names: call_expr_qualified_names_for_rule(id),
+            macro_names_static: match id {
+                "cfg-select" => &["cfg_if"],
+                "build-script-cargo-directives" => &["println", "writeln"],
+                _ => &[],
+            },
+            is_assert_matches: id == "assert-matches",
+            is_iter_repeat_n: id == "iter-repeat-n",
+            is_inspect: id == "result-option-inspect",
+            attr_mask: match id {
+                "cfg-boolean-literals" => 1,
+                "unsafe-attributes" => 2,
+                _ => 0x80,
+            },
+            bin_expr_mask: match id {
+                "bool-toggle" => 1,
+                "ptr-addr-eq" => 2,
+                "uint-bit-width" => 4,
+                "strip-circumfix" => 8,
+                _ => 0x80,
+            },
+            stmt_list_mask: match id {
+                "bool-ok-or" => 1,
+                "io-read-to-string" => 2,
+                "build-hasher-hash-one" => 4,
+                _ => 0x80,
+            },
+            if_expr_mask: match id {
+                "let-chains" => 1,
+                "bool-ok-or" => 2,
+                "trim-affix" => 4,
+                "vec-pop-if" | "vec-deque-pop-if" | "option-take-if" => 8,
+                "int-lowest-highest-one" => 16,
+                _ => 0x80,
+            },
+            is_let_else: id == "let-else",
+            is_ptr_from_ref: id == "ptr-from-ref",
+            is_if_let_guard: id == "if-let-guard",
+            is_c_str_literals: id == "c-str-literals",
+            is_nonzero_try: matches!(id, "nonzero-min-max" | "nonzero-const-block"),
+            is_core_ffi: id == "core-ffi-c-types",
+            has_dep_or_kind_gate: matches!(
+                id,
+                "std-is-terminal"
+                    | "std-fs-file-lock"
+                    | "std-io-pipe"
+                    | "std-once-lock"
+                    | "std-lazy-lock"
+                    | "drop-guard"
+                    | "offset-of-macro"
+                    | "waker-noop"
+                    | "c-str-literals"
+                    | "assert-matches"
+            ),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn macro_names_for_file(&self, file_ctx: &FileContext) -> &'static [&'static str] {
+        if self.is_assert_matches {
+            if !file_ctx.has_dependency("assert_matches") {
+                &["assert", "debug_assert"]
+            } else {
+                &[]
+            }
+        } else {
+            self.macro_names_static
+        }
+    }
+
+    /// Mathematically necessary extra node kinds (beyond `rk` itself) that must exist in a parsed
+    /// AST for `(self, rk)` to match. Used ONLY when scanning a tree whose full `node_kinds` bitset
+    /// was recorded (never for macro fragments whose tokens sit unparsed inside `TOKEN_TREE`).
+    #[inline]
+    pub(crate) fn extra_required_node_kinds(&self, rk: SyntaxKind) -> &'static [SyntaxKind] {
+        match rk {
+            SyntaxKind::LET_STMT if self.is_let_else => &[SyntaxKind::MATCH_EXPR],
+            SyntaxKind::CAST_EXPR if self.is_ptr_from_ref => {
+                &[SyntaxKind::REF_EXPR, SyntaxKind::PTR_TYPE]
+            }
+            SyntaxKind::MATCH_ARM if self.is_if_let_guard => {
+                &[SyntaxKind::LET_EXPR, SyntaxKind::IF_EXPR]
+            }
+            SyntaxKind::IF_EXPR => match self.if_expr_mask {
+                1 => &[SyntaxKind::LET_EXPR],
+                4 => &[SyntaxKind::LET_EXPR, SyntaxKind::METHOD_CALL_EXPR],
+                8 => &[SyntaxKind::METHOD_CALL_EXPR],
+                16 => &[SyntaxKind::BIN_EXPR],
+                _ => &[],
+            },
+            SyntaxKind::BIN_EXPR => match self.bin_expr_mask {
+                1 => &[SyntaxKind::PREFIX_EXPR],
+                2 => &[SyntaxKind::CAST_EXPR],
+                4 => &[SyntaxKind::PATH_EXPR, SyntaxKind::METHOD_CALL_EXPR],
+                8 => &[SyntaxKind::METHOD_CALL_EXPR],
+                _ => &[],
+            },
+            SyntaxKind::STMT_LIST => match self.stmt_list_mask {
+                1 => &[SyntaxKind::IF_EXPR, SyntaxKind::RETURN_EXPR],
+                2 => &[
+                    SyntaxKind::LET_STMT,
+                    SyntaxKind::TRY_EXPR,
+                    SyntaxKind::METHOD_CALL_EXPR,
+                ],
+                4 => &[SyntaxKind::LET_STMT, SyntaxKind::METHOD_CALL_EXPR],
+                _ => &[],
+            },
+            SyntaxKind::BLOCK_EXPR if self.is_c_str_literals => &[SyntaxKind::CALL_EXPR],
+            SyntaxKind::TRY_EXPR if self.is_nonzero_try => {
+                &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::CALL_EXPR]
+            }
+            _ => &[],
+        }
+    }
+}
+
+/// Returns the precompiled `CompiledSpecInfo` for any static `RuleSpec` via an O(1)
 /// pointer-keyed `FxHashMap` initialized once per process (falling back to on-the-fly compile
 /// for synthetic test rules not registered in `all_rule_specs()`).
 #[inline]
-pub(crate) fn compiled_filter_for_spec(spec: &'static RuleSpec) -> CompiledDetectorFilter {
-    static MAP: OnceLock<FxHashMap<usize, CompiledDetectorFilter>> = OnceLock::new();
+pub(crate) fn compiled_spec_info(spec: &'static RuleSpec) -> CompiledSpecInfo {
+    static MAP: OnceLock<FxHashMap<usize, CompiledSpecInfo>> = OnceLock::new();
     let map = MAP.get_or_init(|| {
         let specs = all_rule_specs();
         let mut m = FxHashMap::with_capacity_and_hasher(specs.len() + 1, Default::default());
         for &sp in specs {
             m.insert(
                 std::ptr::from_ref(sp) as usize,
-                CompiledDetectorFilter::compile(&sp.filter),
+                CompiledSpecInfo::compile(sp),
             );
         }
         m.insert(
             std::ptr::from_ref(&TEST_PANIC_RULE_SPEC) as usize,
-            CompiledDetectorFilter::compile(&TEST_PANIC_RULE_SPEC.filter),
+            CompiledSpecInfo::compile(&TEST_PANIC_RULE_SPEC),
         );
         m
     });
     map.get(&(std::ptr::from_ref(spec) as usize))
         .copied()
-        .unwrap_or_else(|| CompiledDetectorFilter::compile(&spec.filter))
+        .unwrap_or_else(|| CompiledSpecInfo::compile(spec))
 }
 
 /// Static exact outer method names accepted by each `METHOD_CALL_EXPR` rule.
 /// Returns an empty slice if the rule accepts arbitrary method names (wildcard).
-pub(crate) fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
+fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
     match id {
         "iter-repeat-n" => &["take", "map"],
         "vec-from-fn" => &["collect"],
@@ -408,7 +553,7 @@ pub(crate) fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
 /// Exact final segment names accepted by `CALL_EXPR` rules that require a qualified `qual::leaf(...)`
 /// path callee (cannot be matched via a bare `use ... as alias` call).
 /// Returns an empty slice for rules that may resolve an aliased free-function callee (wildcard).
-pub(crate) fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static str] {
+fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static str] {
     match id {
         "io-error-other" => &["new"],
         "std-fs-file-lock" => &[
@@ -426,22 +571,6 @@ pub(crate) fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static
         "duration-units" => &["from_secs"],
         "c-str-literals" => &["from_bytes_with_nul_unchecked"],
         "string-leak" => &["leak"],
-        _ => &[],
-    }
-}
-
-/// Exact leaf macro names accepted by `MACRO_CALL` rules that match literal path segments
-/// (no `use ... as alias` resolution). Returns an empty slice for `resolves_to`-based rules.
-pub(crate) fn macro_call_names_for_rule(
-    id: &str,
-    file_ctx: &FileContext,
-) -> &'static [&'static str] {
-    match id {
-        "assert-matches" if !file_ctx.has_dependency("assert_matches") => {
-            &["assert", "debug_assert"]
-        }
-        "cfg-select" => &["cfg_if"],
-        "build-script-cargo-directives" => &["println", "writeln"],
         _ => &[],
     }
 }
@@ -829,15 +958,9 @@ pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
 }
 
 /// Returns `true` when `pat` binds `ident` as an identifier pattern anywhere within it.
+#[inline]
 pub(crate) fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
-    pat.descendants()
-        .filter(|n| n.kind() == SyntaxKind::IDENT_PAT)
-        .any(|ip| {
-            ast::IdentPat::cast(ip)
-                .and_then(|p| p.name())
-                .and_then(|nm| nm.ident_token())
-                .is_some_and(|t| strip_raw_ident(t.text()) == ident)
-        })
+    crate::syntax_adapter::pat_green_introduces_ident(pat, ident)
 }
 
 /// Adapts a predicate passed to `Option::<&T>::is_some_and(pred)` so it compiles with
@@ -1633,11 +1756,11 @@ pub const fn p(x: &u32) -> *const i32 {
             tbl.len()
         );
         for spec in all_rule_specs() {
-            let cf = compiled_filter_for_spec(spec);
+            let cf = compiled_spec_info(spec).filter;
             assert_eq!(
                 cf,
                 CompiledDetectorFilter::compile(&spec.filter),
-                "compiled_filter_for_spec mismatch for `{}`",
+                "compiled_spec_info filter mismatch for `{}`",
                 spec.id
             );
         }

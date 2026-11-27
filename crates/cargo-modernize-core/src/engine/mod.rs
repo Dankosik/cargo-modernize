@@ -23,9 +23,8 @@ use crate::rule::{
     SemverImpact, VerifiedBy,
 };
 use crate::rules::{
-    CompiledDetectorFilter, LazyFileScope, call_expr_qualified_names_for_rule,
-    compiled_filter_for_spec, filter_ident_table, macro_call_names_for_rule,
-    method_call_names_for_rule, rule_kind_eligible_for_file,
+    CompiledDetectorFilter, LazyFileScope, compiled_spec_info, filter_ident_table,
+    rule_kind_eligible_for_file,
 };
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::syntax_adapter::{
@@ -292,12 +291,7 @@ pub(crate) fn scan_file_dual(
         Vec::new()
     };
 
-    let saw_float_split = lazy_opt.as_ref().is_some_and(|l| l.saw_float_split);
-    if eligible_active.is_empty()
-        && eligible_off.is_empty()
-        && !opts.eager_stats
-        && !saw_float_split
-    {
+    if eligible_active.is_empty() && eligible_off.is_empty() && !opts.eager_stats {
         return DualScanFileOutput {
             active_findings: Vec::new(),
             off_by_default_hits: FxHashMap::default(),
@@ -315,17 +309,38 @@ pub(crate) fn scan_file_dual(
         file_ctx.edition,
         file_ctx.target_kind,
         &main_token_summary,
+        true,
     );
+    // Macro/attribute `TOKEN_TREE` bodies contain unparsed tokens, so fragment dispatch must NOT
+    // prune by main-tree `node_kinds` (only by token/ident/dependency filters).
+    let frag_dispatch_opt = if main_token_summary.has_macro_or_attr_tt {
+        Some(DispatchTable::build_dual(
+            &eligible_active,
+            &eligible_off,
+            file_ctx,
+            file_ctx.edition,
+            file_ctx.target_kind,
+            &main_token_summary,
+            false,
+        ))
+    } else {
+        None
+    };
+    let frag_dispatch_ref = frag_dispatch_opt.as_ref().unwrap_or(&main_dispatch);
 
     let should_extract_docs = opts.eager_stats
         || (main_token_summary.has_fenced_doc_comment
             && (!eligible_active.is_empty() || !eligible_off.is_empty()));
-    let frag_filter = main_dispatch.fragment_filter();
-    let frag_opts = main_dispatch.fragment_extract_opts(&frag_filter);
-    let should_extract_frags =
-        opts.eager_stats || (!main_dispatch.is_empty() && main_token_summary.has_macro_or_attr_tt);
+    let frag_filter = frag_dispatch_ref.fragment_filter();
+    let frag_opts = frag_dispatch_ref.fragment_extract_opts(&frag_filter);
+    let should_extract_frags = opts.eager_stats
+        || (!frag_dispatch_ref.is_empty() && main_token_summary.has_macro_or_attr_tt);
 
-    if !opts.eager_stats && !saw_float_split && main_dispatch.is_empty() && !should_extract_docs {
+    if !opts.eager_stats
+        && main_dispatch.is_empty()
+        && !should_extract_frags
+        && !should_extract_docs
+    {
         return DualScanFileOutput {
             active_findings: Vec::new(),
             off_by_default_hits: FxHashMap::default(),
@@ -353,9 +368,12 @@ pub(crate) fn scan_file_dual(
             let mut doc_stats = DocScanStats::default();
             for_each_doc_block_lazy(
                 &parsed.root,
+                &main_token_summary.fenced_doc_spans,
                 file_ctx.edition,
                 filter_ident_table(),
+                opts.eager_stats,
                 &mut doc_stats,
+                |_, _| false,
                 |_, _| None::<()>,
                 |_, ()| {},
             );
@@ -410,34 +428,36 @@ pub(crate) fn scan_file_dual(
 
     if !main_dispatch.is_empty() {
         // Pass 1: Main file AST (before extracting fragments or doctests to minimize peak RAM)
-        {
-            let coord = CoordMapper::Main { bom };
-            let env = TreeScanEnv {
-                raw_text,
-                tree_text: bom.body,
-                line_index: &line_index,
-                file_ctx,
-                edition: file_ctx.edition,
-                has_msrv_attr_in_tree,
-                file_scope: &file_scope,
-                parent_loader,
-                coord: &coord,
-                hidden_by_env_tier: &hidden_by_env_tier,
-            };
-            stats.skipped_deep_subtrees += scan_syntax_tree(
-                &parsed.root,
-                &main_dispatch,
-                &env,
-                &mut raw_active_findings,
-                &mut raw_off_findings,
-            );
-        }
+        let coord = CoordMapper::Main { bom };
+        let env = TreeScanEnv {
+            raw_text,
+            tree_text: bom.body,
+            line_index: &line_index,
+            file_ctx,
+            edition: file_ctx.edition,
+            has_msrv_attr_in_tree,
+            file_scope: &file_scope,
+            parent_loader,
+            coord: &coord,
+            hidden_by_env_tier: &hidden_by_env_tier,
+        };
+        stats.skipped_deep_subtrees += scan_syntax_tree(
+            &parsed.root,
+            &main_dispatch,
+            &env,
+            &mut raw_active_findings,
+            &mut raw_off_findings,
+        );
+    } else if opts.eager_stats {
+        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
+    }
 
-        // Pass 2: Stream macro & attribute `TOKEN_TREE` fragments depth-first so each fragment
-        // is scanned and dropped immediately instead of retaining all fragments across the file.
-        if should_extract_frags {
-            let mut seen_frag_spans: FxHashSet<(usize, usize)> = FxHashSet::default();
-            let mut frag_stats = FragmentStats::default();
+    // Pass 2: Stream macro & attribute `TOKEN_TREE` fragments depth-first so each fragment
+    // is scanned and dropped immediately instead of retaining all fragments across the file.
+    if should_extract_frags {
+        let mut seen_frag_spans: FxHashSet<(usize, usize)> = FxHashSet::default();
+        let mut frag_stats = FragmentStats::default();
+        if !frag_dispatch_ref.is_empty() {
             for_each_nested_fragment_with_opts(
                 &parsed.root,
                 bom.body,
@@ -470,24 +490,14 @@ pub(crate) fn scan_file_dual(
                     };
                     stats.skipped_deep_subtrees += scan_syntax_tree(
                         &frag.root,
-                        &main_dispatch,
+                        frag_dispatch_ref,
                         &env,
                         &mut raw_active_findings,
                         &mut raw_off_findings,
                     );
                 },
             );
-            stats.skipped_macro_defs = frag_stats.skipped_macro_defs;
-            stats.budget_skipped_macros = frag_stats.budget_skipped_macros;
-            stats.macro_calls_seen = frag_stats.macro_calls_seen;
-            stats.macro_fragments_parsed = frag_stats.macro_fragments_parsed;
-            stats.macros_with_unparsed_tokens = frag_stats.macros_with_unparsed_tokens;
-            stats.attr_fragments_parsed = frag_stats.attr_fragments_parsed;
-        }
-    } else if opts.eager_stats {
-        if should_extract_frags {
-            let mut seen_frag_spans: FxHashSet<(usize, usize)> = FxHashSet::default();
-            let mut frag_stats = FragmentStats::default();
+        } else {
             for_each_nested_fragment_with_opts(
                 &parsed.root,
                 bom.body,
@@ -498,25 +508,39 @@ pub(crate) fn scan_file_dual(
                 frag_opts,
                 &mut |_| {},
             );
-            stats.skipped_macro_defs = frag_stats.skipped_macro_defs;
-            stats.budget_skipped_macros = frag_stats.budget_skipped_macros;
-            stats.macro_calls_seen = frag_stats.macro_calls_seen;
-            stats.macro_fragments_parsed = frag_stats.macro_fragments_parsed;
-            stats.macros_with_unparsed_tokens = frag_stats.macros_with_unparsed_tokens;
-            stats.attr_fragments_parsed = frag_stats.attr_fragments_parsed;
         }
-        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
+        stats.skipped_macro_defs = frag_stats.skipped_macro_defs;
+        stats.budget_skipped_macros = frag_stats.budget_skipped_macros;
+        stats.macro_calls_seen = frag_stats.macro_calls_seen;
+        stats.macro_fragments_parsed = frag_stats.macro_fragments_parsed;
+        stats.macros_with_unparsed_tokens = frag_stats.macros_with_unparsed_tokens;
+        stats.attr_fragments_parsed = frag_stats.attr_fragments_parsed;
     }
 
     // Pass 3: Fenced Rust doc-example blocks (streamed lazily after Pass 2 fragments are freed;
-    // skips `GreenNode` allocation for failed unwrapped parses and for blocks with empty dispatch).
+    // skips `ra_ap_parser` via `lex_precheck` when `!opts.eager_stats` and skips `GreenNode`
+    // allocation for failed unwrapped parses and unmatched doc blocks).
     if should_extract_docs {
         let mut doc_stats = DocScanStats::default();
         for_each_doc_block_lazy(
             &parsed.root,
+            &main_token_summary.fenced_doc_spans,
             file_ctx.edition,
             filter_ident_table(),
+            opts.eager_stats,
             &mut doc_stats,
+            |effective_edition, lex_summary| {
+                eligible_active.iter().chain(eligible_off.iter()).any(|r| {
+                    r.meta
+                        .edition
+                        .is_none_or(|min_ed| effective_edition >= min_ed)
+                        && compiled_spec_info(r.spec).filter.passes_bits(
+                            &lex_summary.token_kinds,
+                            &lex_summary.ident_bits,
+                            TargetKind::Test,
+                        )
+                })
+            },
             |effective_edition, green_summary| {
                 let doc_summary = FileTokenSummary::from_green_data(green_summary);
                 let doc_dispatch = DispatchTable::build_dual(
@@ -526,53 +550,75 @@ pub(crate) fn scan_file_dual(
                     effective_edition,
                     TargetKind::Test,
                     &doc_summary,
+                    true,
                 );
-                if doc_dispatch.is_empty() {
+                let doc_frag_dispatch = if doc_summary.has_macro_or_attr_tt {
+                    Some(DispatchTable::build_dual(
+                        &eligible_active,
+                        &eligible_off,
+                        file_ctx,
+                        effective_edition,
+                        TargetKind::Test,
+                        &doc_summary,
+                        false,
+                    ))
+                } else {
+                    None
+                };
+                if doc_dispatch.is_empty()
+                    && doc_frag_dispatch
+                        .as_ref()
+                        .is_none_or(DispatchTable::is_empty)
+                {
                     None
                 } else {
-                    Some((doc_summary, doc_dispatch))
+                    Some((doc_summary, doc_dispatch, doc_frag_dispatch))
                 }
             },
-            |doc_block, (doc_summary, doc_dispatch)| {
+            |doc_block, (doc_summary, doc_dispatch, doc_frag_dispatch)| {
                 let doc_has_msrv_attr = has_msrv_attr_in_tree
                     || (doc_summary.has_token_kind(SyntaxKind::POUND)
                         && doc_summary.has_msrv_attr_ident);
                 let doc_scope_key = format!("{}#doctest", file_ctx.display_path);
                 let doc_scope = LazyFileScope::new(&doc_block.root, &doc_scope_key, false, None);
 
-                let coord = CoordMapper::Doc {
-                    bom,
-                    doc_block: &doc_block,
-                    extra_tree_offset: 0,
-                    frag_host_in_doc: None,
-                    intermediate_hosts: &[],
-                    inherited_in_const: None,
-                };
-                let env = TreeScanEnv {
-                    raw_text,
-                    tree_text: &doc_block.parse_src,
-                    line_index: &line_index,
-                    file_ctx,
-                    edition: doc_block.effective_edition,
-                    has_msrv_attr_in_tree: doc_has_msrv_attr,
-                    file_scope: &doc_scope,
-                    parent_loader,
-                    coord: &coord,
-                    hidden_by_env_tier: &hidden_by_env_tier,
-                };
-                stats.skipped_deep_subtrees += scan_syntax_tree(
-                    &doc_block.root,
-                    &doc_dispatch,
-                    &env,
-                    &mut raw_active_findings,
-                    &mut raw_off_findings,
-                );
+                if !doc_dispatch.is_empty() {
+                    let coord = CoordMapper::Doc {
+                        bom,
+                        doc_block: &doc_block,
+                        extra_tree_offset: 0,
+                        frag_host_in_doc: None,
+                        intermediate_hosts: &[],
+                        inherited_in_const: None,
+                    };
+                    let env = TreeScanEnv {
+                        raw_text,
+                        tree_text: &doc_block.parse_src,
+                        line_index: &line_index,
+                        file_ctx,
+                        edition: doc_block.effective_edition,
+                        has_msrv_attr_in_tree: doc_has_msrv_attr,
+                        file_scope: &doc_scope,
+                        parent_loader,
+                        coord: &coord,
+                        hidden_by_env_tier: &hidden_by_env_tier,
+                    };
+                    stats.skipped_deep_subtrees += scan_syntax_tree(
+                        &doc_block.root,
+                        &doc_dispatch,
+                        &env,
+                        &mut raw_active_findings,
+                        &mut raw_off_findings,
+                    );
+                }
 
-                if doc_summary.has_macro_or_attr_tt {
+                if let Some(ref dfd) = doc_frag_dispatch
+                    && !dfd.is_empty()
+                {
                     let mut doc_seen_spans = FxHashSet::default();
                     let mut dummy_frag_stats = FragmentStats::default();
-                    let doc_frag_filter = doc_dispatch.fragment_filter();
-                    let doc_frag_opts = doc_dispatch.fragment_extract_opts(&doc_frag_filter);
+                    let doc_frag_filter = dfd.fragment_filter();
+                    let doc_frag_opts = dfd.fragment_extract_opts(&doc_frag_filter);
                     for_each_nested_fragment_with_opts(
                         &doc_block.root,
                         &doc_block.parse_src,
@@ -606,7 +652,7 @@ pub(crate) fn scan_file_dual(
                             };
                             stats.skipped_deep_subtrees += scan_syntax_tree(
                                 &dfrag.root,
-                                &doc_dispatch,
+                                dfd,
                                 &frag_env,
                                 &mut raw_active_findings,
                                 &mut raw_off_findings,
@@ -783,10 +829,12 @@ fn count_skipped_deep_subtrees(root: &SyntaxNode) -> usize {
 pub(crate) struct FileTokenSummary {
     ident_bits: [u64; 8],
     token_kinds: [u64; 8],
+    node_kinds: [u64; 8],
     pub(crate) has_macro_or_attr_tt: bool,
     pub(crate) has_fenced_doc_comment: bool,
     pub(crate) has_msrv_attr_ident: bool,
     pub(crate) string_token_ranges: Vec<TextRange>,
+    pub(crate) fenced_doc_spans: Vec<(u32, u32)>,
 }
 
 impl FileTokenSummary {
@@ -807,10 +855,12 @@ impl FileTokenSummary {
         Self {
             ident_bits: g.ident_bits,
             token_kinds: g.token_kinds,
+            node_kinds: g.node_kinds,
             has_macro_or_attr_tt: g.has_macro_or_attr_tt,
             has_fenced_doc_comment: g.has_fenced_doc_comment,
             has_msrv_attr_ident: g.has_msrv_attr_ident,
             string_token_ranges: g.string_token_ranges,
+            fenced_doc_spans: g.fenced_doc_spans,
         }
     }
 
@@ -818,6 +868,12 @@ impl FileTokenSummary {
     pub(crate) fn has_token_kind(&self, kind: SyntaxKind) -> bool {
         let k_idx = kind as usize;
         k_idx >= 512 || (self.token_kinds[k_idx / 64] & (1u64 << (k_idx % 64))) != 0
+    }
+
+    #[inline]
+    pub(crate) fn has_node_kind(&self, kind: SyntaxKind) -> bool {
+        let n_idx = kind as usize;
+        n_idx >= 512 || (self.node_kinds[n_idx / 64] & (1u64 << (n_idx % 64))) != 0
     }
 
     #[inline]
@@ -847,7 +903,7 @@ impl FileTokenSummary {
         spec: &'static crate::rules::RuleSpec,
         target_kind: TargetKind,
     ) -> bool {
-        let cf = compiled_filter_for_spec(spec);
+        let cf = compiled_spec_info(spec).filter;
         self.passes_compiled_filter(&cf, target_kind)
     }
 }
@@ -984,9 +1040,8 @@ impl<'a> DispatchTable<'a> {
         edition: RustEdition,
         target_kind: TargetKind,
         summary: &FileTokenSummary,
+        prune_by_node_kinds: bool,
     ) -> Self {
-        let mut counts = [0u16; DISPATCH_KIND_SLOTS];
-        let mut total = 0usize;
         let mut generic_passed: Vec<(DispatchEntry<'a>, SyntaxKind)> = Vec::new();
         let mut method_named: Vec<(DispatchEntry<'a>, &'static [&'static str])> = Vec::new();
         let mut method_wildcard: Vec<DispatchEntry<'a>> = Vec::new();
@@ -1016,24 +1071,36 @@ impl<'a> DispatchTable<'a> {
             {
                 return;
             }
-            if !summary.passes_rule_spec(rule.spec, target_kind) {
+            let spec_info = compiled_spec_info(rule.spec);
+            if !summary.passes_compiled_filter(&spec_info.filter, target_kind) {
                 return;
             }
             let entry = DispatchEntry { rule, is_off_probe };
             let id = rule.spec.id;
             for &rk in rule.spec.root_kinds {
-                if !rule_kind_eligible_for_file(id, rk, file_ctx, has_matches_ident) {
+                if prune_by_node_kinds
+                    && (!summary.has_node_kind(rk)
+                        || !spec_info
+                            .extra_required_node_kinds(rk)
+                            .iter()
+                            .all(|&req| summary.has_node_kind(req)))
+                {
+                    continue;
+                }
+                if spec_info.has_dep_or_kind_gate
+                    && !rule_kind_eligible_for_file(id, rk, file_ctx, has_matches_ident)
+                {
                     continue;
                 }
                 match rk {
                     SyntaxKind::METHOD_CALL_EXPR => {
-                        let names = method_call_names_for_rule(id);
+                        let names = spec_info.method_names;
                         if names.is_empty() {
                             method_wildcard.push(entry);
                         } else {
-                            if id == "iter-repeat-n" {
+                            if spec_info.is_iter_repeat_n {
                                 method_has_iter_repeat_n = true;
-                            } else if id == "result-option-inspect" {
+                            } else if spec_info.is_inspect {
                                 method_has_inspect = true;
                             }
                             method_named.push((entry, names));
@@ -1041,7 +1108,7 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::CALL_EXPR => {
-                        let names = call_expr_qualified_names_for_rule(id);
+                        let names = spec_info.call_names;
                         if names.is_empty() {
                             call_wildcard.push(entry);
                         } else {
@@ -1050,7 +1117,7 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::MACRO_CALL => {
-                        let names = macro_call_names_for_rule(id, file_ctx);
+                        let names = spec_info.macro_names_for_file(file_ctx);
                         if names.is_empty() {
                             macro_wildcard.push(entry);
                         } else {
@@ -1059,65 +1126,38 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::ATTR => {
-                        attr_active_mask |= match id {
-                            "cfg-boolean-literals" => 1,
-                            "unsafe-attributes" => 2,
-                            _ => 0x80,
-                        };
+                        attr_active_mask |= spec_info.attr_mask;
                     }
                     SyntaxKind::BIN_EXPR => {
-                        bin_expr_active_mask |= match id {
-                            "bool-toggle" => 1,
-                            "ptr-addr-eq" => 2,
-                            "uint-bit-width" => 4,
-                            "strip-circumfix" => 8,
-                            _ => 0x80,
-                        };
+                        bin_expr_active_mask |= spec_info.bin_expr_mask;
                     }
                     SyntaxKind::STMT_LIST => {
-                        stmt_list_active_mask |= match id {
-                            "bool-ok-or" => 1,
-                            "io-read-to-string" => 2,
-                            "build-hasher-hash-one" => 4,
-                            _ => 0x80,
-                        };
+                        stmt_list_active_mask |= spec_info.stmt_list_mask;
                     }
                     SyntaxKind::IF_EXPR => {
-                        if_expr_active_mask |= match id {
-                            "let-chains" => 1,
-                            "bool-ok-or" => 2,
-                            "trim-affix" => 4,
-                            "vec-pop-if" | "vec-deque-pop-if" | "option-take-if" => 8,
-                            "int-lowest-highest-one" => 16,
-                            _ => 0x80,
-                        };
+                        if_expr_active_mask |= spec_info.if_expr_mask;
                     }
-                    SyntaxKind::LET_STMT if id != "let-else" => {
+                    SyntaxKind::LET_STMT if !spec_info.is_let_else => {
                         let_stmt_only_let_else = false;
                     }
-                    SyntaxKind::CAST_EXPR if id != "ptr-from-ref" => {
+                    SyntaxKind::CAST_EXPR if !spec_info.is_ptr_from_ref => {
                         cast_expr_only_ptr_from_ref = false;
                     }
-                    SyntaxKind::MATCH_ARM if id != "if-let-guard" => {
+                    SyntaxKind::MATCH_ARM if !spec_info.is_if_let_guard => {
                         match_arm_only_if_let_guard = false;
                     }
-                    SyntaxKind::BLOCK_EXPR if id != "c-str-literals" => {
+                    SyntaxKind::BLOCK_EXPR if !spec_info.is_c_str_literals => {
                         block_expr_only_c_str = false;
                     }
-                    SyntaxKind::TRY_EXPR
-                        if !matches!(id, "nonzero-min-max" | "nonzero-const-block") =>
-                    {
+                    SyntaxKind::TRY_EXPR if !spec_info.is_nonzero_try => {
                         try_expr_only_nonzero = false;
                     }
-                    SyntaxKind::PATH if id != "core-ffi-c-types" => {
+                    SyntaxKind::PATH if !spec_info.is_core_ffi => {
                         path_only_core_ffi = false;
                     }
                     _ => {}
                 }
-                let idx = rk as usize;
-                if idx < DISPATCH_KIND_SLOTS {
-                    counts[idx] += 1;
-                    total += 1;
+                if (rk as usize) < DISPATCH_KIND_SLOTS {
                     generic_passed.push((entry, rk));
                 }
             }
@@ -1134,10 +1174,12 @@ impl<'a> DispatchTable<'a> {
         let calls = NameDispatch::build(&call_named, call_wildcard);
         let macros = NameDispatch::build(&macro_named, macro_wildcard);
 
-        if total == 0 && methods.is_empty() && calls.is_empty() && macros.is_empty() {
+        let mut ranges = [(0u16, 0u16); DISPATCH_KIND_SLOTS];
+        if generic_passed.is_empty() && methods.is_empty() && calls.is_empty() && macros.is_empty()
+        {
             return Self {
                 entries: Vec::new(),
-                ranges: [(0, 0); DISPATCH_KIND_SLOTS],
+                ranges,
                 methods: NameDispatch::empty(),
                 calls: NameDispatch::empty(),
                 macros: NameDispatch::empty(),
@@ -1156,29 +1198,24 @@ impl<'a> DispatchTable<'a> {
             };
         }
 
-        let mut ranges = [(0u16, 0u16); DISPATCH_KIND_SLOTS];
-        let mut offsets = [0usize; DISPATCH_KIND_SLOTS];
-        let mut cursor = 0usize;
-        for idx in 0..DISPATCH_KIND_SLOTS {
-            let cnt = counts[idx];
-            if cnt > 0 {
-                ranges[idx] = (cursor as u16, cnt);
-                offsets[idx] = cursor;
-                cursor += cnt as usize;
-            }
-        }
-
-        let mut entries = if total > 0 {
-            vec![generic_passed[0].0; total]
-        } else {
+        let entries = if generic_passed.is_empty() {
             Vec::new()
+        } else {
+            generic_passed.sort_unstable_by_key(|&(_, rk)| rk as u16);
+            let mut entries = Vec::with_capacity(generic_passed.len());
+            let mut i = 0usize;
+            while i < generic_passed.len() {
+                let rk = generic_passed[i].1;
+                let start = entries.len() as u16;
+                while i < generic_passed.len() && generic_passed[i].1 == rk {
+                    entries.push(generic_passed[i].0);
+                    i += 1;
+                }
+                let len = (entries.len() as u16) - start;
+                ranges[rk as usize] = (start, len);
+            }
+            entries
         };
-        for (entry, rk) in generic_passed {
-            let idx = rk as usize;
-            let pos = offsets[idx];
-            entries[pos] = entry;
-            offsets[idx] = pos + 1;
-        }
 
         Self {
             entries,
@@ -2284,5 +2321,78 @@ pub fn infix_tail(x: NonZeroU32) -> bool {
             Some("(const { NonZeroU32::new(16).unwrap() })")
         );
         assert_eq!(f55.applicability, Some(Applicability::MachineApplicable));
+    }
+
+    #[test]
+    fn bool_ok_or_handles_nested_if_let_inside_closure_and_block_conditions() {
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let rules = vec![builtin_rule("bool-ok-or")];
+        let src = r#"
+pub fn closure_cond(items: &[Option<i32>]) -> Result<(), &'static str> {
+    if items.iter().any(|x| if let Some(v) = x { *v > 0 } else { false }) {
+        Ok(())
+    } else {
+        Err("bad")
+    }
+}
+
+pub fn block_cond(opt: Option<i32>) -> Result<(), &'static str> {
+    if { if let Some(v) = opt { v > 0 } else { false } } {
+        Ok(())
+    } else {
+        Err("bad")
+    }
+}
+
+pub fn direct_if_let_negative(opt: Option<i32>) -> Result<(), &'static str> {
+    if let Some(_v) = opt { Ok(()) } else { Err("bad") }
+}
+
+pub fn let_chain_negative(flag: bool, opt: Option<i32>) -> Result<(), &'static str> {
+    if flag && let Some(_v) = opt { Ok(()) } else { Err("bad") }
+}
+"#;
+        let out = scan_file_default(src, &fc, &rules);
+        let lines: Vec<usize> = out.findings.iter().map(|f| f.start.line).collect();
+        assert_eq!(
+            lines,
+            vec![3, 11],
+            "nested `if let` inside closure/block condition must still match `bool-ok-or`, while direct `if let` / let-chain must not: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn lazy_float_split_preserves_exact_parse_error_counts_for_tuples_and_invalid_floats() {
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let rules = [builtin_rule("duration-units")];
+        let scope = ();
+
+        let valid_tuple = "pub fn tuple_chain(t: ((i32, i32),)) -> i32 { t.0.1 }\n";
+        let dual_valid = scan_file_dual(
+            valid_tuple,
+            &fc,
+            &[&rules[0]],
+            &[],
+            &scope,
+            ScanFileOptions { eager_stats: false },
+            false,
+        );
+        assert_eq!(dual_valid.stats.parse_errors, 0);
+        assert!(dual_valid.active_findings.is_empty());
+
+        let invalid_float = "pub fn bad(x: i32) { let _ = x.1e0; }\n";
+        let dual_bad = scan_file_dual(
+            invalid_float,
+            &fc,
+            &[&rules[0]],
+            &[],
+            &scope,
+            ScanFileOptions { eager_stats: false },
+            false,
+        );
+        assert_eq!(dual_bad.stats.parse_errors, 1);
     }
 }

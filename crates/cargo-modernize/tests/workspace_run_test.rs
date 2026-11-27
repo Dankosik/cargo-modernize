@@ -1715,3 +1715,93 @@ fn vendor_pruning_handles_nested_test_fixtures_non_cargo_root_vendor_and_many_fi
         "vendored .rs touched in --diff must not inflate outside_module_tree_files"
     );
 }
+
+#[test]
+fn non_ascii_path_detailed_report_alignment_and_generated_parent_super_scope() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "utf8-gen-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+
+[dependencies]
+once_cell = "1"
+"#,
+    );
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"pub mod a;
+#[path = "модуль.rs"]
+pub mod ru_mod;
+pub mod gen_parent;
+"#,
+    );
+    write_file_all(
+        &ws.join("src/a.rs"),
+        "use std::time::Duration;\npub fn f() -> Duration { Duration::from_secs(60) }\n",
+    );
+    write_file_all(
+        &ws.join("src/модуль.rs"),
+        "use std::time::Duration;\npub fn f() -> Duration { Duration::from_secs(60) }\n",
+    );
+    write_file_all(
+        &ws.join("src/gen_parent.rs"),
+        r#"// @generated
+pub use once_cell::sync::OnceCell;
+pub mod child;
+"#,
+    );
+    write_file_all(
+        &ws.join("src/gen_parent/child.rs"),
+        r#"pub static CELL: super::OnceCell<u32> = super::OnceCell::new();
+"#,
+    );
+
+    let out = Command::new(cargo_modernize_bin())
+        .current_dir(ws)
+        .args(["--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rendered = String::from_utf8(out.stdout).unwrap();
+
+    // 1. Both `src/a.rs:2` and `src/модуль.rs:2` must align `Duration::from_secs(60)` at identical char columns.
+    let dur_lines: Vec<&str> = rendered
+        .lines()
+        .filter(|l| l.contains("Duration::from_secs(60)"))
+        .collect();
+    assert_eq!(dur_lines.len(), 2, "rendered:\n{rendered}");
+    let col0 = dur_lines[0]
+        .split("Duration::from_secs(60)")
+        .next()
+        .unwrap()
+        .chars()
+        .count();
+    let col1 = dur_lines[1]
+        .split("Duration::from_secs(60)")
+        .next()
+        .unwrap()
+        .chars()
+        .count();
+    assert_eq!(
+        col0, col1,
+        "non-ASCII path alignment broke:\n{}\n{}",
+        dur_lines[0], dur_lines[1]
+    );
+
+    // 2. Hand-written `src/gen_parent/child.rs` under `@generated` `src/gen_parent.rs` must still
+    //    resolve `super::OnceCell` and fire `std-once-lock`!
+    assert!(
+        rendered.contains("src/gen_parent/child.rs:1") && rendered.contains("std-once-lock"),
+        "expected std-once-lock on child of @generated parent:\n{rendered}"
+    );
+}

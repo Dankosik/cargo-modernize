@@ -56,8 +56,10 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
                     class,
                     format,
                 } => {
-                    let (ws_msrv, ws_ed) = if msrv.is_none() || edition.is_none() {
-                        detect_workspace_guidelines_bounds(&args)
+                    let need_msrv = msrv.is_none() && args.assume_rust_version.is_none();
+                    let need_edition = edition.is_none();
+                    let (ws_msrv, ws_ed) = if need_msrv || need_edition {
+                        detect_workspace_guidelines_bounds(&args, need_msrv, need_edition)
                     } else {
                         (None, None)
                     };
@@ -359,6 +361,8 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
 
 fn detect_workspace_guidelines_bounds(
     args: &CliArgs,
+    need_msrv: bool,
+    need_edition: bool,
 ) -> (
     Option<cargo_modernize_core::inventory::RustMinorVersion>,
     Option<cargo_modernize_core::RustEdition>,
@@ -368,60 +372,14 @@ fn detect_workspace_guidelines_bounds(
     };
     let disc = DiscoveryOptions {
         manifest_path: args.manifest_path.clone(),
-        cwd: Some(cwd.clone()),
+        cwd: Some(cwd),
         explicit_target_paths: Vec::new(),
         assume_rust_version: args.assume_rust_version,
         ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
         cargo_bin: None,
         rustc_bin: None,
     };
-    let Ok(ws) = WorkspaceModel::discover(&disc) else {
-        return (args.assume_rust_version, None);
-    };
-    let canon_cwd = cwd.canonicalize().unwrap_or(cwd);
-    let canon_ws_root = ws
-        .workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| ws.workspace_root.clone());
-
-    let selected: Vec<&cargo_modernize_core::PackageModel> = if !args.packages.is_empty() {
-        ws.packages
-            .iter()
-            .filter(|p| args.packages.iter().any(|req| req == &p.name))
-            .collect()
-    } else if ws.packages.len() > 1 && canon_cwd != canon_ws_root {
-        // Inside a specific workspace member directory: narrow to the deepest matching member.
-        let mut best: Option<(usize, &cargo_modernize_core::PackageModel)> = None;
-        for pkg in &ws.packages {
-            let pkg_dir = pkg
-                .manifest_path
-                .parent()
-                .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-            if let Some(dir) = pkg_dir
-                && canon_cwd.starts_with(&dir)
-            {
-                let depth = dir.components().count();
-                if best.is_none_or(|(d, _)| depth > d) {
-                    best = Some((depth, pkg));
-                }
-            }
-        }
-        best.map(|(_, p)| vec![p])
-            .unwrap_or_else(|| ws.packages.iter().collect())
-    } else {
-        ws.packages.iter().collect()
-    };
-
-    let pkgs: Vec<&cargo_modernize_core::PackageModel> = if selected.is_empty() {
-        ws.packages.iter().collect()
-    } else {
-        selected
-    };
-    // Use `max` for both MSRV and edition across selected packages so guidelines applicable to
-    // any crate in a mixed-MSRV workspace (e.g. a 1.85 data crate + 1.98 engine) are not hidden.
-    let max_msrv = pkgs.iter().map(|p| p.basis.version).max();
-    let max_ed = pkgs.iter().map(|p| p.edition).max();
-    (max_msrv, max_ed)
+    WorkspaceModel::detect_guidelines_bounds(&disc, &args.packages, need_msrv, need_edition)
 }
 
 fn validate_known_rules(

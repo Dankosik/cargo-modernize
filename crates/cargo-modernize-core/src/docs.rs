@@ -3,9 +3,10 @@
 
 use crate::rules::CompiledIdentTable;
 use crate::syntax_adapter::{
-    GreenTokenSummaryData, RustEdition, SyntaxNode, TextRange, for_each_fenced_doc_group_green,
-    parse_source_file_lazy,
+    GreenTokenSummaryData, RustEdition, SyntaxNode, TextRange,
+    for_each_fenced_doc_group_green_in_spans, lex_token_summary, parse_source_file_lazy,
 };
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// One line inside an extracted doc code block with exact disk byte coordinates.
@@ -125,9 +126,12 @@ pub(crate) fn extract_doc_blocks(
     let mut out = Vec::new();
     for_each_doc_block_lazy(
         file_root,
+        &[],
         target_edition,
         crate::rules::filter_ident_table(),
+        true,
         stats,
+        |_, _| true,
         |_, _| Some(()),
         |block, ()| out.push(block),
     );
@@ -136,32 +140,45 @@ pub(crate) fn extract_doc_blocks(
 
 /// Streams fenced Rust doc-example blocks from `file_root` using `parse_source_file_lazy`,
 /// avoiding `GreenNode` allocation for failed unwrapped parses and for blocks where `decide`
-/// returns `None` (no active/off rules match), while preserving exact `DocScanStats`.
+/// returns `None`, and (when `!eager_stats`) using `lex_token_summary` + `lex_precheck` to skip
+/// `ra_ap_parser` completely for blocks whose tokens cannot match any rule.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn for_each_doc_block_lazy<S>(
     file_root: &SyntaxNode,
+    fenced_spans: &[(u32, u32)],
     target_edition: RustEdition,
     ident_table: &CompiledIdentTable,
+    eager_stats: bool,
     stats: &mut DocScanStats,
+    mut lex_precheck: impl FnMut(RustEdition, &GreenTokenSummaryData) -> bool,
     mut decide: impl FnMut(RustEdition, GreenTokenSummaryData) -> Option<S>,
     mut on_block: impl FnMut(ExtractedDocBlock, S),
 ) {
-    for_each_fenced_doc_group_green(file_root, |host_node, tokens| {
-        let mut raw_lines = Vec::with_capacity(tokens.len());
-        for &(tok_start, raw) in tokens {
-            append_token_doc_lines(tok_start, raw, &mut raw_lines);
-        }
-        if !raw_lines.is_empty() {
-            extract_fenced_blocks_from_lines(
-                &host_node,
-                &raw_lines,
-                target_edition,
-                ident_table,
-                stats,
-                &mut decide,
-                &mut on_block,
-            );
-        }
-    });
+    let mut raw_lines: Vec<RawDocLine<'_>> = Vec::new();
+    for_each_fenced_doc_group_green_in_spans(
+        file_root,
+        fenced_spans,
+        |materialize_host, tokens| {
+            raw_lines.clear();
+            raw_lines.reserve(tokens.len());
+            for &(tok_start, raw) in tokens {
+                append_token_doc_lines(tok_start, raw, &mut raw_lines);
+            }
+            if !raw_lines.is_empty() {
+                extract_fenced_blocks_from_lines(
+                    materialize_host,
+                    &raw_lines,
+                    target_edition,
+                    ident_table,
+                    eager_stats,
+                    stats,
+                    &mut lex_precheck,
+                    &mut decide,
+                    &mut on_block,
+                );
+            }
+        },
+    );
 }
 
 struct RawDocLine<'a> {
@@ -298,12 +315,15 @@ fn is_closing_fence(line: &str, fence_char: char, min_len: usize) -> bool {
     count >= min_len && trimmed[count..].trim().is_empty()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_fenced_blocks_from_lines<S>(
-    host_node: &SyntaxNode,
+    materialize_host: &mut dyn FnMut() -> SyntaxNode,
     lines: &[RawDocLine<'_>],
     target_edition: RustEdition,
     ident_table: &CompiledIdentTable,
+    eager_stats: bool,
     stats: &mut DocScanStats,
+    lex_precheck: &mut impl FnMut(RustEdition, &GreenTokenSummaryData) -> bool,
     decide: &mut impl FnMut(RustEdition, GreenTokenSummaryData) -> Option<S>,
     on_block: &mut impl FnMut(ExtractedDocBlock, S),
 ) {
@@ -340,12 +360,14 @@ fn extract_fenced_blocks_from_lines<S>(
                 stats.doc_blocks_seen += 1;
                 let effective_edition = fence_edition.unwrap_or(target_edition);
                 process_doc_block_lazy(
-                    host_node,
+                    materialize_host,
                     &lines[content_start_idx..end_idx],
                     effective_edition,
                     fence_edition,
                     ident_table,
+                    eager_stats,
                     stats,
+                    lex_precheck,
                     decide,
                     on_block,
                 );
@@ -356,12 +378,14 @@ fn extract_fenced_blocks_from_lines<S>(
 
 #[allow(clippy::too_many_arguments)]
 fn process_doc_block_lazy<S>(
-    host_node: &SyntaxNode,
+    materialize_host: &mut dyn FnMut() -> SyntaxNode,
     raw_lines: &[RawDocLine<'_>],
     effective_edition: RustEdition,
     fence_edition: Option<RustEdition>,
     ident_table: &CompiledIdentTable,
+    eager_stats: bool,
     stats: &mut DocScanStats,
+    lex_precheck: &mut impl FnMut(RustEdition, &GreenTokenSummaryData) -> bool,
     decide: &mut impl FnMut(RustEdition, GreenTokenSummaryData) -> Option<S>,
     on_block: &mut impl FnMut(ExtractedDocBlock, S),
 ) {
@@ -369,7 +393,8 @@ fn process_doc_block_lazy<S>(
         return;
     }
 
-    let mut assembled = String::new();
+    let est_bytes: usize = raw_lines.iter().map(|l| l.stripped_text.len() + 1).sum();
+    let mut assembled = String::with_capacity(est_bytes);
     let mut doc_lines = Vec::with_capacity(raw_lines.len());
 
     for (idx, rl) in raw_lines.iter().enumerate() {
@@ -380,7 +405,7 @@ fn process_doc_block_lazy<S>(
             strip_rustdoc_hidden_prefix(rl.stripped_text);
 
         let ex_start = assembled.len();
-        assembled.push_str(&code_slice);
+        assembled.push_str(code_slice.as_ref());
         let ex_end = assembled.len();
 
         let body_code_start = rl.body_content_start + delta_in_stripped;
@@ -403,56 +428,41 @@ fn process_doc_block_lazy<S>(
         return;
     }
 
-    // 1. Try parsing directly as a standalone Rust `SourceFile` lazily (skips `GreenNode` allocation
-    //    both when direct parse has syntax errors AND when no rules match its token summary).
+    // Fast path when `doc_blocks_parsed` is not requested (`!eager_stats`): lex once without
+    // running `ra_ap_parser` and bail out immediately if no active/off rule can match the tokens.
+    if !eager_stats {
+        let lex_summary = lex_token_summary(&assembled, effective_edition, ident_table);
+        if !lex_precheck(effective_edition, &lex_summary) {
+            return;
+        }
+    }
+
+    // 1. Try parsing directly as a standalone Rust `SourceFile` lazily (`error_count` is exact).
     let (direct_lazy, direct_summary) =
         parse_source_file_lazy(&assembled, effective_edition, false, ident_table);
     if direct_lazy.error_count == 0 {
-        if !direct_lazy.saw_float_split {
-            stats.doc_blocks_parsed += 1;
-            if let Some(state) = decide(effective_edition, direct_summary) {
-                let direct = direct_lazy.materialize_green();
-                let len = assembled.len();
-                on_block(
-                    ExtractedDocBlock {
-                        root: direct.root,
-                        parse_src: assembled,
-                        wrapper_prefix_len: 0,
-                        assembled_code_len: len,
-                        lines: doc_lines,
-                        effective_edition,
-                        fence_edition,
-                        host_node: host_node.clone(),
-                    },
-                    state,
-                );
-            }
-            return;
+        stats.doc_blocks_parsed += 1;
+        if let Some(state) = decide(effective_edition, direct_summary) {
+            let direct = direct_lazy.materialize_green();
+            let len = assembled.len();
+            let host_node = materialize_host();
+            on_block(
+                ExtractedDocBlock {
+                    root: direct.root,
+                    parse_src: assembled,
+                    wrapper_prefix_len: 0,
+                    assembled_code_len: len,
+                    lines: doc_lines,
+                    effective_edition,
+                    fence_edition,
+                    host_node,
+                },
+                state,
+            );
         }
-        let direct = direct_lazy.materialize_green();
-        if direct.error_count == 0 {
-            stats.doc_blocks_parsed += 1;
-            if let Some(state) = decide(effective_edition, direct_summary) {
-                let len = assembled.len();
-                on_block(
-                    ExtractedDocBlock {
-                        root: direct.root,
-                        parse_src: assembled,
-                        wrapper_prefix_len: 0,
-                        assembled_code_len: len,
-                        lines: doc_lines,
-                        effective_edition,
-                        fence_edition,
-                        host_node: host_node.clone(),
-                    },
-                    state,
-                );
-            }
-            return;
-        }
-    } else {
-        drop(direct_lazy);
+        return;
     }
+    drop(direct_lazy);
 
     // 2. Wrap inside `fn __modernize_doctest() {\n...\n}` (matching `rustdoc` implicit `main` wrapping!)
     //    so mixed `use ...;` + `let ...;` + expressions parse cleanly with zero syntax errors.
@@ -467,44 +477,23 @@ fn process_doc_block_lazy<S>(
     let (wrapped_lazy, wrapped_summary) =
         parse_source_file_lazy(&wrapped, effective_edition, false, ident_table);
     if wrapped_lazy.error_count == 0 {
-        if !wrapped_lazy.saw_float_split {
-            stats.doc_blocks_parsed += 1;
-            if let Some(state) = decide(effective_edition, wrapped_summary) {
-                let wrapped_parsed = wrapped_lazy.materialize_green();
-                on_block(
-                    ExtractedDocBlock {
-                        root: wrapped_parsed.root,
-                        parse_src: wrapped,
-                        wrapper_prefix_len: WRAP_PREFIX.len(),
-                        assembled_code_len: assembled.len(),
-                        lines: doc_lines,
-                        effective_edition,
-                        fence_edition,
-                        host_node: host_node.clone(),
-                    },
-                    state,
-                );
-            }
-            return;
-        }
-        let wrapped_parsed = wrapped_lazy.materialize_green();
-        if wrapped_parsed.error_count == 0 {
-            stats.doc_blocks_parsed += 1;
-            if let Some(state) = decide(effective_edition, wrapped_summary) {
-                on_block(
-                    ExtractedDocBlock {
-                        root: wrapped_parsed.root,
-                        parse_src: wrapped,
-                        wrapper_prefix_len: WRAP_PREFIX.len(),
-                        assembled_code_len: assembled.len(),
-                        lines: doc_lines,
-                        effective_edition,
-                        fence_edition,
-                        host_node: host_node.clone(),
-                    },
-                    state,
-                );
-            }
+        stats.doc_blocks_parsed += 1;
+        if let Some(state) = decide(effective_edition, wrapped_summary) {
+            let wrapped_parsed = wrapped_lazy.materialize_green();
+            let host_node = materialize_host();
+            on_block(
+                ExtractedDocBlock {
+                    root: wrapped_parsed.root,
+                    parse_src: wrapped,
+                    wrapper_prefix_len: WRAP_PREFIX.len(),
+                    assembled_code_len: assembled.len(),
+                    lines: doc_lines,
+                    effective_edition,
+                    fence_edition,
+                    host_node,
+                },
+                state,
+            );
         }
     }
 }
@@ -514,23 +503,28 @@ fn process_doc_block_lazy<S>(
 /// - Leading spaces + `# ` + rest -> hidden code line (`is_hidden = true`, stripped `# `).
 /// - Leading spaces + `##` + rest -> visible `#` + rest (`unescaped_double_hash = true`).
 /// - Everything else (including `#[attr]` and `#![attr]`) -> visible untouched line!
-fn strip_rustdoc_hidden_prefix(s: &str) -> (String, usize, bool, bool) {
+fn strip_rustdoc_hidden_prefix(s: &str) -> (Cow<'_, str>, usize, bool, bool) {
     let trimmed = s.trim_start_matches(' ');
     let lead_spaces = s.len() - trimmed.len();
     if trimmed == "#" {
-        return (String::new(), s.len(), true, false);
+        return (Cow::Borrowed(""), s.len(), true, false);
     }
     if let Some(after_hash_space) = trimmed.strip_prefix("# ") {
-        return (after_hash_space.to_string(), lead_spaces + 2, true, false);
+        return (
+            Cow::Borrowed(after_hash_space),
+            lead_spaces + 2,
+            true,
+            false,
+        );
     }
     if let Some(after_two_hashes) = trimmed.strip_prefix("##") {
         let mut unescaped = String::with_capacity(lead_spaces + 1 + after_two_hashes.len());
         unescaped.push_str(&s[..lead_spaces]);
         unescaped.push('#');
         unescaped.push_str(after_two_hashes);
-        return (unescaped, 0, false, true);
+        return (Cow::Owned(unescaped), 0, false, true);
     }
-    (s.to_string(), 0, false, false)
+    (Cow::Borrowed(s), 0, false, false)
 }
 
 #[cfg(test)]

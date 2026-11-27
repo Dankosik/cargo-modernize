@@ -10,9 +10,9 @@
 //!   and `(disk_start, disk_end)` span deduplication.
 
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, FragmentFilter, FragmentNodeCache, GreenDecision, LexedBuffer,
-    MAX_AST_DEPTH, RustEdition, SliceParseOutcome, SyntaxKind, SyntaxNode, ast, strip_raw_ident,
-    walk_green_matching,
+    AstNode, FragmentEntryPoint, FragmentFilter, FragmentNodeCache, GreenDecision, GreenNodeView,
+    LexedBuffer, MAX_AST_DEPTH, RustEdition, SliceParseOutcome, SyntaxKind, SyntaxNode, ast,
+    strip_raw_ident, walk_green_matching_lazy,
 };
 use rustc_hash::FxHashSet;
 use std::ops::Range;
@@ -307,7 +307,8 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
 
     // `fragments.rs` originally checked `depth > MAX_AST_DEPTH` before incrementing `depth` (so
     // root is checked at 0, visiting up to 1-based depth `MAX_AST_DEPTH + 1`).
-    walk_green_matching(
+    // Use lazy red-node materialization so non-emitting macro calls never pay `child_or_token_at_range`.
+    walk_green_matching_lazy(
         tree_root,
         MAX_AST_DEPTH + 1,
         |view| match view.kind() {
@@ -317,24 +318,7 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
             }
             SyntaxKind::MACRO_CALL => {
                 macro_calls_seen += 1;
-                if view.macro_call_leaf_name().is_some_and(|leaf| {
-                    matches!(
-                        leaf,
-                        "stringify"
-                            | "asm"
-                            | "global_asm"
-                            | "naked_asm"
-                            | "include_str"
-                            | "include_bytes"
-                            | "env"
-                            | "option_env"
-                            | "llvm_asm"
-                    )
-                }) {
-                    GreenDecision::Skip
-                } else {
-                    GreenDecision::MatchAndSkip
-                }
+                GreenDecision::MatchAndSkip
             }
             SyntaxKind::ATTR => {
                 if include_attrs && view.attr_may_have_extractable_meta() {
@@ -345,11 +329,14 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
             }
             _ => GreenDecision::Descend,
         },
-        |node| match node.kind() {
+        |view, node_offset, materialize_host| match view.kind() {
             SyntaxKind::MACRO_CALL => {
                 scratch.macro_out.clear();
-                extract_from_macro_call(
-                    &node,
+                let mut host_slot = LazyHostNode::Lazy(materialize_host);
+                extract_from_macro_call_green(
+                    view,
+                    node_offset,
+                    &mut host_slot,
                     tree_src,
                     tree_body_base,
                     edition,
@@ -365,6 +352,7 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
             }
             SyntaxKind::ATTR => {
                 scratch.macro_out.clear();
+                let node = materialize_host();
                 extract_from_attr(
                     &node,
                     tree_src,
@@ -385,6 +373,25 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
 
     stats.skipped_macro_defs += skipped_macro_defs;
     stats.macro_calls_seen += macro_calls_seen;
+}
+
+enum LazyHostNode<'a> {
+    Ready(SyntaxNode),
+    Lazy(&'a mut dyn FnMut() -> SyntaxNode),
+}
+
+impl LazyHostNode<'_> {
+    #[inline]
+    fn get(&mut self) -> SyntaxNode {
+        match self {
+            Self::Ready(n) => n.clone(),
+            Self::Lazy(f) => {
+                let n = f();
+                *self = Self::Ready(n.clone());
+                n
+            }
+        }
+    }
 }
 
 fn collect_path_name_into(path_node: &SyntaxNode, out: &mut String) {
@@ -417,8 +424,10 @@ pub(crate) fn token_tree_inner_range(tt: &SyntaxNode) -> Option<Range<usize>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn extract_from_macro_call(
-    macro_call: &SyntaxNode,
+fn extract_from_macro_call_green(
+    macro_view: GreenNodeView<'_>,
+    node_offset: u32,
+    host_node: &mut LazyHostNode<'_>,
     tree_src: &str,
     tree_body_base: usize,
     edition: RustEdition,
@@ -428,13 +437,8 @@ fn extract_from_macro_call(
     scratch: &mut FragmentScratch,
     macro_filter: &impl Fn(&str, &str) -> bool,
 ) {
-    let Some(tt) = macro_call
-        .children()
-        .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
+    let Some(inner_range) = macro_view.macro_call_tt_and_path(node_offset, &mut scratch.path_buf)
     else {
-        return;
-    };
-    let Some(inner_range) = token_tree_inner_range(&tt) else {
         return;
     };
     let Some(inner_src) = tree_src.get(inner_range.clone()) else {
@@ -442,12 +446,6 @@ fn extract_from_macro_call(
     };
     if inner_src.trim().is_empty() {
         return;
-    }
-
-    if let Some(p) = macro_call.children().find(|c| c.kind() == SyntaxKind::PATH) {
-        collect_path_name_into(&p, &mut scratch.path_buf);
-    } else {
-        scratch.path_buf.clear();
     }
 
     // Skip macros whose arguments are paths, opaque strings, or inline assembly rather than Rust expressions.
@@ -501,7 +499,7 @@ fn extract_from_macro_call(
     let mut ctx = ExtractCtx {
         lexed: &lexed,
         inner_body_base,
-        host_node: macro_call,
+        host_node,
         is_macro_source: true,
         allowlisted_pure_macro: allowlisted,
         lazy_source_kind: &mut lazy_source_kind,
@@ -653,11 +651,12 @@ fn extract_from_meta_node(
 
     let is_cfg_attr = scratch.path_buf == "cfg_attr";
     let mut lazy_source_kind: Option<FragmentSourceKind> = None;
+    let mut host_slot = LazyHostNode::Ready(attr_node.clone());
 
     let mut ctx = ExtractCtx {
         lexed: &lexed,
         inner_body_base,
-        host_node: attr_node,
+        host_node: &mut host_slot,
         is_macro_source: false,
         allowlisted_pure_macro: false,
         lazy_source_kind: &mut lazy_source_kind,
@@ -694,10 +693,10 @@ fn extract_from_meta_node(
     stats.attr_fragments_parsed += fragments_added;
 }
 
-struct ExtractCtx<'a> {
+struct ExtractCtx<'a, 'h> {
     lexed: &'a LexedBuffer<'a>,
     inner_body_base: usize,
-    host_node: &'a SyntaxNode,
+    host_node: &'a mut LazyHostNode<'h>,
     is_macro_source: bool,
     allowlisted_pure_macro: bool,
     lazy_source_kind: &'a mut Option<FragmentSourceKind>,
@@ -711,7 +710,7 @@ struct ExtractCtx<'a> {
     fragments_added: &'a mut usize,
 }
 
-impl ExtractCtx<'_> {
+impl ExtractCtx<'_, '_> {
     #[inline]
     fn over_budget(&mut self) -> bool {
         if *self.budget_used > self.max_budget {
@@ -742,7 +741,7 @@ impl ExtractCtx<'_> {
     }
 }
 
-fn extract_range_recursive(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth: usize) {
+fn extract_range_recursive(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, depth: usize) {
     if depth > MAX_FRAGMENT_DEPTH || ctx.over_budget() {
         return;
     }
@@ -784,7 +783,7 @@ fn extract_range_recursive(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth:
 }
 
 fn extract_segment(
-    ctx: &mut ExtractCtx<'_>,
+    ctx: &mut ExtractCtx<'_, '_>,
     seg: Range<usize>,
     depth: usize,
     already_tried_lookahead: bool,
@@ -867,7 +866,11 @@ fn extract_segment(
     descend_into_bracket_groups(ctx, lo..hi, depth + 1);
 }
 
-fn descend_into_bracket_groups(ctx: &mut ExtractCtx<'_>, range: Range<usize>, next_depth: usize) {
+fn descend_into_bracket_groups(
+    ctx: &mut ExtractCtx<'_, '_>,
+    range: Range<usize>,
+    next_depth: usize,
+) {
     if next_depth > MAX_FRAGMENT_DEPTH {
         return;
     }
@@ -1004,7 +1007,7 @@ fn skip_leading_inner_attrs(
 }
 
 /// O(1) first-token / second-token / last-token lookahead entry-point selector.
-fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth: usize) -> bool {
+fn try_parse_lookahead(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, depth: usize) -> bool {
     let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
         return false;
     };
@@ -1100,7 +1103,7 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth: usi
 }
 
 fn try_parse_and_record(
-    ctx: &mut ExtractCtx<'_>,
+    ctx: &mut ExtractCtx<'_, '_>,
     range: Range<usize>,
     entry: FragmentEntryPoint,
 ) -> bool {
@@ -1162,10 +1165,11 @@ fn try_parse_and_record(
             }
             *ctx.fragments_added += 1;
             let source_kind = ctx.source_kind();
+            let host_node = ctx.host_node.get();
             ctx.scratch.macro_out.push(ExtractedFragment {
                 root,
                 body_offset: ctx.inner_body_base + byte_start,
-                host_node: ctx.host_node.clone(),
+                host_node,
                 intermediate_hosts: Vec::new(),
                 source_kind,
                 inherited_in_const: None,
