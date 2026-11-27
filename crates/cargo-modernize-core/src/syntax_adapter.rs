@@ -1,4 +1,4 @@
-//! Exclusive thin adapter over `ra_ap_syntax` and `ra_ap_parser` (`=0.0.352`).
+//! Exclusive thin adapter over `ra_ap_syntax`, `ra_ap_parser` (`=0.0.352`), and `rowan` (`=0.17.0`).
 //!
 //! Per `AGENTS.md`, no other module in `cargo-modernize-core` or `cargo-modernize` may import
 //! `ra_ap_syntax` or `ra_ap_parser` directly. All syntax tree types, lexer slices,
@@ -827,6 +827,10 @@ pub(crate) fn scan_green_tree_summary(
                 let k_idx = kind as usize;
                 if k_idx < 512 {
                     out.token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
+                }
+                if kind == SyntaxKind::EQ2 {
+                    let eq_idx = SyntaxKind::EQ as usize;
+                    out.token_kinds[eq_idx / 64] |= 1u64 << (eq_idx % 64);
                 }
                 match kind {
                     k if is_ident_like(k) => {
@@ -3307,6 +3311,10 @@ pub(crate) fn parse_source_file_lazy<'a>(
                 if k_idx < 512 {
                     summary.token_kinds[k_idx / 64] |= 1u64 << (k_idx % 64);
                 }
+                if kind == SyntaxKind::EQ2 {
+                    let eq_idx = SyntaxKind::EQ as usize;
+                    summary.token_kinds[eq_idx / 64] |= 1u64 << (eq_idx % 64);
+                }
             }
             Step::FloatSplit { ends_in_dot } => {
                 saw_float_split = true;
@@ -4904,7 +4912,9 @@ pub(crate) mod ast_utils {
             return None;
         }
         let tail = stmts.last()?;
-        if !ast::Expr::can_cast(tail.kind()) {
+        if !ast::Expr::can_cast(tail.kind())
+            || tail.children().any(|c| c.kind() == SyntaxKind::ATTR)
+        {
             return None;
         }
         let prev = &stmts[stmts.len() - 2];
@@ -4935,11 +4945,17 @@ pub(crate) mod ast_utils {
             return None;
         }
         let only = &inner_stmts[0];
+        if only.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return None;
+        }
         let ret_node = if only.kind() == SyntaxKind::EXPR_STMT {
             only.first_child()?
         } else {
             only.clone()
         };
+        if ret_node.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return None;
+        }
         let ret_expr = ast::ReturnExpr::cast(ret_node)?;
         let ret_val = ret_expr.expr()?.syntax().clone();
         let span = TextRange::new(non_attr_range(prev).start(), tail.text_range().end());

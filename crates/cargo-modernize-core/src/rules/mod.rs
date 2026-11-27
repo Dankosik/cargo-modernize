@@ -220,18 +220,20 @@ pub(crate) fn filter_ident_table() -> &'static CompiledIdentTable {
             }
         }
         // Extra structural prefilter idents queried via `FileTokenSummary::has_filter_ident`.
-        for &extra_ident in &["matches"] {
-            if !map.contains_key(extra_ident) {
-                debug_assert!(
-                    (next as usize) < 512,
-                    "filter_ident_table exceeded 512 distinct idents; widen ident_bits"
-                );
-                CompiledIdentTable::register_mask(
-                    &mut first_byte_len_mask,
-                    &mut last_byte_len_mask,
-                    extra_ident,
-                );
-                map.insert(extra_ident, next);
+        let extra_ident = "matches";
+        if !map.contains_key(extra_ident) {
+            debug_assert!(
+                (next as usize) < 512,
+                "filter_ident_table exceeded 512 distinct idents; widen ident_bits"
+            );
+            CompiledIdentTable::register_mask(
+                &mut first_byte_len_mask,
+                &mut last_byte_len_mask,
+                extra_ident,
+            );
+            map.insert(extra_ident, next);
+            #[cfg(test)]
+            {
                 next = next.saturating_add(1);
             }
         }

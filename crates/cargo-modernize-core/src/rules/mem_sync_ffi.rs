@@ -533,6 +533,29 @@ fn check_ptr_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(cast) = ast::CastExpr::cast(n.clone()) else {
         return;
     };
+    // Skip chained pointer-reinterpreting casts like `(&arr as *const c_int) as *const T`:
+    // the outer raw-pointer cast indicates type punning where `ptr::from_ref::<c_int>(&arr)`
+    // breaks compilation (`E0308`) when `arr` is an array or different type.
+    let mut cur = n.clone();
+    while let Some(parent) = cur.parent() {
+        if parent.kind() == SyntaxKind::PAREN_EXPR {
+            cur = parent;
+            continue;
+        }
+        if let Some(outer_cast) = ast::CastExpr::cast(parent)
+            && outer_cast.expr().is_some_and(|e| e.syntax() == &cur)
+            && outer_cast
+                .ty()
+                .is_some_and(|t| ast::PtrType::can_cast(t.syntax().kind()))
+        {
+            ctx.reject(
+                n,
+                "chained raw-pointer cast indicates type punning; keep `as` or use `.cast()`",
+            );
+            return;
+        }
+        break;
+    }
     let (Some(expr), Some(ty)) = (cast.expr(), cast.ty()) else {
         return;
     };
@@ -617,7 +640,7 @@ fn check_ptr_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const PTR_ADDR_EQ: RuleSpec = RuleSpec {
     id: "ptr-addr-eq",
     root_kinds: &[SyntaxKind::BIN_EXPR],
-    filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::EQ2]),
+    filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::EQ]),
     check: check_ptr_addr_eq,
 };
 

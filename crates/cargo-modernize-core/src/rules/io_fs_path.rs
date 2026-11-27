@@ -151,15 +151,20 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 }
             }
         }
+        // Reject if either statement carries outer or inner attributes (e.g. `#[cfg(...)]` or
+        // `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `read_to_string`).
+        if win
+            .iter()
+            .any(|s| s.descendants().any(|c| c.kind() == SyntaxKind::ATTR))
+        {
+            continue;
+        }
         let mut_kw = if is_mutated_after_stmt_slice(&var_name, &win[1]) {
             "mut "
         } else {
             ""
         };
-        let span = TextRange::new(
-            ast_utils::non_attr_range(&win[0]).start(),
-            win[1].text_range().end(),
-        );
+        let span = TextRange::new(win[0].text_range().start(), win[1].text_range().end());
         let repl = format!(
             "let {mut_kw}{var_name} = std::io::read_to_string({})?;",
             reader.text()

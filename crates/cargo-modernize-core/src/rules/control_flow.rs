@@ -126,6 +126,16 @@ fn check_let_else(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
     } else {
+        // Expanding one `let` statement into two (`let ... else { ... }; let <lhs> = <ok_val>;`)
+        // would leave any outer attribute (e.g. `#[cfg(...)]` / `#[expect(...)]`) attached only
+        // to the first statement.
+        if ast_utils::non_attr_range(n).start() > n.text_range().start() {
+            ctx.reject(
+                n,
+                "outer attributes on `let` cannot be preserved when expanding into two statements",
+            );
+            return;
+        }
         // Fallback `let <pat> = <scrut> else { ... }; let <lhs> = <ok_val>;` leaks `<ok_val>` into the
         // enclosing scope, so ONLY allow it when `<ok_val>` is never referenced after this statement!
         if !is_unused_after_stmt_slice(&ok_val_id, n) {

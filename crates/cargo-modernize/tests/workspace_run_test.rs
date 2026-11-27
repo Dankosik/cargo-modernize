@@ -1805,3 +1805,292 @@ pub mod child;
         "expected std-once-lock on child of @generated parent:\n{rendered}"
     );
 }
+
+#[test]
+fn round3_audit_regressions_engine_rules_json_and_standalone_guidelines() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[workspace]
+members = ["crates/app"]
+resolver = "3"
+"#,
+    );
+    write_file_all(
+        &ws.join("crates/app/Cargo.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+"#,
+    );
+    write_file_all(
+        &ws.join("crates/app/src/lib.rs"),
+        r#"pub mod cases;
+pub mod ptr_macro;
+"#,
+    );
+    // [P1-2] `ptr-addr-eq` inside `assert!` with NO `==` anywhere outside the macro.
+    write_file_all(
+        &ws.join("crates/app/src/ptr_macro.rs"),
+        r#"pub fn same_ptr(a: &u32, b: &u32) {
+    assert!(a as *const u32 as *const () == b as *const u32 as *const ());
+}
+"#,
+    );
+    write_file_all(
+        &ws.join("crates/app/src/cases.rs"),
+        r#"use std::hash::{BuildHasher, Hash, Hasher};
+use std::io::Read;
+
+/// ```
+/// fn doc_let_else(opt: Option<u32>) {
+///     let x = match opt {
+///         Some(v) => v,
+///         None => return,
+///     };
+///     let _ = x;
+/// }
+/// ```
+pub fn io_read_cfg_must_not_fire(mut r: &[u8]) -> std::io::Result<String> {
+    #[cfg(unix)]
+    let mut s = String::with_capacity(64);
+    #[cfg(not(unix))]
+    let mut s = String::new();
+    r.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub enum Choice {
+    A(u32),
+    B(u32),
+    None,
+}
+
+pub fn let_else_or_pat_parenthesized(c: Choice) -> u32 {
+    let v = match c {
+        Choice::A(v) | Choice::B(v) => v,
+        Choice::None => return 0,
+    };
+    v
+}
+
+pub fn let_else_cfg_two_stmt_rejected(c: Choice) -> u32 {
+    #[cfg(unix)]
+    let x = match c {
+        Choice::A(v) | Choice::B(v) => v,
+        Choice::None => return 0,
+    };
+    #[cfg(unix)]
+    return x;
+    #[cfg(not(unix))]
+    return 1;
+}
+
+pub fn build_hasher_cfg_rejected<B: BuildHasher>(b1: &B, b2: &B, x: u32) -> u64 {
+    #[cfg(unix)]
+    let mut h = b1.build_hasher();
+    #[cfg(not(unix))]
+    let mut h = b2.build_hasher();
+    x.hash(&mut h);
+    h.finish()
+}
+
+pub struct StatefulHasher<B: BuildHasher> {
+    pub state: B,
+    pub counter: u64,
+}
+
+impl<B: BuildHasher> StatefulHasher<B> {
+    fn next_val(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+
+    pub fn hash_next_rejected(&mut self) -> u64 {
+        let mut h = self.state.build_hasher();
+        self.next_val().hash(&mut h);
+        h.finish()
+    }
+}
+
+pub fn bool_ok_or_tail_attr_rejected(ok: bool) -> Result<(), &'static str> {
+    if !ok {
+        return Err("bad");
+    }
+    #[allow(clippy::unnecessary_wraps)]
+    Ok(())
+}
+
+pub struct Padded {
+    pub pad: [i32; 4],
+    pub scalar: i32,
+}
+
+impl Padded {
+    pub fn chained_cast_rejected(&self) -> *const u8 {
+        (&self.pad) as *const i32 as *const u8
+    }
+
+    #[allow(clippy::borrow_as_ptr)]
+    pub fn allowed_by_borrow_as_ptr(&self) -> *const i32 {
+        (&self.scalar) as *const i32
+    }
+
+    pub fn plain_cast_fires(&self) -> *const i32 {
+        (&self.scalar) as *const i32
+    }
+}
+
+pub const TEST_CMD: &str = "cargo test -- --nocapture";
+"#,
+    );
+    // [P2-7] Standalone nested crate outside `[workspace].members`.
+    write_file_all(
+        &ws.join("examples/legacy/Cargo.toml"),
+        r#"[package]
+name = "legacy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+"#,
+    );
+    write_file_all(&ws.join("examples/legacy/src/lib.rs"), "pub fn old() {}\n");
+
+    let out = Command::new(cargo_modernize_bin())
+        .current_dir(ws)
+        .args(["--ignore-clippy-conf-dir", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let msgs: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &serde_json::Value| v["reason"] == "compiler-message")
+        .collect();
+
+    let rule_ids: Vec<&str> = msgs
+        .iter()
+        .filter_map(|v| v["modernize"]["rule_id"].as_str())
+        .collect();
+
+    // [P1-2] ptr-addr-eq inside assert! fires without external `==`.
+    assert!(
+        rule_ids.contains(&"ptr-addr-eq"),
+        "expected ptr-addr-eq inside assert!; got: {rule_ids:?}"
+    );
+    // [P0-2] io-read-to-string under #[cfg] rejected.
+    assert!(
+        !rule_ids.contains(&"io-read-to-string"),
+        "io-read-to-string must not fire on #[cfg]-gated window; got: {rule_ids:?}"
+    );
+    // [P1-4] build-hasher-hash-one under #[cfg] and &self/&mut self call rejected.
+    assert!(
+        !rule_ids.contains(&"build-hasher-hash-one"),
+        "build-hasher-hash-one must not fire on #[cfg] or call key; got: {rule_ids:?}"
+    );
+    // [P1-6] bool-ok-or with attribute on tail Ok(()) rejected.
+    assert!(
+        !rule_ids.contains(&"bool-ok-or"),
+        "bool-ok-or must not fire when tail has outer attribute; got: {rule_ids:?}"
+    );
+
+    // [P1-5] & [P2-1] ptr-from-ref fires ONLY on `plain_cast_fires` (1 site).
+    let ptr_findings: Vec<&serde_json::Value> = msgs
+        .iter()
+        .filter(|v| v["modernize"]["rule_id"] == "ptr-from-ref")
+        .collect();
+    assert_eq!(
+        ptr_findings.len(),
+        1,
+        "expected exactly 1 ptr-from-ref finding, got: {ptr_findings:#?}"
+    );
+
+    // [P1-1] Multiline doc-example let-else replacement preserves `/// ` prefixes.
+    let doc_let_else = msgs
+        .iter()
+        .find(|v| {
+            v["modernize"]["rule_id"] == "let-else"
+                && v["modernize"]["origin"]["kind"] == "doc_example"
+        })
+        .expect("expected doc_example let-else finding");
+    let doc_repl = doc_let_else["message"]["children"][0]["spans"][0]["suggested_replacement"]
+        .as_str()
+        .expect("expected suggested_replacement on doc let-else");
+    assert!(
+        doc_repl.contains("\n/// "),
+        "multiline doc replacement must preserve `/// ` prefix, got:\n{doc_repl}"
+    );
+
+    // [P1-3] Non-doc let-else fires ONLY on `let_else_or_pat_parenthesized` with parens around OR_PAT.
+    let ast_let_else: Vec<&serde_json::Value> = msgs
+        .iter()
+        .filter(|v| {
+            v["modernize"]["rule_id"] == "let-else" && v["modernize"]["origin"]["kind"] == "ast"
+        })
+        .collect();
+    assert_eq!(
+        ast_let_else.len(),
+        1,
+        "expected exactly 1 ast let-else (cfg 2-stmt must be rejected): {ast_let_else:#?}"
+    );
+    let or_pat_repl =
+        ast_let_else[0]["message"]["children"][0]["spans"][0]["suggested_replacement"]
+            .as_str()
+            .expect("expected suggested_replacement on OR_PAT let-else");
+    assert!(
+        or_pat_repl.starts_with("let (Choice::A(v) | Choice::B(v)) = c else"),
+        "top-level OR_PAT in let-else must be parenthesized, got:\n{or_pat_repl}"
+    );
+
+    // [P2-2] Text rule JSON finding preserves non-empty `modernize.requires`.
+    let text_msg = msgs
+        .iter()
+        .find(|v| v["modernize"]["rule_id"] == "libtest-no-capture")
+        .expect("expected libtest-no-capture finding");
+    assert_eq!(
+        text_msg["modernize"]["requires"],
+        serde_json::json!(["1.88::note::libraries::pr139224"]),
+        "text rule JSON must preserve requires"
+    );
+
+    // [P2-3] `explain os-str-display` is compact (pre-existing OsStr impls trimmed).
+    let explain_out = Command::new(cargo_modernize_bin())
+        .args(["explain", "os-str-display"])
+        .output()
+        .unwrap();
+    assert!(explain_out.status.success());
+    let explain_txt = String::from_utf8(explain_out.stdout).unwrap();
+    assert!(
+        explain_txt.len() < 4000 && explain_txt.lines().count() < 80,
+        "explain os-str-display too large: {} bytes / {} lines",
+        explain_txt.len(),
+        explain_txt.lines().count()
+    );
+
+    // [P2-7] `-p legacy guidelines list` resolves standalone nested crate MSRV 1.70 / Ed 2021.
+    let guide_out = Command::new(cargo_modernize_bin())
+        .current_dir(ws)
+        .args(["-p", "legacy", "guidelines", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        guide_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&guide_out.stderr)
+    );
+    let guide_txt = String::from_utf8(guide_out.stdout).unwrap();
+    assert!(
+        guide_txt.contains("msrv <= 1.70") && guide_txt.contains("edition <= 2021"),
+        "expected standalone crate bounds (1.70 / 2021), got:\n{guide_txt}"
+    );
+}

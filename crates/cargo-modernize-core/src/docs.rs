@@ -99,6 +99,31 @@ impl ExtractedDocBlock {
         Some((body_start..body_end, crosses_hidden_line))
     }
 
+    /// Returns the exact doc-comment line prefix (e.g. `"    /// "`, `"//! "`, `" * "`) on the
+    /// starting line of `tree_range` in `body`, used to keep multiline replacements inside
+    /// rustdoc comments valid. Returns `None` on block-comment opener lines (`/**` / `/*!`).
+    pub(crate) fn continuation_prefix<'a>(
+        &self,
+        body: &'a str,
+        tree_range: TextRange,
+    ) -> Option<&'a str> {
+        let raw_start = usize::from(tree_range.start());
+        if raw_start < self.wrapper_prefix_len || self.lines.is_empty() {
+            return None;
+        }
+        let ex_start = raw_start - self.wrapper_prefix_len;
+        let start_line_idx = self.find_line_for_offset(ex_start, false)?;
+        let s_line = &self.lines[start_line_idx];
+        let code_start = s_line.body_code_range.start;
+        let before = body.get(..code_start)?;
+        let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
+        let prefix = body.get(line_start..code_start)?;
+        if prefix.contains("/*") {
+            return None;
+        }
+        Some(prefix)
+    }
+
     fn find_line_for_offset(&self, ex_offset: usize, is_end: bool) -> Option<usize> {
         let idx = self
             .lines

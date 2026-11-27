@@ -501,7 +501,12 @@ pub(crate) fn format_let_else(
     diverge_indent: &str,
     edition: RustEdition,
 ) -> String {
-    let pat_txt = pat.text().to_string();
+    let pat_raw = pat.text().to_string();
+    let pat_txt = if pat.kind() == SyntaxKind::OR_PAT {
+        format!("({pat_raw})")
+    } else {
+        pat_raw
+    };
     let scrut_raw = scrut.text().to_string();
     let scrut_reindented = reindent_multiline_expr(scrut_raw.trim(), scrut_indent, indent, edition);
     let already_parens = scrut.kind() == SyntaxKind::PAREN_EXPR;

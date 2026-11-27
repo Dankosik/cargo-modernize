@@ -315,15 +315,46 @@ fn evaluate_emission(
     // 8. 2-step syntax post-validation for rendered replacement
     let enclosing_macro_range = env.coord.enclosing_macro_disk_range(env.raw_text);
     let suggested_replacement = em.replacement.and_then(|repl| {
-        validate_replacement(
+        if !validate_replacement(
             env.raw_text,
             disk_range.clone(),
             &repl,
             env.edition,
             em.replacement_kind,
             enclosing_macro_range,
-        )
-        .then_some(repl)
+        ) {
+            return None;
+        }
+        if let FindingOrigin::DocExample {
+            crosses_hidden_line,
+            ..
+        } = origin
+            && repl.contains('\n')
+        {
+            if crosses_hidden_line {
+                return None;
+            }
+            let prefix = env.coord.doc_continuation_prefix(em.tree_range)?;
+            let eol = if env
+                .raw_text
+                .get(disk_range.clone())
+                .is_some_and(|s| s.contains("\r\n"))
+            {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let mut prefixed = String::with_capacity(repl.len() + prefix.len() * 4);
+            for (idx, line) in repl.split('\n').enumerate() {
+                if idx > 0 {
+                    prefixed.push_str(eol);
+                    prefixed.push_str(prefix);
+                }
+                prefixed.push_str(line.strip_suffix('\r').unwrap_or(line));
+            }
+            return Some(prefixed);
+        }
+        Some(repl)
     });
 
     // 9. Check notes, `dbg!` cap, proc-macro `introduces_new_syntax` cap, and `Applicability`
@@ -384,10 +415,19 @@ fn evaluate_emission(
                     .to_string(),
             );
         }
+        if skeleton_flags.has_non_hole_comments {
+            notes.push("span contains inline comments that would be dropped".to_string());
+        }
+        if skeleton_flags.has_inner_expect {
+            notes.push("span contains inner #[expect(...)] attribute".to_string());
+        }
+        if skeleton_flags.has_inner_other_attr {
+            notes.push("span contains inner attribute".to_string());
+        }
     }
 
     // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
-    // rule with a replacement is downgraded by macro/attr/doc origins, comments, attributes, or `&`.
+    // rule with a replacement is downgraded by macro/attr/doc origins or `&`/UFCS.
     if suggested_replacement.is_some()
         && meta.earned == Some(Applicability::MachineApplicable)
         && meta.behavior.is_none()
@@ -411,15 +451,6 @@ fn evaluate_emission(
                 notes.push("inside rustdoc code example".to_string());
             }
             _ => {}
-        }
-        if skeleton_flags.has_non_hole_comments {
-            notes.push("span contains inline comments that would be dropped".to_string());
-        }
-        if skeleton_flags.has_inner_expect {
-            notes.push("span contains inner #[expect(...)] attribute".to_string());
-        }
-        if skeleton_flags.has_inner_other_attr {
-            notes.push("span contains inner attribute".to_string());
         }
         if skeleton_flags.under_ref_expr {
             notes.push("matched expression is directly borrowed (`&...`)".to_string());

@@ -840,12 +840,9 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         }
 
-        // Reject if any statement carries inner attributes (note `ra_ap_parser` attaches outer
-        // attributes on expression statements to the inner expression node, not `EXPR_STMT`).
-        let win0_start = ast_utils::non_attr_range(&win[0]).start();
-        if win[0]
-            .descendants()
-            .any(|c| c.kind() == SyntaxKind::ATTR && c.text_range().start() >= win0_start)
+        // Reject if any collapsed statement carries outer or inner attributes (e.g. `#[cfg(...)]`
+        // or `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `win[1..=2]`).
+        if win[0].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
             || win[1].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
             || win[2].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
         {
@@ -887,6 +884,25 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         };
         if ast_utils::mentions_ident(&key_node, &h_name) {
+            continue;
+        }
+        // Evaluating `key_node` inside `bh_recv.hash_one(&key_node)` borrows `bh_recv` across the
+        // evaluation of `key_node`; reject call/block/macro/await expressions that could mutably
+        // borrow the same owner (e.g. `self.state.hash_one(&self.next_val())` -> E0502).
+        if key_node.descendants().any(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::CALL_EXPR
+                    | SyntaxKind::METHOD_CALL_EXPR
+                    | SyntaxKind::MACRO_EXPR
+                    | SyntaxKind::BLOCK_EXPR
+                    | SyntaxKind::AWAIT_EXPR
+            )
+        }) {
+            ctx.reject(
+                &win[1],
+                "hash key expression contains a call/block that may conflict with borrowing the `BuildHasher` receiver",
+            );
             continue;
         }
 
@@ -954,7 +970,7 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         }
 
-        let span = TextRange::new(win0_start, win[2].text_range().end());
+        let span = TextRange::new(win[0].text_range().start(), win[2].text_range().end());
         let holes = vec![bh_recv.text_range(), key_node.text_range()];
         if stmt_list_has_dropped_comment(n, span, &holes) {
             ctx.reject(

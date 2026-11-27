@@ -9,9 +9,9 @@
 
 ## What It Does
 
-1. **Open Knowledge Catalog (`cargo-modernize-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.100`), 100% triage coverage (`1.64`–`1.100`, 1,838 records), and **122 modernization entries**:
-   - **`C1` / `C3` executable rules (71 total)**: 63 Rust CST rules (`30` `C1` + `33` `C3` across `1.64`–`1.100`), 6 structural `Cargo.toml` manifest rules (complementary to Cargo 1.100's native `[lints.cargo]`), and 2 non-Rust text rules (`libtest-no-capture`, `cargo-build-warnings`).
-   - **`C4` type-wall guidelines (51 total)**: rich before/after examples, behavioral edge cases, and `rust-clippy` candidate notes for type-dependent idioms (`!` (`never-type`), `Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, `div_ceil`, `midpoint`, strict provenance, `async fn` in traits, `core::error::Error`, etc.).
+1. **Open Knowledge Catalog (`cargo-modernize-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.100`), 100% triage coverage (`1.64`–`1.100`, 1,837 records), and **132 modernization entries**:
+   - **`C1` / `C3` executable rules (75 total)**: 67 Rust CST rules (`32` `C1` + `35` `C3` across `1.64`–`1.100`), 6 structural `Cargo.toml` manifest rules (complementary to Cargo 1.100's native `[lints.cargo]`), and 2 non-Rust text rules (`libtest-no-capture`, `cargo-build-warnings`).
+   - **`C4` type-wall guidelines (57 total)**: rich before/after examples, behavioral edge cases, and `rust-clippy` candidate notes for type-dependent idioms (`!` (`never-type`), `Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, `div_ceil`, `midpoint`, strict provenance, `async fn` in traits, `core::error::Error`, etc.).
 2. **Two-Step AI Agent Workflow (`guidelines list` -> `explain`)** — Progressive disclosure that keeps agent context lean while covering 100% of `C1 + C3 + C4` idioms:
    ```sh
    cargo modernize guidelines list --since 1.88

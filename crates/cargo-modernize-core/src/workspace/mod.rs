@@ -235,6 +235,24 @@ impl WorkspaceModel {
         };
 
         let pkgs: Vec<&static_manifest::StaticGuidelinePkg> = if selected.is_empty() {
+            if !selected_packages.is_empty()
+                && let Ok(ws) = Self::discover(opts)
+            {
+                let matched: Vec<&PackageModel> = ws
+                    .packages
+                    .iter()
+                    .filter(|p| selected_packages.iter().any(|req| req == &p.name))
+                    .collect();
+                if !matched.is_empty() {
+                    let max_ed = need_edition
+                        .then(|| matched.iter().map(|p| p.edition).max())
+                        .flatten();
+                    let max_msrv = need_msrv
+                        .then(|| matched.iter().map(|p| p.basis.version).max())
+                        .flatten();
+                    return (max_msrv, max_ed);
+                }
+            }
             packages.iter().collect()
         } else {
             selected

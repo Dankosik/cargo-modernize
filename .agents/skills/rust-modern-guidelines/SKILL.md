@@ -15,7 +15,7 @@ Run `cargo modernize guidelines list` inside the target workspace so `cargo-mode
 cargo modernize guidelines list --msrv <M> --impact high
 ```
 
-- Or filter by release window with `--since 1.80` (for full catalog) or `--since 1.88` (for focused reviews of `1.88–1.100`) to keep agent context compact.
+- Omit `--since` to load the full `1.64–1.100` catalog, or filter by release window with `--since 1.80` or `--since 1.88` (for focused reviews of `1.88–1.100`) to keep agent context compact.
 - For high-leverage architectural / type-wall idioms (`!` (`never-type`), `Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, strict provenance, `async fn` in traits, `core::error::Error`), inspect `--class c4 --impact high`.
 - Machine-readable output is available via `--format json`.
 

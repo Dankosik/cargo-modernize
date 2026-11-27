@@ -898,7 +898,7 @@ pub(crate) fn write_json_report(
         rule_req_tier.insert(mr.id.as_str(), (mr.requires.as_slice(), None));
     }
     for tr in &catalog.text_rules {
-        rule_req_tier.insert(tr.spec.id.as_str(), (&[][..], None));
+        rule_req_tier.insert(tr.spec.id.as_str(), (tr.spec.requires.as_slice(), None));
     }
 
     let mut distinct_rules = BTreeSet::new();

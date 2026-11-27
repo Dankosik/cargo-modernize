@@ -1000,7 +1000,7 @@ behavior = "none"
 semver = "none"
 keep-when = "the `as` cast simultaneously performs unsized coercion or changes the pointee type, or supporting MSRV < 1.76"
 clippy-lint = [
-  { name = "clippy::ref_as_ptr", relation = "same-fix" },
+  { name = "clippy::borrow_as_ptr", relation = "same-fix" },
   { name = "clippy::ptr_cast_constness", relation = "risk" },
 ]
 before-example = """
@@ -1849,6 +1849,8 @@ before-example = """
 let buf = vec![0u8; n].into_boxed_slice();
 """
 after-example = """
-let boxed: Box<Big> = Box::write(Box::new_uninit(), Big::new()); // 1.87, safe
-let buf: Box<[u8]> = unsafe { Box::<[u8]>::new_zeroed_slice(n).assume_init() }; // 1.92
+let mut slot = Box::<Big>::new_uninit();
+let boxed: Box<Big> = unsafe { slot.as_mut_ptr().write(Big::new()); slot.assume_init() }; // 1.82
+// Rust 1.87+: let boxed: Box<Big> = Box::write(Box::new_uninit(), Big::new());
+// Rust 1.92+: let buf: Box<[u8]> = unsafe { Box::<[u8]>::new_zeroed_slice(n).assume_init() };
 """

@@ -278,10 +278,20 @@ fn default_rule_default() -> String {
 }
 
 fn parse_ver_pair(raw: &str) -> (u32, u32) {
-    let core = raw.trim().split(['-', '+']).next().unwrap_or("1.56");
+    let trimmed = raw.trim();
+    let core = trimmed
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_else(|| panic!("invalid Rust version string: `{raw}`"));
     let mut parts = core.split('.');
-    let maj: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let min: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(56);
+    let maj: u32 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("invalid major version in `{raw}`"));
+    let min: u32 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("invalid minor version in `{raw}`"));
     (maj, min)
 }
 

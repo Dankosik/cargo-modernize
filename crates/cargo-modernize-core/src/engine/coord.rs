@@ -104,6 +104,27 @@ impl CoordMapper<'_> {
         Some((disk_range, origin))
     }
 
+    pub(crate) fn doc_continuation_prefix(&self, tree_range: TextRange) -> Option<&str> {
+        match self {
+            Self::Doc {
+                bom,
+                doc_block,
+                extra_tree_offset,
+                ..
+            } => {
+                let shifted_start =
+                    u32::try_from(extra_tree_offset.checked_add(usize::from(tree_range.start()))?)
+                        .ok()?;
+                let shifted_end =
+                    u32::try_from(extra_tree_offset.checked_add(usize::from(tree_range.end()))?)
+                        .ok()?;
+                let shifted = TextRange::new(shifted_start.into(), shifted_end.into());
+                doc_block.continuation_prefix(bom.body, shifted)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn enclosing_macro_disk_range(&self, raw_text: &str) -> Option<Range<usize>> {
         match self {
             Self::Fragment {
