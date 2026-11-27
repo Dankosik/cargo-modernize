@@ -785,9 +785,7 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_>, range: Range<usize>, depth: usi
             && rest_lo < hi
             && try_parse_and_record(ctx, rest_lo..hi, FragmentEntryPoint::MacroItems)
         {
-            for idx in lo..rest_lo {
-                ctx.covered_tok[idx] = true;
-            }
+            ctx.covered_tok[lo..rest_lo].fill(true);
             for br in inner_bracks {
                 extract_range_recursive(ctx, br, depth + 1);
             }

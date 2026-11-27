@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version = "1.85"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/cargo-modernize-catalog"
 readme = "../README.md"
 keywords = ["rust", "modernize", "msrv", "catalog", "no-std"]

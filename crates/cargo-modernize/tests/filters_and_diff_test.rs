@@ -53,6 +53,17 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+fn git_file_url(path: &Path) -> String {
+    let raw = path.display().to_string();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let unix = stripped.replace('\\', "/");
+    if unix.starts_with('/') {
+        format!("file://{unix}")
+    } else {
+        format!("file:///{unix}")
+    }
+}
+
 fn make_clippy_json_line(
     file_name: &str,
     line_start: usize,
@@ -818,7 +829,7 @@ rust-version = "1.85"
     run_git(&origin_repo, &["commit", "-m", "m2"]);
 
     let shallow_dir = tmp.path().join("shallow");
-    let file_url = format!("file://{}", origin_repo.canonicalize().unwrap().display());
+    let file_url = git_file_url(&origin_repo.canonicalize().unwrap());
     run_git(
         tmp.path(),
         &[
@@ -1282,12 +1293,13 @@ pub fn dirty_wt() -> Duration {
     .to_string();
 
     let shallow_dir = tmp.path().join("shallow-clone");
+    let file_url = git_file_url(&repo);
     let clone_status = Command::new("git")
         .args([
             "clone",
             "--depth",
             "1",
-            &format!("file://{}", repo.display()),
+            &file_url,
             shallow_dir.to_str().unwrap(),
         ])
         .status()

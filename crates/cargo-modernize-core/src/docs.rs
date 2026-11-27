@@ -369,13 +369,14 @@ fn extract_fenced_blocks_from_group(
 
         // Find matching closing fence.
         let content_start_idx = i + 1;
-        let mut close_idx = None;
-        for j in content_start_idx..group.lines.len() {
-            if is_closing_fence(&group.lines[j].stripped_text, fence_ch, fence_len) {
-                close_idx = Some(j);
-                break;
-            }
-        }
+        let close_idx = group
+            .lines
+            .iter()
+            .enumerate()
+            .skip(content_start_idx)
+            .find_map(|(j, line)| {
+                is_closing_fence(&line.stripped_text, fence_ch, fence_len).then_some(j)
+            });
         let Some(end_idx) = close_idx else {
             break;
         };
