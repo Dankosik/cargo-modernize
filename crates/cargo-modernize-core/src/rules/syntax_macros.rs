@@ -5,6 +5,7 @@ use crate::preds::Tri;
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::sugg::{self, ReplacementKind};
+use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode,
     SyntaxToken, TextRange, ast, ast_utils, is_noise_kind, non_noise_tokens, parse_snippet,
@@ -108,13 +109,28 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     if let Some(m_args_raw) = extract_matches_args(&cond_expr) {
-        let Some(qual) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
-            return;
+        let leaf_name = core_m.rsplit("::").next().unwrap_or(core_m);
+        let qual = if ctx.is_imported_item(leaf_name, n, &[core_m, std_m]) {
+            leaf_name.to_string()
+        } else {
+            let Some(q) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
+                return;
+            };
+            q
         };
         let indent = ctx.line_indent(n);
         let step = sugg::indent_step(indent);
         let msg_raw = rest_msg.filter(|m| !m.trim().is_empty());
-        let is_multiline = m_args_raw.contains('\n') || msg_raw.is_some_and(|m| m.contains('\n'));
+        let single_line_len = indent.len()
+            + qual.len()
+            + 3
+            + m_args_raw.trim().len()
+            + msg_raw.map_or(0, |m| 2 + m.trim().len());
+        let is_multiline = m_args_raw.contains('\n')
+            || msg_raw.is_some_and(|m| m.contains('\n'))
+            || (single_line_len > 100
+                && (m_args_raw.contains(" if ")
+                    || matches!(ctx.coord, crate::engine::CoordMapper::Fragment { .. })));
         let repl = if is_multiline {
             let arg_indent = format!("{indent}{step}");
             let args_block = sugg::reindent_multiline_block(&m_args_raw, &arg_indent, edition);
@@ -390,6 +406,150 @@ pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
     check: check_pin_macro,
 };
 
+fn parse_pin_macro_bindings(
+    inner: &str,
+    edition: crate::syntax_adapter::RustEdition,
+) -> Option<Vec<(String, String)>> {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Form A: `tokio::pin!(a)` / `tokio::pin!(a, b)` / `pin_mut!(x)` — comma-separated identifiers.
+    let mut ident_bindings = Vec::new();
+    let mut all_idents = true;
+    let mut rest = trimmed;
+    while !rest.is_empty() {
+        let (part, next) = ast_utils::split_first_top_comma(rest, edition);
+        let part = part.trim();
+        if part.is_empty() {
+            if next.is_none() {
+                break;
+            }
+            all_idents = false;
+            break;
+        }
+        if is_valid_rust_ident(part) {
+            ident_bindings.push((part.to_string(), part.to_string()));
+        } else {
+            all_idents = false;
+            break;
+        }
+        match next {
+            Some(tail) => rest = tail.trim(),
+            None => break,
+        }
+    }
+    if all_idents && !ident_bindings.is_empty() {
+        return Some(ident_bindings);
+    }
+
+    // Form B: `tokio::pin! { let x = expr; let y = expr2; }` / `tokio::pin!(let x = expr;)`
+    let stmts_src = if trimmed.ends_with(';') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed};")
+    };
+    let parsed_stmts = parse_snippet(&stmts_src, FragmentEntryPoint::MacroStmts, edition).ok()?;
+    let mut let_bindings = Vec::new();
+    for child in parsed_stmts.children() {
+        let Some(ls) = ast::LetStmt::cast(child) else {
+            return None;
+        };
+        if ls.let_else().is_some() || ls.ty().is_some() {
+            return None;
+        }
+        let Some(ast::Pat::IdentPat(ip)) = ls.pat() else {
+            return None;
+        };
+        if ip.ref_token().is_some() || ip.pat().is_some() {
+            return None;
+        }
+        let name = ip.name()?.syntax().text().to_string();
+        let init = ls.initializer()?.syntax().text().to_string();
+        let_bindings.push((name, init));
+    }
+    (!let_bindings.is_empty()).then_some(let_bindings)
+}
+
+fn is_valid_rust_ident(s: &str) -> bool {
+    let raw = s.strip_prefix("r#").unwrap_or(s);
+    if raw.is_empty() || raw == "_" {
+        return false;
+    }
+    let mut chars = raw.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first == '_' || first.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// Returns `true` when `ident` may be used mutably in subsequent statements of the enclosing block
+/// (e.g., `&mut ident`, `ident.as_mut()`, method calls on `Pin<&mut T>`, or inside macro invocations
+/// such as `tokio::select!`). Only provably move/drop-only uses (`ident.await`, `let _ = ident;`,
+/// or bare value arguments) omit `mut` so we avoid `unused_mut` warnings under `-D warnings`.
+fn pin_binding_needs_mut(ident: &str, expr_stmt: &SyntaxNode) -> bool {
+    let Some(stmt_list) = expr_stmt
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::STMT_LIST)
+    else {
+        return true;
+    };
+    let bare = strip_raw_ident(ident);
+    let after_end = expr_stmt.text_range().end();
+    for sibling in stmt_list.children() {
+        if sibling.text_range().start() < after_end {
+            continue;
+        }
+        if !ast_utils::mentions_ident(&sibling, bare) {
+            continue;
+        }
+        // Any macro call mentioning `ident` (e.g. `tokio::select!`) may take `&mut ident`.
+        for desc in sibling.descendants() {
+            match desc.kind() {
+                SyntaxKind::MACRO_CALL => {
+                    if ast_utils::mentions_ident(&desc, bare) {
+                        return true;
+                    }
+                }
+                SyntaxKind::REF_EXPR => {
+                    if desc
+                        .children_with_tokens()
+                        .any(|e| e.kind() == SyntaxKind::MUT_KW)
+                        && desc
+                            .last_child()
+                            .is_some_and(|inner| ast_utils::mentions_ident(&inner, bare))
+                    {
+                        return true;
+                    }
+                }
+                SyntaxKind::METHOD_CALL_EXPR => {
+                    if let Some((recv, _, _)) = ast_utils::match_method_call(&desc)
+                        && ast_utils::path_eq_segments(&ast_utils::peel_parens(&recv), &[bare])
+                    {
+                        return true;
+                    }
+                }
+                SyntaxKind::BIN_EXPR => {
+                    let is_assign = desc
+                        .children_with_tokens()
+                        .any(|e| matches!(e.kind(), SyntaxKind::EQ));
+                    if is_assign
+                        && desc
+                            .first_child()
+                            .is_some_and(|lhs| ast_utils::mentions_ident(&lhs, bare))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
         return;
@@ -404,17 +564,61 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             "tokio::pin",
         ],
     );
-    if res != Tri::No {
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Reading);
-        if res == Tri::Unknown {
-            em = em.downgrade_to_check(
-                "opaque glob import in scope; verify pin macro resolves to external crate",
-            );
-        }
-        let _ = em;
+    if res == Tri::No {
+        return;
     }
+
+    // Emit an autofix when invoked directly as a statement (`EXPR_STMT { MACRO_EXPR { MACRO_CALL }, [;] }`),
+    // replacing the entire `EXPR_STMT` so neither `;`-terminated calls nor brace-delimited calls emit `;;`.
+    let stmt_replacement = (|| -> Option<(TextRange, String)> {
+        let macro_expr = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)?;
+        let expr_stmt = macro_expr
+            .parent()
+            .filter(|p| p.kind() == SyntaxKind::EXPR_STMT)?;
+        if macro_expr.children().any(|c| c.kind() == SyntaxKind::ATTR)
+            || expr_stmt.children().any(|c| c.kind() == SyntaxKind::ATTR)
+        {
+            return None;
+        }
+        let interior = super::mem_sync_ffi::macro_tt_interior(&mc)?;
+        let bindings = parse_pin_macro_bindings(&interior, ctx.edition())?;
+        let pin_macro = if ctx.is_imported_item("pin", n, &["core::pin::pin", "std::pin::pin"]) {
+            "pin".to_string()
+        } else {
+            let pin_mod = sugg::qualify_root_mod(ctx, n, "core::pin", "std::pin")?;
+            format!("{pin_mod}::pin")
+        };
+        let indent = ctx.line_indent(&expr_stmt);
+        let mut lines = Vec::with_capacity(bindings.len());
+        for (idx, (ident, init)) in bindings.iter().enumerate() {
+            let mut_kw = if pin_binding_needs_mut(ident, &expr_stmt) {
+                "mut "
+            } else {
+                ""
+            };
+            let prefix = if idx == 0 { "" } else { indent };
+            lines.push(format!(
+                "{prefix}let {mut_kw}{ident} = {pin_macro}!({init});"
+            ));
+        }
+        Some((ast_utils::non_attr_range(&expr_stmt), lines.join("\n")))
+    })();
+
+    let mut em = match stmt_replacement {
+        Some((span, repl)) => ctx
+            .emit(span, Some(repl))
+            .replacement_kind(ReplacementKind::Stmts)
+            .verified_by(VerifiedBy::Build),
+        None => ctx
+            .emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading),
+    };
+    if res == Tri::Unknown {
+        em = em.downgrade_to_check(
+            "opaque glob import in scope; verify pin macro resolves to external crate",
+        );
+    }
+    let _ = em;
 }
 
 // ============================================================================

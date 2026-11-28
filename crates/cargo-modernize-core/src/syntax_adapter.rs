@@ -1529,10 +1529,13 @@ impl<'g> GreenNodeView<'g> {
             SyntaxKind::AMP2 => {
                 let l = peel_green_parens(lhs);
                 let r = peel_green_parens(rhs);
-                if green_kind(l) == SyntaxKind::METHOD_CALL_EXPR
+                let is_sw_ew = green_kind(l) == SyntaxKind::METHOD_CALL_EXPR
                     && green_kind(r) == SyntaxKind::METHOD_CALL_EXPR
                     && GreenNodeView(l).method_call_name() == Some("starts_with")
-                    && GreenNodeView(r).method_call_name() == Some("ends_with")
+                    && GreenNodeView(r).method_call_name() == Some("ends_with");
+                if is_sw_ew
+                    || green_kind(l) == SyntaxKind::BIN_EXPR
+                    || green_kind(r) == SyntaxKind::BIN_EXPR
                 {
                     8
                 } else {
@@ -1567,7 +1570,15 @@ impl<'g> GreenNodeView<'g> {
             count += 1;
             if prev_was_let
                 && k == SyntaxKind::EXPR_STMT
-                && green_first_expr_child(n).is_some_and(|e| green_kind(e) == SyntaxKind::TRY_EXPR)
+                && green_first_expr_child(n).is_some_and(|e| {
+                    let ek = green_kind(e);
+                    ek == SyntaxKind::TRY_EXPR
+                        || (ek == SyntaxKind::METHOD_CALL_EXPR
+                            && matches!(
+                                GreenNodeView(e).method_call_name(),
+                                Some("unwrap" | "expect")
+                            ))
+                })
             {
                 has_let_then_try = true;
             }

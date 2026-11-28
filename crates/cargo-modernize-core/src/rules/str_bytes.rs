@@ -6,13 +6,16 @@ use crate::preds::{
     is_unused_after_stmt_slice, same_pure_expr,
 };
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, is_result_variant_path};
+use crate::rules::{
+    DetectorFilter, RuleCtx, RuleSpec, is_result_variant_path, pat_introduces_ident,
+};
+use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, literal_pattern_bytes,
-    parse_int_literal_node, parse_snippet, parse_string_literal_value, parse_string_token_value,
-    strip_raw_ident,
+    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils,
+    literal_pattern_bytes, parse_int_literal_node, parse_snippet, parse_string_literal_value,
+    parse_string_token_value, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -629,47 +632,76 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     args[0].text_range(),
                 ]);
         }
-    } else if let Some((lhs, rhs)) = ast_utils::match_bin_op(n, SyntaxKind::AMP2)
-        && let (Some((s1, m1, a1)), Some((s2, m2, a2))) = (
-            ast_utils::match_method_call(&lhs),
-            ast_utils::match_method_call(&rhs),
-        )
-        && strip_raw_ident(m1.text()) == "starts_with"
-        && strip_raw_ident(m2.text()) == "ends_with"
-        && a1.len() == 1
-        && a2.len() == 1
-        && same_pure_expr(&s1, &s2)
+    } else if n.kind() == SyntaxKind::BIN_EXPR
+        && ast_utils::match_bin_op(n, SyntaxKind::AMP2).is_some()
     {
-        if subtree_has_escaping_control_flow(&a2[0]) {
-            ctx.reject(
-                n,
-                "suffix pattern contains escaping control flow that previously ran only when `starts_with` was true",
-            );
+        // Only run on the outermost `&&` chain so nested `&&` pairs are inspected once.
+        if n.parent()
+            .is_some_and(|p| ast_utils::match_bin_op(&p, SyntaxKind::AMP2).is_some())
+        {
             return;
         }
-        // `s.starts_with(p) && s.ends_with(q)` is NOT equivalent to `s.strip_circumfix(p, q).is_some()`
-        // when `p` and `q` can overlap (e.g. `s = "\""` with `p = '"', q = '"'`, or `s = "aba"` with `"ab"`, `"ba"`).
-        if !patterns_cannot_overlap(&a1[0], &a2[0]) {
-            ctx.reject(
-                n,
-                "prefix and suffix patterns may overlap; `starts_with(p) && ends_with(q)` differs from `strip_circumfix(p, q).is_some()` on short overlapping inputs",
-            );
+        let terms = ast_utils::flatten_bin_op(n, SyntaxKind::AMP2);
+        if terms.len() < 2 {
             return;
         }
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.strip_circumfix({}, {}).is_some()",
-            sugg::recv(&s1),
-            sugg::reindent_node(&a1[0], target_indent, ctx),
-            sugg::reindent_node(&a2[0], target_indent, ctx)
-        );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Reading)
-            .preserved_holes(vec![
-                s1.text_range(),
-                a1[0].text_range(),
-                a2[0].text_range(),
-            ]);
+        for pair in terms.windows(2) {
+            let lhs = &pair[0];
+            let rhs = &pair[1];
+            let (Some((s1, m1, a1)), Some((s2, m2, a2))) = (
+                ast_utils::match_method_call(lhs),
+                ast_utils::match_method_call(rhs),
+            ) else {
+                continue;
+            };
+            if strip_raw_ident(m1.text()) != "starts_with"
+                || strip_raw_ident(m2.text()) != "ends_with"
+                || a1.len() != 1
+                || a2.len() != 1
+                || !same_pure_expr(&s1, &s2)
+            {
+                continue;
+            }
+            // Do not bridge across explicit parentheses like `(a && s.starts_with(p)) && s.ends_with(q)`.
+            let gap_start: usize = lhs.text_range().end().into();
+            let gap_end: usize = rhs.text_range().start().into();
+            if let Some(gap) = ctx.tree_text.get(gap_start..gap_end)
+                && gap.contains(['(', ')'])
+            {
+                continue;
+            }
+            let pair_span = TextRange::new(lhs.text_range().start(), rhs.text_range().end());
+            if subtree_has_escaping_control_flow(&a2[0]) {
+                ctx.reject(
+                    n,
+                    "suffix pattern contains escaping control flow that previously ran only when `starts_with` was true",
+                );
+                continue;
+            }
+            // `s.starts_with(p) && s.ends_with(q)` is NOT equivalent to `s.strip_circumfix(p, q).is_some()`
+            // when `p` and `q` can overlap (e.g. `s = "\""` with `p = '"', q = '"'`, or `s = "aba"` with `"ab"`, `"ba"`).
+            if !patterns_cannot_overlap(&a1[0], &a2[0]) {
+                ctx.reject(
+                    n,
+                    "prefix and suffix patterns may overlap; `starts_with(p) && ends_with(q)` differs from `strip_circumfix(p, q).is_some()` on short overlapping inputs",
+                );
+                continue;
+            }
+            let target_indent = ctx.line_indent(n);
+            let repl = format!(
+                "{}.strip_circumfix({}, {}).is_some()",
+                sugg::recv(&s1),
+                sugg::reindent_node(&a1[0], target_indent, ctx),
+                sugg::reindent_node(&a2[0], target_indent, ctx)
+            );
+            ctx.emit(pair_span, Some(repl))
+                .verified_by(VerifiedBy::Reading)
+                .preserved_holes(vec![
+                    s1.text_range(),
+                    a1[0].text_range(),
+                    a2[0].text_range(),
+                ]);
+        }
     }
 }
 
@@ -1069,6 +1101,10 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     };
+    if let Some(reason) = non_vec_u8_expr_reason(&owned, n) {
+        ctx.reject(n, reason);
+        return;
+    }
     if let Some(ident) = extract_binding_ident_str(&owned)
         && !is_unused_after_stmt_slice(&ident, n)
     {
@@ -1086,6 +1122,145 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![owned.text_range()]);
+}
+
+fn type_is_non_vec_u8(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::RefType(_) | ast::Type::ArrayType(_) | ast::Type::SliceType(_) => true,
+        ast::Type::PathType(pt) => pt
+            .path()
+            .and_then(|p| extract_path_segments(p.syntax()))
+            .and_then(|(_, segs)| segs.last().cloned())
+            .is_some_and(|leaf| {
+                matches!(
+                    leaf.as_str(),
+                    "Bytes"
+                        | "BytesMut"
+                        | "Cow"
+                        | "Box"
+                        | "Arc"
+                        | "Rc"
+                        | "SmallVec"
+                        | "TinyVec"
+                        | "ArrayVec"
+                )
+            }),
+        _ => false,
+    }
+}
+
+fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
+    let mut cur = ast_utils::peel_parens(expr);
+    loop {
+        if let Some(te) = ast::TryExpr::cast(cur.clone())
+            && let Some(inner) = te.expr()
+        {
+            cur = ast_utils::peel_parens(inner.syntax());
+            continue;
+        }
+        if let Some(ae) = ast::AwaitExpr::cast(cur.clone())
+            && let Some(inner) = ae.expr()
+        {
+            cur = ast_utils::peel_parens(inner.syntax());
+            continue;
+        }
+        if let Some((recv, m, _)) = ast_utils::match_method_call(&cur)
+            && matches!(strip_raw_ident(m.text()), "unwrap" | "expect" | "clone")
+        {
+            cur = ast_utils::peel_parens(&recv);
+            continue;
+        }
+        break;
+    }
+    if let Some((_, m, _)) = ast_utils::match_method_call(&cur)
+        && matches!(
+            strip_raw_ident(m.text()),
+            "to_bytes"
+                | "freeze"
+                | "split_to"
+                | "split_off"
+                | "copy_to_bytes"
+                | "slice"
+                | "as_bytes"
+                | "into_bytes_mut"
+                | "into_boxed_slice"
+        )
+    {
+        return true;
+    }
+    if let Some((callee, _)) = ast_utils::match_call(&cur)
+        && let Some((_, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
+        && segs.len() >= 2
+        && matches!(
+            segs[segs.len() - 2].as_str(),
+            "Bytes" | "BytesMut" | "Cow" | "SmallVec" | "TinyVec" | "ArrayVec"
+        )
+    {
+        return true;
+    }
+    false
+}
+
+fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+    if expr_produces_non_vec_u8(owned) {
+        return Some(
+            "argument expression produces a non-`Vec<u8>` byte container (e.g. `Bytes` / `BytesMut`)"
+                .to_string(),
+        );
+    }
+    let ident = extract_binding_ident_str(owned)?;
+    let site_start = site.text_range().start();
+    for anc in site.ancestors() {
+        if anc.kind() == SyntaxKind::STMT_LIST {
+            let mut found = None;
+            for stmt in anc.children() {
+                if stmt.text_range().start() >= site_start {
+                    break;
+                }
+                if let Some(ls) = ast::LetStmt::cast(stmt)
+                    && ls
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                {
+                    found = Some(ls);
+                }
+            }
+            if let Some(ls) = found {
+                if ls.ty().is_some_and(|ty| type_is_non_vec_u8(&ty)) {
+                    return Some(format!(
+                        "`{ident}` has a non-`Vec<u8>` type annotation and cannot be passed directly to `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                if ls
+                    .initializer()
+                    .is_some_and(|init| expr_produces_non_vec_u8(init.syntax()))
+                {
+                    return Some(format!(
+                        "`{ident}` is initialized by a non-`Vec<u8>` byte container (e.g. `Bytes` / `BytesMut`)"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(fn_node) = ast::Fn::cast(anc.clone()) {
+            if let Some(pl) = fn_node.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        if param.ty().is_some_and(|ty| type_is_non_vec_u8(&ty)) {
+                            return Some(format!(
+                                "parameter `{ident}` has a non-`Vec<u8>` type annotation"
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+            break;
+        }
+    }
+    None
 }
 
 // ============================================================================

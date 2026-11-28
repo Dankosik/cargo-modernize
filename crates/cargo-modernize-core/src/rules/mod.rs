@@ -466,6 +466,11 @@ impl CompiledSpecInfo {
                 16 => &[SyntaxKind::BIN_EXPR],
                 _ => &[],
             },
+            SyntaxKind::WHILE_EXPR if self.if_expr_mask == 1 => &[
+                SyntaxKind::LET_EXPR,
+                SyntaxKind::IF_EXPR,
+                SyntaxKind::BREAK_EXPR,
+            ],
             SyntaxKind::BIN_EXPR => match self.bin_expr_mask {
                 1 => &[SyntaxKind::PREFIX_EXPR],
                 2 => &[SyntaxKind::CAST_EXPR],
@@ -475,11 +480,7 @@ impl CompiledSpecInfo {
             },
             SyntaxKind::STMT_LIST => match self.stmt_list_mask {
                 1 => &[SyntaxKind::IF_EXPR, SyntaxKind::RETURN_EXPR],
-                2 => &[
-                    SyntaxKind::LET_STMT,
-                    SyntaxKind::TRY_EXPR,
-                    SyntaxKind::METHOD_CALL_EXPR,
-                ],
+                2 => &[SyntaxKind::LET_STMT],
                 4 => &[SyntaxKind::LET_STMT, SyntaxKind::METHOD_CALL_EXPR],
                 _ => &[],
             },
@@ -539,7 +540,7 @@ fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
         "nonzero-min-max" | "nonzero-const-block" | "c-str-literals" => &["unwrap", "expect"],
         "int-lowest-highest-one" => &["then"],
         "result-flatten" => &["and_then"],
-        "map-or-default" => &["unwrap_or_default", "map_or_else"],
+        "map-or-default" => &["unwrap_or_default", "map_or_else", "map_or"],
         "option-is-none-or" | "option-is-some-and" => &["map_or", "unwrap_or"],
         "option-get-or-insert-default" => &["get_or_insert_with"],
         "option-as-slice" => &["map_or", "unwrap_or", "unwrap_or_default"],
@@ -981,6 +982,38 @@ impl<'a> RuleCtx<'a> {
                     Tri::No
                 }
             }
+        }
+    }
+
+    /// Resolves bare `ident` in lexical scope against canonical `targets` (e.g. `use std::assert_matches;`
+    /// or `use core::pin::pin;`). Returns `true` when `ident` already resolves cleanly to one of `targets`.
+    pub(crate) fn is_imported_item(
+        &self,
+        ident: &str,
+        at_node: &SyntaxNode,
+        targets: &[&str],
+    ) -> bool {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at_in_context(
+            false,
+            &[ident],
+            anchor,
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let reexports = ReexportsTable::builtin();
+                targets.iter().any(|t| reexports.matches_target(&actual, t))
+            }
+            Res::Local | Res::Unknown => false,
         }
     }
 
@@ -2068,7 +2101,7 @@ pub fn demo(
             assert_eq!(meta(id).crate_tier, CrateTier::Std, "`{id}` tier");
         }
         assert_eq!(meta("result-option-inspect").default, RuleDefault::Off);
-        assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Reading));
+        assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Build));
         assert_eq!(
             meta("uint-bit-width").verified_by,
             Some(VerifiedBy::Reading)

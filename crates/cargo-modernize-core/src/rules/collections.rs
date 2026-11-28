@@ -493,6 +493,74 @@ pub(crate) const VEC_FROM_FN: RuleSpec = RuleSpec {
     check: check_vec_from_fn,
 };
 
+fn extract_enclosing_vec_type(collect_node: &SyntaxNode) -> Option<ast::Type> {
+    let mut cur = collect_node.clone();
+    loop {
+        let parent = cur.parent()?;
+        match parent.kind() {
+            SyntaxKind::PAREN_EXPR => {
+                cur = parent;
+            }
+            SyntaxKind::LET_STMT => {
+                let ls = ast::LetStmt::cast(parent)?;
+                let init = ls.initializer()?;
+                if init.syntax() == &cur {
+                    return ls.ty();
+                }
+                return None;
+            }
+            SyntaxKind::RETURN_EXPR => {
+                let ret = ast::ReturnExpr::cast(parent.clone())?;
+                if ret.expr().is_some_and(|e| e.syntax() == &cur) {
+                    for anc in parent.ancestors().skip(1) {
+                        if let Some(f) = ast::Fn::cast(anc.clone()) {
+                            return f.ret_type().and_then(|rt| rt.ty());
+                        }
+                        if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+                            return cl.ret_type().and_then(|rt| rt.ty());
+                        }
+                        if anc.kind() == SyntaxKind::BLOCK_EXPR
+                            && anc
+                                .children_with_tokens()
+                                .any(|el| el.kind() == SyntaxKind::ASYNC_KW)
+                        {
+                            return None;
+                        }
+                    }
+                }
+                return None;
+            }
+            SyntaxKind::STMT_LIST => {
+                let tail = parent.last_child()?;
+                if tail != cur {
+                    return None;
+                }
+                let blk = parent.parent()?;
+                if blk.kind() != SyntaxKind::BLOCK_EXPR {
+                    return None;
+                }
+                if blk.children_with_tokens().any(|el| {
+                    matches!(
+                        el.kind(),
+                        SyntaxKind::ASYNC_KW | SyntaxKind::TRY_KW | SyntaxKind::CONST_KW
+                    )
+                }) {
+                    return None;
+                }
+                let blk_parent = blk.parent()?;
+                if let Some(f) = ast::Fn::cast(blk_parent.clone()) {
+                    return f.ret_type().and_then(|rt| rt.ty());
+                }
+                if let Some(cl) = ast::ClosureExpr::cast(blk_parent) {
+                    return cl.ret_type().and_then(|rt| rt.ty());
+                }
+                cur = blk;
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     use crate::syntax_adapter::ast::RangeItem;
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
@@ -501,65 +569,8 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if strip_raw_ident(m.text()) != "collect" || !args.is_empty() {
         return;
     }
-    // Require explicit `collect::<Vec<_>>()` / `collect::<std::vec::Vec<T>>()` turbofish!
-    // Must strictly match a `Vec` top-level path type (NEVER `Result<Vec<_>, _>`, `Option<Vec<_>>`, `SmallVec<_>`, etc.).
-    let mc = ast::MethodCallExpr::cast(n.clone());
-    let Some(gal) = mc.and_then(|c| c.generic_arg_list()) else {
-        return;
-    };
-    let mut g_args = gal.generic_args();
-    let Some(ast::GenericArg::TypeArg(first_ty_arg)) = g_args.next() else {
-        return;
-    };
-    if g_args.next().is_some() {
-        return;
-    }
-    let Some(ast::Type::PathType(vec_pt)) = first_ty_arg.ty() else {
-        return;
-    };
-    let Some(vec_path) = vec_pt.path() else {
-        return;
-    };
-    let Some((_lc, segs)) = extract_path_segments(vec_path.syntax()) else {
-        return;
-    };
-    let is_vec_path = matches!(
-        segs.iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice(),
-        ["Vec"] | ["std", "vec", "Vec"] | ["alloc", "vec", "Vec"]
-    );
-    if !is_vec_path {
-        return;
-    }
-    if segs.len() == 1
-        && ctx.resolves_to(vec_path.syntax(), &["alloc::vec::Vec", "std::vec::Vec"]) == Tri::No
-    {
-        return;
-    }
-    let elem_turbofish = vec_path
-        .segment()
-        .and_then(|s| s.generic_arg_list())
-        .and_then(|inner_gal| {
-            let mut it = inner_gal.generic_args();
-            let first = it.next()?;
-            if it.next().is_some() {
-                return Some(None); // e.g. `Vec<T, MyAlloc>` -> skip!
-            }
-            let txt = first.syntax().text().to_string();
-            if txt.trim() == "_" {
-                Some(Some(String::new()))
-            } else {
-                Some(Some(format!("::<{}>", txt.trim())))
-            }
-        });
-    let elem_suffix = match elem_turbofish {
-        Some(Some(s)) => s,
-        Some(None) => return, // custom allocator `Vec<T, A>`
-        None => String::new(),
-    };
 
+    // Match the inner `(0..end).map(f)` first so `why` reports precise reasons only on real candidates.
     let Some((range_node, m1, a1)) = ast_utils::match_method_call(&recv) else {
         return;
     };
@@ -582,6 +593,112 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "range start must be `0` or `0usize` for `Vec::from_fn`");
         return;
     }
+    if let Some(end_lit) = parse_int_literal_node(end.syntax())
+        && !matches!(end_lit.suffix.as_deref(), None | Some("usize"))
+    {
+        ctx.reject(
+            n,
+            "range end literal has non-`usize` suffix incompatible with `Vec::from_fn`",
+        );
+        return;
+    }
+    if let Some(cl) = ast::ClosureExpr::cast(ast_utils::peel_parens(&a1[0]))
+        && let Some(first_param) = cl.param_list().and_then(|pl| pl.params().next())
+        && let Some(param_ty) = first_param.ty()
+    {
+        let ty_txt = param_ty.syntax().text().to_string();
+        let trimmed = ty_txt.trim();
+        if trimmed != "usize" && trimmed != "_" {
+            ctx.reject(
+                n,
+                format!("closure parameter type `{trimmed}` is not `usize`"),
+            );
+            return;
+        }
+    }
+
+    // Require an explicit `Vec` type either via `collect::<Vec<...>>()` turbofish or via an
+    // enclosing `let x: Vec<T> = ...` / `fn f() -> Vec<T>` annotation (NEVER `Result<Vec<_>, _>`,
+    // `Option<Vec<_>>`, `SmallVec<_>`, etc.).
+    let mc = ast::MethodCallExpr::cast(n.clone());
+    let (vec_ty, from_turbofish) = if let Some(gal) = mc.and_then(|c| c.generic_arg_list()) {
+        let mut g_args = gal.generic_args();
+        let Some(ast::GenericArg::TypeArg(first_ty_arg)) = g_args.next() else {
+            return;
+        };
+        if g_args.next().is_some() {
+            return;
+        }
+        let Some(ty) = first_ty_arg.ty() else {
+            return;
+        };
+        (ty, true)
+    } else if let Some(ty) = extract_enclosing_vec_type(n) {
+        (ty, false)
+    } else {
+        ctx.reject(
+            n,
+            "`collect()` has no explicit `Vec` turbofish or enclosing `let`/`fn` `Vec<T>` type annotation",
+        );
+        return;
+    };
+
+    let ast::Type::PathType(vec_pt) = vec_ty else {
+        ctx.reject(n, "target collection type is not `Vec`");
+        return;
+    };
+    let Some(vec_path) = vec_pt.path() else {
+        return;
+    };
+    let Some((_lc, segs)) = extract_path_segments(vec_path.syntax()) else {
+        return;
+    };
+    let is_vec_path = matches!(
+        segs.iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Vec"] | ["std", "vec", "Vec"] | ["alloc", "vec", "Vec"]
+    );
+    if !is_vec_path {
+        ctx.reject(n, "target collection type is not `Vec`");
+        return;
+    }
+    if segs.len() == 1
+        && ctx.resolves_to(vec_path.syntax(), &["alloc::vec::Vec", "std::vec::Vec"]) == Tri::No
+    {
+        return;
+    }
+    let elem_turbofish = vec_path
+        .segment()
+        .and_then(|s| s.generic_arg_list())
+        .and_then(|inner_gal| {
+            let mut it = inner_gal.generic_args();
+            let first = it.next()?;
+            if it.next().is_some() {
+                return Some(None); // e.g. `Vec<T, MyAlloc>` -> skip!
+            }
+            if !from_turbofish {
+                return Some(Some(String::new()));
+            }
+            let txt = first.syntax().text().to_string();
+            if txt.trim() == "_" {
+                Some(Some(String::new()))
+            } else {
+                Some(Some(format!("::<{}>", txt.trim())))
+            }
+        });
+    let elem_suffix = match elem_turbofish {
+        Some(Some(s)) => s,
+        Some(None) => {
+            ctx.reject(
+                n,
+                "custom allocator `Vec<T, A>` is not supported by `Vec::from_fn`",
+            );
+            return;
+        }
+        None => String::new(),
+    };
     let vec_prefix = if segs.len() == 1 {
         sugg::qualify(ctx, n, "alloc::vec::Vec", "Vec")
     } else {

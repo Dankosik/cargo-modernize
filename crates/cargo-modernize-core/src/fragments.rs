@@ -165,6 +165,11 @@ pub(crate) fn is_allowlisted_control_flow_macro(macro_path: &str) -> bool {
                 "tracing" | "log",
                 "trace" | "debug" | "info" | "warn" | "error"
             ]
+            | ["formatcp" | "concatcp"]
+            | [
+                "const_format",
+                "formatcp" | "concatcp" | "str_replace" | "formatc"
+            ]
     )
 }
 

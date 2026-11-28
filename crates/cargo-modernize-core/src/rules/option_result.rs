@@ -6,6 +6,7 @@ use crate::rule::VerifiedBy;
 use crate::rules::{
     DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, is_result_variant_path,
 };
+use crate::scope::extract_path_segments;
 use crate::sugg;
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, strip_raw_ident};
@@ -137,19 +138,83 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
     id: "map-or-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::any_ident(&["unwrap_or_default", "map_or_else"]),
+    filter: DetectorFilter::any_ident(&["unwrap_or_default", "map_or_else", "map_or"]),
     check: check_map_or_default,
 };
 
-fn is_default_supplier(arg: &SyntaxNode) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefaultSupplierKind {
+    /// Exact `Default::default` / `core::default::Default::default` / `std::default::Default::default`.
+    TraitDefault,
+    /// Type-qualified `<T>::default` (e.g. `SizeHint::default`, `B::default`).
+    TypeQualifiedDefault,
+    /// Unshadowed std empty constructor equivalent to `Default::default` (`String::new`, `Vec::new`, etc.).
+    StdEmptyNew,
+}
+
+const STD_EMPTY_NEW_TARGETS: &[(&str, &[&str])] = &[
+    ("String", &["alloc::string::String", "std::string::String"]),
+    ("Vec", &["alloc::vec::Vec", "std::vec::Vec"]),
+    ("OsString", &["std::ffi::OsString"]),
+    ("PathBuf", &["std::path::PathBuf"]),
+    (
+        "BTreeMap",
+        &["alloc::collections::BTreeMap", "std::collections::BTreeMap"],
+    ),
+    (
+        "BTreeSet",
+        &["alloc::collections::BTreeSet", "std::collections::BTreeSet"],
+    ),
+    ("HashMap", &["std::collections::HashMap"]),
+    ("HashSet", &["std::collections::HashSet"]),
+    (
+        "VecDeque",
+        &["alloc::collections::VecDeque", "std::collections::VecDeque"],
+    ),
+    (
+        "BinaryHeap",
+        &[
+            "alloc::collections::BinaryHeap",
+            "std::collections::BinaryHeap",
+        ],
+    ),
+];
+
+fn classify_default_path(p: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<DefaultSupplierKind> {
+    if ast_utils::path_eq_segments(p, &["Default", "default"])
+        || ast_utils::path_eq_segments(p, &["core", "default", "Default", "default"])
+        || ast_utils::path_eq_segments(p, &["std", "default", "Default", "default"])
+    {
+        return Some(DefaultSupplierKind::TraitDefault);
+    }
+    let pe = ast::PathExpr::cast(ast_utils::peel_parens(p))?;
+    let path = pe.path()?;
+    let leaf = path
+        .segment()
+        .and_then(|s| s.name_ref())
+        .and_then(|nr| nr.ident_token())?;
+    let leaf_name = strip_raw_ident(leaf.text());
+    let qual = path.qualifier()?;
+    if leaf_name == "default" {
+        return Some(DefaultSupplierKind::TypeQualifiedDefault);
+    }
+    if leaf_name == "new"
+        && let Some((_, qsegs)) = extract_path_segments(qual.syntax())
+        && let Some(ty_leaf) = qsegs.last().map(String::as_str)
+        && let Some(&(_, targets)) = STD_EMPTY_NEW_TARGETS
+            .iter()
+            .find(|&&(name, _)| name == ty_leaf)
+        && ctx.resolves_to(qual.syntax(), targets) == Tri::Yes
+    {
+        return Some(DefaultSupplierKind::StdEmptyNew);
+    }
+    None
+}
+
+fn classify_default_supplier(arg: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<DefaultSupplierKind> {
     let a = ast_utils::peel_parens(arg);
-    let is_default_path = |p: &SyntaxNode| {
-        ast_utils::path_eq_segments(p, &["Default", "default"])
-            || ast_utils::path_eq_segments(p, &["core", "default", "Default", "default"])
-            || ast_utils::path_eq_segments(p, &["std", "default", "Default", "default"])
-    };
-    if is_default_path(&a) {
-        return true;
+    if let Some(kind) = classify_default_path(&a, ctx) {
+        return Some(kind);
     }
     if let Some(cl) = ast::ClosureExpr::cast(a)
         && cl.async_token().is_none()
@@ -170,12 +235,22 @@ fn is_default_supplier(arg: &SyntaxNode) -> bool {
             && let Some((callee, c_args)) =
                 ast_utils::match_call(&ast_utils::peel_blocks_and_parens(body.syntax()))
             && c_args.is_empty()
-            && is_default_path(&callee)
         {
-            return true;
+            return classify_default_path(&callee, ctx);
         }
     }
-    false
+    None
+}
+
+fn is_unambiguous_empty_str_or_slice(arg: &SyntaxNode) -> bool {
+    let a = ast_utils::peel_parens(arg);
+    let compact: String = a
+        .text()
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    matches!(compact.as_str(), "\"\"" | "&[]" | "&[][..]")
 }
 
 fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -202,7 +277,47 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
-    } else if m_name == "map_or_else" && args.len() == 2 && is_default_supplier(&args[0]) {
+    } else if m_name == "map_or_else" && args.len() == 2 {
+        let Some(kind) = classify_default_supplier(&args[0], ctx) else {
+            ctx.reject(
+                n,
+                "first argument to `map_or_else` is not a recognized `Default` supplier",
+            );
+            return;
+        };
+        let target_indent = ctx.line_indent(n);
+        let repl = format!(
+            "{}.map_or_default({})",
+            sugg::recv(&recv),
+            sugg::reindent_node(&args[1], target_indent, ctx)
+        );
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
+        match kind {
+            DefaultSupplierKind::TraitDefault => {}
+            DefaultSupplierKind::TypeQualifiedDefault => {
+                em = em.downgrade_to_check(
+                    "verify `<T>::default` delegates to `Default::default` and return type remains inferred",
+                );
+            }
+            DefaultSupplierKind::StdEmptyNew => {
+                em = em.downgrade_to_check(
+                    "verify return type inference does not rely on explicit empty constructor",
+                );
+            }
+        }
+        let _ = em;
+    } else if m_name == "map_or" && args.len() == 2 && is_unambiguous_empty_str_or_slice(&args[0]) {
+        // Avoid overlapping with `option-as-slice` (`opt.as_ref().map_or(&[][..], core::slice::from_ref)`).
+        if ast_utils::peel_parens(&args[1])
+            .text()
+            .to_string()
+            .contains("from_ref")
+        {
+            return;
+        }
         let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.map_or_default({})",
@@ -211,6 +326,9 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
+            .downgrade_to_check(
+                "verify receiver is `Option`/`Result` and return type implements `Default`",
+            )
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
     }
 }
@@ -831,6 +949,45 @@ fn stmt_mutates_consumes_or_shadows_ident(stmt: &SyntaxNode, ident: &str) -> boo
     false
 }
 
+fn is_non_result_combinator_receiver(recv: &SyntaxNode) -> bool {
+    let peeled = ast_utils::peel_parens(recv);
+    if let Some((callee, _)) = ast_utils::match_call(&peeled)
+        && let Some((_, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
+        && segs.len() >= 2
+        && matches!(
+            segs[segs.len() - 2].as_str(),
+            "Limited"
+                | "Full"
+                | "Empty"
+                | "StreamBody"
+                | "BoxBody"
+                | "UnsyncBoxBody"
+                | "MapErr"
+                | "MapFrame"
+                | "BodyStream"
+                | "ServiceBuilder"
+        )
+    {
+        return true;
+    }
+    if let Some((_, rm, _)) = ast_utils::match_method_call(&peeled)
+        && matches!(
+            strip_raw_ident(rm.text()),
+            "into_future"
+                | "into_stream"
+                | "into_body"
+                | "boxed"
+                | "boxed_local"
+                | "boxed_unsync"
+                | "map_frame"
+                | "layer"
+        )
+    {
+        return true;
+    }
+    false
+}
+
 fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
@@ -848,6 +1005,17 @@ fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && let Some((_, rm, _)) = ast_utils::match_method_call(&recv)
         && UNAMBIGUOUS_ITER_PRODUCERS.contains(&strip_raw_ident(rm.text()))
     {
+        ctx.reject(
+            n,
+            "receiver appears to be an `Iterator`, not `Option`/`Result`",
+        );
+        return;
+    }
+    if m_name == "map_err" && is_non_result_combinator_receiver(&recv) {
+        ctx.reject(
+            n,
+            "receiver appears to be an HTTP body, stream, future, or service combinator rather than `Result`",
+        );
         return;
     }
 

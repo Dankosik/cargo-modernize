@@ -14,6 +14,7 @@ pub fn demo(next: u32, val: u32) {
     let _r = COUNTER.replace(next);
     let _len = ITEMS.with_borrow(|s| s.len());
     ITEMS.with_borrow_mut(|s| s.push(val));
+    ITEMS.set(vec![val]);
     let _raw_move = ITEMS.with_borrow(move |r#type| r#type.len());
 
     // Negative cases: multiple operations, dropped comments, or closure body depends on cell binding in `.set`

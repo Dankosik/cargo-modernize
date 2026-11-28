@@ -76,7 +76,8 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         }
 
-        // Second statement: `r.read_to_string(&mut s)?;`
+        // Second statement: `r.read_to_string(&mut s)?;` / `.unwrap();` / `.expect(...);`
+        // or UFCS `std::io::Read::read_to_string(&mut r, &mut s)?;` / `.unwrap();` / `.expect(...);`
         let expr_node = if win[1].kind() == SyntaxKind::EXPR_STMT {
             let Some(e) = win[1].first_child() else {
                 continue;
@@ -85,19 +86,64 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             continue;
         };
-        let Some(try_expr) = ast::TryExpr::cast(expr_node) else {
+        let (inner_call, suffix_txt, extra_holes): (SyntaxNode, String, Vec<TextRange>) =
+            if let Some(try_expr) = ast::TryExpr::cast(expr_node.clone()) {
+                let Some(inner) = try_expr.expr() else {
+                    continue;
+                };
+                (inner.syntax().clone(), "?".to_string(), Vec::new())
+            } else if let Some((call_recv, um, u_args)) = ast_utils::match_method_call(&expr_node)
+                && ((strip_raw_ident(um.text()) == "unwrap" && u_args.is_empty())
+                    || (strip_raw_ident(um.text()) == "expect" && u_args.len() == 1))
+            {
+                if strip_raw_ident(um.text()) == "unwrap" {
+                    (call_recv, ".unwrap()".to_string(), Vec::new())
+                } else {
+                    (
+                        call_recv,
+                        format!(".expect({})", u_args[0].text()),
+                        vec![u_args[0].text_range()],
+                    )
+                }
+            } else {
+                continue;
+            };
+
+        let (raw_reader, buf_arg, via_ufcs) = if let Some((reader, rm, r_args)) =
+            ast_utils::match_method_call(&inner_call)
+            && strip_raw_ident(rm.text()) == "read_to_string"
+            && r_args.len() == 1
+        {
+            (reader, r_args[0].clone(), false)
+        } else if let Some((callee, c_args)) = ast_utils::match_call(&inner_call)
+            && c_args.len() == 2
+            && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+            && let Some(path) = pe.path()
+            && let Some(seg) = path.segment()
+            && seg.generic_arg_list().is_none()
+            && seg
+                .name_ref()
+                .and_then(|nr| nr.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == "read_to_string")
+            && let Some(qual) = path.qualifier()
+            && {
+                let res = ctx.resolves_to(qual.syntax(), &["std::io::Read"]);
+                res == Tri::Yes
+                    || (res == Tri::Unknown
+                        && extract_path_segments(qual.syntax()).is_some_and(|(_, ss)| {
+                            matches!(
+                                ss.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                                ["Read"] | ["io", "Read"] | ["std", "io", "Read"]
+                            )
+                        }))
+            }
+        {
+            (c_args[0].clone(), c_args[1].clone(), true)
+        } else {
             continue;
         };
-        let Some(inner_call) = try_expr.expr() else {
-            continue;
-        };
-        let Some((reader, rm, r_args)) = ast_utils::match_method_call(inner_call.syntax()) else {
-            continue;
-        };
-        if strip_raw_ident(rm.text()) != "read_to_string" || r_args.len() != 1 {
-            continue;
-        }
-        let arg = ast_utils::peel_parens(&r_args[0]);
+
+        let arg = ast_utils::peel_parens(&buf_arg);
         let passes_mut_var = arg.kind() == SyntaxKind::REF_EXPR
             && arg
                 .children_with_tokens()
@@ -108,41 +154,69 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if !passes_mut_var {
             continue;
         }
-        // Guard against E0507 (`self.reader` / `arr[i]` cannot be moved out) and E0382 (moving a
-        // reader variable that is used later in this block or declared outside an enclosing loop!).
-        let peeled_reader = ast_utils::peel_parens(&reader);
-        if matches!(
-            peeled_reader.kind(),
-            SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
-        ) {
-            ctx.reject(
-                &win[1],
-                "field/index reader cannot be moved by value into `std::io::read_to_string`",
-            );
-            continue;
-        }
-        if let Some(r_ident) = extract_binding_ident_str(&peeled_reader) {
-            if !is_unused_after_stmt_slice(&r_ident, &win[1]) {
+
+        // For UFCS `Read::read_to_string(&mut r, &mut s)`, unwrap `&mut r` -> `r` when `r` is an
+        // un-reused local identifier not declared outside an enclosing loop; otherwise pass the
+        // `&mut ...` reference as-is (`impl<R: Read + ?Sized> Read for &mut R`).
+        let peeled_raw = ast_utils::peel_parens(&raw_reader);
+        let ufcs_mut_ref_inner = if via_ufcs
+            && peeled_raw.kind() == SyntaxKind::REF_EXPR
+            && peeled_raw
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::MUT_KW)
+        {
+            peeled_raw.last_child()
+        } else {
+            None
+        };
+
+        let inside_loop = n.ancestors().any(|a| {
+            matches!(
+                a.kind(),
+                SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
+            )
+        });
+        let declared_here_before = |ident: &str| {
+            stmts
+                .iter()
+                .take_while(|s| s.text_range().start() < win[0].text_range().start())
+                .filter_map(|s| ast::LetStmt::cast(s.clone()))
+                .filter_map(|ls| ls.pat())
+                .any(|p| pat_introduces_ident(p.syntax(), ident))
+        };
+
+        let reader = if let Some(inner) = ufcs_mut_ref_inner {
+            let peeled_inner = ast_utils::peel_parens(&inner);
+            if let Some(r_ident) = extract_binding_ident_str(&peeled_inner)
+                && is_unused_after_stmt_slice(&r_ident, &win[1])
+                && (!inside_loop || declared_here_before(&r_ident))
+            {
+                inner
+            } else {
+                raw_reader
+            }
+        } else {
+            // Guard against E0507 (`self.reader` / `arr[i]` cannot be moved out) and E0382 (moving a
+            // reader variable that is used later in this block or declared outside an enclosing loop!).
+            if matches!(
+                peeled_raw.kind(),
+                SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
+            ) {
                 ctx.reject(
                     &win[1],
-                    format!("reader `{r_ident}` is still used after `read_to_string`"),
+                    "field/index reader cannot be moved by value into `std::io::read_to_string`",
                 );
                 continue;
             }
-            let inside_loop = n.ancestors().any(|a| {
-                matches!(
-                    a.kind(),
-                    SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
-                )
-            });
-            if inside_loop {
-                let declared_here_before = stmts
-                    .iter()
-                    .take_while(|s| s.text_range().start() < win[0].text_range().start())
-                    .filter_map(|s| ast::LetStmt::cast(s.clone()))
-                    .filter_map(|ls| ls.pat())
-                    .any(|p| pat_introduces_ident(p.syntax(), &r_ident));
-                if !declared_here_before {
+            if let Some(r_ident) = extract_binding_ident_str(&peeled_raw) {
+                if !is_unused_after_stmt_slice(&r_ident, &win[1]) {
+                    ctx.reject(
+                        &win[1],
+                        format!("reader `{r_ident}` is still used after `read_to_string`"),
+                    );
+                    continue;
+                }
+                if inside_loop && !declared_here_before(&r_ident) {
                     ctx.reject(
                         &win[1],
                         format!("reader `{r_ident}` may be reused across loop iterations"),
@@ -150,7 +224,8 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     continue;
                 }
             }
-        }
+            raw_reader
+        };
         // Reject if either statement carries outer or inner attributes (e.g. `#[cfg(...)]` or
         // `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `read_to_string`).
         if win
@@ -159,6 +234,9 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             continue;
         }
+        let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+            continue;
+        };
         let mut_kw = if is_mutated_after_stmt_slice(&var_name, &win[1]) {
             "mut "
         } else {
@@ -166,13 +244,16 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         };
         let span = TextRange::new(win[0].text_range().start(), win[1].text_range().end());
         let repl = format!(
-            "let {mut_kw}{var_name} = std::io::read_to_string({})?;",
+            "let {mut_kw}{var_name} = {std_io}::read_to_string({}){suffix_txt};",
             reader.text()
         );
+        let mut holes = vec![reader.text_range()];
+        holes.extend(extra_holes);
         ctx.emit(span, Some(repl))
             .replacement_kind(ReplacementKind::Stmts)
+            .via_ufcs(via_ufcs)
             .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![reader.text_range()]);
+            .preserved_holes(holes);
     }
 }
 

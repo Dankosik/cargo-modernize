@@ -46,6 +46,7 @@ struct ResolveCtx<'a> {
 /// `file_scope` (the file's pre-built `ModuleScopeSummary`), `effective_env_tier`,
 /// `effective_msrv`, `file_ctx`, and lazy `parent_loader`.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn resolve_path_at<S: AsRef<str>>(
     leading_coloncolon: bool,
     segs: &[S],

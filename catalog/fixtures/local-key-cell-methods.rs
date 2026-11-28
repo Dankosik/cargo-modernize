@@ -14,6 +14,7 @@ pub fn demo(next: u32, val: u32) {
     let _r = COUNTER.with(|c| c.replace(next)); //~ local-key-cell-methods
     let _len = ITEMS.with(|s| s.borrow().len()); //~ local-key-cell-methods
     ITEMS.with(|s| s.borrow_mut().push(val)); //~ local-key-cell-methods
+    ITEMS.with(|s| *s.borrow_mut() = vec![val]); //~ local-key-cell-methods
     let _raw_move = ITEMS.with(move |r#type| r#type.borrow().len()); //~ local-key-cell-methods
 
     // Negative cases: multiple operations, dropped comments, or closure body depends on cell binding in `.set`

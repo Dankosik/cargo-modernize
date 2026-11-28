@@ -584,10 +584,10 @@ requires = ["1.68::lib::pin_macro"]
 confidence = "check"
 status = "stable"
 default = "off"
-check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place; rewrite statement as `let mut x = core::pin::pin!(x);`"
-verified-by = "reading"
+check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place; verify mutability (`let` vs `let mut`) and drop order at the binding site"
+verified-by = "build"
 semver = "none"
-keep-when = "in-place variable shadowing (`tokio::pin!(fut)`), multi-binding `tokio::pin!(a, b)`, or MSRV < 1.68 is preferred"
+keep-when = "in-place variable shadowing (`tokio::pin!(fut)`) or MSRV < 1.68 is preferred"
 before-example = """
 tokio::pin!(fut);
 """
@@ -1014,11 +1014,12 @@ let m = core::ptr::from_mut(&mut val);
 
 [[entry]]
 id = "waker-noop"
+aliases = ["noop-waker"]
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Use `core::task::Waker::noop()` (1.85) instead of `futures::task::noop_waker*()` or manual `unsafe RawWakerVTable` boilerplate"
-message = "use standard `core::task::Waker::noop()` (Rust 1.85) instead of `futures_task::noop_waker_ref()` / `noop_waker()` or hand-rolled `RawWakerVTable`"
+summary = "Use `core::task::Waker::noop()` (1.85) instead of `futures::task::noop_waker*()` / `futures_task::noop_waker*()`"
+message = "use standard `core::task::Waker::noop()` (Rust 1.85) instead of `futures::task::noop_waker*()` / `futures_task::noop_waker*()`"
 requires = ["1.85::lib::noop_waker"]
 crate-tier = "core"
 const = true

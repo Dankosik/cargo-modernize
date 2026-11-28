@@ -2,7 +2,9 @@
 
 mod resolve;
 
-pub(crate) use resolve::{apply_dep_rename, resolve_path_at, resolve_path_at_in_context};
+#[cfg(test)]
+use resolve::resolve_path_at;
+pub(crate) use resolve::{apply_dep_rename, resolve_path_at_in_context};
 
 use crate::context::EnvTier;
 use crate::inventory::RustMinorVersion;

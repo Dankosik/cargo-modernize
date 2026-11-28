@@ -4,6 +4,21 @@ pub fn positive(x: i32) {
     let _ = x;
 }
 
+pub fn positive_mut_and_multi(x: i32, a: i32, b: i32) {
+    tokio::pin!(x); //~ pin-macro
+    let _ = x.as_mut();
+    tokio::pin!(a, b); //~ pin-macro
+    let _ = a.as_mut();
+    let _ = b;
+}
+
+pub fn positive_let_init(make_val: fn() -> i32) {
+    tokio::pin! { //~ pin-macro
+        let fut = make_val();
+    }
+    let _ = fut.as_mut();
+}
+
 pub fn negative(x: i32) {
     let _p = core::pin::pin!(x);
 }
@@ -14,5 +29,14 @@ pub mod imported_pin_cases {
     pub fn via_imported_macro(val: i32) {
         pin_mut!(val); //~ pin-macro
         let _ = val;
+    }
+}
+
+pub mod imported_std_pin_case {
+    use std::pin::pin;
+
+    pub fn uses_bare_pin(y: i32) {
+        tokio::pin!(y); //~ pin-macro
+        let _ = y;
     }
 }

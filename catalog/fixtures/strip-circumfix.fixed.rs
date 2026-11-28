@@ -1,7 +1,8 @@
-pub fn positive(s: &str) -> (Option<&str>, bool) {
+pub fn positive(s: &str) -> (Option<&str>, bool, bool) {
     let a = s.strip_circumfix('[', ']'); //~ strip-circumfix
     let b = s.strip_circumfix('<', '>').is_some(); //~ strip-circumfix
-    (a, b)
+    let c = s.len() > 4 && s.strip_circumfix("{{", "}}").is_some(); //~ strip-circumfix
+    (a, b, c)
 }
 
 pub fn positive_try_chain(s: &str) -> Option<&str> {
@@ -12,12 +13,13 @@ pub fn positive_direct_try_tail(s: &str) -> Option<&str> {
     s.strip_circumfix('[', ']') //~ strip-circumfix
 }
 
-pub fn negative<'a>(a: &'a str, b: &str) -> (Option<&'a str>, bool, bool, bool) {
+pub fn negative<'a>(a: &'a str, b: &str, flag: bool) -> (Option<&'a str>, bool, bool, bool, bool) {
     let only_prefix = a.strip_prefix('[');
     let different_vars = a.starts_with('<') && b.ends_with('>');
     let overlapping_char = a.starts_with('"') && a.ends_with('"');
     let overlapping_str = a.starts_with("ab") && a.ends_with("ba");
-    (only_prefix, different_vars, overlapping_char, overlapping_str)
+    let explicit_parens = (flag && a.starts_with('<')) && a.ends_with('>');
+    (only_prefix, different_vars, overlapping_char, overlapping_str, explicit_parens)
 }
 
 pub fn negative_non_propagating_try(s: &str) -> Option<&str> {

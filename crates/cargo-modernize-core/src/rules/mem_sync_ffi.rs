@@ -930,7 +930,7 @@ pub(crate) const RAW_REF_OP: RuleSpec = RuleSpec {
     check: check_raw_ref_op,
 };
 
-fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
+pub(super) fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
     let raw = mc.token_tree()?.syntax().text().to_string();
     if raw.len() < 2 {
         return None;
@@ -1118,11 +1118,72 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "comments inside closure block would be dropped");
         return;
     }
+    let target_indent = ctx.line_indent(n);
+
+    // RefCell deref-assignment shortcut: `KEY.with(|s| *s.borrow_mut() = val)` -> `KEY.set(val)`
+    if let Some(bin) = ast::BinExpr::cast(body.clone())
+        && bin.op_token().is_some_and(|t| t.kind() == SyntaxKind::EQ)
+        && let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs())
+    {
+        let lhs_peeled = ast_utils::peel_parens(lhs.syntax());
+        if let Some(prefix) = ast::PrefixExpr::cast(lhs_peeled)
+            && prefix
+                .op_token()
+                .is_some_and(|t| t.kind() == SyntaxKind::STAR)
+            && let Some(deref_inner) = prefix.expr()
+            && let Some((cell_var, bm, b_args)) =
+                ast_utils::match_method_call(&ast_utils::peel_parens(deref_inner.syntax()))
+            && strip_raw_ident(bm.text()) == "borrow_mut"
+            && b_args.is_empty()
+            && ast_utils::path_eq_segments(&cell_var, &[param])
+        {
+            if ast_utils::mentions_ident(rhs.syntax(), param) {
+                ctx.reject(
+                    n,
+                    "assigned value references the thread-local cell parameter and cannot be moved into `LocalKey::set`",
+                );
+                return;
+            }
+            if subtree_has_escaping_control_flow(rhs.syntax()) {
+                ctx.reject(
+                    n,
+                    "assigned value contains escaping control flow and cannot be moved into `LocalKey::set`",
+                );
+                return;
+            }
+            let borrow_has_comment = lhs.syntax().descendants_with_tokens().any(|el| {
+                matches!(
+                    el,
+                    crate::syntax_adapter::NodeOrToken::Token(ref t)
+                        if matches!(
+                            t.kind(),
+                            SyntaxKind::COMMENT
+                                | SyntaxKind::DOC_COMMENT
+                                | SyntaxKind::INNER_DOC_COMMENT
+                                | SyntaxKind::OUTER_DOC_COMMENT
+                        )
+                )
+            });
+            if borrow_has_comment {
+                ctx.reject(
+                    n,
+                    "comments inside `.borrow_mut()` assignment would be dropped",
+                );
+                return;
+            }
+            let v_txt = sugg::reindent_node(rhs.syntax(), target_indent, ctx);
+            let repl = format!("{}.set({v_txt})", sugg::recv(&recv));
+            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+                .verified_by(VerifiedBy::Build)
+                .preserved_holes(vec![recv.text_range(), rhs.syntax().text_range()]);
+            return;
+        }
+    }
+
     let Some((c_recv, cm, c_args)) = ast_utils::match_method_call(&body) else {
         return;
     };
     let cm_name = strip_raw_ident(cm.text());
-    let target_indent = ctx.line_indent(n);
 
     // Cell direct shortcuts: `c.get()`, `c.take()`, `c.set(v)`, `c.replace(v)`
     if ast_utils::path_eq_segments(&c_recv, &[param]) {

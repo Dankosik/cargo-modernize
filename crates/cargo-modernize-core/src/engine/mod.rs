@@ -1313,11 +1313,7 @@ impl<'a> DispatchTable<'a> {
                 match info.name {
                     "unwrap" | "expect" => info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
                     "ok" => info.arg_count == 0 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
-                    "collect" => {
-                        info.has_generic_args
-                            && info.arg_count == 0
-                            && info.recv_method_name == Some("map")
-                    }
+                    "collect" => info.arg_count == 0 && info.recv_method_name == Some("map"),
                     "take" => info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
                     "is_empty" => info.arg_count == 0 && info.recv_method_name == Some("as_os_str"),
                     "into_owned" | "to_owned" | "to_string" => {
