@@ -30,7 +30,7 @@
 
 1. An **embedded Open Knowledge Catalog** (`141` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.100`, `1,837` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with compilable positive and negative fixtures for every executable rule).
 2. A **progressive-disclosure AI coding-agent skill & plugin** (`guidelines list` → `explain` → `--diff`) for Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI, and Antigravity — so agents write modern Rust without bloating context windows.
-3. A **sub-second, read-only-by-default workspace scanner** (39 ms on this workspace; 126 ms on a 477k-LOC workspace, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
+3. A **sub-second, read-only-by-default workspace scanner** (47 ms on this workspace; 143 ms on a 477k-LOC workspace, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
 
 ---
 
@@ -153,17 +153,18 @@ Beyond syntax-detectable rules, `cargo-modernize` also ships **`60` `C4` type-wa
 
 ## Benchmark
 
-In our [November 2026 single-pass evaluation](benchmarks/agent-eval-2026-11/README.md) on `v0.1.0` (**30 runs**, 2 flagship models × 3 conditions × 5 realistic Rust tasks, **79.7% deterministic assertions + 20.3% cold blind qualitative review**, 0 retries), simply prompting frontier models to "write modern Rust" (`prompt-only`) barely moved the needle (`+0.7 pp`), whereas `cargo-modernize` raised combined pass rates to **`95.9%`** and eliminated **100%** of residual modernization debt across all 10 runs:
+In our [November 2026 `v0.2.1` single-pass evaluation](benchmarks/agent-eval-2026-11-v021/README.md) (**54 runs**, 3 models × 3 conditions × 6 realistic Rust tasks, **80% deterministic assertions + 20% cold blind qualitative review**, 0 retries), simply prompting agents to "write modern Rust" (`prompt-only`) added only `+1.1 pp` pooled (`87.4% → 88.5%`), whereas **`cargo-modernize v0.2.1`** lifted combined pass rates to **`95.9%`** (`+8.5 pp` vs baseline / `+7.4 pp` vs prompt-only) — bringing **Claude Opus 5.5 to `100%`**, **GPT-6.2-Astra to `98.9%`** (both with **`0` residual findings across 12/12 runs**), and lifting daily-driver **Claude Sonnet 5.5 by `+10.0 pp`**:
 
-| Condition | Combined (`148`) | Deterministic (`118`) | Blind Qual (`30`) | Zero-Finding Runs (Residual) | Median Duration |
-|---|---:|---:|---:|---:|---:|
-| `baseline` | 130/148 (`87.8%`) | 102/118 (`86.4%`) | 28/30 (`93.3%`) | 5/10 (`8` findings) | 60.3 s |
-| `prompt-only` | 131/148 (`88.5%`) | 103/118 (`87.3%`) | 28/30 (`93.3%`) | 6/10 (`9` findings) | 68.5 s |
-| **`cargo-modernize`** | **142/148 (`95.9%`)** | **113/118 (`95.8%`)** | **29/30 (`96.7%`)** | **10/10 (`0` findings)** | **56.0 s** |
+| Model | `baseline` | `prompt-only` | `cargo-modernize v0.2.1` | Lift vs Base / Prompt | Residual Findings (`base` / `prompt` / `cm`) | Median Duration (`base` / `prompt` / `cm`) |
+|---|---:|---:|---:|---:|---:|---:|
+| Claude Opus 5.5 | 82/90 (`91.1%`) | 80/90 (`88.9%`) | **90/90 (`100.0%`)** | **`+8.9` / `+11.1 pp`** | 10 / 9 / **0** | 53.3 s / 44.4 s / **43.6 s** |
+| Claude Sonnet 5.5 *(mid-tier)* | 71/90 (`78.9%`) | 73/90 (`81.1%`) | **80/90 (`88.9%`)** | **`+10.0` / `+7.8 pp`** | 16 / 14 / **6** | 18.1 s / 22.4 s / 34.3 s |
+| GPT-6.2-Astra (Codex) | 83/90 (`92.2%`) | 86/90 (`95.6%`) | **89/90 (`98.9%`)** | **`+6.7` / `+3.3 pp`** | 3 / 0 / **0** | 64.0 s / 75.9 s / 69.1 s |
+| **Pooled (`270` / cond)** | **236/270 (`87.4%`)** | **239/270 (`88.5%`)** | **259/270 (`95.9%`)** | **`+8.5` / `+7.4 pp`** | **29 / 23 / 6** | **53.3 s / 44.4 s / 46.7 s** |
 
-- **Per-model lift (`74` locked assertions/condition):** Claude Opus 5.5 rose from `87.8%` (`baseline` & `prompt-only`) to **`97.3%`** (`+9.5 pp`, `15/15` blind qual); GPT-6.2-Astra rose from `87.8%` / `89.2%` to **`94.6%`** (`+6.8 pp` / `+5.4 pp`). Biggest lifts came on newly stabilized Rust `1.98` greenfield APIs (`+23.1 pp` deterministic) and `--diff`-scoped PR reviews (`100%` vs `77.8%` / `83.3%`).
-- **Context & scanner speed (zero-LLM):** `guidelines list` shrinks catalog context by **92.9%** (`67.4k → 4.8k` est. tokens; **88.7% saved** even after fetching 5 full `explain` pages). The release binary scans this workspace in **39.4 ms** median (vs **91.3 ms** for warm no-op `cargo clippy`) and a **477k-LOC** external Rust workspace in **125.5 ms** median (`3,648` `.rs` files/s, 0 panics).
-- **Honest caveats:** Both flagship models already hit `100%` on `1.81–1.96` `C4` idioms (ceiling effect; `cargo-modernize` saved `13–18 s` there), extra tool turns increased `cache_read_tokens` on most tasks, and the evaluation surfaced a real `int-div-ceil` doc contradiction plus `--format compact` CLI friction that have since been fixed. See the [full report, raw `results.json`, and reproduction harness](benchmarks/agent-eval-2026-11/README.md).
+- **Context & scanner speed (zero-LLM, `v0.2.1`, `141` entries):** `guidelines list --msrv 1.98 --edition 2024 --format compact` shrinks the catalog by **94.0%** (`73.4k → 4.4k` est. tokens; `--impact high --format compact` + 5 batched `explain` IDs saves **93.7%**). The release binary scans this workspace in **46.6 ms** median (vs **95.5 ms** warm no-op `cargo clippy` — **2.05× faster**) and a **477k-LOC** external Rust workspace in **143.1 ms** median (`3,200` `.rs` files/s, 0 panics).
+- **Transactional `--fix --verify` rollback:** Applied `MachineApplicable` fixes cleanly in **65–83 ms** (post-fix `cargo test` green) and restored all files **100% byte-for-byte** (`exit=2`) when a compile error was injected.
+- **Honest caveats:** All 3 models already hit `100%` on `1.81–1.96` `C4` idioms (Task 03 ceiling), Sonnet paid higher latency/cache overhead (`34.3 s` vs `18.1 s`) and missed medium-impact `C4` rules when filtered by `--impact high`, Task 05 saw a 1-point pooled regression on `int-div-ceil` overflow semantics, and agents edited files directly (`0/18` autonomous `--fix` invocations). See the [full `v0.2.1` report & `v0.1.0 → v0.2.1` deltas](benchmarks/agent-eval-2026-11-v021/README.md) (and the [earlier `v0.1.0` baseline](benchmarks/agent-eval-2026-11/README.md)).
 
 ---
 
@@ -281,7 +282,7 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 
 | Capability | `cargo clippy` | `cargo-modernize` |
 |---|---|---|
-| Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan: ~39 ms on this repo, ~126 ms on 477k LOC) |
+| Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan: ~47 ms on this repo, ~143 ms on 477k LOC) |
 | MSRV-aware (`rust-version`, `clippy.toml`, `rust-toolchain.toml`, `#[rustversion::since]`) | Partial (opt-in `msrv`) | **Always on**, per package & per `#[rustversion]` item |
 | `#![no_std]` (`core` / `alloc` / `std`) & `const` context gating | Type-checked | **Built-in** crate-tier & `const_since` gating |
 | Type-dependent modernization handbook for AI agents (`C4` guidelines) | No | **Yes** (`60` curated `C4` entries via `guidelines list` + `explain`) |
