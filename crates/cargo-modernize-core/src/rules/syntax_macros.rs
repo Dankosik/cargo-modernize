@@ -42,18 +42,26 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = mc.path() else { return };
-    if ctx.file_ctx.has_dependency("assert_matches")
-        && ctx.resolves_to(
+    if ctx.has_dependency("assert_matches", n) {
+        let res = ctx.resolves_to_external_dep(
             path.syntax(),
             &[
                 "assert_matches::assert_matches",
                 "assert_matches::debug_assert_matches",
             ],
-        ) == Tri::Yes
-    {
-        ctx.emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Reading);
-        return;
+        );
+        if res != Tri::No {
+            let mut em = ctx
+                .emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading);
+            if res == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `assert_matches!` resolves to external crate",
+                );
+            }
+            let _ = em;
+            return;
+        }
     }
     if ctx.in_const(n) == Some(true) {
         ctx.reject(n, "`assert_matches!` is not usable in `const` context");
@@ -387,7 +395,7 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = mc.path() else { return };
-    if ctx.resolves_to(
+    let res = ctx.resolves_to_external_dep(
         path.syntax(),
         &[
             "futures::pin_mut",
@@ -395,10 +403,17 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             "pin_utils::pin_mut",
             "tokio::pin",
         ],
-    ) == Tri::Yes
-    {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    );
+    if res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+        if res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify pin macro resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }
 

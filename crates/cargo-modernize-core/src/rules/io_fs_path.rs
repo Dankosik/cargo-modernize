@@ -258,7 +258,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.ancestors()
             .skip(1)
             .any(|a| a.kind() == SyntaxKind::USE_TREE)
-            || !ctx.file_ctx.has_dependency("is-terminal")
+            || !ctx.has_dependency("is-terminal", n)
         {
             return;
         }
@@ -269,7 +269,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if segs.as_slice() == ["is_terminal", "IsTerminal"]
             && ut.use_tree_list().is_none()
             && ut.star_token().is_none()
-            && ctx.resolves_to(path.syntax(), &["is_terminal::IsTerminal"]) == Tri::Yes
+            && ctx.resolves_to_external_dep(path.syntax(), &["is_terminal::IsTerminal"]) != Tri::No
             && let Some(qual) = path.qualifier()
             && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
         {
@@ -303,28 +303,39 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if args.len() != 1 {
         return;
     }
-    if ctx.file_ctx.has_dependency("atty")
-        && ctx.resolves_to(&ast_utils::peel_parens(&callee), &["atty::is"]) == Tri::Yes
-    {
-        let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+    if ctx.has_dependency("atty", n) {
+        let callee_res =
+            ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["atty::is"]);
+        if callee_res != Tri::No {
+            let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+                return;
+            };
+            let stream_arg = ast_utils::peel_parens(&args[0]);
+            let stdout_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stdout"]);
+            let stderr_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stderr"]);
+            let stdin_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stdin"]);
+            let (std_stream, stream_res) = if stdout_res != Tri::No {
+                (format!("{std_io}::stdout()"), stdout_res)
+            } else if stderr_res != Tri::No {
+                (format!("{std_io}::stderr()"), stderr_res)
+            } else if stdin_res != Tri::No {
+                (format!("{std_io}::stdin()"), stdin_res)
+            } else {
+                return;
+            };
+            let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
+            let mut em = ctx.emit(ast_utils::non_attr_range(n), Some(repl));
+            if callee_res == Tri::Unknown || stream_res == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `atty` path resolves to external crate",
+                );
+            }
+            let _ = em;
             return;
-        };
-        let stream_arg = ast_utils::peel_parens(&args[0]);
-        let std_stream = if ctx.resolves_to(&stream_arg, &["atty::Stream::Stdout"]) == Tri::Yes {
-            format!("{std_io}::stdout()")
-        } else if ctx.resolves_to(&stream_arg, &["atty::Stream::Stderr"]) == Tri::Yes {
-            format!("{std_io}::stderr()")
-        } else if ctx.resolves_to(&stream_arg, &["atty::Stream::Stdin"]) == Tri::Yes {
-            format!("{std_io}::stdin()")
-        } else {
-            return;
-        };
-        let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl));
-        return;
+        }
     }
 
-    if ctx.file_ctx.has_dependency("is-terminal")
+    if ctx.has_dependency("is-terminal", n)
         && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
         && let Some(path) = pe.path()
         && path
@@ -335,7 +346,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && let Some(qual) = path.qualifier()
         && let Some((_lc, qsegs)) = extract_path_segments(qual.syntax())
         && qsegs.as_slice() == ["is_terminal", "IsTerminal"]
-        && ctx.resolves_to(qual.syntax(), &["is_terminal::IsTerminal"]) == Tri::Yes
+        && ctx.resolves_to_external_dep(qual.syntax(), &["is_terminal::IsTerminal"]) != Tri::No
         && let Some(crate_qual) = qual.qualifier()
         && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
     {
@@ -543,7 +554,7 @@ pub(crate) const STD_IO_PIPE: RuleSpec = RuleSpec {
 };
 
 fn check_std_io_pipe(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.file_ctx.has_dependency("os_pipe") || !ctx.supports_std(n) {
+    if !ctx.has_dependency("os_pipe", n) || !ctx.supports_std(n) {
         return;
     }
     let Some((callee, args)) = ast_utils::match_call(n) else {
@@ -552,9 +563,17 @@ fn check_std_io_pipe(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !args.is_empty() {
         return;
     }
-    if ctx.resolves_to(&ast_utils::peel_parens(&callee), &["os_pipe::pipe"]) == Tri::Yes {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    let res = ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["os_pipe::pipe"]);
+    if res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+        if res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify `os_pipe::pipe` resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }
 
@@ -602,7 +621,7 @@ fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree, ctx: &RuleCtx<'_>) -> bool {
         return false;
     };
     if segs.as_slice() == ["fs2", "FileExt"] {
-        return ctx.resolves_to(path.syntax(), &["fs2::FileExt"]) == Tri::Yes;
+        return ctx.resolves_to_external_dep(path.syntax(), &["fs2::FileExt"]) != Tri::No;
     }
     if segs.as_slice() == ["fs2"] {
         if ctx.resolves_to(path.syntax(), &["fs2"]) == Tri::No {
@@ -633,7 +652,7 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             return;
         }
-        if ctx.file_ctx.has_dependency("fs2")
+        if ctx.has_dependency("fs2", n)
             && fs2_use_tree_imports_file_ext(&ut, ctx)
             && scope_calls_fs2_lock_method(n)
         {
@@ -660,14 +679,25 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let method_name = strip_raw_ident(method_tok.text());
     let Some(qual) = path.qualifier() else { return };
 
-    let fs2_call = ctx.file_ctx.has_dependency("fs2")
-        && FS2_LOCK_METHODS.contains(&method_name)
-        && ctx.resolves_to(qual.syntax(), &["fs2::FileExt"]) == Tri::Yes;
-    let fd_lock_call = ctx.file_ctx.has_dependency("fd-lock")
-        && method_name == "new"
-        && ctx.resolves_to(qual.syntax(), &["fd_lock::RwLock"]) == Tri::Yes;
-    if fs2_call || fd_lock_call {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    let fs2_res = if ctx.has_dependency("fs2", n) && FS2_LOCK_METHODS.contains(&method_name) {
+        ctx.resolves_to_external_dep(qual.syntax(), &["fs2::FileExt"])
+    } else {
+        Tri::No
+    };
+    let fd_lock_res = if ctx.has_dependency("fd-lock", n) && method_name == "new" {
+        ctx.resolves_to_external_dep(qual.syntax(), &["fd_lock::RwLock"])
+    } else {
+        Tri::No
+    };
+    if fs2_res != Tri::No || fd_lock_res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+        if fs2_res == Tri::Unknown || fd_lock_res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify lock crate path resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }

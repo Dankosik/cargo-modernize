@@ -86,7 +86,19 @@ pub struct PackageModel {
 }
 
 impl PackageModel {
-    pub(crate) fn dep_renames_for(&self, kind: TargetKind) -> &Arc<BTreeMap<String, String>> {
+    pub(crate) fn dep_renames_for(
+        &self,
+        kind: TargetKind,
+        under_cfg_test: bool,
+    ) -> &Arc<BTreeMap<String, String>> {
+        if under_cfg_test
+            && matches!(
+                kind,
+                TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
+            )
+        {
+            return &self.dev_dep_renames;
+        }
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_dep_renames,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_dep_renames,
@@ -94,11 +106,37 @@ impl PackageModel {
         }
     }
 
-    pub(crate) fn known_deps_for(&self, kind: TargetKind) -> &Arc<BTreeSet<String>> {
+    pub(crate) fn dev_dep_renames_for(&self, kind: TargetKind) -> &Arc<BTreeMap<String, String>> {
+        match kind {
+            TargetKind::CustomBuild => &self.build_dep_renames,
+            _ => &self.dev_dep_renames,
+        }
+    }
+
+    pub(crate) fn known_deps_for(
+        &self,
+        kind: TargetKind,
+        under_cfg_test: bool,
+    ) -> &Arc<BTreeSet<String>> {
+        if under_cfg_test
+            && matches!(
+                kind,
+                TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
+            )
+        {
+            return &self.dev_known_deps;
+        }
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_known_deps,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_known_deps,
             TargetKind::CustomBuild => &self.build_known_deps,
+        }
+    }
+
+    pub(crate) fn dev_known_deps_for(&self, kind: TargetKind) -> &Arc<BTreeSet<String>> {
+        match kind {
+            TargetKind::CustomBuild => &self.build_known_deps,
+            _ => &self.dev_known_deps,
         }
     }
 }

@@ -267,7 +267,7 @@ pub(crate) fn scan_file_dual(
             && r.meta
                 .requires_dependency
                 .as_deref()
-                .is_none_or(|dep| file_ctx.has_dependency(dep))
+                .is_none_or(|dep| file_ctx.has_dependency_anywhere(dep))
     };
 
     let eligible_active: Vec<&CompiledRule> = active_rules

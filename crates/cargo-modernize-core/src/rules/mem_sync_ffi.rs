@@ -890,22 +890,32 @@ pub(crate) const DROP_GUARD: RuleSpec = RuleSpec {
 };
 
 fn check_drop_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.file_ctx.has_dependency("scopeguard") {
+    if !ctx.has_dependency("scopeguard", n) {
         return;
     }
-    let matched = if let Some((callee, args)) = ast_utils::match_call(n) {
-        args.len() == 2
-            && ctx.resolves_to(&ast_utils::peel_parens(&callee), &["scopeguard::guard"]) == Tri::Yes
+    let res = if let Some((callee, args)) = ast_utils::match_call(n) {
+        if args.len() == 2 {
+            ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["scopeguard::guard"])
+        } else {
+            Tri::No
+        }
     } else if let Some(mc) = ast::MacroCall::cast(n.clone())
         && let Some(path) = mc.path()
     {
-        ctx.resolves_to(path.syntax(), &["scopeguard::defer"]) == Tri::Yes
+        ctx.resolves_to_external_dep(path.syntax(), &["scopeguard::defer"])
     } else {
-        false
+        Tri::No
     };
-    if matched {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    if res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+        if res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify `scopeguard` path resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }
 
@@ -1216,14 +1226,15 @@ pub(crate) const OFFSET_OF_MACRO: RuleSpec = RuleSpec {
 };
 
 fn check_offset_of_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.file_ctx.has_dependency("memoffset") {
+    if !ctx.has_dependency("memoffset", n) {
         return;
     }
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
         return;
     };
     let Some(path) = mc.path() else { return };
-    if ctx.resolves_to(path.syntax(), &["memoffset::offset_of"]) != Tri::Yes {
+    let res = ctx.resolves_to_external_dep(path.syntax(), &["memoffset::offset_of"]);
+    if res == Tri::No {
         return;
     }
     let Some(interior) = macro_tt_interior(&mc) else {
@@ -1249,8 +1260,15 @@ fn check_offset_of_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    ctx.emit(ast_utils::non_attr_range(n), None)
+    let mut em = ctx
+        .emit(ast_utils::non_attr_range(n), None)
         .verified_by(VerifiedBy::Build);
+    if res == Tri::Unknown {
+        em = em.downgrade_to_check(
+            "opaque glob import in scope; verify `memoffset::offset_of!` resolves to external crate",
+        );
+    }
+    let _ = em;
 }
 
 // ============================================================================
@@ -1265,9 +1283,9 @@ pub(crate) const WAKER_NOOP: RuleSpec = RuleSpec {
 };
 
 fn check_waker_noop(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !(ctx.file_ctx.has_dependency("futures")
-        || ctx.file_ctx.has_dependency("futures-task")
-        || ctx.file_ctx.has_dependency("futures-util"))
+    if !(ctx.has_dependency("futures", n)
+        || ctx.has_dependency("futures-task", n)
+        || ctx.has_dependency("futures-util", n))
     {
         return;
     }
@@ -1278,26 +1296,32 @@ fn check_waker_noop(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let peeled = ast_utils::peel_parens(&callee);
-    let is_ref = ctx.resolves_to(
+    let ref_res = ctx.resolves_to_external_dep(
         &peeled,
         &[
             "futures::task::noop_waker_ref",
             "futures_task::noop_waker_ref",
             "futures_util::task::noop_waker_ref",
         ],
-    ) == Tri::Yes;
-    let is_owned = !is_ref
-        && ctx.resolves_to(
+    );
+    let is_ref = ref_res != Tri::No;
+    let owned_res = if is_ref {
+        Tri::No
+    } else {
+        ctx.resolves_to_external_dep(
             &peeled,
             &[
                 "futures::task::noop_waker",
                 "futures_task::noop_waker",
                 "futures_util::task::noop_waker",
             ],
-        ) == Tri::Yes;
+        )
+    };
+    let is_owned = owned_res != Tri::No;
     if !is_ref && !is_owned {
         return;
     }
+    let glob_uncertain = ref_res == Tri::Unknown || owned_res == Tri::Unknown;
     let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
         "std::task"
     } else {
@@ -1311,7 +1335,14 @@ fn check_waker_noop(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         format!("{task_mod}::Waker::noop().clone()")
     };
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+    let mut em = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .const_ok(is_ref)
         .verified_by(VerifiedBy::Build);
+    if glob_uncertain {
+        em = em.downgrade_to_check(
+            "opaque glob import in scope; verify `noop_waker` resolves to external crate",
+        );
+    }
+    let _ = em;
 }

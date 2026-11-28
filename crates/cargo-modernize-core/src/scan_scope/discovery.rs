@@ -803,8 +803,14 @@ fn intersect_target_envs_for_file(
             is_published_api_target: !pkg.publish_is_false && target.kind.is_library_like(),
             has_links: pkg.has_links && target.kind == TargetKind::CustomBuild,
             prefer_core_prefix: pkg.prefer_core_prefix || ti.prefer_core_prefix,
-            dep_renames: Arc::clone(pkg.dep_renames_for(target.kind)),
-            known_deps: Some(Arc::clone(pkg.known_deps_for(target.kind))),
+            dep_renames: Arc::clone(
+                pkg.dep_renames_for(target.kind, inst.inherited.under_cfg_test),
+            ),
+            dev_dep_renames: Arc::clone(pkg.dev_dep_renames_for(target.kind)),
+            known_deps: Some(Arc::clone(
+                pkg.known_deps_for(target.kind, inst.inherited.under_cfg_test),
+            )),
+            dev_known_deps: Some(Arc::clone(pkg.dev_known_deps_for(target.kind))),
             crate_allowed_clippy_lints,
             inherited: inst.inherited.clone(),
             crate_root_keys: Arc::clone(&ti.crate_root_keys),
@@ -874,10 +880,12 @@ fn intersect_target_envs_for_file(
     let mut crate_root_keys: Vec<String> = Vec::new();
 
     // Intersect `dep_renames` (keep renames consistent across all including targets) and union `known_deps`.
-    let mut dep_renames = (**pkg
-        .dep_renames_for(active_packages[first_ti.pkg_idx].targets[first_ti.target_idx].kind))
-    .clone();
+    let first_target_kind = active_packages[first_ti.pkg_idx].targets[first_ti.target_idx].kind;
+    let mut dep_renames =
+        (**pkg.dep_renames_for(first_target_kind, first.inherited.under_cfg_test)).clone();
+    let mut dev_dep_renames = (**pkg.dev_dep_renames_for(first_target_kind)).clone();
     let mut known_deps = BTreeSet::new();
+    let mut dev_known_deps = BTreeSet::new();
     let mut crate_allowed_clippy_lints: Option<BTreeSet<String>> = None;
 
     for inst in ordered {
@@ -912,9 +920,16 @@ fn intersect_target_envs_for_file(
             Some(acc) => acc.retain(|lint| target_allowed.contains(lint)),
         }
 
-        let t_renames = p.dep_renames_for(t.kind);
+        let t_renames = p.dep_renames_for(t.kind, inst.inherited.under_cfg_test);
         dep_renames.retain(|alias, real| t_renames.get(alias) == Some(real));
-        known_deps.extend(p.known_deps_for(t.kind).iter().cloned());
+        let t_dev_renames = p.dev_dep_renames_for(t.kind);
+        dev_dep_renames.retain(|alias, real| t_dev_renames.get(alias) == Some(real));
+        known_deps.extend(
+            p.known_deps_for(t.kind, inst.inherited.under_cfg_test)
+                .iter()
+                .cloned(),
+        );
+        dev_known_deps.extend(p.dev_known_deps_for(t.kind).iter().cloned());
     }
     unconditional_root_lints.sort();
     unconditional_root_lints.dedup();
@@ -935,7 +950,9 @@ fn intersect_target_envs_for_file(
         has_links,
         prefer_core_prefix,
         dep_renames: Arc::new(dep_renames),
+        dev_dep_renames: Arc::new(dev_dep_renames),
         known_deps: Some(Arc::new(known_deps)),
+        dev_known_deps: Some(Arc::new(dev_known_deps)),
         crate_allowed_clippy_lints: Arc::new(crate_allowed_clippy_lints.unwrap_or_default()),
         inherited,
         crate_root_keys: Arc::new(crate_root_keys),

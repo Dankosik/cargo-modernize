@@ -38,6 +38,7 @@ struct ResolveCtx<'a> {
     effective_env_tier: &'a EnvTier,
     effective_msrv: RustMinorVersion,
     file_ctx: &'a FileContext,
+    under_cfg_test: bool,
     parent_loader: &'a dyn ParentScopeLoader,
 }
 
@@ -55,11 +56,39 @@ pub(crate) fn resolve_path_at<S: AsRef<str>>(
     file_ctx: &FileContext,
     parent_loader: &dyn ParentScopeLoader,
 ) -> Res {
+    resolve_path_at_in_context(
+        leading_coloncolon,
+        segs,
+        at_main_node,
+        file_scope,
+        effective_env_tier,
+        effective_msrv,
+        file_ctx,
+        file_ctx.inherited.under_cfg_test,
+        parent_loader,
+    )
+}
+
+/// Resolves a segmented path with explicit `under_cfg_test` so inline `#[cfg(test)]` modules
+/// in `lib`/`bin` targets observe `[dev-dependencies]` renames and `known_deps`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_path_at_in_context<S: AsRef<str>>(
+    leading_coloncolon: bool,
+    segs: &[S],
+    at_main_node: &SyntaxNode,
+    file_scope: &Arc<ModuleScopeSummary>,
+    effective_env_tier: &EnvTier,
+    effective_msrv: RustMinorVersion,
+    file_ctx: &FileContext,
+    under_cfg_test: bool,
+    parent_loader: &dyn ParentScopeLoader,
+) -> Res {
     let ctx = ResolveCtx {
         file_scope,
         effective_env_tier,
         effective_msrv,
         file_ctx,
+        under_cfg_test,
         parent_loader,
     };
     if segs.len() <= 8 {
@@ -75,6 +104,23 @@ pub(crate) fn resolve_path_at<S: AsRef<str>>(
 }
 
 impl ResolveCtx<'_> {
+    #[inline]
+    fn dep_renames(&self) -> &BTreeMap<String, String> {
+        self.file_ctx.dep_renames_for_context(self.under_cfg_test)
+    }
+
+    #[inline]
+    fn is_known_dep_name(&self, name: &str) -> bool {
+        self.file_ctx
+            .known_deps_for_context(self.under_cfg_test)
+            .is_some_and(|deps| {
+                if name.contains('-') {
+                    deps.contains(&name.replace('-', "_")) || deps.contains(name)
+                } else {
+                    deps.contains(name)
+                }
+            })
+    }
     fn resolve_at(
         &self,
         leading_coloncolon: bool,
@@ -91,7 +137,7 @@ impl ResolveCtx<'_> {
         }
         // Explicit `::crate_name::...` in Edition 2018+ bypasses local scopes and names an external crate.
         if leading_coloncolon && self.file_ctx.edition >= RustEdition::Edition2018 {
-            return Res::Path(apply_dep_rename(first, rest, &self.file_ctx.dep_renames));
+            return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
         }
         if matches!(first, "std" | "core" | "alloc") && segs.len() >= 2 {
             return Res::Path(join_segs(segs));
@@ -182,7 +228,8 @@ impl ResolveCtx<'_> {
             }
             shadowed_by_block_glob |= block_summary.has_glob_other
                 || block_summary.has_glob_super
-                || !block_summary.local_globs.is_empty();
+                || !block_summary.local_globs.is_empty()
+                || !block_summary.bare_local_globs.is_empty();
         }
 
         // Check if `first` is shadowed by a generic type or const parameter on an enclosing item.
@@ -222,7 +269,7 @@ impl ResolveCtx<'_> {
         }
 
         if self.file_ctx.edition >= RustEdition::Edition2018 && !rest.is_empty() {
-            return Res::Path(apply_dep_rename(first, rest, &self.file_ctx.dep_renames));
+            return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
         }
 
         Res::Local
@@ -407,11 +454,15 @@ impl ResolveCtx<'_> {
         }
 
         // Fast-exit when no glob imports exist in `mod_scope`.
-        if !mod_scope.has_glob_super && mod_scope.local_globs.is_empty() {
+        if !mod_scope.has_glob_super
+            && mod_scope.local_globs.is_empty()
+            && mod_scope.bare_local_globs.is_empty()
+        {
             return mod_scope.has_glob_other.then_some(Res::Unknown);
         }
 
-        // 2. Glob imports: `local_globs` (`use super::super::*;`, `use crate::prelude::*;`) and `use super::*;`.
+        // 2. Glob imports: `local_globs` (`use super::super::*;`, `use crate::prelude::*;`),
+        // `bare_local_globs` (`use unit::*;`), and `use super::*;`.
         let mut glob_hits: Vec<Res> = Vec::new();
         let mut unknown_glob = mod_scope.has_glob_other;
         let mut unconditional_super_hit: Option<Res> = None;
@@ -419,6 +470,24 @@ impl ResolveCtx<'_> {
         for glob_prefix in &mod_scope.local_globs {
             match self.lookup_via_glob_prefix(glob_prefix, segs, mod_scope, depth + 1, next_visited)
             {
+                Some(Res::Unknown) => unknown_glob = true,
+                Some(hit) => glob_hits.push(hit),
+                None => {}
+            }
+        }
+
+        for bare_prefix in &mod_scope.bare_local_globs {
+            let Some(head_mod) = bare_prefix.first() else {
+                continue;
+            };
+            if self.is_known_dep_name(head_mod) {
+                unknown_glob = true;
+                continue;
+            }
+            let mut anchored = Vec::with_capacity(bare_prefix.len() + 1);
+            anchored.push("self".to_string());
+            anchored.extend(bare_prefix.iter().cloned());
+            match self.lookup_via_glob_prefix(&anchored, segs, mod_scope, depth + 1, next_visited) {
                 Some(Res::Unknown) => unknown_glob = true,
                 Some(hit) => glob_hits.push(hit),
                 None => {}
@@ -609,6 +678,20 @@ impl ResolveCtx<'_> {
                                 return Some(Vec::new());
                             }
                             next.extend(sub);
+                        } else if let Some(&re_head) = re_segs.first()
+                            && !matches!(re_head, "std" | "core" | "alloc")
+                            && (m.bindings.get(re_head) == Some(&ScopeBinding::Module)
+                                || m.out_of_line_mods.contains(re_head))
+                            && !self.is_known_dep_name(re_head)
+                        {
+                            let mut anchored = Vec::with_capacity(re_segs.len() + 1);
+                            anchored.push("self");
+                            anchored.extend_from_slice(re_segs);
+                            let sub = self.resolve_module_targets(&anchored, m, depth + 1)?;
+                            if sub.is_empty() {
+                                return Some(Vec::new());
+                            }
+                            next.extend(sub);
                         } else {
                             return Some(Vec::new());
                         }
@@ -624,7 +707,10 @@ impl ResolveCtx<'_> {
                                 return Some(Vec::new());
                             }
                             next.extend(cs);
-                        } else if m.has_glob_other || m.has_glob_super || !m.local_globs.is_empty()
+                        } else if m.has_glob_other
+                            || m.has_glob_super
+                            || !m.local_globs.is_empty()
+                            || !m.bare_local_globs.is_empty()
                         {
                             return Some(Vec::new());
                         } else {
@@ -712,13 +798,7 @@ impl ResolveCtx<'_> {
                 if !matches!(head, "std" | "core" | "alloc")
                     && defining_mod.bindings.get(head) == Some(&ScopeBinding::Module)
                 {
-                    if self.file_ctx.known_deps.as_ref().is_some_and(|deps| {
-                        if head.contains('-') {
-                            deps.contains(&head.replace('-', "_"))
-                        } else {
-                            deps.contains(head)
-                        }
-                    }) {
+                    if self.is_known_dep_name(head) {
                         return Res::Unknown;
                     }
                     return self.finish_binding(
@@ -736,13 +816,9 @@ impl ResolveCtx<'_> {
                     && let Some(ScopeBinding::Use(alias_target)) = defining_mod.bindings.get(head)
                     && !alias_target.contains("::")
                 {
-                    return Res::Path(apply_dep_rename(
-                        alias_target,
-                        tail,
-                        &self.file_ctx.dep_renames,
-                    ));
+                    return Res::Path(apply_dep_rename(alias_target, tail, self.dep_renames()));
                 }
-                Res::Path(apply_dep_rename(head, tail, &self.file_ctx.dep_renames))
+                Res::Path(apply_dep_rename(head, tail, self.dep_renames()))
             }
             ScopeBinding::TypeAlias(alias_segs) => {
                 if alias_segs.is_empty() {
@@ -867,7 +943,11 @@ fn merge_branch_resolutions(results: &[Res]) -> Res {
     }
 }
 
-fn apply_dep_rename(first: &str, rest: &[&str], dep_renames: &BTreeMap<String, String>) -> String {
+pub(crate) fn apply_dep_rename(
+    first: &str,
+    rest: &[&str],
+    dep_renames: &BTreeMap<String, String>,
+) -> String {
     let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
     let mapped_head: Cow<'_, str> = if dep_renames.is_empty() && !first.contains('-') {
         Cow::Borrowed(first)

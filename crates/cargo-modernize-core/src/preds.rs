@@ -4,11 +4,13 @@ use crate::context::{EnvTier, FileContext};
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
 use crate::scope::{
-    ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, resolve_path_at,
+    ModuleScopeSummary, ParentScopeLoader, Res, apply_dep_rename, extract_path_segments,
+    resolve_path_at_in_context,
 };
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, is_any_literal_node, is_float_literal_node,
-    is_noise_kind, non_noise_tokens, parse_int_literal_node, strip_plain_parens, strip_raw_ident,
+    AstNode, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils, is_any_literal_node,
+    is_float_literal_node, is_noise_kind, non_noise_tokens, parse_int_literal_node,
+    strip_plain_parens, strip_raw_ident,
 };
 use std::sync::Arc;
 
@@ -33,6 +35,7 @@ pub(crate) struct PredEvalContext<'a> {
     pub effective_env_tier: &'a EnvTier,
     pub effective_msrv: RustMinorVersion,
     pub file_ctx: &'a FileContext,
+    pub under_cfg_test: bool,
     pub parent_loader: &'a dyn ParentScopeLoader,
     pub to_main_node: &'a dyn Fn(&SyntaxNode) -> SyntaxNode,
 }
@@ -50,7 +53,7 @@ pub(crate) fn eval_resolves_to_node(
     let main_at = (ctx.to_main_node)(&stripped);
     let reexports = ReexportsTable::builtin();
 
-    match resolve_path_at(
+    match resolve_path_at_in_context(
         leading_cc,
         &segs,
         &main_at,
@@ -58,6 +61,7 @@ pub(crate) fn eval_resolves_to_node(
         ctx.effective_env_tier,
         ctx.effective_msrv,
         ctx.file_ctx,
+        ctx.under_cfg_test,
         ctx.parent_loader,
     ) {
         Res::Path(found) => {
@@ -76,7 +80,25 @@ pub(crate) fn eval_resolves_to_node(
                     && segs
                         .first()
                         .is_some_and(|h| matches!(h.as_str(), "self" | "super" | "crate")));
-            if matching_target && is_bare_or_local_rel {
+            let is_known_external_dep = segs.len() >= 2
+                && !leading_cc
+                && ctx.file_ctx.edition >= RustEdition::Edition2018
+                && {
+                    let first = segs[0].as_str();
+                    let rest: Vec<&str> = segs[1..].iter().map(String::as_str).collect();
+                    let candidate = apply_dep_rename(
+                        first,
+                        &rest,
+                        ctx.file_ctx.dep_renames_for_context(ctx.under_cfg_test),
+                    );
+                    targets
+                        .iter()
+                        .any(|t| reexports.matches_target(&candidate, t))
+                        && ctx
+                            .file_ctx
+                            .has_dependency_in_context(first, ctx.under_cfg_test)
+                };
+            if (matching_target && is_bare_or_local_rel) || is_known_external_dep {
                 Tri::Unknown
             } else {
                 Tri::No

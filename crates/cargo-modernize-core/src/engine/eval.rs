@@ -261,6 +261,28 @@ fn evaluate_emission(
         return None;
     }
 
+    // 3b. External dependency gate (unlocks `[dev-dependencies]` inside `#[cfg(test)]`)
+    if let Some(ref dep) = meta.requires_dependency
+        && !env
+            .file_ctx
+            .has_dependency_in_context(dep, nctx.under_cfg_test)
+    {
+        if let Some(rej) = why_rejects {
+            let msg = if env.file_ctx.has_dev_only_dependency(dep) {
+                format!(
+                    "crate `{dep}` is declared only in `[dev-dependencies]` and is unavailable outside `#[cfg(test)]`"
+                )
+            } else {
+                format!("crate `{dep}` is not declared for this target")
+            };
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: msg,
+            });
+        }
+        return None;
+    }
+
     // 4. `const` context gate
     let in_const = env.coord.compute_in_const(node);
     let const_allowed = em.const_allowed_override.unwrap_or(meta.const_allowed);

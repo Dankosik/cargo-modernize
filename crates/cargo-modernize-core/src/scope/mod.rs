@@ -2,7 +2,7 @@
 
 mod resolve;
 
-pub(crate) use resolve::resolve_path_at;
+pub(crate) use resolve::{apply_dep_rename, resolve_path_at, resolve_path_at_in_context};
 
 use crate::context::EnvTier;
 use crate::inventory::RustMinorVersion;
@@ -35,6 +35,9 @@ pub struct ModuleScopeSummary {
     pub(crate) cfg_guarded_bindings: FxHashSet<String>,
     /// Local module-relative glob imports (`use super::super::*;`, `use crate::prelude::*;`, `use self::sub::*;`).
     pub(crate) local_globs: Vec<Vec<String>>,
+    /// Unanchored sibling/child module glob imports (`use unit::*;`, `use sub::inner::*;`) where the
+    /// leading segment resolves to a local module in this scope (disambiguated against `known_deps` at resolve time).
+    pub(crate) bare_local_globs: Vec<Vec<String>>,
     pub(crate) has_glob_super: bool,
     /// True iff `use super::*;` appears without an enclosing `#[cfg]`/`#[rustversion]` attribute.
     pub(crate) has_unconditional_glob_super: bool,
@@ -178,6 +181,7 @@ pub(super) fn build_scope_summary_recursive(
             bindings: raw.bindings,
             cfg_guarded_bindings: raw.cfg_guarded_bindings,
             local_globs: raw.local_globs,
+            bare_local_globs: raw.bare_local_globs,
             has_glob_super: raw.has_glob_super,
             has_unconditional_glob_super: raw.has_unconditional_glob_super,
             has_glob_other: raw.has_glob_other,
@@ -195,6 +199,7 @@ pub(super) fn build_scope_summary_recursive(
         bindings: raw.bindings.clone(),
         cfg_guarded_bindings: raw.cfg_guarded_bindings.clone(),
         local_globs: raw.local_globs.clone(),
+        bare_local_globs: raw.bare_local_globs.clone(),
         has_glob_super: raw.has_glob_super,
         has_unconditional_glob_super: raw.has_unconditional_glob_super,
         has_glob_other: raw.has_glob_other,
@@ -221,6 +226,7 @@ pub(super) fn build_scope_summary_recursive(
         bindings: raw.bindings,
         cfg_guarded_bindings: raw.cfg_guarded_bindings,
         local_globs: raw.local_globs,
+        bare_local_globs: raw.bare_local_globs,
         has_glob_super: raw.has_glob_super,
         has_unconditional_glob_super: raw.has_unconditional_glob_super,
         has_glob_other: raw.has_glob_other,
@@ -235,6 +241,7 @@ struct RawScannedScope {
     bindings: FxHashMap<String, ScopeBinding>,
     cfg_guarded_bindings: FxHashSet<String>,
     local_globs: Vec<Vec<String>>,
+    bare_local_globs: Vec<Vec<String>>,
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
@@ -246,6 +253,7 @@ struct RawScannedScope {
 struct ScopeCollector {
     per_name: FxHashMap<String, Vec<(bool, ScopeBinding)>>,
     local_globs: Vec<Vec<String>>,
+    bare_globs: Vec<Vec<String>>,
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
@@ -254,14 +262,20 @@ struct ScopeCollector {
 }
 
 impl ScopeCollector {
-    fn collect_use_tree(&mut self, tree: &SyntaxNode, prefix: &str, is_cfg: bool) {
+    fn collect_use_tree(
+        &mut self,
+        tree: &SyntaxNode,
+        prefix: &str,
+        prefix_leading_cc: bool,
+        is_cfg: bool,
+    ) {
         let is_cfg = is_cfg || item_has_cfg_guard(tree);
-        let segs = tree
+        let (tree_leading_cc, segs) = tree
             .children()
             .find(|c| c.kind() == SyntaxKind::PATH)
             .and_then(|p| extract_path_segments(&p))
-            .map(|(_, s)| s)
             .unwrap_or_default();
+        let full_leading_cc = prefix_leading_cc || (prefix.is_empty() && tree_leading_cc);
 
         let mut full: Vec<&str> = prefix.split("::").filter(|s| !s.is_empty()).collect();
         full.extend(segs.iter().map(String::as_str));
@@ -272,7 +286,7 @@ impl ScopeCollector {
         {
             let next_prefix = full.join("::");
             for child in list.children().filter(|c| c.kind() == SyntaxKind::USE_TREE) {
-                self.collect_use_tree(&child, &next_prefix, is_cfg);
+                self.collect_use_tree(&child, &next_prefix, full_leading_cc, is_cfg);
             }
             return;
         }
@@ -281,15 +295,26 @@ impl ScopeCollector {
             .children_with_tokens()
             .any(|e| e.kind() == SyntaxKind::STAR)
         {
-            if full == ["super"] {
+            if !full_leading_cc && full == ["super"] {
                 self.has_glob_super = true;
                 if !is_cfg {
                     self.has_unconditional_glob_super = true;
                 }
-            } else if !full.is_empty() && matches!(full[0], "crate" | "self" | "super") {
+            } else if !full_leading_cc
+                && !full.is_empty()
+                && matches!(full[0], "crate" | "self" | "super")
+            {
                 let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
                 if !self.local_globs.contains(&path_vec) {
                     self.local_globs.push(path_vec);
+                }
+            } else if !full_leading_cc
+                && !full.is_empty()
+                && !matches!(full[0], "std" | "core" | "alloc")
+            {
+                let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
+                if !self.bare_globs.contains(&path_vec) {
+                    self.bare_globs.push(path_vec);
                 }
             } else {
                 self.has_glob_other = true;
@@ -334,7 +359,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         match item.kind() {
             SyntaxKind::USE => {
                 if let Some(tree) = item.children().find(|c| c.kind() == SyntaxKind::USE_TREE) {
-                    col.collect_use_tree(&tree, "", is_cfg);
+                    col.collect_use_tree(&tree, "", false, is_cfg);
                 }
             }
             SyntaxKind::EXTERN_CRATE => {
@@ -416,10 +441,25 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         bindings.insert(name, merge_scope_candidates(candidates, reexports));
     }
 
+    let mut bare_local_globs = Vec::new();
+    for bare_glob in col.bare_globs {
+        let head = &bare_glob[0];
+        let is_local_mod = matches!(bindings.get(head), Some(ScopeBinding::Module))
+            || col.out_of_line_mods.contains(head);
+        if is_local_mod {
+            if !bare_local_globs.contains(&bare_glob) {
+                bare_local_globs.push(bare_glob);
+            }
+        } else {
+            col.has_glob_other = true;
+        }
+    }
+
     RawScannedScope {
         bindings,
         cfg_guarded_bindings,
         local_globs: col.local_globs,
+        bare_local_globs,
         has_glob_super: col.has_glob_super,
         has_unconditional_glob_super: col.has_unconditional_glob_super,
         has_glob_other: col.has_glob_other,
@@ -716,6 +756,7 @@ fn test_fn() {
             bindings: FxHashMap::default(),
             cfg_guarded_bindings: FxHashSet::default(),
             local_globs: Vec::new(),
+            bare_local_globs: Vec::new(),
             has_glob_super: true,
             has_unconditional_glob_super: true,
             has_glob_other: false,
@@ -1034,5 +1075,82 @@ fn f() {
                 pt.text()
             );
         }
+    }
+
+    #[test]
+    fn bare_sibling_glob_before_mod_decl_does_not_poison_has_glob_other() {
+        let support_src = r#"
+#[cfg(test)]
+pub(crate) use unit::*;
+
+#[cfg(test)]
+mod unit {
+    pub fn helper() {}
+}
+"#;
+        let tests_src = r#"
+use crate::test_support::*;
+
+fn check() {
+    tokio::pin!(fut);
+}
+"#;
+        let support_parsed = parse_source_file(support_src, RustEdition::Edition2024);
+        let tests_parsed = parse_source_file(tests_src, RustEdition::Edition2024);
+
+        let support_scope =
+            summarize_source_file_scopes(&support_parsed.root, "src/test_support.rs", None);
+        assert!(
+            !support_scope.has_glob_other,
+            "bare sibling glob `use unit::*;` before `mod unit` must not set has_glob_other"
+        );
+        assert_eq!(support_scope.bare_local_globs, vec![vec!["unit"]]);
+
+        let tests_scope = summarize_source_file_scopes(&tests_parsed.root, "src/tests.rs", None);
+        let root_parsed =
+            parse_source_file("mod test_support;\nmod tests;\n", RustEdition::Edition2024);
+        let root_scope = summarize_source_file_scopes(&root_parsed.root, "src/lib.rs", None);
+
+        let mut children = BTreeMap::new();
+        children.insert(
+            ("src/lib.rs".to_string(), "test_support".to_string()),
+            vec![Arc::clone(&support_scope)],
+        );
+        let mut roots = BTreeMap::new();
+        roots.insert("src/lib.rs".to_string(), Arc::clone(&root_scope));
+        let loader = CountingLoader {
+            calls: AtomicUsize::new(0),
+            map: BTreeMap::new(),
+            children,
+            roots,
+        };
+
+        let mut fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fctx.display_path = "src/tests.rs".to_string();
+        fctx.crate_root_keys = Arc::new(vec!["src/lib.rs".to_string()]);
+        fctx.known_deps = Some(Arc::new(["tokio".to_string()].into_iter().collect()));
+
+        let mc = tests_parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::MACRO_CALL)
+            .expect("macro call");
+        let path = mc
+            .children()
+            .find(|c| c.kind() == SyntaxKind::PATH)
+            .unwrap();
+        let (lc, segs) = extract_path_segments(&path).unwrap();
+        let res = resolve_path_at(
+            lc,
+            &segs,
+            &path,
+            &tests_scope,
+            &EnvTier::Std,
+            fctx.msrv,
+            &fctx,
+            &loader,
+        );
+        assert_eq!(res, Res::Path("tokio::pin".to_string()));
     }
 }

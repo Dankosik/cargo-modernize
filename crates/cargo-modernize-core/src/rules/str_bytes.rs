@@ -825,7 +825,7 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             emit_cstr_from_bytes_call(n, n, "from_bytes_with_nul_unchecked", ctx);
         }
         SyntaxKind::MACRO_CALL => {
-            if !ctx.file_ctx.has_dependency("cstr") {
+            if !ctx.has_dependency("cstr", n) {
                 return;
             }
             let Some(macro_expr) = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else {

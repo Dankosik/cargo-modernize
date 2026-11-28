@@ -21,8 +21,8 @@ use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
-    ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
-    summarize_source_file_scopes,
+    ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, lookup_prelude_item,
+    resolve_path_at_in_context, summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
 use crate::syntax_adapter::{
@@ -436,7 +436,7 @@ impl CompiledSpecInfo {
     #[inline]
     pub(crate) fn macro_names_for_file(&self, file_ctx: &FileContext) -> &'static [&'static str] {
         if self.is_assert_matches {
-            if !file_ctx.has_dependency("assert_matches") {
+            if !file_ctx.has_dependency_anywhere("assert_matches") {
                 &["assert", "debug_assert"]
             } else {
                 &[]
@@ -587,28 +587,33 @@ pub(crate) fn rule_kind_eligible_for_file(
     has_matches_ident: bool,
 ) -> bool {
     match (rule_id, kind) {
-        ("std-is-terminal", SyntaxKind::USE_TREE) => file_ctx.has_dependency("is-terminal"),
+        ("std-is-terminal", SyntaxKind::USE_TREE) => {
+            file_ctx.has_dependency_anywhere("is-terminal")
+        }
         ("std-is-terminal", SyntaxKind::CALL_EXPR) => {
-            file_ctx.has_dependency("atty") || file_ctx.has_dependency("is-terminal")
+            file_ctx.has_dependency_anywhere("atty")
+                || file_ctx.has_dependency_anywhere("is-terminal")
         }
-        ("std-fs-file-lock", SyntaxKind::USE_TREE) => file_ctx.has_dependency("fs2"),
+        ("std-fs-file-lock", SyntaxKind::USE_TREE) => file_ctx.has_dependency_anywhere("fs2"),
         ("std-fs-file-lock", SyntaxKind::CALL_EXPR) => {
-            file_ctx.has_dependency("fs2") || file_ctx.has_dependency("fd-lock")
+            file_ctx.has_dependency_anywhere("fs2") || file_ctx.has_dependency_anywhere("fd-lock")
         }
-        ("std-io-pipe", _) => file_ctx.has_dependency("os_pipe"),
-        ("std-once-lock", _) => file_ctx.has_dependency("once_cell"),
-        ("std-lazy-lock", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency("lazy_static"),
-        ("std-lazy-lock", SyntaxKind::PATH_TYPE) => file_ctx.has_dependency("once_cell"),
-        ("drop-guard", _) => file_ctx.has_dependency("scopeguard"),
-        ("offset-of-macro", _) => file_ctx.has_dependency("memoffset"),
+        ("std-io-pipe", _) => file_ctx.has_dependency_anywhere("os_pipe"),
+        ("std-once-lock", _) => file_ctx.has_dependency_anywhere("once_cell"),
+        ("std-lazy-lock", SyntaxKind::MACRO_CALL) => {
+            file_ctx.has_dependency_anywhere("lazy_static")
+        }
+        ("std-lazy-lock", SyntaxKind::PATH_TYPE) => file_ctx.has_dependency_anywhere("once_cell"),
+        ("drop-guard", _) => file_ctx.has_dependency_anywhere("scopeguard"),
+        ("offset-of-macro", _) => file_ctx.has_dependency_anywhere("memoffset"),
         ("waker-noop", _) => {
-            file_ctx.has_dependency("futures")
-                || file_ctx.has_dependency("futures-task")
-                || file_ctx.has_dependency("futures-util")
+            file_ctx.has_dependency_anywhere("futures")
+                || file_ctx.has_dependency_anywhere("futures-task")
+                || file_ctx.has_dependency_anywhere("futures-util")
         }
-        ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency("cstr"),
+        ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency_anywhere("cstr"),
         ("assert-matches", SyntaxKind::MACRO_CALL) => {
-            file_ctx.has_dependency("assert_matches") || has_matches_ident
+            file_ctx.has_dependency_anywhere("assert_matches") || has_matches_ident
         }
         _ => true,
     }
@@ -861,6 +866,30 @@ impl<'a> RuleCtx<'a> {
         self.file_scope.get()
     }
 
+    /// Returns `true` when `dep` is declared for the target/context at `at_node`
+    /// (unlocking `[dev-dependencies]` inside `#[cfg(test)]` of `lib`/`bin` targets).
+    #[inline]
+    pub(crate) fn has_dependency(&self, dep: &str, at_node: &SyntaxNode) -> bool {
+        if self.file_ctx.has_dependency(dep) {
+            return true;
+        }
+        if self.file_ctx.has_dev_only_dependency(dep) {
+            return self.node_ctx(at_node).under_cfg_test;
+        }
+        false
+    }
+
+    #[inline]
+    fn effective_under_cfg_test(&self, at_node: &SyntaxNode) -> bool {
+        if self.file_ctx.inherited.under_cfg_test {
+            return true;
+        }
+        if self.file_ctx.has_dev_deps_diff() {
+            return self.node_ctx(at_node).under_cfg_test;
+        }
+        false
+    }
+
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
     pub(crate) fn resolves_to(&self, path_or_expr: &SyntaxNode, targets: &[&str]) -> Tri {
         let (effective_env_tier, effective_msrv) = self.coord.compute_env_and_msrv(
@@ -868,16 +897,44 @@ impl<'a> RuleCtx<'a> {
             self.file_ctx,
             self.has_msrv_attr_in_tree,
         );
+        let under_cfg_test = self.effective_under_cfg_test(path_or_expr);
         let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
         let pred_ctx = PredEvalContext {
             file_scope: self.file_scope.get(),
             effective_env_tier: &effective_env_tier,
             effective_msrv,
             file_ctx: self.file_ctx,
+            under_cfg_test,
             parent_loader: self.parent_loader,
             to_main_node: &to_main,
         };
         eval_resolves_to_node(path_or_expr, targets, &pred_ctx)
+    }
+
+    /// Resolves an external-crate path (e.g. `tokio::pin`, `scopeguard::defer`).
+    /// Returns `Tri::Yes` on exact resolution, `Tri::Unknown` when an opaque glob import is in scope
+    /// yet the path is explicitly qualified with a declared external crate (`segs.len() >= 2`),
+    /// and `Tri::No` otherwise.
+    pub(crate) fn resolves_to_external_dep(
+        &self,
+        path_or_expr: &SyntaxNode,
+        targets: &[&str],
+    ) -> Tri {
+        match self.resolves_to(path_or_expr, targets) {
+            Tri::Yes => Tri::Yes,
+            Tri::No => Tri::No,
+            Tri::Unknown => {
+                let stripped = crate::syntax_adapter::strip_plain_parens(path_or_expr);
+                if let Some((false, segs)) = extract_path_segments(&stripped)
+                    && segs.len() >= 2
+                    && !matches!(segs[0].as_str(), "self" | "super" | "crate")
+                {
+                    Tri::Unknown
+                } else {
+                    Tri::No
+                }
+            }
+        }
     }
 
     /// Checks whether bare prelude identifier `ident` (`"Ok"`, `"Err"`, `"Some"`, `"None"`, `"Default"`, etc.)
@@ -891,8 +948,9 @@ impl<'a> RuleCtx<'a> {
         else {
             return Tri::No;
         };
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
-        match resolve_path_at(
+        match resolve_path_at_in_context(
             false,
             &[ident],
             anchor,
@@ -900,6 +958,7 @@ impl<'a> RuleCtx<'a> {
             &effective_env_tier,
             effective_msrv,
             self.file_ctx,
+            under_cfg_test,
             self.parent_loader,
         ) {
             Res::Path(actual) => {

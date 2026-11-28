@@ -783,7 +783,7 @@ fn trace_ast_rule_why(
 
     // Gate 5b: External dependency gate (`requires-dependency`)
     if let Some(ref dep) = meta.requires_dependency
-        && !file_ctx.has_dependency(dep)
+        && !file_ctx.has_dependency_anywhere(dep)
     {
         let _ = writeln!(
             out,
