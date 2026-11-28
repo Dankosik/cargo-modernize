@@ -8,15 +8,15 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Dankosik/cargo-modernize"
 
 [workspace.dependencies]
-cargo-modernize-catalog = { path = "catalog", version = "0.1.0" }
-cargo-modernize-core = { path = "crates/cargo-modernize-core", version = "0.1.0" }
+cargo-modernize-catalog = { path = "catalog", version = "0.2.0" }
+cargo-modernize-core = { path = "crates/cargo-modernize-core", version = "0.2.0" }
 cargo_metadata = "0.19.2"
 clap = { version = "4.5.32", features = ["derive"] }
 globset = "0.4.16"

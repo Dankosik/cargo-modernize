@@ -857,9 +857,14 @@ pub const ONLY_CONST: usize = 1;
     assert!(narrowed.contains("src/lib.rs:1"));
 
     // Hierarchical `.cargo-modernize.toml` `disable = ["option-is-some-and", "libtest-no-capture"]`:
+    let pkg_minor = env!("CARGO_PKG_VERSION")
+        .rsplit_once('.')
+        .map_or(env!("CARGO_PKG_VERSION"), |(minor, _)| minor);
     write_file_all(
         &ws_dir.join(".cargo-modernize.toml"),
-        "required-version = \"0.1\"\ndisable = [\"option-is-some-and\", \"libtest-no-capture\"]\n",
+        format!(
+            "required-version = \"{pkg_minor}\"\ndisable = [\"option-is-some-and\", \"libtest-no-capture\"]\n"
+        ),
     );
     let disabled_out = Command::new(cargo_modernize_bin())
         .current_dir(&ws_dir)

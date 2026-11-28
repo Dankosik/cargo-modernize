@@ -9,7 +9,7 @@
     {
       "name": "cargo-modernize",
       "source": "./",
-      "description": "Progressive-disclosure Rust 1.64–1.100 & Edition 2024 modernization skill powered by cargo-modernize (132 rules & C4 guidelines, MSRV/#![no_std]/const-aware)."
+      "description": "Progressive-disclosure Rust 1.64–1.100 & Edition 2024 modernization skill powered by cargo-modernize (141 rules & C4 guidelines, MSRV/#![no_std]/const-aware)."
     }
   ]
 }

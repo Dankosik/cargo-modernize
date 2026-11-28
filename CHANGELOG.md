@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-28
+
+### Added
+
+- **Opt-in transactional `--fix` mode** (default invocation remains 100% read-only):
+  - `--fix` applies non-overlapping `MachineApplicable` replacements in place with Git clean-tree enforcement (`--allow-dirty` to override), canonical workspace-root containment (rejecting symlink escapes), atomic writes, and bounded multi-pass resolution for nested deferred edits.
+  - `--allow-maybe-incorrect` opts into `MaybeIncorrect` replacements; `--dry-run` previews planned edits without modifying disk; `--verify` runs `cargo check --workspace --all-targets` and transactionally rolls back every modified file on compilation failure.
+- **6 new executable `rust-ast` rules** (expanding the catalog from `132` → `141` entries, `73` Rust CST rules + `6` manifest + `2` text + `60` `C4`):
+  - `str-from-utf8` (`1.87`, `C1`, `MachineApplicable`, `const`)
+  - `future-prelude` (`1.85` / Edition `2024`, `C1`, `MachineApplicable`, `default = "off"`)
+  - `std-hash-exports` (`1.76`, `C1`, `MachineApplicable`)
+  - `std-future-primitives` (`1.64`, `C1`, `MachineApplicable`, dep-gated on `futures` / `futures-util`)
+  - `option-unzip` (`1.66`, `C3`, `MaybeIncorrect`)
+  - `slice-split-off` (`1.87`, `C3`, `MaybeIncorrect`, safe `split_first` / `split_last` + reassignment form)
+- **3 new `C4` guidelines** (`int-strict-ops`, `iter-chain-fn`, `rustc-hygiene-lints`) and `Path::new(&os_str).display()` coverage in `os-str-display`.
+- **Autofix for `pin-macro`**: lifts replacements to `EXPR_STMT` (`ReplacementKind::Stmts`), handles single/multi-arg idents and `let x = expr;`, infers `let` vs `let mut` to avoid `unused_mut`, and respects `use {std,core}::pin::pin;`.
+- **Native AI agent plugin manifests** (`.claude-plugin/`, `.agents/plugins/`, `plugin.json`) and repository icon/social preview assets.
+- **CLI & summary ergonomics**:
+  - Summary footer itemizes off-by-default rules (`[id: count; pass --enable <id>]`) and non-`vendor` excluded Cargo sub-workspaces.
+  - `guidelines list` surfaces `default` in JSON and `, off` tags in text output.
+  - `--rule`, `--enable`, and `--disable` accept comma-delimited rule lists; `waker-noop` adds legacy alias `noop-waker`.
+
+### Changed
+
+- **Expanded `cargo-build-warnings` text rule**: now also detects `RUSTDOCFLAGS="-D warnings"` and `cargo clippy ... -- -D warnings` while retaining its SIMD literal prefilter.
+- **Expanded rule coverage & formatting**:
+  - `map-or-default`: supports `<T>::default`, unshadowed std empty `::new` (`String::new`, `Vec::new`, etc.) as `Check`, and `.map_or("", ...)` / `.map_or(&[], ...)`.
+  - `io-read-to-string`: supports `.unwrap()`, `.expect(...)`, and UFCS `Read::read_to_string(&mut r, &mut s)`.
+  - `local-key-cell-methods`: supports `*cell.borrow_mut() = expr` → `KEY.set(expr)`.
+  - `vec-from-fn`: supports unturbofished `.collect()` under `let x: Vec<T>` / `-> Vec<T>`, rejecting non-`usize` end literals and closure parameter type annotations.
+  - `strip-circumfix`: flattens multi-term (including parenthesized) `&&` chains without bridging across explicit parentheses.
+  - `let-chains`: supports `while let ... { if cond { break; } ... }` (rejecting labeled/valued `break` and `else`).
+  - `assert-matches` & `bool-ok-or`: import-aware `assert_matches!`, `const_format::formatcp!` control-flow allowlist, and >100-col line wrapping inside macro fragments (`proptest!`).
+- Aligned `drop-guard` and `waker-noop` catalog passport descriptions with detector scope, and documented `.err()` / `.ok()` fallback on `assert-matches`.
+
+### Fixed
+
+- **Scope resolution & `[dev-dependencies]`**: two-pass bare sibling glob classification (`use test_support::*;`), Edition 2018+ external-crate resolution past opaque globs (downgrading to `Check` instead of dropping findings), and `[dev-dependencies]` visibility inside `#[cfg(test)]` modules.
+- **Macro fragment parsing & isolation**: allowlisted `assert_matches!` / `debug_assert_matches!` and qualified `{std,core}::pin::pin!`, added `Pat if <guard>` and `tokio::select!` arm extraction, fixed nested fragment stats propagation, and caught upstream `ra_ap_parser` debug assertions on malformed macro fragments.
+- **False-positive guards**: `from-utf8-lossy-owned` rejects `Bytes` / `BytesMut` and non-`Vec<u8>` producers (`.to_bytes()`, `.freeze()`); `result-option-inspect` rejects non-`Result` `.map_err` receivers (`Limited::new`, `BodyExt`, futures/streams/services).
+- **`cargo modernize why`**: Gate 8 now traverses macro fragments, reports `resolves_to` provenance (glob/shadow/mismatch), records `validate_replacement` rejections, and reports Gate 6 conflict suppression.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added
