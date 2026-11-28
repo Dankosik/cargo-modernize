@@ -37,18 +37,25 @@ pub(crate) const STD_ONCE_LOCK: RuleSpec = RuleSpec {
 
 fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if let Some(mc) = ast::MacroCall::cast(n.clone()) {
-        if !ctx.file_ctx.has_dependency("lazy_static") || !ctx.supports_std(n) {
+        if !ctx.has_dependency("lazy_static", n) || !ctx.supports_std(n) {
             return;
         }
         let Some(path) = mc.path() else { return };
-        let resolved = ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]);
-        if resolved == Tri::Yes
+        let resolved = ctx.resolves_to_external_dep(path.syntax(), &["lazy_static::lazy_static"]);
+        if resolved != Tri::No
             || (ast_utils::path_eq_segments(path.syntax(), &["lazy_static"])
-                && (resolved == Tri::Unknown
+                && (ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]) == Tri::Unknown
                     || ctx.resolves_to(path.syntax(), &["lazy_static"]) == Tri::Yes))
         {
-            ctx.emit(ast_utils::non_attr_range(n), None)
+            let mut em = ctx
+                .emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Reading);
+            if resolved == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `lazy_static!` resolves to external crate",
+                );
+            }
+            let _ = em;
         }
         return;
     }
@@ -57,7 +64,7 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.parent().is_some_and(|p| p.kind() == SyntaxKind::STATIC) {
             return;
         }
-        if !ctx.file_ctx.has_dependency("once_cell") {
+        if !ctx.has_dependency("once_cell", n) {
             return;
         }
         let Some(path) = path_ty.path() else { return };
@@ -66,9 +73,17 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             &["once_cell::unsync::Lazy"]
         };
-        if ctx.resolves_to(path.syntax(), targets) == Tri::Yes {
-            ctx.emit(ast_utils::non_attr_range(n), None)
+        let res = ctx.resolves_to_external_dep(path.syntax(), targets);
+        if res != Tri::No {
+            let mut em = ctx
+                .emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Build);
+            if res == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `once_cell` path resolves to external crate",
+                );
+            }
+            let _ = em;
         }
         return;
     }
@@ -86,15 +101,23 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     // Form 1: `static X: once_cell::{sync,unsync}::Lazy<T> = Lazy::new(|| ...);`
     // (including `thread_local! { static X: once_cell::unsync::Lazy<T> = ...; }`).
-    if ctx.file_ctx.has_dependency("once_cell") {
+    if ctx.has_dependency("once_cell", n) {
         let targets: &[&str] = if ctx.supports_std(n) {
             &["once_cell::unsync::Lazy", "once_cell::sync::Lazy"]
         } else {
             &["once_cell::unsync::Lazy"]
         };
-        if ctx.resolves_to(path.syntax(), targets) == Tri::Yes {
-            ctx.emit(ast_utils::non_attr_range(n), None)
+        let res = ctx.resolves_to_external_dep(path.syntax(), targets);
+        if res != Tri::No {
+            let mut em = ctx
+                .emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Build);
+            if res == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `once_cell` path resolves to external crate",
+                );
+            }
+            let _ = em;
             return;
         }
     }
@@ -1025,18 +1048,35 @@ fn parent_binding_has_explicit_ty(expr_node: &SyntaxNode) -> bool {
 }
 
 fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.file_ctx.has_dependency("once_cell") {
+    if !ctx.has_dependency("once_cell", n) {
         return;
     }
     if let Some(path_ty) = ast::PathType::cast(n.clone()) {
         let Some(path) = path_ty.path() else { return };
-        let is_unsync =
-            ctx.resolves_to(path.syntax(), &["once_cell::unsync::OnceCell"]) == Tri::Yes;
-        let is_sync = ctx.supports_std(n)
-            && ctx.resolves_to(path.syntax(), &["once_cell::sync::OnceCell"]) == Tri::Yes;
-        if is_unsync || is_sync {
-            ctx.emit(ast_utils::non_attr_range(n), None)
+        let unsync_res =
+            ctx.resolves_to_external_dep(path.syntax(), &["once_cell::unsync::OnceCell"]);
+        let sync_res = if ctx.supports_std(n) {
+            ctx.resolves_to_external_dep(path.syntax(), &["once_cell::sync::OnceCell"])
+        } else {
+            Tri::No
+        };
+        let res = if unsync_res == Tri::Yes || sync_res == Tri::Yes {
+            Tri::Yes
+        } else if unsync_res == Tri::Unknown || sync_res == Tri::Unknown {
+            Tri::Unknown
+        } else {
+            Tri::No
+        };
+        if res != Tri::No {
+            let mut em = ctx
+                .emit(ast_utils::non_attr_range(n), None)
                 .verified_by(VerifiedBy::Build);
+            if res == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `once_cell` path resolves to external crate",
+                );
+            }
+            let _ = em;
         }
         return;
     }
@@ -1064,11 +1104,28 @@ fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let Some(qual) = path.qualifier() else { return };
-    let is_unsync = ctx.resolves_to(qual.syntax(), &["once_cell::unsync::OnceCell"]) == Tri::Yes;
-    let is_sync = ctx.supports_std(n)
-        && ctx.resolves_to(qual.syntax(), &["once_cell::sync::OnceCell"]) == Tri::Yes;
-    if is_unsync || is_sync {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    let unsync_res = ctx.resolves_to_external_dep(qual.syntax(), &["once_cell::unsync::OnceCell"]);
+    let sync_res = if ctx.supports_std(n) {
+        ctx.resolves_to_external_dep(qual.syntax(), &["once_cell::sync::OnceCell"])
+    } else {
+        Tri::No
+    };
+    let res = if unsync_res == Tri::Yes || sync_res == Tri::Yes {
+        Tri::Yes
+    } else if unsync_res == Tri::Unknown || sync_res == Tri::Unknown {
+        Tri::Unknown
+    } else {
+        Tri::No
+    };
+    if res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Build);
+        if res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify `once_cell` path resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }

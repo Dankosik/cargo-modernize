@@ -8,7 +8,7 @@ use crate::preds::{
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, pat_introduces_ident};
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::HasName;
+use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, non_noise_tokens,
     parse_snippet, parse_string_literal_value, strip_raw_ident,
@@ -390,7 +390,25 @@ fn has_preceding_err_return_guard(stmt_list: &SyntaxNode) -> bool {
     false
 }
 
+fn format_bool_ok_or_call(
+    recv: &str,
+    method: &str,
+    closure_prefix: &str,
+    arg_txt: &str,
+    target_indent: &str,
+    in_fragment: bool,
+) -> String {
+    let single = format!("{recv}.{method}({closure_prefix}{arg_txt})");
+    if in_fragment && !single.contains('\n') && target_indent.len() + single.len() > 100 {
+        let inner_indent = format!("{target_indent}{}", sugg::indent_step(target_indent));
+        format!("{recv}.{method}(\n{inner_indent}{closure_prefix}{arg_txt},\n{target_indent})")
+    } else {
+        single
+    }
+}
+
 fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let in_fragment = matches!(ctx.coord, crate::engine::CoordMapper::Fragment { .. });
     // Form A: `cond.then_some(()).ok_or(e)` / `cond.then_some(()).ok_or_else(f)`
     if let Some((recv, m, args)) = ast_utils::match_method_call_if_name(n, &["ok_or", "ok_or_else"])
         && args.len() == 1
@@ -401,10 +419,13 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             && ast_utils::peel_parens(&a1[0]).text() == "()"
         {
             let target_indent = ctx.line_indent(n);
-            let repl = format!(
-                "{}.{m_name}({})",
-                sugg::recv(&cond),
-                sugg::reindent_node(&args[0], target_indent, ctx)
+            let repl = format_bool_ok_or_call(
+                &sugg::recv(&cond),
+                m_name,
+                "",
+                &sugg::reindent_node(&args[0], target_indent, ctx),
+                target_indent,
+                in_fragment,
             );
             ctx.emit(ast_utils::non_attr_range(n), Some(repl))
                 .verified_by(VerifiedBy::Build)
@@ -465,7 +486,7 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let target_indent = ctx.line_indent(n);
         let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
         let repl = if is_pure_value_expr(&err_expr) {
-            format!("{recv}.ok_or({err_txt})")
+            format_bool_ok_or_call(&recv, "ok_or", "", &err_txt, target_indent, in_fragment)
         } else if subtree_has_escaping_control_flow(&err_expr) {
             ctx.reject(
                 n,
@@ -473,7 +494,14 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         } else {
-            format!("{recv}.ok_or_else(|| {err_txt})")
+            format_bool_ok_or_call(
+                &recv,
+                "ok_or_else",
+                "|| ",
+                &err_txt,
+                target_indent,
+                in_fragment,
+            )
         };
         ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
@@ -509,7 +537,7 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let target_indent = ctx.line_indent_at(span.start().into());
         let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
         let repl = if is_pure_value_expr(&err_expr) {
-            format!("{recv}.ok_or({err_txt})")
+            format_bool_ok_or_call(&recv, "ok_or", "", &err_txt, target_indent, in_fragment)
         } else if subtree_has_escaping_control_flow(&err_expr) {
             ctx.reject(
                 n,
@@ -517,7 +545,14 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         } else {
-            format!("{recv}.ok_or_else(|| {err_txt})")
+            format_bool_ok_or_call(
+                &recv,
+                "ok_or_else",
+                "|| ",
+                &err_txt,
+                target_indent,
+                in_fragment,
+            )
         };
         ctx.emit(span, Some(repl))
             .verified_by(VerifiedBy::Build)
@@ -947,7 +982,7 @@ fn check_bool_toggle(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
 pub(crate) const LET_CHAINS: RuleSpec = RuleSpec {
     id: "let-chains",
-    root_kinds: &[SyntaxKind::IF_EXPR],
+    root_kinds: &[SyntaxKind::IF_EXPR, SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
     check: check_let_chains,
 };
@@ -1251,7 +1286,254 @@ fn format_let_chain_cond(cond: &SyntaxNode, target_indent: &str, ctx: &RuleCtx<'
     }
 }
 
+fn negate_guard_for_while_chain(cond: &SyntaxNode) -> Option<String> {
+    if !cond_negates_cleanly(cond) {
+        return None;
+    }
+    let stripped = ast_utils::peel_parens(cond);
+    if stripped.kind() == SyntaxKind::PREFIX_EXPR
+        && stripped
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+        && let Some(inner) = stripped.last_child()
+    {
+        let inner = ast_utils::peel_parens(&inner);
+        let txt = inner.text().to_string();
+        if inner.kind() == SyntaxKind::BIN_EXPR
+            && inner
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::PIPE2)
+        {
+            return Some(format!("({txt})"));
+        }
+        return Some(txt);
+    }
+    if stripped.kind() == SyntaxKind::BIN_EXPR
+        && let Some(bin) = ast::BinExpr::cast(stripped.clone())
+        && let (Some(lhs), Some(op), Some(rhs)) = (bin.lhs(), bin.op_token(), bin.rhs())
+    {
+        let flipped = match op.kind() {
+            SyntaxKind::EQ2 => "!=",
+            SyntaxKind::NEQ => "==",
+            _ => return None,
+        };
+        return Some(format!(
+            "{} {flipped} {}",
+            lhs.syntax().text(),
+            rhs.syntax().text()
+        ));
+    }
+    Some(format!("!{}", stripped.text()))
+}
+
+fn check_while_let_break_chain(we: &ast::WhileExpr, ctx: &mut RuleCtx<'_>) {
+    let n = we.syntax();
+    let Some(while_cond) = we.condition() else {
+        return;
+    };
+    if !is_let_condition(while_cond.syntax()) {
+        return;
+    }
+    let Some(loop_body) = we.loop_body() else {
+        return;
+    };
+    if loop_body
+        .syntax()
+        .children_with_tokens()
+        .any(|el| match el {
+            crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
+            crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
+        })
+    {
+        return;
+    }
+    let Some(stmt_list) = loop_body.stmt_list() else {
+        return;
+    };
+    if stmt_list
+        .syntax()
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return;
+    }
+    let stmts: Vec<SyntaxNode> = stmt_list.syntax().children().collect();
+    if stmts.len() < 2 {
+        return;
+    }
+    let first = &stmts[0];
+    let first_if_node = if first.kind() == SyntaxKind::EXPR_STMT {
+        if first.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return;
+        }
+        let Some(inner) = first.first_child() else {
+            return;
+        };
+        inner
+    } else {
+        first.clone()
+    };
+    if first_if_node
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return;
+    }
+    let Some(guard_if) = ast::IfExpr::cast(first_if_node) else {
+        return;
+    };
+    if guard_if.else_branch().is_some() {
+        ctx.reject(n, "leading `if` inside `while let` has an `else` branch");
+        return;
+    }
+    let (Some(guard_cond), Some(guard_then)) = (guard_if.condition(), guard_if.then_branch())
+    else {
+        return;
+    };
+    if is_let_condition(guard_cond.syntax()) {
+        ctx.reject(
+            n,
+            "leading `if let` break guard cannot be negated into `while let ... && ...`",
+        );
+        return;
+    }
+    // Check that `guard_then` contains ONLY an unlabeled, value-less `break;`
+    if guard_then
+        .syntax()
+        .children_with_tokens()
+        .any(|el| match el {
+            crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
+            crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
+        })
+    {
+        return;
+    }
+    let Some(gt_sl) = guard_then.stmt_list() else {
+        return;
+    };
+    if gt_sl
+        .syntax()
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return;
+    }
+    let mut gt_children = gt_sl.syntax().children();
+    let Some(only_gt) = gt_children.next() else {
+        return;
+    };
+    if gt_children.next().is_some() {
+        return;
+    }
+    let brk_node = if only_gt.kind() == SyntaxKind::EXPR_STMT {
+        if only_gt.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return;
+        }
+        let Some(inner) = only_gt.first_child() else {
+            return;
+        };
+        inner
+    } else {
+        only_gt
+    };
+    let Some(brk) = ast::BreakExpr::cast(brk_node) else {
+        return;
+    };
+    if brk.lifetime().is_some() || brk.expr().is_some() {
+        ctx.reject(
+            n,
+            "labeled or value-bearing `break` cannot be folded into `while let` condition",
+        );
+        return;
+    }
+    if cond_calls_lock_or_borrow_guard(guard_cond.syntax()) {
+        ctx.reject(
+            n,
+            "break guard calls a lock/borrow guard method whose temporary lifetime would extend across the `while let` chain",
+        );
+        return;
+    }
+    let Some(negated_guard) = negate_guard_for_while_chain(guard_cond.syntax()) else {
+        ctx.reject(
+            n,
+            "break guard condition does not simplify cleanly under negation for `while let` chain",
+        );
+        return;
+    };
+
+    // Reject if any comment inside `first` (between `if` and `break;`) or between `{` and `stmts[1]` would be dropped.
+    let kept_start = stmts[1].text_range().start();
+    let dropped_comment = first.descendants_with_tokens().any(|el| {
+        matches!(
+            el,
+            crate::syntax_adapter::NodeOrToken::Token(ref t)
+                if matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                )
+        )
+    }) || loop_body.syntax().descendants_with_tokens().any(|el| {
+        matches!(
+            el,
+            crate::syntax_adapter::NodeOrToken::Token(ref t)
+                if matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                ) && t.text_range().end() <= kept_start
+                    && !(while_cond.syntax().text_range().start() <= t.text_range().start()
+                        && t.text_range().end() <= while_cond.syntax().text_range().end())
+        )
+    });
+    if dropped_comment {
+        ctx.reject(
+            n,
+            "comments inside leading `if ... { break; }` would be dropped",
+        );
+        return;
+    }
+
+    let target_indent = ctx.line_indent(n);
+    let label_prefix = we
+        .label()
+        .map_or_else(String::new, |lbl| format!("{} ", lbl.syntax().text()));
+    let rendered_while_cond = format_let_chain_cond(while_cond.syntax(), target_indent, ctx);
+    let body_text = loop_body.syntax().text().to_string();
+    let body_start = usize::from(loop_body.syntax().text_range().start());
+    let first_end = usize::from(first.text_range().end()) - body_start;
+    let rest_raw = body_text.get(first_end..).unwrap_or("");
+    let rest_trimmed = rest_raw
+        .strip_prefix("\r\n")
+        .or_else(|| rest_raw.strip_prefix('\n'))
+        .unwrap_or(rest_raw);
+    let new_body = if rest_trimmed.starts_with('}') || rest_trimmed.starts_with('\n') {
+        format!("{{{rest_trimmed}")
+    } else {
+        format!("{{\n{rest_trimmed}")
+    };
+    let repl = format!("{label_prefix}while {rendered_while_cond} && {negated_guard} {new_body}");
+    let mut holes = vec![while_cond.syntax().text_range()];
+    for st in &stmts[1..] {
+        holes.push(st.text_range());
+    }
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .downgrade_to_check(
+            "verify temporary drop order when folding `if ... { break; }` into `while let` chain",
+        )
+        .verified_by(VerifiedBy::Reading)
+        .preserved_holes(holes);
+}
+
 fn check_let_chains(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if let Some(we) = ast::WhileExpr::cast(n.clone()) {
+        check_while_let_break_chain(&we, ctx);
+        return;
+    }
     let Some(outer) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -1259,6 +1541,16 @@ fn check_let_chains(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let Some((conds, inner_then)) = collect_collapsible_if_chain(&outer) else {
+        if outer
+            .condition()
+            .is_some_and(|c| is_let_condition(c.syntax()))
+            && outer.else_branch().is_some()
+        {
+            ctx.reject(
+                n,
+                "`if let` has an `else` branch and cannot collapse into a `let` chain",
+            );
+        }
         return;
     };
     if !conds.iter().any(is_let_condition) {

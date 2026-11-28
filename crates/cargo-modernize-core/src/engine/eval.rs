@@ -124,6 +124,7 @@ fn run_rule_on_node(
         coord: env.coord,
         emissions,
         why_rejects: None,
+        why_resolve_notes: None,
     };
     (entry.rule.spec.check)(node, &mut rctx);
     for em in emissions.drain(..) {
@@ -158,6 +159,7 @@ pub(crate) fn run_rule_on_node_for_why(
     wctx: &WhyEvalCtx<'_>,
 ) -> (Vec<Finding>, Vec<WhyReject>) {
     let mut rejects = Vec::new();
+    let resolve_notes = std::cell::RefCell::new(Vec::new());
     let mut emissions = Vec::new();
     let lazy_scope = LazyFileScope::ready(node, Arc::clone(wctx.file_scope));
     let mut rctx = RuleCtx {
@@ -170,6 +172,7 @@ pub(crate) fn run_rule_on_node_for_why(
         coord: wctx.coord,
         emissions: &mut emissions,
         why_rejects: Some(&mut rejects),
+        why_resolve_notes: Some(&resolve_notes),
     };
     (rule.spec.check)(node, &mut rctx);
 
@@ -194,6 +197,9 @@ pub(crate) fn run_rule_on_node_for_why(
         if let Some(f) = evaluate_emission(rule, node, em, &env, false, Some(&mut rejects)) {
             findings.push(f);
         }
+    }
+    if findings.is_empty() && rejects.is_empty() {
+        rejects.extend(resolve_notes.into_inner());
     }
     (findings, rejects)
 }
@@ -261,6 +267,28 @@ fn evaluate_emission(
         return None;
     }
 
+    // 3b. External dependency gate (unlocks `[dev-dependencies]` inside `#[cfg(test)]`)
+    if let Some(ref dep) = meta.requires_dependency
+        && !env
+            .file_ctx
+            .has_dependency_in_context(dep, nctx.under_cfg_test)
+    {
+        if let Some(rej) = why_rejects {
+            let msg = if env.file_ctx.has_dev_only_dependency(dep) {
+                format!(
+                    "crate `{dep}` is declared only in `[dev-dependencies]` and is unavailable outside `#[cfg(test)]`"
+                )
+            } else {
+                format!("crate `{dep}` is not declared for this target")
+            };
+            rej.push(WhyReject {
+                tree_range: em.tree_range,
+                reason: msg,
+            });
+        }
+        return None;
+    }
+
     // 4. `const` context gate
     let in_const = env.coord.compute_in_const(node);
     let const_allowed = em.const_allowed_override.unwrap_or(meta.const_allowed);
@@ -314,6 +342,7 @@ fn evaluate_emission(
 
     // 8. 2-step syntax post-validation for rendered replacement
     let enclosing_macro_range = env.coord.enclosing_macro_disk_range(env.raw_text);
+    let mut validation_reject: Option<String> = None;
     let suggested_replacement = em.replacement.and_then(|repl| {
         if !validate_replacement(
             env.raw_text,
@@ -323,6 +352,9 @@ fn evaluate_emission(
             em.replacement_kind,
             enclosing_macro_range,
         ) {
+            validation_reject = Some(format!(
+                "rendered replacement failed syntax validation: `{repl}`"
+            ));
             return None;
         }
         if let FindingOrigin::DocExample {
@@ -356,6 +388,14 @@ fn evaluate_emission(
         }
         Some(repl)
     });
+    if let Some(reason) = validation_reject
+        && let Some(rej) = why_rejects
+    {
+        rej.push(WhyReject {
+            tree_range: em.tree_range,
+            reason,
+        });
+    }
 
     // 9. Check notes, `dbg!` cap, proc-macro `introduces_new_syntax` cap, and `Applicability`
     let mut notes = Vec::new();

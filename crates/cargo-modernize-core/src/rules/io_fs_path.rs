@@ -76,7 +76,8 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         }
 
-        // Second statement: `r.read_to_string(&mut s)?;`
+        // Second statement: `r.read_to_string(&mut s)?;` / `.unwrap();` / `.expect(...);`
+        // or UFCS `std::io::Read::read_to_string(&mut r, &mut s)?;` / `.unwrap();` / `.expect(...);`
         let expr_node = if win[1].kind() == SyntaxKind::EXPR_STMT {
             let Some(e) = win[1].first_child() else {
                 continue;
@@ -85,19 +86,64 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             continue;
         };
-        let Some(try_expr) = ast::TryExpr::cast(expr_node) else {
+        let (inner_call, suffix_txt, extra_holes): (SyntaxNode, String, Vec<TextRange>) =
+            if let Some(try_expr) = ast::TryExpr::cast(expr_node.clone()) {
+                let Some(inner) = try_expr.expr() else {
+                    continue;
+                };
+                (inner.syntax().clone(), "?".to_string(), Vec::new())
+            } else if let Some((call_recv, um, u_args)) = ast_utils::match_method_call(&expr_node)
+                && ((strip_raw_ident(um.text()) == "unwrap" && u_args.is_empty())
+                    || (strip_raw_ident(um.text()) == "expect" && u_args.len() == 1))
+            {
+                if strip_raw_ident(um.text()) == "unwrap" {
+                    (call_recv, ".unwrap()".to_string(), Vec::new())
+                } else {
+                    (
+                        call_recv,
+                        format!(".expect({})", u_args[0].text()),
+                        vec![u_args[0].text_range()],
+                    )
+                }
+            } else {
+                continue;
+            };
+
+        let (raw_reader, buf_arg, via_ufcs) = if let Some((reader, rm, r_args)) =
+            ast_utils::match_method_call(&inner_call)
+            && strip_raw_ident(rm.text()) == "read_to_string"
+            && r_args.len() == 1
+        {
+            (reader, r_args[0].clone(), false)
+        } else if let Some((callee, c_args)) = ast_utils::match_call(&inner_call)
+            && c_args.len() == 2
+            && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+            && let Some(path) = pe.path()
+            && let Some(seg) = path.segment()
+            && seg.generic_arg_list().is_none()
+            && seg
+                .name_ref()
+                .and_then(|nr| nr.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == "read_to_string")
+            && let Some(qual) = path.qualifier()
+            && {
+                let res = ctx.resolves_to(qual.syntax(), &["std::io::Read"]);
+                res == Tri::Yes
+                    || (res == Tri::Unknown
+                        && extract_path_segments(qual.syntax()).is_some_and(|(_, ss)| {
+                            matches!(
+                                ss.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                                ["Read"] | ["io", "Read"] | ["std", "io", "Read"]
+                            )
+                        }))
+            }
+        {
+            (c_args[0].clone(), c_args[1].clone(), true)
+        } else {
             continue;
         };
-        let Some(inner_call) = try_expr.expr() else {
-            continue;
-        };
-        let Some((reader, rm, r_args)) = ast_utils::match_method_call(inner_call.syntax()) else {
-            continue;
-        };
-        if strip_raw_ident(rm.text()) != "read_to_string" || r_args.len() != 1 {
-            continue;
-        }
-        let arg = ast_utils::peel_parens(&r_args[0]);
+
+        let arg = ast_utils::peel_parens(&buf_arg);
         let passes_mut_var = arg.kind() == SyntaxKind::REF_EXPR
             && arg
                 .children_with_tokens()
@@ -108,41 +154,69 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if !passes_mut_var {
             continue;
         }
-        // Guard against E0507 (`self.reader` / `arr[i]` cannot be moved out) and E0382 (moving a
-        // reader variable that is used later in this block or declared outside an enclosing loop!).
-        let peeled_reader = ast_utils::peel_parens(&reader);
-        if matches!(
-            peeled_reader.kind(),
-            SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
-        ) {
-            ctx.reject(
-                &win[1],
-                "field/index reader cannot be moved by value into `std::io::read_to_string`",
-            );
-            continue;
-        }
-        if let Some(r_ident) = extract_binding_ident_str(&peeled_reader) {
-            if !is_unused_after_stmt_slice(&r_ident, &win[1]) {
+
+        // For UFCS `Read::read_to_string(&mut r, &mut s)`, unwrap `&mut r` -> `r` when `r` is an
+        // un-reused local identifier not declared outside an enclosing loop; otherwise pass the
+        // `&mut ...` reference as-is (`impl<R: Read + ?Sized> Read for &mut R`).
+        let peeled_raw = ast_utils::peel_parens(&raw_reader);
+        let ufcs_mut_ref_inner = if via_ufcs
+            && peeled_raw.kind() == SyntaxKind::REF_EXPR
+            && peeled_raw
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::MUT_KW)
+        {
+            peeled_raw.last_child()
+        } else {
+            None
+        };
+
+        let inside_loop = n.ancestors().any(|a| {
+            matches!(
+                a.kind(),
+                SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
+            )
+        });
+        let declared_here_before = |ident: &str| {
+            stmts
+                .iter()
+                .take_while(|s| s.text_range().start() < win[0].text_range().start())
+                .filter_map(|s| ast::LetStmt::cast(s.clone()))
+                .filter_map(|ls| ls.pat())
+                .any(|p| pat_introduces_ident(p.syntax(), ident))
+        };
+
+        let reader = if let Some(inner) = ufcs_mut_ref_inner {
+            let peeled_inner = ast_utils::peel_parens(&inner);
+            if let Some(r_ident) = extract_binding_ident_str(&peeled_inner)
+                && is_unused_after_stmt_slice(&r_ident, &win[1])
+                && (!inside_loop || declared_here_before(&r_ident))
+            {
+                inner
+            } else {
+                raw_reader
+            }
+        } else {
+            // Guard against E0507 (`self.reader` / `arr[i]` cannot be moved out) and E0382 (moving a
+            // reader variable that is used later in this block or declared outside an enclosing loop!).
+            if matches!(
+                peeled_raw.kind(),
+                SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
+            ) {
                 ctx.reject(
                     &win[1],
-                    format!("reader `{r_ident}` is still used after `read_to_string`"),
+                    "field/index reader cannot be moved by value into `std::io::read_to_string`",
                 );
                 continue;
             }
-            let inside_loop = n.ancestors().any(|a| {
-                matches!(
-                    a.kind(),
-                    SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
-                )
-            });
-            if inside_loop {
-                let declared_here_before = stmts
-                    .iter()
-                    .take_while(|s| s.text_range().start() < win[0].text_range().start())
-                    .filter_map(|s| ast::LetStmt::cast(s.clone()))
-                    .filter_map(|ls| ls.pat())
-                    .any(|p| pat_introduces_ident(p.syntax(), &r_ident));
-                if !declared_here_before {
+            if let Some(r_ident) = extract_binding_ident_str(&peeled_raw) {
+                if !is_unused_after_stmt_slice(&r_ident, &win[1]) {
+                    ctx.reject(
+                        &win[1],
+                        format!("reader `{r_ident}` is still used after `read_to_string`"),
+                    );
+                    continue;
+                }
+                if inside_loop && !declared_here_before(&r_ident) {
                     ctx.reject(
                         &win[1],
                         format!("reader `{r_ident}` may be reused across loop iterations"),
@@ -150,7 +224,8 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     continue;
                 }
             }
-        }
+            raw_reader
+        };
         // Reject if either statement carries outer or inner attributes (e.g. `#[cfg(...)]` or
         // `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `read_to_string`).
         if win
@@ -159,6 +234,9 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             continue;
         }
+        let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+            continue;
+        };
         let mut_kw = if is_mutated_after_stmt_slice(&var_name, &win[1]) {
             "mut "
         } else {
@@ -166,13 +244,16 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         };
         let span = TextRange::new(win[0].text_range().start(), win[1].text_range().end());
         let repl = format!(
-            "let {mut_kw}{var_name} = std::io::read_to_string({})?;",
+            "let {mut_kw}{var_name} = {std_io}::read_to_string({}){suffix_txt};",
             reader.text()
         );
+        let mut holes = vec![reader.text_range()];
+        holes.extend(extra_holes);
         ctx.emit(span, Some(repl))
             .replacement_kind(ReplacementKind::Stmts)
+            .via_ufcs(via_ufcs)
             .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![reader.text_range()]);
+            .preserved_holes(holes);
     }
 }
 
@@ -258,7 +339,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.ancestors()
             .skip(1)
             .any(|a| a.kind() == SyntaxKind::USE_TREE)
-            || !ctx.file_ctx.has_dependency("is-terminal")
+            || !ctx.has_dependency("is-terminal", n)
         {
             return;
         }
@@ -269,7 +350,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if segs.as_slice() == ["is_terminal", "IsTerminal"]
             && ut.use_tree_list().is_none()
             && ut.star_token().is_none()
-            && ctx.resolves_to(path.syntax(), &["is_terminal::IsTerminal"]) == Tri::Yes
+            && ctx.resolves_to_external_dep(path.syntax(), &["is_terminal::IsTerminal"]) != Tri::No
             && let Some(qual) = path.qualifier()
             && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
         {
@@ -303,28 +384,39 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if args.len() != 1 {
         return;
     }
-    if ctx.file_ctx.has_dependency("atty")
-        && ctx.resolves_to(&ast_utils::peel_parens(&callee), &["atty::is"]) == Tri::Yes
-    {
-        let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+    if ctx.has_dependency("atty", n) {
+        let callee_res =
+            ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["atty::is"]);
+        if callee_res != Tri::No {
+            let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+                return;
+            };
+            let stream_arg = ast_utils::peel_parens(&args[0]);
+            let stdout_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stdout"]);
+            let stderr_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stderr"]);
+            let stdin_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stdin"]);
+            let (std_stream, stream_res) = if stdout_res != Tri::No {
+                (format!("{std_io}::stdout()"), stdout_res)
+            } else if stderr_res != Tri::No {
+                (format!("{std_io}::stderr()"), stderr_res)
+            } else if stdin_res != Tri::No {
+                (format!("{std_io}::stdin()"), stdin_res)
+            } else {
+                return;
+            };
+            let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
+            let mut em = ctx.emit(ast_utils::non_attr_range(n), Some(repl));
+            if callee_res == Tri::Unknown || stream_res == Tri::Unknown {
+                em = em.downgrade_to_check(
+                    "opaque glob import in scope; verify `atty` path resolves to external crate",
+                );
+            }
+            let _ = em;
             return;
-        };
-        let stream_arg = ast_utils::peel_parens(&args[0]);
-        let std_stream = if ctx.resolves_to(&stream_arg, &["atty::Stream::Stdout"]) == Tri::Yes {
-            format!("{std_io}::stdout()")
-        } else if ctx.resolves_to(&stream_arg, &["atty::Stream::Stderr"]) == Tri::Yes {
-            format!("{std_io}::stderr()")
-        } else if ctx.resolves_to(&stream_arg, &["atty::Stream::Stdin"]) == Tri::Yes {
-            format!("{std_io}::stdin()")
-        } else {
-            return;
-        };
-        let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl));
-        return;
+        }
     }
 
-    if ctx.file_ctx.has_dependency("is-terminal")
+    if ctx.has_dependency("is-terminal", n)
         && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
         && let Some(path) = pe.path()
         && path
@@ -335,7 +427,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && let Some(qual) = path.qualifier()
         && let Some((_lc, qsegs)) = extract_path_segments(qual.syntax())
         && qsegs.as_slice() == ["is_terminal", "IsTerminal"]
-        && ctx.resolves_to(qual.syntax(), &["is_terminal::IsTerminal"]) == Tri::Yes
+        && ctx.resolves_to_external_dep(qual.syntax(), &["is_terminal::IsTerminal"]) != Tri::No
         && let Some(crate_qual) = qual.qualifier()
         && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
     {
@@ -543,7 +635,7 @@ pub(crate) const STD_IO_PIPE: RuleSpec = RuleSpec {
 };
 
 fn check_std_io_pipe(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.file_ctx.has_dependency("os_pipe") || !ctx.supports_std(n) {
+    if !ctx.has_dependency("os_pipe", n) || !ctx.supports_std(n) {
         return;
     }
     let Some((callee, args)) = ast_utils::match_call(n) else {
@@ -552,9 +644,17 @@ fn check_std_io_pipe(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !args.is_empty() {
         return;
     }
-    if ctx.resolves_to(&ast_utils::peel_parens(&callee), &["os_pipe::pipe"]) == Tri::Yes {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    let res = ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["os_pipe::pipe"]);
+    if res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+        if res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify `os_pipe::pipe` resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }
 
@@ -602,7 +702,7 @@ fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree, ctx: &RuleCtx<'_>) -> bool {
         return false;
     };
     if segs.as_slice() == ["fs2", "FileExt"] {
-        return ctx.resolves_to(path.syntax(), &["fs2::FileExt"]) == Tri::Yes;
+        return ctx.resolves_to_external_dep(path.syntax(), &["fs2::FileExt"]) != Tri::No;
     }
     if segs.as_slice() == ["fs2"] {
         if ctx.resolves_to(path.syntax(), &["fs2"]) == Tri::No {
@@ -633,7 +733,7 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             return;
         }
-        if ctx.file_ctx.has_dependency("fs2")
+        if ctx.has_dependency("fs2", n)
             && fs2_use_tree_imports_file_ext(&ut, ctx)
             && scope_calls_fs2_lock_method(n)
         {
@@ -660,14 +760,25 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let method_name = strip_raw_ident(method_tok.text());
     let Some(qual) = path.qualifier() else { return };
 
-    let fs2_call = ctx.file_ctx.has_dependency("fs2")
-        && FS2_LOCK_METHODS.contains(&method_name)
-        && ctx.resolves_to(qual.syntax(), &["fs2::FileExt"]) == Tri::Yes;
-    let fd_lock_call = ctx.file_ctx.has_dependency("fd-lock")
-        && method_name == "new"
-        && ctx.resolves_to(qual.syntax(), &["fd_lock::RwLock"]) == Tri::Yes;
-    if fs2_call || fd_lock_call {
-        ctx.emit(ast_utils::non_attr_range(n), None)
+    let fs2_res = if ctx.has_dependency("fs2", n) && FS2_LOCK_METHODS.contains(&method_name) {
+        ctx.resolves_to_external_dep(qual.syntax(), &["fs2::FileExt"])
+    } else {
+        Tri::No
+    };
+    let fd_lock_res = if ctx.has_dependency("fd-lock", n) && method_name == "new" {
+        ctx.resolves_to_external_dep(qual.syntax(), &["fd_lock::RwLock"])
+    } else {
+        Tri::No
+    };
+    if fs2_res != Tri::No || fd_lock_res != Tri::No {
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
+        if fs2_res == Tri::Unknown || fd_lock_res == Tri::Unknown {
+            em = em.downgrade_to_check(
+                "opaque glob import in scope; verify lock crate path resolves to external crate",
+            );
+        }
+        let _ = em;
     }
 }

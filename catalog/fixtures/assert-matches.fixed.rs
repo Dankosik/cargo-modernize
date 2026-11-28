@@ -17,3 +17,11 @@ pub fn negative(res: Result<i32, &str>, flag: bool) {
     assert!(res.is_ok());
     assert!(flag && matches!(res, Ok(_)));
 }
+
+pub mod imported_assert_matches {
+    use std::assert_matches;
+
+    pub fn uses_imported(res: Result<i32, &str>) {
+        assert_matches!(res, Ok(1)); //~ assert-matches
+    }
+}

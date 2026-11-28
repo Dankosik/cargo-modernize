@@ -2094,3 +2094,108 @@ rust-version = "1.70"
         "expected standalone crate bounds (1.70 / 2021), got:\n{guide_txt}"
     );
 }
+
+#[test]
+fn scope_bare_sibling_glob_extern_glob_and_dev_dependencies_in_cfg_test() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "dev-glob-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[dev-dependencies]
+tokio = "1"
+futures-task = "0.3"
+"#,
+    );
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
+
+pub fn non_test_code() {
+    // Not under #[cfg(test)] — dev-only `futures-task` must not trigger here.
+    let _ = futures_task::noop_waker_ref();
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use proptest::prelude::*;
+
+    fn run(fut: i32) {
+        tokio::pin!(fut);
+        let _ = fut;
+        let _ = futures_task::noop_waker_ref();
+    }
+}
+"#,
+    );
+    write_file_all(
+        &ws.join("src/test_support.rs"),
+        r#"pub(crate) use unit::*;
+
+mod unit {
+    pub fn helper() {}
+}
+"#,
+    );
+    write_file_all(
+        &ws.join("src/tests.rs"),
+        r#"use crate::test_support::*;
+
+fn run_out_of_line(fut: i32) {
+    tokio::pin!(fut);
+    let _ = fut;
+    let _ = futures_task::noop_waker_ref();
+}
+"#,
+    );
+
+    let out = Command::new(cargo_modernize_bin())
+        .current_dir(ws)
+        .args(["--enable", "pin-macro", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut findings: Vec<(String, String, usize)> = Vec::new();
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            let rule = v["modernize"]["rule_id"].as_str().unwrap().to_string();
+            let file = v["message"]["spans"][0]["file_name"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let ln = v["message"]["spans"][0]["line_start"].as_u64().unwrap() as usize;
+            findings.push((file, rule, ln));
+        }
+    }
+    findings.sort();
+
+    // Expect:
+    // - `src/lib.rs`: inline `#[cfg(test)] mod inline_tests` finds BOTH `pin-macro` (past `use proptest::prelude::*;`)
+    //   and `waker-noop` (via `[dev-dependencies]`), while `non_test_code()` on line 8 is NOT matched!
+    // - `src/tests.rs`: out-of-line `#[cfg(test)] mod tests;` finds BOTH `pin-macro` (past bare `use unit::*;`)
+    //   and `waker-noop` (via `[dev-dependencies]`).
+    assert_eq!(
+        findings,
+        vec![
+            ("src/lib.rs".to_string(), "pin-macro".to_string(), 16),
+            ("src/lib.rs".to_string(), "waker-noop".to_string(), 18),
+            ("src/tests.rs".to_string(), "pin-macro".to_string(), 4),
+            ("src/tests.rs".to_string(), "waker-noop".to_string(), 6),
+        ],
+        "unexpected findings: {findings:#?}"
+    );
+}

@@ -3,7 +3,7 @@
 
 use crate::catalog::CatalogBundle;
 use crate::inventory::RustMinorVersion;
-use crate::rule::{RuleClass, RuleImpact, RuleStatus, RuleTrackKind};
+use crate::rule::{RuleClass, RuleDefault, RuleImpact, RuleStatus, RuleTrackKind};
 use crate::syntax_adapter::RustEdition;
 use cargo_modernize_catalog::{
     PRECOMPUTED_MANIFEST_RULES, PRECOMPUTED_RULE_ENTRIES, PRECOMPUTED_TEXT_RULES,
@@ -38,6 +38,7 @@ pub struct GuidelineRow {
     pub impact: String,
     pub track: String,
     pub status: String,
+    pub default: String,
     pub summary: String,
     pub clippy_lints: Vec<String>,
 }
@@ -119,6 +120,7 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
                     RuleStatus::Preview => "preview",
                 }
                 .to_string(),
+                default: pe.default.to_string(),
                 summary: pe.summary.to_string(),
                 clippy_lints: pe
                     .clippy_lints
@@ -160,6 +162,7 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
                     RuleStatus::Preview => "preview",
                 }
                 .to_string(),
+                default: pm.default.to_string(),
                 summary: pm.summary.to_string(),
                 clippy_lints: Vec::new(),
             },
@@ -197,6 +200,7 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
                     RuleStatus::Preview => "preview",
                 }
                 .to_string(),
+                default: pt.default.to_string(),
                 summary: pt.summary.to_string(),
                 clippy_lints: Vec::new(),
             },
@@ -235,6 +239,11 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
                     RuleStatus::Preview => "preview",
                 }
                 .to_string(),
+                default: match e.default {
+                    RuleDefault::On => "on",
+                    RuleDefault::Off => "off",
+                }
+                .to_string(),
                 summary: e.summary.clone(),
                 clippy_lints: e.clippy_lints.iter().map(|cl| cl.name.clone()).collect(),
             },
@@ -267,6 +276,11 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
                     RuleStatus::Preview => "preview",
                 }
                 .to_string(),
+                default: match m.default {
+                    RuleDefault::On => "on",
+                    RuleDefault::Off => "off",
+                }
+                .to_string(),
                 summary: m.summary.clone(),
                 clippy_lints: Vec::new(),
             },
@@ -297,6 +311,11 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
                 status: match t.spec.status {
                     RuleStatus::Stable => "stable",
                     RuleStatus::Preview => "preview",
+                }
+                .to_string(),
+                default: match t.spec.default {
+                    RuleDefault::On => "on",
+                    RuleDefault::Off => "off",
                 }
                 .to_string(),
                 summary: t.spec.summary.clone(),
@@ -348,9 +367,10 @@ pub fn render_guidelines_text(rows: &[GuidelineRow], filter: &GuidelinesFilter) 
             .edition
             .as_deref()
             .map_or(String::new(), |e| format!(", ed{e}"));
+        let default_tag = if r.default == "off" { ", off" } else { "" };
         let _ = writeln!(
             out,
-            "  {} [{}{ed_tag}, {}, {}, {}] {}",
+            "  {} [{}{ed_tag}, {}, {}, {}{default_tag}] {}",
             r.id, r.since, r.class, r.impact, r.track, r.summary
         );
     }

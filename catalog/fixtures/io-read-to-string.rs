@@ -6,6 +6,16 @@ pub fn positive<R: Read>(mut reader: R) -> io::Result<String> {
     Ok(buf)
 }
 
+pub fn positive_unwrap_expect_ufcs<R: Read>(mut r1: R, mut r2: R, mut r3: R) -> (String, String, String) {
+    let mut a = String::new(); //~ io-read-to-string
+    r1.read_to_string(&mut a).unwrap();
+    let mut b = String::new(); //~ io-read-to-string
+    r2.read_to_string(&mut b).expect("read");
+    let mut c = String::new(); //~ io-read-to-string
+    std::io::Read::read_to_string(&mut r3, &mut c).expect("ufcs");
+    (a, b, c)
+}
+
 pub fn negative_reader_reused<R: Read>(mut reader: R) -> io::Result<(String, R)> {
     let mut buf = String::new();
     reader.read_to_string(&mut buf)?;

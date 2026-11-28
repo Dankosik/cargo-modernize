@@ -4,9 +4,11 @@ use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
 use crate::context::{EnvTier, FileContext, TargetKind, detect_crate_root_env_tier};
 use crate::engine::{
-    CoordMapper, FileTokenSummary, WhyEvalCtx, run_rule_on_node_for_why, scan_file,
+    CoordMapper, FileTokenSummary, WhyEvalCtx, for_each_nested_fragment_with_opts,
+    run_rule_on_node_for_why, scan_file,
 };
 use crate::filters::extract_file_inline_keeps_excluding;
+use crate::fragments::{FragmentExtractOpts, FragmentStats};
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     ManifestDetector, ManifestRuleSpec, TargetManifestInput, scan_manifest_toml,
@@ -783,7 +785,7 @@ fn trace_ast_rule_why(
 
     // Gate 5b: External dependency gate (`requires-dependency`)
     if let Some(ref dep) = meta.requires_dependency
-        && !file_ctx.has_dependency(dep)
+        && !file_ctx.has_dependency_anywhere(dep)
     {
         let _ = writeln!(
             out,
@@ -842,6 +844,55 @@ fn trace_ast_rule_why(
                 meta.id, hit.start.line
             );
         } else {
+            // Check whether a higher-priority active rule suppresses this finding in a full-catalog scan.
+            let active_rules: Vec<CompiledRule> = catalog
+                .ast_rules
+                .iter()
+                .filter(|r| {
+                    r.meta.id == meta.id
+                        || config_opt.map_or(
+                            r.meta.status == RuleStatus::Stable
+                                && r.meta.default == crate::rule::RuleDefault::On,
+                            |cfg| {
+                                cfg.is_rule_enabled(
+                                    &r.meta.id,
+                                    &r.meta.aliases,
+                                    r.meta.status,
+                                    r.meta.default,
+                                    pkg_dir_opt.as_deref(),
+                                )
+                                .0
+                            },
+                        )
+                })
+                .cloned()
+                .collect();
+            let full_scan = scan_file(raw_text, &file_ctx, &active_rules, parent_loader);
+            let survived = full_scan
+                .findings
+                .iter()
+                .any(|f| f.rule_id == meta.id && f.byte_range == hit.byte_range);
+            if !survived
+                && let Some(winner) = full_scan.findings.iter().find(|f| {
+                    f.rule_id != meta.id
+                        && f.byte_range.start < hit.byte_range.end
+                        && hit.byte_range.start < f.byte_range.end
+                })
+            {
+                let _ = writeln!(
+                    out,
+                    "Result: rule `{}` matched on line {}:{}, but was superseded by higher-priority rule `{}` on an overlapping span ({}:{}..{}:{}).",
+                    meta.id,
+                    hit.start.line,
+                    hit.start.column,
+                    winner.rule_id,
+                    winner.start.line,
+                    winner.start.column,
+                    winner.end.line,
+                    winner.end.column
+                );
+                return;
+            }
             let app_tag = match hit.applicability {
                 Some(Applicability::MachineApplicable) => "MachineApplicable",
                 Some(Applicability::MaybeIncorrect) => "MaybeIncorrect",
@@ -911,7 +962,9 @@ fn trace_ast_rule_why(
         return;
     }
 
-    // Gate 8: Inspect AST nodes intersecting `loc.line` and run `run_rule_on_node_for_why` to capture explicit `ctx.reject(...)` reasons!
+    // Gate 8: Inspect AST nodes intersecting `loc.line` across BOTH the main syntax tree and
+    // extracted macro/attribute fragments, running `run_rule_on_node_for_why` to capture explicit
+    // `ctx.reject(...)` reasons and path-resolution provenance!
     let line_index = LineIndex::new(raw_text);
     let line_range = line_index.line_content_range(raw_text, loc.line);
     let ext_parent_key = parent_loader
@@ -921,32 +974,110 @@ fn trace_ast_rule_why(
         summarize_source_file_scopes(&parsed.root, &file_ctx.display_path, ext_parent_key);
     let coord = CoordMapper::Main { bom };
 
-    let mut candidate_nodes: Vec<SyntaxNode> = Vec::new();
-    let mut depth = 0usize;
-    let mut preorder = parsed.root.preorder();
-    while let Some(ev) = preorder.next() {
-        match ev {
-            WalkEvent::Enter(node) => {
-                depth += 1;
-                if depth > MAX_AST_DEPTH {
-                    preorder.skip_subtree();
-                    depth -= 1;
-                    continue;
-                }
-                if rule.spec.root_kinds.contains(&node.kind())
-                    && let Some((dr, _)) = coord.map_tree_range_to_disk(node.text_range(), raw_text)
-                    && let Some(ref lr) = line_range
-                    && dr.start < lr.end
-                    && lr.start < dr.end
-                {
-                    candidate_nodes.push(node);
+    let mut candidate_count = 0usize;
+    let mut all_rejects: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+
+    let collect_matching_nodes =
+        |tree_root: &SyntaxNode, mapper: &CoordMapper<'_>, out_nodes: &mut Vec<SyntaxNode>| {
+            let mut depth = 0usize;
+            let mut preorder = tree_root.preorder();
+            while let Some(ev) = preorder.next() {
+                match ev {
+                    WalkEvent::Enter(node) => {
+                        depth += 1;
+                        if depth > MAX_AST_DEPTH {
+                            preorder.skip_subtree();
+                            depth -= 1;
+                            continue;
+                        }
+                        if rule.spec.root_kinds.contains(&node.kind())
+                            && let Some((dr, _)) =
+                                mapper.map_tree_range_to_disk(node.text_range(), raw_text)
+                            && let Some(ref lr) = line_range
+                            && dr.start < lr.end
+                            && lr.start < dr.end
+                        {
+                            out_nodes.push(node);
+                        }
+                    }
+                    WalkEvent::Leave(_) => depth = depth.saturating_sub(1),
                 }
             }
-            WalkEvent::Leave(_) => depth = depth.saturating_sub(1),
+        };
+
+    let mut main_candidates = Vec::new();
+    collect_matching_nodes(&parsed.root, &coord, &mut main_candidates);
+    candidate_count += main_candidates.len();
+    let main_wctx = WhyEvalCtx {
+        raw_text,
+        tree_text: bom.body,
+        line_index: &line_index,
+        file_ctx: &file_ctx,
+        edition: file_ctx.edition,
+        file_scope: &file_scope,
+        parent_loader,
+        coord: &coord,
+    };
+    for cand in &main_candidates {
+        let (_hits, rejects) = run_rule_on_node_for_why(rule, cand, &main_wctx);
+        for rej in rejects {
+            if let Some((dr, _)) = coord.map_tree_range_to_disk(rej.tree_range, raw_text) {
+                all_rejects.push((dr, rej.reason));
+            }
         }
     }
 
-    if candidate_nodes.is_empty() {
+    // Also inspect macro/attribute fragments overlapping `loc.line` (e.g. `proptest!`, `assert_matches!`, `tokio::select!`).
+    let mut seen_spans = rustc_hash::FxHashSet::default();
+    let mut frag_stats = FragmentStats::default();
+    for_each_nested_fragment_with_opts(
+        &parsed.root,
+        bom.body,
+        0,
+        file_ctx.edition,
+        &mut seen_spans,
+        &mut frag_stats,
+        FragmentExtractOpts::default(),
+        &mut |frag| {
+            let frag_coord = CoordMapper::Fragment {
+                bom,
+                body_offset: frag.body_offset,
+                host_main_node: &frag.host_node,
+                intermediate_hosts: &frag.intermediate_hosts,
+                source_kind: &frag.source_kind,
+                inherited_in_const: frag.inherited_in_const,
+            };
+            let mut frag_candidates = Vec::new();
+            collect_matching_nodes(&frag.root, &frag_coord, &mut frag_candidates);
+            if frag_candidates.is_empty() {
+                return;
+            }
+            candidate_count += frag_candidates.len();
+            let frag_tree_text = bom.body.get(frag.body_offset..).unwrap_or("");
+            let frag_wctx = WhyEvalCtx {
+                raw_text,
+                tree_text: frag_tree_text,
+                line_index: &line_index,
+                file_ctx: &file_ctx,
+                edition: file_ctx.edition,
+                file_scope: &file_scope,
+                parent_loader,
+                coord: &frag_coord,
+            };
+            for cand in &frag_candidates {
+                let (_hits, rejects) = run_rule_on_node_for_why(rule, cand, &frag_wctx);
+                for rej in rejects {
+                    if let Some((dr, _)) =
+                        frag_coord.map_tree_range_to_disk(rej.tree_range, raw_text)
+                    {
+                        all_rejects.push((dr, rej.reason));
+                    }
+                }
+            }
+        },
+    );
+
+    if candidate_count == 0 {
         let expected_kinds: Vec<String> = rule
             .spec
             .root_kinds
@@ -963,47 +1094,26 @@ fn trace_ast_rule_why(
         return;
     }
 
-    let wctx = WhyEvalCtx {
-        raw_text,
-        tree_text: bom.body,
-        line_index: &line_index,
-        file_ctx: &file_ctx,
-        edition: file_ctx.edition,
-        file_scope: &file_scope,
-        parent_loader,
-        coord: &coord,
-    };
-    let mut all_rejects = Vec::new();
-    for cand in &candidate_nodes {
-        let (_hits, rejects) = run_rule_on_node_for_why(rule, cand, &wctx);
-        all_rejects.extend(rejects);
-    }
-
     let picked_rej = all_rejects
         .iter()
-        .find(|rej| {
-            let Some(ref lr) = line_range else {
-                return false;
-            };
-            coord
-                .map_tree_range_to_disk(rej.tree_range, raw_text)
-                .is_some_and(|(dr, _)| dr.start < lr.end && lr.start < dr.end)
+        .find(|(dr, _)| {
+            line_range
+                .as_ref()
+                .is_some_and(|lr| dr.start < lr.end && lr.start < dr.end)
         })
         .or_else(|| all_rejects.first());
 
-    if let Some(first_rej) = picked_rej {
+    if let Some((_, reason)) = picked_rej {
         let _ = writeln!(
             out,
-            "Result: rejected by Rust rule `{}` — {}.",
-            rule.spec.id, first_rej.reason
+            "Result: rejected by Rust rule `{}` — {reason}.",
+            rule.spec.id
         );
     } else {
         let _ = writeln!(
             out,
             "Result: Rust rule `{}` inspected {} candidate node(s) on line {} and found no matching idiom.",
-            rule.spec.id,
-            candidate_nodes.len(),
-            loc.line
+            rule.spec.id, candidate_count, loc.line
         );
     }
 }

@@ -55,8 +55,8 @@ checked-sources = ["catalog/inventory/1.64.toml"]
 [[entry]]
 key = "1.64::lib::future_poll_fn"
 since = "1.64"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["std-future-primitives"]
 checked-sources = ["catalog/inventory/1.64.toml"]
 
 [[entry]]
@@ -615,8 +615,8 @@ checked-sources = ["catalog/inventory/1.66.toml"]
 [[entry]]
 key = "1.66::lib::unzip_option"
 since = "1.66"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["option-unzip"]
 checked-sources = ["catalog/inventory/1.66.toml"]
 
 [[entry]]
@@ -3372,8 +3372,8 @@ checked-sources = ["catalog/inventory/1.76.toml"]
 [[entry]]
 key = "1.76::lib::std_hash_exports"
 since = "1.76"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "rule"
+rules = ["std-hash-exports"]
 checked-sources = ["catalog/inventory/1.76.toml"]
 
 [[entry]]
@@ -4229,8 +4229,8 @@ checked-sources = ["catalog/inventory/1.79.toml"]
 [[entry]]
 key = "1.79::lang::type_privacy_lints"
 since = "1.79"
-outcome = "no-old-form"
-reason = "language ergonomics/type-system capability without a safe standalone CST rewrite"
+outcome = "rule"
+rules = ["rustc-hygiene-lints"]
 checked-sources = ["catalog/inventory/1.79.toml"]
 
 [[entry]]
@@ -6802,8 +6802,8 @@ checked-sources = ["catalog/inventory/1.85.toml"]
 [[entry]]
 key = "1.85::lib::prelude_2024"
 since = "1.85"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "rule"
+rules = ["future-prelude"]
 checked-sources = ["catalog/inventory/1.85.toml"]
 
 [[entry]]
@@ -7071,8 +7071,8 @@ checked-sources = ["catalog/inventory/edition-2024.toml"]
 [[entry]]
 key = "edition-2024::prelude"
 since = "1.85"
-outcome = "out-of-scope"
-reason = "Edition 2024 migration handled by rustc compatibility lints and cargo fix --edition"
+outcome = "rule"
+rules = ["future-prelude"]
 checked-sources = ["catalog/inventory/edition-2024.toml"]
 
 [[entry]]
@@ -7485,8 +7485,8 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 [[entry]]
 key = "1.87::lib::inherent_str_constructors"
 since = "1.87"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["str-from-utf8"]
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -7522,8 +7522,8 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 [[entry]]
 key = "1.87::lib::slice_take"
 since = "1.87"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["slice-split-off"]
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -9258,8 +9258,9 @@ checked-sources = ["catalog/inventory/1.91.toml"]
 [[entry]]
 key = "1.91::lib::iter_chain"
 since = "1.91"
-outcome = "no-old-form"
-reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+outcome = "needs-types"
+rules = ["iter-chain-fn"]
+reason = "C4 guideline covered in catalog/entries/ for guidelines list and explain"
 checked-sources = ["catalog/inventory/1.91.toml"]
 
 [[entry]]
@@ -9309,7 +9310,8 @@ checked-sources = ["catalog/inventory/1.91.toml"]
 key = "1.91::lib::strict_overflow_ops"
 since = "1.91"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["int-strict-ops"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.91.toml"]
 
 [[entry]]
@@ -11151,8 +11153,8 @@ checked-sources = ["catalog/inventory/1.97.toml"]
 [[entry]]
 key = "1.97::note::language::pr149509"
 since = "1.97"
-outcome = "no-old-form"
-reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+outcome = "rule"
+rules = ["rustc-hygiene-lints"]
 checked-sources = ["catalog/inventory/1.97.toml"]
 
 [[entry]]
@@ -12387,8 +12389,8 @@ checked-sources = ["catalog/inventory/1.99.toml"]
 [[entry]]
 key = "1.99::note::language::pr138230"
 since = "1.99"
-outcome = "no-old-form"
-reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+outcome = "rule"
+rules = ["rustc-hygiene-lints"]
 checked-sources = ["catalog/inventory/1.99.toml"]
 
 [[entry]]

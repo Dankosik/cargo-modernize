@@ -40,10 +40,10 @@ confidence = "check"
 status = "stable"
 default = "on"
 behavior = "none"
-summary = "Prefer `CARGO_BUILD_WARNINGS=deny` or `[build] warnings = \"deny\"` over `RUSTFLAGS=\"-Dwarnings\"`"
-explanation = "Rust 1.97 stabilized `build.warnings` (`[build] warnings = \"deny\"` in `.cargo/config.toml` or `CARGO_BUILD_WARNINGS=deny`), applying warning denial only to local workspace packages without invalidating dependency caches. This text rule scans CI workflow YAML, Makefiles, Justfiles, and shell scripts."
-keep-when = "supporting Cargo < 1.97, passing non-warning `RUSTFLAGS`, or intentionally denying warnings inside third-party dependencies"
-check-message = "verify CI does not need `RUSTFLAGS` cache-key isolation or third-party dependency warning denial"
+summary = "Prefer `CARGO_BUILD_WARNINGS=deny` or `[build] warnings = \"deny\"` over `RUSTFLAGS`/`RUSTDOCFLAGS` `-Dwarnings` and `cargo clippy -- -D warnings`"
+explanation = "Rust 1.97 stabilized `build.warnings` (`[build] warnings = \"deny\"` in `.cargo/config.toml` or `CARGO_BUILD_WARNINGS=deny`), applying warning denial only to local workspace packages across `rustc`, `clippy`, and `rustdoc` without invalidating dependency caches and preserving `--keep-going`. This text rule scans CI workflow YAML, Makefiles, Justfiles, and shell scripts."
+keep-when = "supporting Cargo < 1.97, passing non-warning flags, intentionally denying warnings inside third-party dependencies, or running `cargo doc --no-deps -p <pkg>` where `CARGO_BUILD_WARNINGS=deny` also denies `rustc` warnings in local workspace path dependencies (whereas `RUSTDOCFLAGS` applies only to `rustdoc`)"
+check-message = "verify CI does not need `RUSTFLAGS`/`RUSTDOCFLAGS` cache-key isolation, third-party warning denial, or `rustdoc`-only warning scoping for `cargo doc --no-deps`"
 verified-by = "reading"
 files = [
     ".github/workflows/*.yml",
@@ -59,4 +59,4 @@ files = [
     "*.bash",
     "*.zsh",
 ]
-pattern = "\\b(?:CARGO_(?:BUILD|TARGET_[A-Z0-9_]+)_)?RUSTFLAGS\\s*(?:[:+?]?=|:)\\s*[\"']?[^\"'\\n]*-(?:D\\s*|-deny[=\\s]+)warnings\\b"
+pattern = "(?:\\b(?:CARGO_(?:BUILD|TARGET_[A-Z0-9_]+)_)?RUST(?:DOC)?FLAGS\\s*(?:[:+?]?=|:)\\s*[\"']?[^\"'\\n]*|\\bcargo\\s+clippy\\b[^\\n]*--\\s+[^\\n]*)-(?:D\\s*|-deny[=\\s]+)warnings\\b"

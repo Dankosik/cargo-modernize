@@ -237,9 +237,13 @@ pub struct FileContext {
     /// Visible Cargo dependency renames for this target: `local_crate_ident -> package_name`
     /// (with `-` normalized to `_`).
     pub dep_renames: Arc<BTreeMap<String, String>>,
+    /// Visible Cargo dependency renames when compiling under `#[cfg(test)]` (includes `[dev-dependencies]`).
+    pub dev_dep_renames: Arc<BTreeMap<String, String>>,
     /// Active external dependencies declared for this target (crate ident with `_`), if known;
     /// `None` means dependency list was not supplied so `requires-dependency` is not filtered out.
     pub known_deps: Option<Arc<BTreeSet<String>>>,
+    /// Active external dependencies declared for this target under `#[cfg(test)]` (`normal ∪ dev`).
+    pub dev_known_deps: Option<Arc<BTreeSet<String>>>,
     /// Normalized Clippy lints (`"clippy::<snake_case>"`) allowed/expected via `[lints.clippy]` or crate-root `#![allow|expect]`.
     pub crate_allowed_clippy_lints: Arc<BTreeSet<String>>,
     /// Context inherited from ancestor `mod` declarations and Cargo target `required-features`.
@@ -263,7 +267,9 @@ impl FileContext {
             has_links: false,
             prefer_core_prefix: false,
             dep_renames: Arc::default(),
+            dev_dep_renames: Arc::default(),
             known_deps: None,
+            dev_known_deps: None,
             crate_allowed_clippy_lints: Arc::default(),
             inherited: InheritedModContext::default(),
             crate_root_keys: Arc::default(),
@@ -274,11 +280,81 @@ impl FileContext {
     pub(crate) fn has_dependency(&self, dep: &str) -> bool {
         match &self.known_deps {
             None => true,
-            Some(deps) => {
-                let norm = dep.replace('-', "_");
-                deps.contains(&norm) || deps.contains(dep)
-            }
+            Some(deps) => deps_contain(deps, dep),
         }
+    }
+
+    /// Returns `true` when `dep` is available in this file either unconditionally or under `#[cfg(test)]`
+    /// (`[dev-dependencies]`). Used for file-level rule prefiltering so inline `#[cfg(test)]` modules
+    /// in `lib`/`bin` targets are not skipped.
+    pub(crate) fn has_dependency_anywhere(&self, dep: &str) -> bool {
+        if self.has_dependency(dep) {
+            return true;
+        }
+        self.dev_known_deps
+            .as_ref()
+            .is_some_and(|deps| deps_contain(deps, dep))
+    }
+
+    /// Returns `true` when `dep` is available only under `#[cfg(test)]` (`[dev-dependencies]`) and not
+    /// in the file's base dependency set.
+    pub(crate) fn has_dev_only_dependency(&self, dep: &str) -> bool {
+        !self.has_dependency(dep)
+            && self
+                .dev_known_deps
+                .as_ref()
+                .is_some_and(|deps| deps_contain(deps, dep))
+    }
+
+    /// Returns `true` when `dep` is declared in the active context (`under_cfg_test` unlocks `[dev-dependencies]`).
+    pub(crate) fn has_dependency_in_context(&self, dep: &str, under_cfg_test: bool) -> bool {
+        if self.has_dependency(dep) {
+            return true;
+        }
+        under_cfg_test
+            && self
+                .dev_known_deps
+                .as_ref()
+                .is_some_and(|deps| deps_contain(deps, dep))
+    }
+
+    /// Returns the dependency rename map active for `under_cfg_test`.
+    pub(crate) fn dep_renames_for_context(
+        &self,
+        under_cfg_test: bool,
+    ) -> &BTreeMap<String, String> {
+        if under_cfg_test && !self.dev_dep_renames.is_empty() {
+            &self.dev_dep_renames
+        } else {
+            &self.dep_renames
+        }
+    }
+
+    /// Returns the known dependency set active for `under_cfg_test`.
+    pub(crate) fn known_deps_for_context(&self, under_cfg_test: bool) -> Option<&BTreeSet<String>> {
+        if under_cfg_test {
+            self.dev_known_deps
+                .as_deref()
+                .or(self.known_deps.as_deref())
+        } else {
+            self.known_deps.as_deref()
+        }
+    }
+
+    /// Fast check indicating whether `#[cfg(test)]` unlocks additional dependencies or renames beyond
+    /// the file's base context (false for test/bench/example/build targets and out-of-line test files).
+    pub(crate) fn has_dev_deps_diff(&self) -> bool {
+        if self.inherited.under_cfg_test {
+            return false;
+        }
+        let known_diff = match (&self.known_deps, &self.dev_known_deps) {
+            (Some(base), Some(dev)) => !Arc::ptr_eq(base, dev) && base != dev,
+            _ => false,
+        };
+        let rename_diff = !self.dev_dep_renames.is_empty()
+            && !Arc::ptr_eq(&self.dep_renames, &self.dev_dep_renames)
+            && self.dep_renames != self.dev_dep_renames;
+        known_diff || rename_diff
     }
 
     /// Computes the highest `effective_msrv` that any subtree in `root` can reach (accounting for
@@ -302,6 +378,14 @@ impl FileContext {
             }
         }
         hi
+    }
+}
+
+fn deps_contain(deps: &BTreeSet<String>, dep: &str) -> bool {
+    if dep.contains('-') {
+        deps.contains(&dep.replace('-', "_")) || deps.contains(dep)
+    } else {
+        deps.contains(dep)
     }
 }
 

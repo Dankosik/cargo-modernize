@@ -267,7 +267,7 @@ pub(crate) fn scan_file_dual(
             && r.meta
                 .requires_dependency
                 .as_deref()
-                .is_none_or(|dep| file_ctx.has_dependency(dep))
+                .is_none_or(|dep| file_ctx.has_dependency_anywhere(dep))
     };
 
     let eligible_active: Vec<&CompiledRule> = active_rules
@@ -687,7 +687,7 @@ pub(crate) fn scan_file_dual(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn for_each_nested_fragment_with_opts(
+pub(crate) fn for_each_nested_fragment_with_opts(
     root: &SyntaxNode,
     src: &str,
     base_offset: usize,
@@ -758,12 +758,18 @@ fn for_each_nested_fragment_with_opts(
                 stats.macro_fragments_parsed += child_stats.macro_fragments_parsed;
                 stats.attr_fragments_parsed += child_stats.attr_fragments_parsed;
                 stats.budget_skipped_macros += child_stats.budget_skipped_macros;
+                stats.macro_calls_seen += child_stats.macro_calls_seen;
+                stats.skipped_macro_defs += child_stats.skipped_macro_defs;
+                stats.macros_with_unparsed_tokens += child_stats.macros_with_unparsed_tokens;
                 on_fragment(nf);
             },
         );
         stats.macro_fragments_parsed += nested_stats.macro_fragments_parsed;
         stats.attr_fragments_parsed += nested_stats.attr_fragments_parsed;
         stats.budget_skipped_macros += nested_stats.budget_skipped_macros;
+        stats.macro_calls_seen += nested_stats.macro_calls_seen;
+        stats.skipped_macro_defs += nested_stats.skipped_macro_defs;
+        stats.macros_with_unparsed_tokens += nested_stats.macros_with_unparsed_tokens;
     }
 
     let mut top_scratch = FragmentScratch::new();
@@ -1307,11 +1313,7 @@ impl<'a> DispatchTable<'a> {
                 match info.name {
                     "unwrap" | "expect" => info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
                     "ok" => info.arg_count == 0 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
-                    "collect" => {
-                        info.has_generic_args
-                            && info.arg_count == 0
-                            && info.recv_method_name == Some("map")
-                    }
+                    "collect" => info.arg_count == 0 && info.recv_method_name == Some("map"),
                     "take" => info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
                     "is_empty" => info.arg_count == 0 && info.recv_method_name == Some("as_os_str"),
                     "into_owned" | "to_owned" | "to_string" => {

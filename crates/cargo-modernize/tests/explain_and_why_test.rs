@@ -598,3 +598,124 @@ fn aliases_and_cargo_build_warnings_text_rule_work_end_to_end() {
         "expected `cargo-build-warnings` finding on workflow file:\n{out_scan}"
     );
 }
+
+#[test]
+fn summary_lists_off_by_default_rules_subworkspaces_guidelines_default_and_why_macro_fragments() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. `guidelines list` surfaces `default = "off"` in both text (`off`) and JSON (`"default": "off"`).
+    let (ok_t, txt, err_t) = run_modernize(
+        tmp.path(),
+        &["guidelines", "list", "--msrv", "1.100", "--edition", "2024"],
+    );
+    assert!(ok_t, "stderr: {err_t}");
+    assert!(
+        txt.contains("pin-macro [1.68, C1, medium, rust-ast, off]"),
+        "expected `, off` tag for pin-macro:\n{txt}"
+    );
+    assert!(
+        txt.contains("size-of-prelude [1.80, C1, low, rust-ast, off]"),
+        "expected `, off` tag for size-of-prelude:\n{txt}"
+    );
+    let (ok_j, json_out, err_j) = run_modernize(
+        tmp.path(),
+        &[
+            "guidelines",
+            "list",
+            "--msrv",
+            "1.100",
+            "--edition",
+            "2024",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(ok_j, "stderr: {err_j}");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json_out).unwrap();
+    let pin_row = rows.iter().find(|r| r["id"] == "pin-macro").unwrap();
+    assert_eq!(pin_row["default"], "off");
+    let dur_row = rows.iter().find(|r| r["id"] == "duration-units").unwrap();
+    assert_eq!(dur_row["default"], "on");
+
+    // 2. Summary itemizes off-by-default rules and notes excluded non-vendor Cargo sub-workspaces.
+    let ws = tmp.path().join("summary_ws");
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[workspace]
+members = ["app"]
+exclude = ["tools/subws"]
+resolver = "2"
+"#,
+    );
+    write_file_all(
+        &ws.join("app/Cargo.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+"#,
+    );
+    write_file_all(
+        &ws.join("app/src/lib.rs"),
+        r#"pub fn demo(mut b: bool) -> usize {
+    b = !b;
+    let _ = b;
+    core::mem::size_of::<u32>()
+}
+
+proptest::proptest! {
+    #[test]
+    fn inside_macro(ok: bool) {
+        let _x: Result<(), &str> = if ok { Ok(()) } else { Err("bad") };
+        let _y = if ok { 1 } else { 2 };
+    }
+}
+"#,
+    );
+    write_file_all(
+        &ws.join("tools/subws/Cargo.toml"),
+        r#"[workspace]
+resolver = "3"
+
+[package]
+name = "subws"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+"#,
+    );
+    write_file_all(&ws.join("tools/subws/src/lib.rs"), "pub fn sub() {}\n");
+
+    let (ok_s, out_s, err_s) = run_modernize(&ws, &[]);
+    assert!(ok_s, "stderr: {err_s}");
+    assert!(
+        out_s.contains("2 rules off by default (2 sites) [bool-toggle: 1, size-of-prelude: 1; pass --enable <id>]"),
+        "expected itemized off-by-default rules in summary:\n{out_s}"
+    );
+    assert!(
+        out_s.contains("excluded sub-workspaces: 1 (tools/subws)"),
+        "expected excluded sub-workspace notice in summary:\n{out_s}"
+    );
+
+    // Comma-separated `--enable bool-toggle,size-of-prelude` enables both cleanly.
+    let (ok_en, out_en, err_en) = run_modernize(&ws, &["--enable", "bool-toggle,size-of-prelude"]);
+    assert!(ok_en, "stderr: {err_en}");
+    assert!(
+        out_en.contains("bool-toggle") && out_en.contains("size-of-prelude"),
+        "expected comma-delimited --enable to activate both rules:\n{out_en}"
+    );
+
+    // 3. `why` Gate 8 must inspect macro fragments (never emit a false AST root-kind gate on `if` inside `proptest!`).
+    let (ok_why, out_why, err_why) =
+        run_modernize(&ws, &["why", "bool-ok-or", "app/src/lib.rs:11"]);
+    assert!(ok_why, "stderr: {err_why}");
+    assert!(
+        !out_why.contains("rejected by AST root-kind gate"),
+        "`why` must inspect macro fragments instead of reporting false AST root-kind gate:\n{out_why}"
+    );
+    assert!(
+        out_why.contains("inspected") && out_why.contains("line 11"),
+        "expected Gate 8 to inspect the `if` inside `proptest!`:\n{out_why}"
+    );
+}

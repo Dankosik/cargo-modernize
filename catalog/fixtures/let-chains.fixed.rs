@@ -31,6 +31,11 @@ pub fn demo(a: Option<i32>, b: Option<i32>, flag: bool, or_flag: bool) {
     if let _f = (|| true) && let Some(y) = b {
         let _ = y;
     }
+
+    let mut iter = [1, 2, 0, 3].into_iter();
+    while let Some(x) = iter.next() && x != 0 {
+        let _ = x;
+    }
 }
 
 pub fn negative_cases(
@@ -104,5 +109,17 @@ pub fn negative_cases(
         if let Some(y) = b {
             let _ = x + y;
         }
+    }
+
+    // Labeled break targeting outer loop must not fold into inner `while let`
+    'outer: loop {
+        let mut iter = [1, 0].into_iter();
+        while let Some(x) = iter.next() {
+            if x == 0 {
+                break 'outer;
+            }
+            let _ = x;
+        }
+        break;
     }
 }

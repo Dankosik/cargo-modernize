@@ -584,10 +584,10 @@ requires = ["1.68::lib::pin_macro"]
 confidence = "check"
 status = "stable"
 default = "off"
-check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place; rewrite statement as `let mut x = core::pin::pin!(x);`"
-verified-by = "reading"
+check = "`core::pin::pin!(val)` returns `Pin<&mut T>` as an expression rather than shadowing a binding in place; verify mutability (`let` vs `let mut`) and drop order at the binding site"
+verified-by = "build"
 semver = "none"
-keep-when = "in-place variable shadowing (`tokio::pin!(fut)`), multi-binding `tokio::pin!(a, b)`, or MSRV < 1.68 is preferred"
+keep-when = "in-place variable shadowing (`tokio::pin!(fut)`) or MSRV < 1.68 is preferred"
 before-example = """
 tokio::pin!(fut);
 """
@@ -1014,11 +1014,12 @@ let m = core::ptr::from_mut(&mut val);
 
 [[entry]]
 id = "waker-noop"
+aliases = ["noop-waker"]
 class = "c1"
 impact = "high"
 track = "rust-ast"
-summary = "Use `core::task::Waker::noop()` (1.85) instead of `futures::task::noop_waker*()` or manual `unsafe RawWakerVTable` boilerplate"
-message = "use standard `core::task::Waker::noop()` (Rust 1.85) instead of `futures_task::noop_waker_ref()` / `noop_waker()` or hand-rolled `RawWakerVTable`"
+summary = "Use `core::task::Waker::noop()` (1.85) instead of `futures::task::noop_waker*()` / `futures_task::noop_waker*()`"
+message = "use standard `core::task::Waker::noop()` (Rust 1.85) instead of `futures::task::noop_waker*()` / `futures_task::noop_waker*()`"
 requires = ["1.85::lib::noop_waker"]
 crate-tier = "core"
 const = true
@@ -1037,6 +1038,162 @@ let mut cx = core::task::Context::from_waker(waker);
 """
 after-example = """
 let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+"""
+
+[[entry]]
+id = "str-from-utf8"
+class = "c1"
+impact = "medium"
+track = "rust-ast"
+summary = "Use inherent `str::from_utf8*` (1.87) instead of `core::str::from_utf8*` / `std::str::from_utf8*`"
+message = "use inherent `str::from_utf8` / `from_utf8_mut` / `from_utf8_unchecked` / `from_utf8_unchecked_mut` (stabilized in Rust 1.87)"
+requires = ["1.87::lib::inherent_str_constructors"]
+crate-tier = "core"
+const = true
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.87 or `str` is shadowed by a local module/item"
+before-example = """
+let s = std::str::from_utf8(bytes)?;
+"""
+after-example = """
+let s = str::from_utf8(bytes)?;
+"""
+
+[[entry]]
+id = "future-prelude"
+class = "c1"
+impact = "low"
+track = "rust-ast"
+summary = "Use Edition 2024 prelude `Future` / `IntoFuture` instead of `std::future::*` / `core::future::*` or redundant `use ... as _`"
+message = "`Future` and `IntoFuture` are in the Rust 2024 prelude; drop redundant `use ... as _` imports or explicit `std::future::` / `core::future::` paths"
+requires = ["1.85::lib::prelude_2024", "edition-2024::prelude"]
+crate-tier = "core"
+const = true
+edition = "2024"
+confidence = "exact"
+status = "stable"
+default = "off"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "explicit `std::future::Future` qualification is preferred by team style or supporting Edition <= 2021"
+before-example = """
+use std::future::Future as _;
+fn poll_any<F: std::future::Future<Output = ()>>(_f: F) {}
+"""
+after-example = """
+fn poll_any<F: Future<Output = ()>>(_f: F) {}
+"""
+
+[[entry]]
+id = "std-hash-exports"
+class = "c1"
+impact = "low"
+track = "rust-ast"
+summary = "Import `DefaultHasher` / `RandomState` from `std::hash` (1.76) instead of `std::collections::hash_map`"
+message = "`DefaultHasher` and `RandomState` are re-exported directly from `std::hash` since Rust 1.76"
+requires = ["1.76::lib::std_hash_exports"]
+crate-tier = "std"
+const = true
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.76"
+before-example = """
+use std::collections::hash_map::DefaultHasher;
+"""
+after-example = """
+use std::hash::DefaultHasher;
+"""
+
+[[entry]]
+id = "option-unzip"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `opt.unzip()` (1.66) instead of `match opt { Some((a, b)) => (Some(a), Some(b)), None => (None, None) }`"
+message = "use `Option::unzip()` instead of manually matching `Option<(T, U)>` into `(Option<T>, Option<U>)`"
+requires = ["1.66::lib::unzip_option"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the scrutinee is an owned `Option<(T, U)>` rather than a custom enum or borrowed reference"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "operating in a `const` context, transforming elements inside the match arms, or supporting MSRV < 1.66"
+before-example = """
+let (a, b) = match pair {
+    Some((x, y)) => (Some(x), Some(y)),
+    None => (None, None),
+};
+"""
+after-example = """
+let (a, b) = pair.unzip();
+"""
+
+[[entry]]
+id = "slice-split-off"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `slice.split_off_first()` / `split_off_last()` (1.87) instead of `split_first()` / `split_last()` followed by `slice = rest;`"
+message = "use `slice::split_off_first` / `split_off_last` (Rust 1.87) instead of splitting and manually reassigning the remaining slice"
+requires = ["1.87::lib::slice_take"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is a mutable `&[T]` slice binding (not a custom type with a `split_first` / `split_last` method)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the tail subslice is also inspected separately, receiver is not a `&[T]` slice, or supporting MSRV < 1.87"
+before-example = """
+while let Some((head, rest)) = items.split_first() {
+    items = rest;
+    process(head);
+}
+"""
+after-example = """
+while let Some(head) = items.split_off_first() {
+    process(head);
+}
+"""
+
+[[entry]]
+id = "std-future-primitives"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `core::future::{poll_fn, pending, ready}` (1.64) instead of `futures::future::*` / `futures_util::future::*`"
+message = "use standard `core::future::{poll_fn, pending, ready}` instead of `futures::future::*` / `futures_util::future::*`"
+requires = ["1.64::lib::future_poll_fn"]
+crate-tier = "core"
+const = false
+confidence = "exact"
+status = "stable"
+default = "on"
+earned = "MachineApplicable"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.64 (`poll_fn`) or relying on `futures`-specific extension methods on the return type"
+before-example = """
+let fut = futures::future::pending::<()>();
+"""
+after-example = """
+let fut = core::future::pending::<()>();
 """
 
 # ============================================================================
@@ -1724,8 +1881,8 @@ id = "os-str-display"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `os_str.display()` (1.87) instead of `os_str.to_string_lossy()` when formatting `OsStr` / `OsString`"
-message = "use `OsStr::display()` instead of `to_string_lossy()` when formatting for `Display` output"
+summary = "Use `os_str.display()` (1.87) instead of `os_str.to_string_lossy()` or `Path::new(&os_str).display()` when formatting `OsStr` / `OsString`"
+message = "use `OsStr::display()` instead of `to_string_lossy()` or wrapping in `Path::new(&os_str).display()` when formatting for `Display` output"
 requires = ["1.87::lib::os_str_display"]
 confidence = "check"
 status = "stable"
@@ -1737,6 +1894,7 @@ semver = "none"
 keep-when = "the caller needs a `Cow<'_, str>` string value rather than `Display` formatting"
 before-example = """
 println!("arg: {}", os_str.to_string_lossy());
+println!("path: {}", std::path::Path::new(&os_str).display());
 """
 after-example = """
 println!("arg: {}", os_str.display());

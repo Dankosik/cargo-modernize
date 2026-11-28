@@ -1,12 +1,14 @@
 //! Slice, `Vec`, and iterator modernization rules.
 
 use crate::engine::subtree_has_escaping_control_flow;
-use crate::preds::{Tri, is_unused_after_stmt_slice, same_pure_expr};
+use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, same_pure_expr};
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref};
+use crate::rules::{
+    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, pat_introduces_ident,
+};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasGenericArgs, HasName, RangeItem};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName, RangeItem};
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_float_literal_node,
     parse_int_literal_node, strip_raw_ident,
@@ -20,6 +22,8 @@ pub(crate) const RULES: &[RuleSpec] = &[
     SLICE_AS_ARRAY,
     ARRAY_WINDOWS,
     BUILD_HASHER_HASH_ONE,
+    STD_HASH_EXPORTS,
+    SLICE_SPLIT_OFF,
 ];
 
 // ============================================================================
@@ -493,6 +497,74 @@ pub(crate) const VEC_FROM_FN: RuleSpec = RuleSpec {
     check: check_vec_from_fn,
 };
 
+fn extract_enclosing_vec_type(collect_node: &SyntaxNode) -> Option<ast::Type> {
+    let mut cur = collect_node.clone();
+    loop {
+        let parent = cur.parent()?;
+        match parent.kind() {
+            SyntaxKind::PAREN_EXPR => {
+                cur = parent;
+            }
+            SyntaxKind::LET_STMT => {
+                let ls = ast::LetStmt::cast(parent)?;
+                let init = ls.initializer()?;
+                if init.syntax() == &cur {
+                    return ls.ty();
+                }
+                return None;
+            }
+            SyntaxKind::RETURN_EXPR => {
+                let ret = ast::ReturnExpr::cast(parent.clone())?;
+                if ret.expr().is_some_and(|e| e.syntax() == &cur) {
+                    for anc in parent.ancestors().skip(1) {
+                        if let Some(f) = ast::Fn::cast(anc.clone()) {
+                            return f.ret_type().and_then(|rt| rt.ty());
+                        }
+                        if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+                            return cl.ret_type().and_then(|rt| rt.ty());
+                        }
+                        if anc.kind() == SyntaxKind::BLOCK_EXPR
+                            && anc
+                                .children_with_tokens()
+                                .any(|el| el.kind() == SyntaxKind::ASYNC_KW)
+                        {
+                            return None;
+                        }
+                    }
+                }
+                return None;
+            }
+            SyntaxKind::STMT_LIST => {
+                let tail = parent.last_child()?;
+                if tail != cur {
+                    return None;
+                }
+                let blk = parent.parent()?;
+                if blk.kind() != SyntaxKind::BLOCK_EXPR {
+                    return None;
+                }
+                if blk.children_with_tokens().any(|el| {
+                    matches!(
+                        el.kind(),
+                        SyntaxKind::ASYNC_KW | SyntaxKind::TRY_KW | SyntaxKind::CONST_KW
+                    )
+                }) {
+                    return None;
+                }
+                let blk_parent = blk.parent()?;
+                if let Some(f) = ast::Fn::cast(blk_parent.clone()) {
+                    return f.ret_type().and_then(|rt| rt.ty());
+                }
+                if let Some(cl) = ast::ClosureExpr::cast(blk_parent) {
+                    return cl.ret_type().and_then(|rt| rt.ty());
+                }
+                cur = blk;
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     use crate::syntax_adapter::ast::RangeItem;
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
@@ -501,65 +573,8 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if strip_raw_ident(m.text()) != "collect" || !args.is_empty() {
         return;
     }
-    // Require explicit `collect::<Vec<_>>()` / `collect::<std::vec::Vec<T>>()` turbofish!
-    // Must strictly match a `Vec` top-level path type (NEVER `Result<Vec<_>, _>`, `Option<Vec<_>>`, `SmallVec<_>`, etc.).
-    let mc = ast::MethodCallExpr::cast(n.clone());
-    let Some(gal) = mc.and_then(|c| c.generic_arg_list()) else {
-        return;
-    };
-    let mut g_args = gal.generic_args();
-    let Some(ast::GenericArg::TypeArg(first_ty_arg)) = g_args.next() else {
-        return;
-    };
-    if g_args.next().is_some() {
-        return;
-    }
-    let Some(ast::Type::PathType(vec_pt)) = first_ty_arg.ty() else {
-        return;
-    };
-    let Some(vec_path) = vec_pt.path() else {
-        return;
-    };
-    let Some((_lc, segs)) = extract_path_segments(vec_path.syntax()) else {
-        return;
-    };
-    let is_vec_path = matches!(
-        segs.iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice(),
-        ["Vec"] | ["std", "vec", "Vec"] | ["alloc", "vec", "Vec"]
-    );
-    if !is_vec_path {
-        return;
-    }
-    if segs.len() == 1
-        && ctx.resolves_to(vec_path.syntax(), &["alloc::vec::Vec", "std::vec::Vec"]) == Tri::No
-    {
-        return;
-    }
-    let elem_turbofish = vec_path
-        .segment()
-        .and_then(|s| s.generic_arg_list())
-        .and_then(|inner_gal| {
-            let mut it = inner_gal.generic_args();
-            let first = it.next()?;
-            if it.next().is_some() {
-                return Some(None); // e.g. `Vec<T, MyAlloc>` -> skip!
-            }
-            let txt = first.syntax().text().to_string();
-            if txt.trim() == "_" {
-                Some(Some(String::new()))
-            } else {
-                Some(Some(format!("::<{}>", txt.trim())))
-            }
-        });
-    let elem_suffix = match elem_turbofish {
-        Some(Some(s)) => s,
-        Some(None) => return, // custom allocator `Vec<T, A>`
-        None => String::new(),
-    };
 
+    // Match the inner `(0..end).map(f)` first so `why` reports precise reasons only on real candidates.
     let Some((range_node, m1, a1)) = ast_utils::match_method_call(&recv) else {
         return;
     };
@@ -582,6 +597,112 @@ fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "range start must be `0` or `0usize` for `Vec::from_fn`");
         return;
     }
+    if let Some(end_lit) = parse_int_literal_node(end.syntax())
+        && !matches!(end_lit.suffix.as_deref(), None | Some("usize"))
+    {
+        ctx.reject(
+            n,
+            "range end literal has non-`usize` suffix incompatible with `Vec::from_fn`",
+        );
+        return;
+    }
+    if let Some(cl) = ast::ClosureExpr::cast(ast_utils::peel_parens(&a1[0]))
+        && let Some(first_param) = cl.param_list().and_then(|pl| pl.params().next())
+        && let Some(param_ty) = first_param.ty()
+    {
+        let ty_txt = param_ty.syntax().text().to_string();
+        let trimmed = ty_txt.trim();
+        if trimmed != "usize" && trimmed != "_" {
+            ctx.reject(
+                n,
+                format!("closure parameter type `{trimmed}` is not `usize`"),
+            );
+            return;
+        }
+    }
+
+    // Require an explicit `Vec` type either via `collect::<Vec<...>>()` turbofish or via an
+    // enclosing `let x: Vec<T> = ...` / `fn f() -> Vec<T>` annotation (NEVER `Result<Vec<_>, _>`,
+    // `Option<Vec<_>>`, `SmallVec<_>`, etc.).
+    let mc = ast::MethodCallExpr::cast(n.clone());
+    let (vec_ty, from_turbofish) = if let Some(gal) = mc.and_then(|c| c.generic_arg_list()) {
+        let mut g_args = gal.generic_args();
+        let Some(ast::GenericArg::TypeArg(first_ty_arg)) = g_args.next() else {
+            return;
+        };
+        if g_args.next().is_some() {
+            return;
+        }
+        let Some(ty) = first_ty_arg.ty() else {
+            return;
+        };
+        (ty, true)
+    } else if let Some(ty) = extract_enclosing_vec_type(n) {
+        (ty, false)
+    } else {
+        ctx.reject(
+            n,
+            "`collect()` has no explicit `Vec` turbofish or enclosing `let`/`fn` `Vec<T>` type annotation",
+        );
+        return;
+    };
+
+    let ast::Type::PathType(vec_pt) = vec_ty else {
+        ctx.reject(n, "target collection type is not `Vec`");
+        return;
+    };
+    let Some(vec_path) = vec_pt.path() else {
+        return;
+    };
+    let Some((_lc, segs)) = extract_path_segments(vec_path.syntax()) else {
+        return;
+    };
+    let is_vec_path = matches!(
+        segs.iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Vec"] | ["std", "vec", "Vec"] | ["alloc", "vec", "Vec"]
+    );
+    if !is_vec_path {
+        ctx.reject(n, "target collection type is not `Vec`");
+        return;
+    }
+    if segs.len() == 1
+        && ctx.resolves_to(vec_path.syntax(), &["alloc::vec::Vec", "std::vec::Vec"]) == Tri::No
+    {
+        return;
+    }
+    let elem_turbofish = vec_path
+        .segment()
+        .and_then(|s| s.generic_arg_list())
+        .and_then(|inner_gal| {
+            let mut it = inner_gal.generic_args();
+            let first = it.next()?;
+            if it.next().is_some() {
+                return Some(None); // e.g. `Vec<T, MyAlloc>` -> skip!
+            }
+            if !from_turbofish {
+                return Some(Some(String::new()));
+            }
+            let txt = first.syntax().text().to_string();
+            if txt.trim() == "_" {
+                Some(Some(String::new()))
+            } else {
+                Some(Some(format!("::<{}>", txt.trim())))
+            }
+        });
+    let elem_suffix = match elem_turbofish {
+        Some(Some(s)) => s,
+        Some(None) => {
+            ctx.reject(
+                n,
+                "custom allocator `Vec<T, A>` is not supported by `Vec::from_fn`",
+            );
+            return;
+        }
+        None => String::new(),
+    };
     let vec_prefix = if segs.len() == 1 {
         sugg::qualify(ctx, n, "alloc::vec::Vec", "Vec")
     } else {
@@ -984,4 +1105,299 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .verified_by(VerifiedBy::Build)
             .preserved_holes(holes);
     }
+}
+
+// ============================================================================
+// `std-hash-exports` (1.76::lib::std_hash_exports, C1)
+// ============================================================================
+
+pub(crate) const STD_HASH_EXPORTS: RuleSpec = RuleSpec {
+    id: "std-hash-exports",
+    root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
+    filter: DetectorFilter::all_idents(&["std", "collections", "hash_map"]),
+    check: check_std_hash_exports,
+};
+
+const STD_HASH_REEXPORT_NAMES: &[&str] = &["DefaultHasher", "RandomState"];
+
+fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    let Some(std_hash) = sugg::qualify_root_mod(ctx, n, "std::hash", "std::hash") else {
+        return;
+    };
+    let match_prefix = |p: &ast::Path| -> Option<(TextRange, Option<String>)> {
+        let (_leading, segs) = extract_path_segments(p.syntax())?;
+        match segs.as_slice() {
+            [a, b, c] if a == "std" && b == "collections" && c == "hash_map" => {
+                Some((p.syntax().text_range(), None))
+            }
+            [a, b, c, item] if a == "std" && b == "collections" && c == "hash_map" => {
+                Some((p.qualifier()?.syntax().text_range(), Some(item.clone())))
+            }
+            _ => None,
+        }
+    };
+
+    if let Some(path) = ast::Path::cast(n.clone()) {
+        if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
+            return;
+        }
+        if let Some((qual_range, Some(item))) = match_prefix(&path)
+            && STD_HASH_REEXPORT_NAMES.contains(&item.as_str())
+        {
+            ctx.emit(qual_range, Some(std_hash))
+                .replacement_kind(ReplacementKind::Path);
+        }
+        return;
+    }
+
+    let Some(ut) = ast::UseTree::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = ut.path() else { return };
+    let Some((prefix_range, leaf_opt)) = match_prefix(&path) else {
+        return;
+    };
+
+    if let Some(leaf) = leaf_opt {
+        if ut.use_tree_list().is_none()
+            && ut.star_token().is_none()
+            && STD_HASH_REEXPORT_NAMES.contains(&leaf.as_str())
+        {
+            ctx.emit(prefix_range, Some(std_hash))
+                .replacement_kind(ReplacementKind::Path);
+        }
+    } else if let Some(list) = ut.use_tree_list() {
+        let mut saw_any = false;
+        let all_valid = list.use_trees().all(|sub| {
+            saw_any = true;
+            sub.use_tree_list().is_none()
+                && sub.star_token().is_none()
+                && sub
+                    .path()
+                    .and_then(|sp| extract_path_segments(sp.syntax()))
+                    .is_some_and(|(lc, s)| {
+                        !lc && s.len() == 1 && STD_HASH_REEXPORT_NAMES.contains(&s[0].as_str())
+                    })
+        });
+        if saw_any && all_valid {
+            ctx.emit(prefix_range, Some(std_hash))
+                .replacement_kind(ReplacementKind::Path);
+        }
+    }
+}
+
+// ============================================================================
+// `slice-split-off` (1.87::lib::slice_take, C3)
+// ============================================================================
+
+pub(crate) const SLICE_SPLIT_OFF: RuleSpec = RuleSpec {
+    id: "slice-split-off",
+    root_kinds: &[SyntaxKind::WHILE_EXPR, SyntaxKind::IF_EXPR],
+    filter: DetectorFilter::any_ident(&["split_first", "split_last"]),
+    check: check_slice_split_off,
+};
+
+fn check_slice_split_off(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.in_const(n) == Some(true) {
+        ctx.reject(n, "`split_off_first` / `split_off_last` is not const-fn");
+        return;
+    }
+    let (kw_prefix, cond_expr, body_blk, else_tail): (
+        String,
+        ast::Expr,
+        ast::BlockExpr,
+        Option<SyntaxNode>,
+    ) = if let Some(we) = ast::WhileExpr::cast(n.clone()) {
+        let (Some(c), Some(b)) = (we.condition(), we.loop_body()) else {
+            return;
+        };
+        let lbl = we
+            .label()
+            .map_or_else(String::new, |l| format!("{} ", l.syntax().text()));
+        (format!("{lbl}while"), c, b, None)
+    } else if let Some(ie) = ast::IfExpr::cast(n.clone()) {
+        if super::is_else_if_branch(n) {
+            return;
+        }
+        let (Some(c), Some(b)) = (ie.condition(), ie.then_branch()) else {
+            return;
+        };
+        let else_node = ie.else_branch().map(|eb| match eb {
+            ast::ElseBranch::Block(b) => b.syntax().clone(),
+            ast::ElseBranch::IfExpr(i) => i.syntax().clone(),
+        });
+        ("if".to_string(), c, b, else_node)
+    } else {
+        return;
+    };
+
+    let Some(let_expr) = ast::LetExpr::cast(ast_utils::peel_parens(cond_expr.syntax())) else {
+        return;
+    };
+    let (Some(pat), Some(scrut)) = (let_expr.pat(), let_expr.expr()) else {
+        return;
+    };
+    let Some((recv, m, m_args)) = ast_utils::match_method_call(scrut.syntax()) else {
+        return;
+    };
+    if !m_args.is_empty() {
+        return;
+    }
+    let replacement_method = match strip_raw_ident(m.text()) {
+        "split_first" => "split_off_first",
+        "split_last" => "split_off_last",
+        _ => return,
+    };
+    let Some(slice_ident) = extract_binding_ident_str(&recv) else {
+        ctx.reject(
+            n,
+            "slice receiver must be a simple local identifier for `split_off_*`",
+        );
+        return;
+    };
+    let Some(inner_tuple) = ast_utils::extract_tuple_pat_1(pat.syntax(), "Some") else {
+        return;
+    };
+    if ctx.is_unshadowed_prelude("Some", n) == Tri::No {
+        ctx.reject(n, "`Some` is shadowed in scope");
+        return;
+    }
+    let Some(tp) = ast::TuplePat::cast(ast_utils::peel_parens(&inner_tuple)) else {
+        return;
+    };
+    let fields: Vec<ast::Pat> = tp.fields().collect();
+    if fields.len() != 2 {
+        return;
+    }
+    let elem_pat = &fields[0];
+    let ast::Pat::IdentPat(rest_ip) = &fields[1] else {
+        return;
+    };
+    if rest_ip.ref_token().is_some() || rest_ip.mut_token().is_some() || rest_ip.pat().is_some() {
+        return;
+    }
+    let Some(rest_tok) = rest_ip.name().and_then(|nm| nm.ident_token()) else {
+        return;
+    };
+    let rest_ident = strip_raw_ident(rest_tok.text());
+    if rest_ident == "_" || rest_ident == slice_ident {
+        return;
+    }
+    if pat_introduces_ident(elem_pat.syntax(), rest_ident)
+        || pat_introduces_ident(elem_pat.syntax(), &slice_ident)
+    {
+        return;
+    }
+
+    // Body block must have no modifiers or inner attrs, and its first statement must be `<slice> = <rest>;`.
+    if body_blk.syntax().children_with_tokens().any(|el| match el {
+        crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
+        crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
+    }) {
+        return;
+    }
+    let Some(stmt_list) = body_blk.stmt_list() else {
+        return;
+    };
+    if stmt_list
+        .syntax()
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return;
+    }
+    let stmts: Vec<SyntaxNode> = stmt_list.syntax().children().collect();
+    let Some(first_stmt) = stmts.first() else {
+        return;
+    };
+    if first_stmt.kind() != SyntaxKind::EXPR_STMT
+        || first_stmt.children().any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return;
+    }
+    let Some(assign_expr) = first_stmt.first_child().and_then(ast::BinExpr::cast) else {
+        return;
+    };
+    if !assign_expr
+        .op_token()
+        .is_some_and(|t| t.kind() == SyntaxKind::EQ)
+    {
+        return;
+    }
+    let (Some(lhs), Some(rhs)) = (assign_expr.lhs(), assign_expr.rhs()) else {
+        return;
+    };
+    if !ast_utils::path_eq_segments(&ast_utils::peel_parens(lhs.syntax()), &[&slice_ident])
+        || !ast_utils::path_eq_segments(&ast_utils::peel_parens(rhs.syntax()), &[rest_ident])
+    {
+        return;
+    }
+
+    // `rest` must not be referenced anywhere after `slice = rest;`.
+    if stmts[1..]
+        .iter()
+        .any(|s| ast_utils::mentions_ident(s, rest_ident))
+    {
+        ctx.reject(
+            n,
+            format!("tail slice `{rest_ident}` is still used after reassigning `{slice_ident}`"),
+        );
+        return;
+    }
+
+    // Preserve any comments in or before the removed `slice = rest;` statement.
+    let cut_end = first_stmt.text_range().end();
+    let drops_comment = body_blk.syntax().descendants_with_tokens().any(|el| {
+        matches!(
+            el,
+            crate::syntax_adapter::NodeOrToken::Token(ref t)
+                if matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                ) && t.text_range().end() <= cut_end
+        )
+    });
+    if drops_comment {
+        ctx.reject(n, "comments around slice reassignment would be dropped");
+        return;
+    }
+
+    let body_text = body_blk.syntax().text().to_string();
+    let body_start = usize::from(body_blk.syntax().text_range().start());
+    let first_end = usize::from(first_stmt.text_range().end()) - body_start;
+    let rest_raw = body_text.get(first_end..).unwrap_or("");
+    let rest_trimmed = rest_raw
+        .strip_prefix("\r\n")
+        .or_else(|| rest_raw.strip_prefix('\n'))
+        .unwrap_or(rest_raw);
+    let new_body = if rest_trimmed.starts_with('}') || rest_trimmed.starts_with('\n') {
+        format!("{{{rest_trimmed}")
+    } else {
+        format!("{{\n{rest_trimmed}")
+    };
+    let else_part = else_tail
+        .as_ref()
+        .map_or_else(String::new, |eb| format!(" else {}", eb.text()));
+    let repl = format!(
+        "{kw_prefix} let Some({}) = {}.{}() {new_body}{else_part}",
+        elem_pat.syntax().text(),
+        recv.text(),
+        replacement_method
+    );
+    let mut holes = vec![elem_pat.syntax().text_range(), recv.text_range()];
+    for st in &stmts[1..] {
+        holes.push(st.text_range());
+    }
+    if let Some(eb) = else_tail {
+        holes.push(eb.text_range());
+    }
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(holes);
 }

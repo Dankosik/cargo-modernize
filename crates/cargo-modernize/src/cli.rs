@@ -115,16 +115,26 @@ pub(crate) struct CliArgs {
     #[arg(long = "since", value_name = "1.NN", value_parser = parse_rust_minor)]
     pub since: Option<RustMinorVersion>,
 
-    /// Run and report only specific rule IDs or aliases (repeatable).
-    #[arg(long = "rule", value_name = "ID")]
+    /// Run and report only specific rule IDs or aliases (repeatable or comma-separated).
+    #[arg(long = "rule", value_name = "ID", value_delimiter = ',')]
     pub rules_only: Vec<String>,
 
-    /// Enable specific `default = "off"` or disabled rule IDs (repeatable).
-    #[arg(long = "enable", value_name = "ID", global = true)]
+    /// Enable specific `default = "off"` or disabled rule IDs (repeatable or comma-separated).
+    #[arg(
+        long = "enable",
+        value_name = "ID",
+        value_delimiter = ',',
+        global = true
+    )]
     pub enable: Vec<String>,
 
-    /// Disable specific rule IDs (repeatable).
-    #[arg(long = "disable", value_name = "ID", global = true)]
+    /// Disable specific rule IDs (repeatable or comma-separated).
+    #[arg(
+        long = "disable",
+        value_name = "ID",
+        value_delimiter = ',',
+        global = true
+    )]
     pub disable: Vec<String>,
 
     /// Include `status = "preview"` rules.
@@ -155,6 +165,26 @@ pub(crate) struct CliArgs {
     /// Justification recorded for each baseline suppression added by `--write-keep`.
     #[arg(long = "reason", value_name = "TEXT")]
     pub reason: Option<String>,
+
+    /// Apply non-overlapping `MachineApplicable` replacements in place (opt-in; default invocation is read-only).
+    #[arg(long = "fix")]
+    pub fix: bool,
+
+    /// With `--fix`, also apply `MaybeIncorrect` replacements (review diff and run tests, or pair with `--verify`).
+    #[arg(long = "allow-maybe-incorrect")]
+    pub allow_maybe_incorrect: bool,
+
+    /// With `--fix`, compute and report planned edits without modifying any files on disk.
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+
+    /// With `--fix`, allow modifying files even when the Git working tree has uncommitted changes.
+    #[arg(long = "allow-dirty")]
+    pub allow_dirty: bool,
+
+    /// With `--fix`, run `cargo check --workspace --all-targets` after editing and roll back all changes on failure.
+    #[arg(long = "verify")]
+    pub verify: bool,
 
     /// Override the assumed Rust version (`1.NN`) for all packages.
     #[arg(long = "assume-rust-version", value_name = "1.NN", value_parser = parse_rust_minor, global = true)]
@@ -316,5 +346,31 @@ mod tests {
             CliArgs::parse_from_iter(["cargo-modernize", "--diff", "main", "src/lib.rs"]);
         assert_eq!(rev_with_path.diff.as_deref(), Some("main"));
         assert_eq!(rev_with_path.paths, vec![PathBuf::from("src/lib.rs")]);
+
+        let comma_rules = CliArgs::parse_from_iter([
+            "cargo-modernize",
+            "--enable",
+            "pin-macro,size-of-prelude",
+            "--disable",
+            "duration-units,bool-ok-or",
+            "--rule",
+            "pin-macro,vec-from-fn",
+        ]);
+        assert_eq!(comma_rules.enable, vec!["pin-macro", "size-of-prelude"]);
+        assert_eq!(comma_rules.disable, vec!["duration-units", "bool-ok-or"]);
+        assert_eq!(comma_rules.rules_only, vec!["pin-macro", "vec-from-fn"]);
+
+        let fix_cli = CliArgs::parse_from_iter([
+            "cargo-modernize",
+            "--fix",
+            "--allow-maybe-incorrect",
+            "--allow-dirty",
+            "--verify",
+        ]);
+        assert!(fix_cli.fix);
+        assert!(fix_cli.allow_maybe_incorrect);
+        assert!(fix_cli.allow_dirty);
+        assert!(fix_cli.verify);
+        assert!(!fix_cli.dry_run);
     }
 }

@@ -6,11 +6,29 @@ pub fn positive(opt: Option<&str>, res: Result<&str, ()>) -> (usize, usize, usiz
     (a, b, c, d)
 }
 
-pub fn negative(opt: Option<&str>) -> (usize, usize, usize) {
+pub fn positive_extended<'a>(opt: Option<&'a str>) -> (usize, String, Vec<u8>, &'a str, &'a [u8]) {
+    let a = opt.map_or_default(str::len); //~ map-or-default
+    let b = opt.map_or_default(str::to_owned); //~ map-or-default
+    let c = opt.map_or_default(|s| s.as_bytes().to_vec()); //~ map-or-default
+    let d = opt.map_or_default(|s| s); //~ map-or-default
+    let e: &[u8] = opt.map_or_default(str::as_bytes); //~ map-or-default
+    (a, b, c, d, e)
+}
+
+pub struct Custom;
+impl Custom {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+pub fn negative(opt: Option<&str>) -> (usize, usize, usize, usize, Custom) {
     let a = opt.map(|s| s.len()).unwrap_or(1);
     let b = opt.map_or_else(|| 1, str::len);
     let c = opt.map_or_else(|| -> usize { Default::default() }, str::len);
-    (a, b, c)
+    let d = opt.map_or(0, str::len);
+    let e = opt.map_or_else(Custom::new, |_| Custom);
+    (a, b, c, d, e)
 }
 
 pub struct AsyncMaybe<T>(pub Option<T>);

@@ -60,3 +60,20 @@ pub fn demo(
         })
         .collect();
 }
+
+pub struct Limited<B>(pub B);
+impl<B> Limited<B> {
+    pub fn new(b: B) -> Self {
+        Self(b)
+    }
+    pub fn map_err<F: FnOnce(&str) -> &str>(self, _f: F) -> Self {
+        self
+    }
+}
+
+pub fn negative_non_result_map_err(body: i32) -> Limited<i32> {
+    Limited::new(body).map_err(|e| {
+        eprintln!("{e}");
+        e
+    })
+}

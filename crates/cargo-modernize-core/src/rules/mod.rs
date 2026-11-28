@@ -21,8 +21,8 @@ use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
-    ModuleScopeSummary, ParentScopeLoader, Res, lookup_prelude_item, resolve_path_at,
-    summarize_source_file_scopes,
+    ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, lookup_prelude_item,
+    resolve_path_at_in_context, summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
 use crate::syntax_adapter::{
@@ -427,6 +427,7 @@ impl CompiledSpecInfo {
                     | "drop-guard"
                     | "offset-of-macro"
                     | "waker-noop"
+                    | "std-future-primitives"
                     | "c-str-literals"
                     | "assert-matches"
             ),
@@ -436,7 +437,7 @@ impl CompiledSpecInfo {
     #[inline]
     pub(crate) fn macro_names_for_file(&self, file_ctx: &FileContext) -> &'static [&'static str] {
         if self.is_assert_matches {
-            if !file_ctx.has_dependency("assert_matches") {
+            if !file_ctx.has_dependency_anywhere("assert_matches") {
                 &["assert", "debug_assert"]
             } else {
                 &[]
@@ -466,6 +467,11 @@ impl CompiledSpecInfo {
                 16 => &[SyntaxKind::BIN_EXPR],
                 _ => &[],
             },
+            SyntaxKind::WHILE_EXPR if self.if_expr_mask == 1 => &[
+                SyntaxKind::LET_EXPR,
+                SyntaxKind::IF_EXPR,
+                SyntaxKind::BREAK_EXPR,
+            ],
             SyntaxKind::BIN_EXPR => match self.bin_expr_mask {
                 1 => &[SyntaxKind::PREFIX_EXPR],
                 2 => &[SyntaxKind::CAST_EXPR],
@@ -475,11 +481,7 @@ impl CompiledSpecInfo {
             },
             SyntaxKind::STMT_LIST => match self.stmt_list_mask {
                 1 => &[SyntaxKind::IF_EXPR, SyntaxKind::RETURN_EXPR],
-                2 => &[
-                    SyntaxKind::LET_STMT,
-                    SyntaxKind::TRY_EXPR,
-                    SyntaxKind::METHOD_CALL_EXPR,
-                ],
+                2 => &[SyntaxKind::LET_STMT],
                 4 => &[SyntaxKind::LET_STMT, SyntaxKind::METHOD_CALL_EXPR],
                 _ => &[],
             },
@@ -539,7 +541,7 @@ fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
         "nonzero-min-max" | "nonzero-const-block" | "c-str-literals" => &["unwrap", "expect"],
         "int-lowest-highest-one" => &["then"],
         "result-flatten" => &["and_then"],
-        "map-or-default" => &["unwrap_or_default", "map_or_else"],
+        "map-or-default" => &["unwrap_or_default", "map_or_else", "map_or"],
         "option-is-none-or" | "option-is-some-and" => &["map_or", "unwrap_or"],
         "option-get-or-insert-default" => &["get_or_insert_with"],
         "option-as-slice" => &["map_or", "unwrap_or", "unwrap_or_default"],
@@ -573,6 +575,13 @@ fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static str] {
         "duration-units" => &["from_secs"],
         "c-str-literals" => &["from_bytes_with_nul_unchecked"],
         "string-leak" => &["leak"],
+        "str-from-utf8" => &[
+            "from_utf8",
+            "from_utf8_mut",
+            "from_utf8_unchecked",
+            "from_utf8_unchecked_mut",
+        ],
+        "std-future-primitives" => &["poll_fn", "pending", "ready"],
         _ => &[],
     }
 }
@@ -587,28 +596,37 @@ pub(crate) fn rule_kind_eligible_for_file(
     has_matches_ident: bool,
 ) -> bool {
     match (rule_id, kind) {
-        ("std-is-terminal", SyntaxKind::USE_TREE) => file_ctx.has_dependency("is-terminal"),
+        ("std-is-terminal", SyntaxKind::USE_TREE) => {
+            file_ctx.has_dependency_anywhere("is-terminal")
+        }
         ("std-is-terminal", SyntaxKind::CALL_EXPR) => {
-            file_ctx.has_dependency("atty") || file_ctx.has_dependency("is-terminal")
+            file_ctx.has_dependency_anywhere("atty")
+                || file_ctx.has_dependency_anywhere("is-terminal")
         }
-        ("std-fs-file-lock", SyntaxKind::USE_TREE) => file_ctx.has_dependency("fs2"),
+        ("std-fs-file-lock", SyntaxKind::USE_TREE) => file_ctx.has_dependency_anywhere("fs2"),
         ("std-fs-file-lock", SyntaxKind::CALL_EXPR) => {
-            file_ctx.has_dependency("fs2") || file_ctx.has_dependency("fd-lock")
+            file_ctx.has_dependency_anywhere("fs2") || file_ctx.has_dependency_anywhere("fd-lock")
         }
-        ("std-io-pipe", _) => file_ctx.has_dependency("os_pipe"),
-        ("std-once-lock", _) => file_ctx.has_dependency("once_cell"),
-        ("std-lazy-lock", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency("lazy_static"),
-        ("std-lazy-lock", SyntaxKind::PATH_TYPE) => file_ctx.has_dependency("once_cell"),
-        ("drop-guard", _) => file_ctx.has_dependency("scopeguard"),
-        ("offset-of-macro", _) => file_ctx.has_dependency("memoffset"),
+        ("std-io-pipe", _) => file_ctx.has_dependency_anywhere("os_pipe"),
+        ("std-once-lock", _) => file_ctx.has_dependency_anywhere("once_cell"),
+        ("std-lazy-lock", SyntaxKind::MACRO_CALL) => {
+            file_ctx.has_dependency_anywhere("lazy_static")
+        }
+        ("std-lazy-lock", SyntaxKind::PATH_TYPE) => file_ctx.has_dependency_anywhere("once_cell"),
+        ("drop-guard", _) => file_ctx.has_dependency_anywhere("scopeguard"),
+        ("offset-of-macro", _) => file_ctx.has_dependency_anywhere("memoffset"),
         ("waker-noop", _) => {
-            file_ctx.has_dependency("futures")
-                || file_ctx.has_dependency("futures-task")
-                || file_ctx.has_dependency("futures-util")
+            file_ctx.has_dependency_anywhere("futures")
+                || file_ctx.has_dependency_anywhere("futures-task")
+                || file_ctx.has_dependency_anywhere("futures-util")
         }
-        ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency("cstr"),
+        ("std-future-primitives", _) => {
+            file_ctx.has_dependency_anywhere("futures")
+                || file_ctx.has_dependency_anywhere("futures-util")
+        }
+        ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency_anywhere("cstr"),
         ("assert-matches", SyntaxKind::MACRO_CALL) => {
-            file_ctx.has_dependency("assert_matches") || has_matches_ident
+            file_ctx.has_dependency_anywhere("assert_matches") || has_matches_ident
         }
         _ => true,
     }
@@ -777,6 +795,8 @@ pub(crate) struct RuleCtx<'a> {
     pub emissions: &'a mut Vec<RawEmission>,
     /// Optional collector for `why` rejection explanations (`None` during normal workspace scans -> zero overhead).
     pub why_rejects: Option<&'a mut Vec<WhyReject>>,
+    /// Optional fallback collector for path-resolution failure provenance (`None` during normal scans).
+    pub why_resolve_notes: Option<&'a std::cell::RefCell<Vec<WhyReject>>>,
 }
 
 impl<'a> RuleCtx<'a> {
@@ -861,6 +881,30 @@ impl<'a> RuleCtx<'a> {
         self.file_scope.get()
     }
 
+    /// Returns `true` when `dep` is declared for the target/context at `at_node`
+    /// (unlocking `[dev-dependencies]` inside `#[cfg(test)]` of `lib`/`bin` targets).
+    #[inline]
+    pub(crate) fn has_dependency(&self, dep: &str, at_node: &SyntaxNode) -> bool {
+        if self.file_ctx.has_dependency(dep) {
+            return true;
+        }
+        if self.file_ctx.has_dev_only_dependency(dep) {
+            return self.node_ctx(at_node).under_cfg_test;
+        }
+        false
+    }
+
+    #[inline]
+    fn effective_under_cfg_test(&self, at_node: &SyntaxNode) -> bool {
+        if self.file_ctx.inherited.under_cfg_test {
+            return true;
+        }
+        if self.file_ctx.has_dev_deps_diff() {
+            return self.node_ctx(at_node).under_cfg_test;
+        }
+        false
+    }
+
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
     pub(crate) fn resolves_to(&self, path_or_expr: &SyntaxNode, targets: &[&str]) -> Tri {
         let (effective_env_tier, effective_msrv) = self.coord.compute_env_and_msrv(
@@ -868,16 +912,151 @@ impl<'a> RuleCtx<'a> {
             self.file_ctx,
             self.has_msrv_attr_in_tree,
         );
+        let under_cfg_test = self.effective_under_cfg_test(path_or_expr);
         let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
         let pred_ctx = PredEvalContext {
             file_scope: self.file_scope.get(),
             effective_env_tier: &effective_env_tier,
             effective_msrv,
             file_ctx: self.file_ctx,
+            under_cfg_test,
             parent_loader: self.parent_loader,
             to_main_node: &to_main,
         };
-        eval_resolves_to_node(path_or_expr, targets, &pred_ctx)
+        let res = eval_resolves_to_node(path_or_expr, targets, &pred_ctx);
+        if res != Tri::Yes
+            && let Some(notes) = self.why_resolve_notes
+        {
+            let stripped = crate::syntax_adapter::strip_plain_parens(path_or_expr);
+            if let Some((leading_cc, segs)) = extract_path_segments(&stripped) {
+                let raw = segs.join("::");
+                let last = segs.last().map(String::as_str).unwrap_or_default();
+                let leaf_matches_target = targets.iter().any(|t| {
+                    let tail = t.rsplit("::").next().unwrap_or_default();
+                    tail.strip_suffix('*')
+                        .map_or(tail == last, |prefix| last.starts_with(prefix))
+                });
+                if leaf_matches_target {
+                    let anchor = self.scope_anchor_for(&stripped);
+                    let resolved = resolve_path_at_in_context(
+                        leading_cc,
+                        &segs,
+                        anchor,
+                        self.file_scope.get(),
+                        &effective_env_tier,
+                        effective_msrv,
+                        self.file_ctx,
+                        under_cfg_test,
+                        self.parent_loader,
+                    );
+                    let expected = targets.join("` / `");
+                    let reason = match resolved {
+                        Res::Unknown => format!(
+                            "path `{raw}` could not be resolved definitively (opaque glob import `use ...::*` or ambiguous `#[cfg]` binding in scope)"
+                        ),
+                        Res::Local => format!(
+                            "path `{raw}` resolved to a local/shadowed item instead of `{expected}`"
+                        ),
+                        Res::Path(found) => {
+                            format!("path `{raw}` resolved to `{found}` instead of `{expected}`")
+                        }
+                    };
+                    notes.borrow_mut().push(WhyReject {
+                        tree_range: path_or_expr.text_range(),
+                        reason,
+                    });
+                }
+            }
+        }
+        res
+    }
+
+    /// Resolves an external-crate path (e.g. `tokio::pin`, `scopeguard::defer`).
+    /// Returns `Tri::Yes` on exact resolution, `Tri::Unknown` when an opaque glob import is in scope
+    /// yet the path is explicitly qualified with a declared external crate (`segs.len() >= 2`),
+    /// and `Tri::No` otherwise.
+    pub(crate) fn resolves_to_external_dep(
+        &self,
+        path_or_expr: &SyntaxNode,
+        targets: &[&str],
+    ) -> Tri {
+        match self.resolves_to(path_or_expr, targets) {
+            Tri::Yes => Tri::Yes,
+            Tri::No => Tri::No,
+            Tri::Unknown => {
+                let stripped = crate::syntax_adapter::strip_plain_parens(path_or_expr);
+                if let Some((false, segs)) = extract_path_segments(&stripped)
+                    && segs.len() >= 2
+                    && !matches!(segs[0].as_str(), "self" | "super" | "crate")
+                {
+                    Tri::Unknown
+                } else {
+                    Tri::No
+                }
+            }
+        }
+    }
+
+    /// Resolves bare `ident` in lexical scope against canonical `targets` (e.g. `use std::assert_matches;`
+    /// or `use core::pin::pin;`). Returns `true` when `ident` already resolves cleanly to one of `targets`.
+    pub(crate) fn is_imported_item(
+        &self,
+        ident: &str,
+        at_node: &SyntaxNode,
+        targets: &[&str],
+    ) -> bool {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at_in_context(
+            false,
+            &[ident],
+            anchor,
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let reexports = ReexportsTable::builtin();
+                targets.iter().any(|t| reexports.matches_target(&actual, t))
+            }
+            Res::Local | Res::Unknown => false,
+        }
+    }
+
+    /// Returns `true` when bare `str::<fn_name>` resolves cleanly to the primitive `str` or
+    /// `core::str` / `std::str` (i.e. `str` is not shadowed by a local module/type or foreign import).
+    pub(crate) fn is_str_primitive_unshadowed(&self, fn_name: &str, at_node: &SyntaxNode) -> bool {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at_in_context(
+            false,
+            &["str", fn_name],
+            anchor,
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let bare = format!("str::{fn_name}");
+                let core_p = format!("core::str::{fn_name}");
+                let std_p = format!("std::str::{fn_name}");
+                actual == bare || actual == core_p || actual == std_p
+            }
+            Res::Unknown => true,
+            Res::Local => false,
+        }
     }
 
     /// Checks whether bare prelude identifier `ident` (`"Ok"`, `"Err"`, `"Some"`, `"None"`, `"Default"`, etc.)
@@ -891,8 +1070,9 @@ impl<'a> RuleCtx<'a> {
         else {
             return Tri::No;
         };
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
-        match resolve_path_at(
+        match resolve_path_at_in_context(
             false,
             &[ident],
             anchor,
@@ -900,6 +1080,7 @@ impl<'a> RuleCtx<'a> {
             &effective_env_tier,
             effective_msrv,
             self.file_ctx,
+            under_cfg_test,
             self.parent_loader,
         ) {
             Res::Path(actual) => {
@@ -1962,7 +2143,7 @@ pub fn demo(
             assert_eq!(meta(id).crate_tier, CrateTier::Std, "`{id}` tier");
         }
         assert_eq!(meta("result-option-inspect").default, RuleDefault::Off);
-        assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Reading));
+        assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Build));
         assert_eq!(
             meta("uint-bit-width").verified_by,
             Some(VerifiedBy::Reading)

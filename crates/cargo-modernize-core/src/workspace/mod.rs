@@ -86,7 +86,19 @@ pub struct PackageModel {
 }
 
 impl PackageModel {
-    pub(crate) fn dep_renames_for(&self, kind: TargetKind) -> &Arc<BTreeMap<String, String>> {
+    pub(crate) fn dep_renames_for(
+        &self,
+        kind: TargetKind,
+        under_cfg_test: bool,
+    ) -> &Arc<BTreeMap<String, String>> {
+        if under_cfg_test
+            && matches!(
+                kind,
+                TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
+            )
+        {
+            return &self.dev_dep_renames;
+        }
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_dep_renames,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_dep_renames,
@@ -94,11 +106,37 @@ impl PackageModel {
         }
     }
 
-    pub(crate) fn known_deps_for(&self, kind: TargetKind) -> &Arc<BTreeSet<String>> {
+    pub(crate) fn dev_dep_renames_for(&self, kind: TargetKind) -> &Arc<BTreeMap<String, String>> {
+        match kind {
+            TargetKind::CustomBuild => &self.build_dep_renames,
+            _ => &self.dev_dep_renames,
+        }
+    }
+
+    pub(crate) fn known_deps_for(
+        &self,
+        kind: TargetKind,
+        under_cfg_test: bool,
+    ) -> &Arc<BTreeSet<String>> {
+        if under_cfg_test
+            && matches!(
+                kind,
+                TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
+            )
+        {
+            return &self.dev_known_deps;
+        }
         match kind {
             TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_known_deps,
             TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_known_deps,
             TargetKind::CustomBuild => &self.build_known_deps,
+        }
+    }
+
+    pub(crate) fn dev_known_deps_for(&self, kind: TargetKind) -> &Arc<BTreeSet<String>> {
+        match kind {
+            TargetKind::CustomBuild => &self.build_known_deps,
+            _ => &self.dev_known_deps,
         }
     }
 }
@@ -167,6 +205,9 @@ pub struct WorkspaceModel {
     pub vcs_root: Option<PathBuf>,
     pub used_static_manifest: bool,
     pub(crate) exclude_matcher: WorkspaceExcludeMatcher,
+    /// Non-`vendor` directories listed in `[workspace].exclude` whose `Cargo.toml` defines a
+    /// standalone nested `[workspace]` (skipped unless explicitly targeted via CLI `<paths>`).
+    pub excluded_subworkspaces: Vec<String>,
     pub packages: Vec<PackageModel>,
     pub(crate) manifest_ctx: WorkspaceManifestContext,
     pub warnings: Vec<String>,
@@ -621,7 +662,13 @@ pub(super) fn finalize_workspace_model(
     ctx: &mut DiscoveryCtx<'_>,
 ) -> Result<WorkspaceModel, String> {
     let exclude_matcher = WorkspaceExcludeMatcher::from_root_doc(root_doc);
-    discover_standalone_nested_packages(&exclude_matcher, ctx, &mut packages)?;
+    let mut excluded_subworkspaces = Vec::new();
+    discover_standalone_nested_packages(
+        &exclude_matcher,
+        ctx,
+        &mut packages,
+        &mut excluded_subworkspaces,
+    )?;
 
     if used_static_manifest && packages.is_empty() {
         return Err(format!(
@@ -639,6 +686,7 @@ pub(super) fn finalize_workspace_model(
         vcs_root,
         used_static_manifest,
         exclude_matcher,
+        excluded_subworkspaces,
         packages,
         manifest_ctx,
         warnings: std::mem::take(ctx.warnings),

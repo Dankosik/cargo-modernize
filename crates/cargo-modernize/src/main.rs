@@ -1,11 +1,13 @@
 //! `cargo modernize` / `cargo-modernize` CLI entry point.
 
 mod cli;
+mod fix;
 mod report;
 
 use crate::cli::{
     CliArgs, GuidelinesFormat, GuidelinesSubcommand, ModernizeSubcommand, OutputFormat,
 };
+use crate::fix::{FixOptions, run_fix_mode};
 use crate::report::{
     ReportRenderOptions, write_compact_report, write_github_report, write_json_report,
     write_text_report,
@@ -40,9 +42,17 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     // 1. Handle `guidelines`, `explain`, and `why` subcommands (`guidelines` and `explain` read
     //    precompiled `&'static` tables directly without materializing `CatalogBundle::builtin()`).
     if let Some(ref subcmd) = args.command {
-        if args.write_keep || args.reason.is_some() || args.check {
+        if args.write_keep
+            || args.reason.is_some()
+            || args.check
+            || args.fix
+            || args.allow_maybe_incorrect
+            || args.dry_run
+            || args.allow_dirty
+            || args.verify
+        {
             return Err(ModernizeError::Usage(
-                "`--write-keep`, `--reason`, and `--check` cannot be combined with subcommands"
+                "`--write-keep`, `--reason`, `--check`, and `--fix` options cannot be combined with subcommands"
                     .to_string(),
             ));
         }
@@ -125,6 +135,23 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     if args.write_keep && args.check {
         return Err(ModernizeError::Usage(
             "`--write-keep` cannot be combined with `--check`".to_string(),
+        ));
+    }
+    if !args.fix && (args.allow_maybe_incorrect || args.dry_run || args.allow_dirty || args.verify)
+    {
+        return Err(ModernizeError::Usage(
+            "`--allow-maybe-incorrect`, `--dry-run`, `--allow-dirty`, and `--verify` require `--fix`"
+                .to_string(),
+        ));
+    }
+    if args.fix && (args.check || args.write_keep) {
+        return Err(ModernizeError::Usage(
+            "`--fix` cannot be combined with `--check` or `--write-keep`".to_string(),
+        ));
+    }
+    if args.dry_run && args.verify {
+        return Err(ModernizeError::Usage(
+            "`--verify` cannot be combined with `--dry-run`".to_string(),
         ));
     }
     let diff_uses_stdin = args.diff.as_deref() == Some("-");
@@ -217,6 +244,7 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     };
 
     let pkg_set: BTreeSet<String> = args.packages.iter().cloned().collect();
+    let fix_pkg_set = pkg_set.clone();
     let resolved_diff = match &args.diff {
         Some(raw_rev) => {
             if raw_rev.is_empty() {
@@ -315,6 +343,33 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
             config_path.display()
         )
         .map_err(|e| ModernizeError::io("failed to write to stdout", e))?;
+        stdout
+            .flush()
+            .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // 9c. Handle opt-in `--fix` mode (transactional with `--verify`, read-only with `--dry-run`).
+    if args.fix {
+        let mut stdout = io::stdout().lock();
+        run_fix_mode(
+            &ws,
+            catalog,
+            &config,
+            &fix_pkg_set,
+            clippy_index.as_ref(),
+            displayed_slice,
+            FixOptions {
+                allow_maybe_incorrect: args.allow_maybe_incorrect,
+                dry_run: args.dry_run,
+                allow_dirty: args.allow_dirty,
+                verify: args.verify,
+                has_limit: args.limit.is_some(),
+                has_diff: resolved_diff.is_some(),
+                since_filter: args.since,
+            },
+            &mut stdout,
+        )?;
         stdout
             .flush()
             .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;
