@@ -1318,3 +1318,91 @@ let slot = items.last_mut().unwrap();
 after-example = """
 let slot = items.push_mut(item);
 """
+
+[[entry]]
+id = "int-strict-ops"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `a.strict_add(b)` / `strict_sub` / `strict_mul` / `strict_div` (1.91) instead of `a.checked_*(b).unwrap()` on integers"
+message = "use integer `strict_*` arithmetic methods (Rust 1.91) instead of `checked_*().unwrap()` when panicking unconditionally on overflow"
+requires = ["1.91::lib::strict_overflow_ops"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is a primitive integer (not `Duration`, `Instant`, or `Decimal`, which also expose `checked_*().unwrap()`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "a custom panic message via `.expect(...)` is needed, receiver is `Duration`/`Instant`/`Decimal`, or supporting MSRV < 1.91"
+clippy-candidate-note = "Detect `int.checked_{add,sub,mul,div,rem,shl,shr,neg,abs,pow}(rhs).unwrap()` on primitive integer receivers."
+before-example = """
+let total = count.checked_add(delta).unwrap();
+"""
+after-example = """
+let total = count.strict_add(delta);
+"""
+
+[[entry]]
+id = "iter-chain-fn"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `core::iter::chain(a, b)` (1.91) instead of `a.into_iter().chain(b)` for concise two-source iterator chaining"
+message = "use `core::iter::chain(a, b)` (Rust 1.91) instead of `a.into_iter().chain(b)` when chaining two `IntoIterator` values"
+requires = ["1.91::lib::iter_chain"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify prefix `iter::chain(a, b)` improves readability over left-to-right method chaining"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "chaining three or more iterators or continuing a multi-stage method pipeline where `.chain(...)` reads more naturally left-to-right, or supporting MSRV < 1.91"
+before-example = """
+for item in first.into_iter().chain(second) {
+    process(item);
+}
+"""
+after-example = """
+for item in core::iter::chain(first, second) {
+    process(item);
+}
+"""
+
+[[entry]]
+id = "rustc-hygiene-lints"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Enable recent allow-by-default `[lints.rust]` hygiene lints (`unnameable_types`, `dead_code_pub_in_binary`, `raw_borrows_via_references`)"
+message = "review and enable recent allow-by-default `[lints.rust]` hygiene lints in `Cargo.toml` as MSRV advances (1.79–1.99)"
+requires = [
+    "1.79::lang::type_privacy_lints",
+    "1.97::note::language::pr149509",
+    "1.99::note::language::pr138230",
+]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "enable only lints available on your workspace MSRV (`unnameable_types` 1.79, `closure_returning_async_block` 1.85, `dead_code_pub_in_binary` 1.97, `raw_borrows_via_references` 1.99)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "workspace MSRV precedes the specific lint's stabilization release or intentional FFI/macro patterns conflict with the lint"
+before-example = """
+[workspace.lints.rust]
+unsafe_code = "forbid"
+"""
+after-example = """
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unnameable_types = "warn"
+closure_returning_async_block = "warn"
+dead_code_pub_in_binary = "warn"
+raw_borrows_via_references = "warn"
+"""

@@ -27,6 +27,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     FROM_UTF8_LOSSY_OWNED,
     CHAR_MAX_LEN,
     STRING_LEAK,
+    STR_FROM_UTF8,
 ];
 
 // ============================================================================
@@ -1359,4 +1360,66 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![s_recv.text_range()]);
+}
+
+// ============================================================================
+// `str-from-utf8` (1.87::lib::inherent_str_constructors, C1)
+// ============================================================================
+
+pub(crate) const STR_FROM_UTF8: RuleSpec = RuleSpec {
+    id: "str-from-utf8",
+    root_kinds: &[SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::any_ident(&[
+        "from_utf8",
+        "from_utf8_mut",
+        "from_utf8_unchecked",
+        "from_utf8_unchecked_mut",
+    ]),
+    check: check_str_from_utf8,
+};
+
+fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if args.len() != 1 {
+        return;
+    }
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    let Some(seg) = path.segment() else { return };
+    let Some(fn_tok) = seg.name_ref().and_then(|nr| nr.ident_token()) else {
+        return;
+    };
+    let fn_name = strip_raw_ident(fn_tok.text());
+    if !matches!(
+        fn_name,
+        "from_utf8" | "from_utf8_mut" | "from_utf8_unchecked" | "from_utf8_unchecked_mut"
+    ) {
+        return;
+    }
+    let Some(qual) = path.qualifier() else {
+        return;
+    };
+    let Some((_lc, q_segs)) = extract_path_segments(qual.syntax()) else {
+        return;
+    };
+    if !matches!(
+        q_segs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["std", "str"] | ["core", "str"]
+    ) {
+        return;
+    }
+    if !ctx.is_str_primitive_unshadowed(fn_name, n) {
+        ctx.reject(n, "`str` is shadowed by a local or foreign item in scope");
+        return;
+    }
+    ctx.emit(qual.syntax().text_range(), Some("str".to_string()))
+        .replacement_kind(ReplacementKind::Path);
 }

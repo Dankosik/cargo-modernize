@@ -427,6 +427,7 @@ impl CompiledSpecInfo {
                     | "drop-guard"
                     | "offset-of-macro"
                     | "waker-noop"
+                    | "std-future-primitives"
                     | "c-str-literals"
                     | "assert-matches"
             ),
@@ -574,6 +575,13 @@ fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static str] {
         "duration-units" => &["from_secs"],
         "c-str-literals" => &["from_bytes_with_nul_unchecked"],
         "string-leak" => &["leak"],
+        "str-from-utf8" => &[
+            "from_utf8",
+            "from_utf8_mut",
+            "from_utf8_unchecked",
+            "from_utf8_unchecked_mut",
+        ],
+        "std-future-primitives" => &["poll_fn", "pending", "ready"],
         _ => &[],
     }
 }
@@ -610,6 +618,10 @@ pub(crate) fn rule_kind_eligible_for_file(
         ("waker-noop", _) => {
             file_ctx.has_dependency_anywhere("futures")
                 || file_ctx.has_dependency_anywhere("futures-task")
+                || file_ctx.has_dependency_anywhere("futures-util")
+        }
+        ("std-future-primitives", _) => {
+            file_ctx.has_dependency_anywhere("futures")
                 || file_ctx.has_dependency_anywhere("futures-util")
         }
         ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency_anywhere("cstr"),
@@ -1014,6 +1026,36 @@ impl<'a> RuleCtx<'a> {
                 targets.iter().any(|t| reexports.matches_target(&actual, t))
             }
             Res::Local | Res::Unknown => false,
+        }
+    }
+
+    /// Returns `true` when bare `str::<fn_name>` resolves cleanly to the primitive `str` or
+    /// `core::str` / `std::str` (i.e. `str` is not shadowed by a local module/type or foreign import).
+    pub(crate) fn is_str_primitive_unshadowed(&self, fn_name: &str, at_node: &SyntaxNode) -> bool {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at_in_context(
+            false,
+            &["str", fn_name],
+            anchor,
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let bare = format!("str::{fn_name}");
+                let core_p = format!("core::str::{fn_name}");
+                let std_p = format!("std::str::{fn_name}");
+                actual == bare || actual == core_p || actual == std_p
+            }
+            Res::Unknown => true,
+            Res::Local => false,
         }
     }
 

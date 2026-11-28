@@ -7,7 +7,7 @@ use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasName, HasVisibility};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
     strip_raw_ident,
@@ -29,6 +29,8 @@ pub(crate) const RULES: &[RuleSpec] = &[
     RAW_REF_OP,
     OFFSET_OF_MACRO,
     WAKER_NOOP,
+    FUTURE_PRELUDE,
+    STD_FUTURE_PRIMITIVES,
 ];
 
 // ============================================================================
@@ -1403,6 +1405,270 @@ fn check_waker_noop(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if glob_uncertain {
         em = em.downgrade_to_check(
             "opaque glob import in scope; verify `noop_waker` resolves to external crate",
+        );
+    }
+    let _ = em;
+}
+
+// ============================================================================
+// `future-prelude` (1.85::lib::prelude_2024 + edition-2024::prelude, C1)
+// ============================================================================
+
+pub(crate) const FUTURE_PRELUDE: RuleSpec = RuleSpec {
+    id: "future-prelude",
+    root_kinds: &[SyntaxKind::USE, SyntaxKind::PATH],
+    filter: DetectorFilter::any_ident(&["Future", "IntoFuture"]),
+    check: check_future_prelude,
+};
+
+fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    // Form A: Redundant `use std::future::Future as _;` / `use core::future::IntoFuture as _;`
+    if let Some(use_item) = ast::Use::cast(n.clone()) {
+        if use_item.visibility().is_some() || n.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            return;
+        }
+        let Some(ut) = use_item.use_tree() else {
+            return;
+        };
+        if ut.use_tree_list().is_some() || ut.star_token().is_some() {
+            return;
+        }
+        let Some(rename) = ut.rename() else {
+            return;
+        };
+        if rename.underscore_token().is_none() {
+            return;
+        }
+        let Some(path) = ut.path() else { return };
+        let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+            return;
+        };
+        let leaf = match segs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["std" | "core", "future", item @ ("Future" | "IntoFuture")] => *item,
+            _ => return,
+        };
+        if ctx.is_unshadowed_prelude(leaf, n) != Tri::Yes {
+            ctx.reject(
+                n,
+                format!("`{leaf}` is shadowed in scope, so `use ... as _;` is required"),
+            );
+            return;
+        }
+        // Delete the entire line when the `use` item sits alone on its line; otherwise delete `n`.
+        let node_range = n.text_range();
+        let raw_start = usize::from(node_range.start());
+        let raw_end = usize::from(node_range.end());
+        let line_start = ctx.tree_text[..raw_start]
+            .rfind('\n')
+            .map_or(0, |idx| idx + 1);
+        let leading_only_ws = ctx.tree_text[line_start..raw_start]
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t');
+        let after = &ctx.tree_text[raw_end..];
+        let trailing_nl_len = if after.starts_with("\r\n") {
+            2
+        } else if after.starts_with('\n') {
+            1
+        } else {
+            0
+        };
+        let span = if leading_only_ws && trailing_nl_len > 0 {
+            TextRange::new(
+                u32::try_from(line_start)
+                    .unwrap_or(node_range.start().into())
+                    .into(),
+                u32::try_from(raw_end + trailing_nl_len)
+                    .unwrap_or(node_range.end().into())
+                    .into(),
+            )
+        } else {
+            node_range
+        };
+        ctx.emit(span, Some(String::new()))
+            .replacement_kind(ReplacementKind::RawTokens);
+        return;
+    }
+
+    // Form B: Qualified `std::future::Future` / `core::future::IntoFuture` outside `use` trees
+    let Some(path) = ast::Path::cast(n.clone()) else {
+        return;
+    };
+    if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
+        return;
+    }
+    let Some((_lc, segs)) = extract_path_segments(n) else {
+        return;
+    };
+    let leaf = match segs
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["std" | "core", "future", item @ ("Future" | "IntoFuture")] => *item,
+        _ => return,
+    };
+    if ctx.is_unshadowed_prelude(leaf, n) != Tri::Yes {
+        ctx.reject(n, format!("`{leaf}` is shadowed in scope"));
+        return;
+    }
+    let Some(leaf_name_ref) = path.segment().and_then(|s| s.name_ref()) else {
+        return;
+    };
+    // Replace only `std::future::Future` (preserving any `<Output = ...>` generic args on `Future`).
+    let replace_span = TextRange::new(
+        path.syntax().text_range().start(),
+        leaf_name_ref.syntax().text_range().end(),
+    );
+    ctx.emit(replace_span, Some(leaf.to_string()))
+        .replacement_kind(ReplacementKind::Path);
+}
+
+// ============================================================================
+// `std-future-primitives` (1.64::lib::future_poll_fn, C1 for `futures`/`futures-util`)
+// ============================================================================
+
+pub(crate) const STD_FUTURE_PRIMITIVES: RuleSpec = RuleSpec {
+    id: "std-future-primitives",
+    root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
+    filter: DetectorFilter::any_ident(&["poll_fn", "pending", "ready"]),
+    check: check_std_future_primitives,
+};
+
+const STD_FUTURE_PRIMITIVE_NAMES: &[&str] = &["poll_fn", "pending", "ready"];
+
+fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !(ctx.has_dependency("futures", n) || ctx.has_dependency("futures-util", n)) {
+        return;
+    }
+    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
+        "std::future"
+    } else {
+        "core::future"
+    };
+    let Some(future_mod) = sugg::qualify_root_mod(ctx, n, "core::future", std_fallback) else {
+        return;
+    };
+
+    if let Some(ut) = ast::UseTree::cast(n.clone()) {
+        if n.ancestors()
+            .skip(1)
+            .any(|a| a.kind() == SyntaxKind::USE_TREE)
+        {
+            return;
+        }
+        let Some(path) = ut.path() else { return };
+        let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+            return;
+        };
+        match segs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["futures" | "futures_util", "future", item]
+                if ut.use_tree_list().is_none()
+                    && ut.star_token().is_none()
+                    && STD_FUTURE_PRIMITIVE_NAMES.contains(item) =>
+            {
+                let res = ctx.resolves_to_external_dep(
+                    path.syntax(),
+                    &[
+                        "futures::future::poll_fn",
+                        "futures::future::pending",
+                        "futures::future::ready",
+                        "futures_util::future::poll_fn",
+                        "futures_util::future::pending",
+                        "futures_util::future::ready",
+                    ],
+                );
+                if res != Tri::No
+                    && let Some(qual) = path.qualifier()
+                {
+                    let mut em = ctx
+                        .emit(qual.syntax().text_range(), Some(future_mod))
+                        .replacement_kind(ReplacementKind::Path);
+                    if res == Tri::Unknown {
+                        em = em.downgrade_to_check(
+                            "opaque glob import in scope; verify import resolves to `futures` / `futures_util`",
+                        );
+                    }
+                    let _ = em;
+                }
+            }
+            ["futures" | "futures_util", "future"] if ut.use_tree_list().is_some() => {
+                let list = ut.use_tree_list().unwrap();
+                let mut saw_any = false;
+                let mut has_target = false;
+                let mut all_targets = true;
+                for sub in list.use_trees() {
+                    saw_any = true;
+                    let is_single_target = sub.use_tree_list().is_none()
+                        && sub.star_token().is_none()
+                        && sub
+                            .path()
+                            .and_then(|sp| extract_path_segments(sp.syntax()))
+                            .is_some_and(|(lc, s)| {
+                                !lc && s.len() == 1
+                                    && STD_FUTURE_PRIMITIVE_NAMES.contains(&s[0].as_str())
+                            });
+                    if is_single_target {
+                        has_target = true;
+                    } else {
+                        all_targets = false;
+                    }
+                }
+                if saw_any && all_targets {
+                    ctx.emit(path.syntax().text_range(), Some(future_mod))
+                        .replacement_kind(ReplacementKind::Path);
+                } else if has_target {
+                    ctx.emit(ast_utils::non_attr_range(n), None)
+                        .verified_by(VerifiedBy::Build);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    // Qualified calls: `futures::future::pending::<()>()` / `futures_util::future::poll_fn(...)`
+    // (Bare imported calls are already updated via the `USE_TREE` import rewrite above.)
+    let Some((callee, _args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+        return;
+    };
+    let Some(path) = pe.path() else { return };
+    let Some(qual) = path.qualifier() else {
+        return;
+    };
+    let Some(seg) = path.segment() else { return };
+    let Some(fn_tok) = seg.name_ref().and_then(|nr| nr.ident_token()) else {
+        return;
+    };
+    let fn_name = strip_raw_ident(fn_tok.text());
+    if !STD_FUTURE_PRIMITIVE_NAMES.contains(&fn_name) {
+        return;
+    }
+    let target_f = format!("futures::future::{fn_name}");
+    let target_fu = format!("futures_util::future::{fn_name}");
+    let res = ctx.resolves_to_external_dep(path.syntax(), &[&target_f, &target_fu]);
+    if res == Tri::No {
+        return;
+    }
+    let mut em = ctx
+        .emit(qual.syntax().text_range(), Some(future_mod))
+        .replacement_kind(ReplacementKind::Path);
+    if res == Tri::Unknown {
+        em = em.downgrade_to_check(
+            "opaque glob import in scope; verify path resolves to `futures` / `futures_util`",
         );
     }
     let _ = em;

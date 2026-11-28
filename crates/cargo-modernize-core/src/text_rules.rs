@@ -736,13 +736,15 @@ env:
             &refs,
         );
         let lines: Vec<usize> = findings.iter().map(|f| f.start.line).collect();
-        assert_eq!(lines, vec![7, 8, 9, 10, 11]);
+        assert_eq!(lines, vec![5, 7, 8, 9, 10, 11]);
 
         let makefile = "\
 RUSTFLAGS := -W clippy::all # no -Dwarnings here
 RUSTFLAGS := \"-Dwarnings\"
 RUSTFLAGS ?= \"--deny=warnings\"
 RUSTFLAGS += \"-D warnings\"
+\tcargo clippy --workspace --all-targets -- -D warnings
+\t# cargo clippy --workspace -- -D warnings
 ";
         let mk_findings = scan_text_file(
             makefile,
@@ -753,7 +755,7 @@ RUSTFLAGS += \"-D warnings\"
             &refs,
         );
         let mk_lines: Vec<usize> = mk_findings.iter().map(|f| f.start.line).collect();
-        assert_eq!(mk_lines, vec![2, 3, 4]);
+        assert_eq!(mk_lines, vec![2, 3, 4, 5]);
     }
 
     #[test]

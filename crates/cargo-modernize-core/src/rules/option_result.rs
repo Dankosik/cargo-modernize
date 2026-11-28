@@ -20,6 +20,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     OPTION_GET_OR_INSERT_DEFAULT,
     OPTION_AS_SLICE,
     RESULT_OPTION_INSPECT,
+    OPTION_UNZIP,
 ];
 
 // ============================================================================
@@ -1142,4 +1143,160 @@ fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(holes);
+}
+
+// ============================================================================
+// `option-unzip` (1.66::lib::unzip_option, C3)
+// ============================================================================
+
+pub(crate) const OPTION_UNZIP: RuleSpec = RuleSpec {
+    id: "option-unzip",
+    root_kinds: &[SyntaxKind::MATCH_EXPR],
+    filter: DetectorFilter::all_idents(&["Some", "None"]),
+    check: check_option_unzip,
+};
+
+fn is_option_none_expr_or_pat(node: &SyntaxNode) -> bool {
+    let p = ast_utils::peel_parens(node);
+    ast_utils::path_eq_segments(&p, &["None"])
+        || ast_utils::path_eq_segments(&p, &["Option", "None"])
+        || ast_utils::path_eq_segments(&p, &["core", "option", "Option", "None"])
+        || ast_utils::path_eq_segments(&p, &["std", "option", "Option", "None"])
+}
+
+fn extract_option_some_call_1(node: &SyntaxNode) -> Option<SyntaxNode> {
+    let e = ast_utils::peel_blocks_and_parens(node);
+    ast_utils::extract_call_1(&e, &["Some"])
+        .or_else(|| ast_utils::extract_call_1(&e, &["Option", "Some"]))
+        .or_else(|| ast_utils::extract_call_1(&e, &["core", "option", "Option", "Some"]))
+        .or_else(|| ast_utils::extract_call_1(&e, &["std", "option", "Option", "Some"]))
+}
+
+fn is_none_to_none_pair_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
+    let p = ast_utils::peel_parens(pat);
+    if p.kind() != SyntaxKind::WILDCARD_PAT && !is_option_none_expr_or_pat(&p) {
+        return false;
+    }
+    let v = ast_utils::peel_blocks_and_parens(val);
+    let Some(tup) = ast::TupleExpr::cast(v) else {
+        return false;
+    };
+    let fields: Vec<ast::Expr> = tup.fields().collect();
+    fields.len() == 2
+        && is_option_none_expr_or_pat(fields[0].syntax())
+        && is_option_none_expr_or_pat(fields[1].syntax())
+}
+
+fn is_some_pair_to_some_pair_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
+    let Some(inner) = ast_utils::extract_tuple_pat_1(pat, "Some") else {
+        return false;
+    };
+    let Some(tp) = ast::TuplePat::cast(ast_utils::peel_parens(&inner)) else {
+        return false;
+    };
+    let pfields: Vec<ast::Pat> = tp.fields().collect();
+    if pfields.len() != 2 {
+        return false;
+    }
+    let (ast::Pat::IdentPat(pa), ast::Pat::IdentPat(pb)) = (&pfields[0], &pfields[1]) else {
+        return false;
+    };
+    if pa.ref_token().is_some()
+        || pa.mut_token().is_some()
+        || pa.pat().is_some()
+        || pb.ref_token().is_some()
+        || pb.mut_token().is_some()
+        || pb.pat().is_some()
+    {
+        return false;
+    }
+    let (Some(a_tok), Some(b_tok)) = (
+        pa.name().and_then(|nm| nm.ident_token()),
+        pb.name().and_then(|nm| nm.ident_token()),
+    ) else {
+        return false;
+    };
+    let a_name = strip_raw_ident(a_tok.text());
+    let b_name = strip_raw_ident(b_tok.text());
+    if a_name == "_" || b_name == "_" || a_name == b_name {
+        return false;
+    }
+    let v = ast_utils::peel_blocks_and_parens(val);
+    let Some(tup) = ast::TupleExpr::cast(v) else {
+        return false;
+    };
+    let vfields: Vec<ast::Expr> = tup.fields().collect();
+    if vfields.len() != 2 {
+        return false;
+    }
+    let (Some(va), Some(vb)) = (
+        extract_option_some_call_1(vfields[0].syntax()),
+        extract_option_some_call_1(vfields[1].syntax()),
+    ) else {
+        return false;
+    };
+    ast_utils::path_eq_segments(&ast_utils::peel_parens(&va), &[a_name])
+        && ast_utils::path_eq_segments(&ast_utils::peel_parens(&vb), &[b_name])
+}
+
+fn check_option_unzip(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.in_const(n) == Some(true) {
+        ctx.reject(n, "`Option::unzip` is not `const fn`");
+        return;
+    }
+    let Some(me) = ast::MatchExpr::cast(n.clone()) else {
+        return;
+    };
+    let Some(scrut) = me.expr() else { return };
+    let Some(arms) = ast_utils::unguarded_match_arms(n) else {
+        return;
+    };
+    if arms.len() != 2 {
+        return;
+    }
+    let matches_unzip = (is_some_pair_to_some_pair_arm(&arms[0].0, &arms[0].1)
+        && is_none_to_none_pair_arm(&arms[1].0, &arms[1].1))
+        || (is_some_pair_to_some_pair_arm(&arms[1].0, &arms[1].1)
+            && is_none_to_none_pair_arm(&arms[0].0, &arms[0].1));
+    if !matches_unzip {
+        return;
+    }
+    if ast::RefExpr::cast(ast_utils::peel_parens(scrut.syntax())).is_some() {
+        ctx.reject(
+            n,
+            "`Option::unzip` requires owned `Option<(T, U)>`, not `&Option<(T, U)>`",
+        );
+        return;
+    }
+    if ctx.is_unshadowed_prelude("Some", n) == Tri::No
+        || ctx.is_unshadowed_prelude("None", n) == Tri::No
+    {
+        ctx.reject(n, "`Some` or `None` is shadowed in scope");
+        return;
+    }
+    let scrut_range = scrut.syntax().text_range();
+    let match_start = ast_utils::non_attr_range(n).start();
+    let drops_comment = n.descendants_with_tokens().any(|el| {
+        matches!(
+            el,
+            crate::syntax_adapter::NodeOrToken::Token(ref t)
+                if matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                ) && t.text_range().start() >= match_start
+                    && !(scrut_range.start() <= t.text_range().start()
+                        && t.text_range().end() <= scrut_range.end())
+        )
+    });
+    if drops_comment {
+        ctx.reject(n, "comments inside `match` arms would be dropped");
+        return;
+    }
+    let repl = format!("{}.unzip()", sugg::recv(scrut.syntax()));
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![scrut_range]);
 }

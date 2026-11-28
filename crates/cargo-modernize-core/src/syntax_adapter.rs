@@ -867,7 +867,6 @@ pub(crate) struct MethodCallGreenInfo<'g> {
     pub(crate) name: &'g str,
     pub(crate) recv_peeled_kind: SyntaxKind,
     pub(crate) recv_method_name: Option<&'g str>,
-    pub(crate) has_generic_args: bool,
     pub(crate) arg_count: u8,
     pub(crate) arg0_peeled_kind: Option<SyntaxKind>,
     pub(crate) arg0_closure_body_is_block: bool,
@@ -1210,7 +1209,6 @@ impl<'g> GreenNodeView<'g> {
     pub(crate) fn method_call_green_info(&self) -> Option<MethodCallGreenInfo<'g>> {
         let mut recv: Option<&'g rowan::GreenNodeData> = None;
         let mut name: Option<&'g str> = None;
-        let mut has_generic_args = false;
         let mut arg_list: Option<&'g rowan::GreenNodeData> = None;
 
         for ch in self.0.children() {
@@ -1228,7 +1226,6 @@ impl<'g> GreenNodeView<'g> {
                         }
                     }
                 }
-                SyntaxKind::GENERIC_ARG_LIST => has_generic_args = true,
                 SyntaxKind::ARG_LIST => arg_list = Some(n),
                 k if recv.is_none() && ast::Expr::can_cast(k) => recv = Some(n),
                 _ => {}
@@ -1271,7 +1268,6 @@ impl<'g> GreenNodeView<'g> {
             name,
             recv_peeled_kind,
             recv_method_name,
-            has_generic_args,
             arg_count,
             arg0_peeled_kind,
             arg0_closure_body_is_block,
