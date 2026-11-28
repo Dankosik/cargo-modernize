@@ -215,6 +215,9 @@ pub struct WorkspaceScanStats {
     pub hidden_by_env_tier: usize,
     pub has_placeholders_count: usize,
     pub panicked_locations: Vec<String>,
+    /// Non-`vendor` Cargo sub-workspaces skipped via `[workspace].exclude` (not explicitly targeted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_subworkspaces: Vec<String>,
     /// Rules with `default = "off"` that were not enabled, mapped to their suppressed site count.
     pub off_by_default_rule_sites: BTreeMap<String, usize>,
     /// Total findings suppressed by Clippy (`--clippy-messages` + `same-fix` `allow`/`expect`).
@@ -265,6 +268,9 @@ pub fn scan_workspace(
     let mut warnings = ws.warnings.clone();
     validate_config_rule_ids(catalog, config, &ws.workspace_root, &mut warnings);
     let mut stats = WorkspaceScanStats::default();
+    if scope.packages.is_empty() && !scope.paths_are_exhaustive && scope.paths.is_empty() {
+        stats.excluded_subworkspaces = ws.excluded_subworkspaces.clone();
+    }
 
     // 1. Canonicalize explicit scope paths relative to CWD / workspace_root.
     let explicit_paths: Vec<PathBuf> = scope

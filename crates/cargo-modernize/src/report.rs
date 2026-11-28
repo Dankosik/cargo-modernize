@@ -626,6 +626,37 @@ fn write_summary_line(
         write_plural(w, off_rules_count, "rule", "rules")?;
         w.write_all(b" off by default (")?;
         write_plural(w, off_sites_total, "site", "sites")?;
+        w.write_all(b") [")?;
+        let mut sorted_off: Vec<(&str, usize)> = stats
+            .off_by_default_rule_sites
+            .iter()
+            .map(|(id, &count)| (id.as_str(), count))
+            .collect();
+        sorted_off.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        for (idx, (id, count)) in sorted_off.iter().take(5).enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            write!(w, "{id}: {count}")?;
+        }
+        if sorted_off.len() > 5 {
+            w.write_all(b", ...")?;
+        }
+        w.write_all(b"; pass --enable <id>]")?;
+    }
+
+    if !stats.excluded_subworkspaces.is_empty() {
+        w.write_all(b"; excluded sub-workspaces: ")?;
+        write!(w, "{} (", stats.excluded_subworkspaces.len())?;
+        for (idx, dir) in stats.excluded_subworkspaces.iter().take(5).enumerate() {
+            if idx > 0 {
+                w.write_all(b", ")?;
+            }
+            w.write_all(dir.as_bytes())?;
+        }
+        if stats.excluded_subworkspaces.len() > 5 {
+            w.write_all(b", ...")?;
+        }
         w.write_all(b")")?;
     }
 

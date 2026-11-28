@@ -205,6 +205,9 @@ pub struct WorkspaceModel {
     pub vcs_root: Option<PathBuf>,
     pub used_static_manifest: bool,
     pub(crate) exclude_matcher: WorkspaceExcludeMatcher,
+    /// Non-`vendor` directories listed in `[workspace].exclude` whose `Cargo.toml` defines a
+    /// standalone nested `[workspace]` (skipped unless explicitly targeted via CLI `<paths>`).
+    pub excluded_subworkspaces: Vec<String>,
     pub packages: Vec<PackageModel>,
     pub(crate) manifest_ctx: WorkspaceManifestContext,
     pub warnings: Vec<String>,
@@ -659,7 +662,13 @@ pub(super) fn finalize_workspace_model(
     ctx: &mut DiscoveryCtx<'_>,
 ) -> Result<WorkspaceModel, String> {
     let exclude_matcher = WorkspaceExcludeMatcher::from_root_doc(root_doc);
-    discover_standalone_nested_packages(&exclude_matcher, ctx, &mut packages)?;
+    let mut excluded_subworkspaces = Vec::new();
+    discover_standalone_nested_packages(
+        &exclude_matcher,
+        ctx,
+        &mut packages,
+        &mut excluded_subworkspaces,
+    )?;
 
     if used_static_manifest && packages.is_empty() {
         return Err(format!(
@@ -677,6 +686,7 @@ pub(super) fn finalize_workspace_model(
         vcs_root,
         used_static_manifest,
         exclude_matcher,
+        excluded_subworkspaces,
         packages,
         manifest_ctx,
         warnings: std::mem::take(ctx.warnings),

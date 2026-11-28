@@ -115,16 +115,26 @@ pub(crate) struct CliArgs {
     #[arg(long = "since", value_name = "1.NN", value_parser = parse_rust_minor)]
     pub since: Option<RustMinorVersion>,
 
-    /// Run and report only specific rule IDs or aliases (repeatable).
-    #[arg(long = "rule", value_name = "ID")]
+    /// Run and report only specific rule IDs or aliases (repeatable or comma-separated).
+    #[arg(long = "rule", value_name = "ID", value_delimiter = ',')]
     pub rules_only: Vec<String>,
 
-    /// Enable specific `default = "off"` or disabled rule IDs (repeatable).
-    #[arg(long = "enable", value_name = "ID", global = true)]
+    /// Enable specific `default = "off"` or disabled rule IDs (repeatable or comma-separated).
+    #[arg(
+        long = "enable",
+        value_name = "ID",
+        value_delimiter = ',',
+        global = true
+    )]
     pub enable: Vec<String>,
 
-    /// Disable specific rule IDs (repeatable).
-    #[arg(long = "disable", value_name = "ID", global = true)]
+    /// Disable specific rule IDs (repeatable or comma-separated).
+    #[arg(
+        long = "disable",
+        value_name = "ID",
+        value_delimiter = ',',
+        global = true
+    )]
     pub disable: Vec<String>,
 
     /// Include `status = "preview"` rules.
@@ -316,5 +326,18 @@ mod tests {
             CliArgs::parse_from_iter(["cargo-modernize", "--diff", "main", "src/lib.rs"]);
         assert_eq!(rev_with_path.diff.as_deref(), Some("main"));
         assert_eq!(rev_with_path.paths, vec![PathBuf::from("src/lib.rs")]);
+
+        let comma_rules = CliArgs::parse_from_iter([
+            "cargo-modernize",
+            "--enable",
+            "pin-macro,size-of-prelude",
+            "--disable",
+            "duration-units,bool-ok-or",
+            "--rule",
+            "pin-macro,vec-from-fn",
+        ]);
+        assert_eq!(comma_rules.enable, vec!["pin-macro", "size-of-prelude"]);
+        assert_eq!(comma_rules.disable, vec!["duration-units", "bool-ok-or"]);
+        assert_eq!(comma_rules.rules_only, vec!["pin-macro", "vec-from-fn"]);
     }
 }

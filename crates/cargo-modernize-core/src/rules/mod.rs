@@ -782,6 +782,8 @@ pub(crate) struct RuleCtx<'a> {
     pub emissions: &'a mut Vec<RawEmission>,
     /// Optional collector for `why` rejection explanations (`None` during normal workspace scans -> zero overhead).
     pub why_rejects: Option<&'a mut Vec<WhyReject>>,
+    /// Optional fallback collector for path-resolution failure provenance (`None` during normal scans).
+    pub why_resolve_notes: Option<&'a std::cell::RefCell<Vec<WhyReject>>>,
 }
 
 impl<'a> RuleCtx<'a> {
@@ -908,7 +910,52 @@ impl<'a> RuleCtx<'a> {
             parent_loader: self.parent_loader,
             to_main_node: &to_main,
         };
-        eval_resolves_to_node(path_or_expr, targets, &pred_ctx)
+        let res = eval_resolves_to_node(path_or_expr, targets, &pred_ctx);
+        if res != Tri::Yes
+            && let Some(notes) = self.why_resolve_notes
+        {
+            let stripped = crate::syntax_adapter::strip_plain_parens(path_or_expr);
+            if let Some((leading_cc, segs)) = extract_path_segments(&stripped) {
+                let raw = segs.join("::");
+                let last = segs.last().map(String::as_str).unwrap_or_default();
+                let leaf_matches_target = targets.iter().any(|t| {
+                    let tail = t.rsplit("::").next().unwrap_or_default();
+                    tail.strip_suffix('*')
+                        .map_or(tail == last, |prefix| last.starts_with(prefix))
+                });
+                if leaf_matches_target {
+                    let anchor = self.scope_anchor_for(&stripped);
+                    let resolved = resolve_path_at_in_context(
+                        leading_cc,
+                        &segs,
+                        anchor,
+                        self.file_scope.get(),
+                        &effective_env_tier,
+                        effective_msrv,
+                        self.file_ctx,
+                        under_cfg_test,
+                        self.parent_loader,
+                    );
+                    let expected = targets.join("` / `");
+                    let reason = match resolved {
+                        Res::Unknown => format!(
+                            "path `{raw}` could not be resolved definitively (opaque glob import `use ...::*` or ambiguous `#[cfg]` binding in scope)"
+                        ),
+                        Res::Local => format!(
+                            "path `{raw}` resolved to a local/shadowed item instead of `{expected}`"
+                        ),
+                        Res::Path(found) => {
+                            format!("path `{raw}` resolved to `{found}` instead of `{expected}`")
+                        }
+                    };
+                    notes.borrow_mut().push(WhyReject {
+                        tree_range: path_or_expr.text_range(),
+                        reason,
+                    });
+                }
+            }
+        }
+        res
     }
 
     /// Resolves an external-crate path (e.g. `tokio::pin`, `scopeguard::defer`).

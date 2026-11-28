@@ -790,6 +790,7 @@ pub(super) fn discover_standalone_nested_packages(
     exclude_matcher: &WorkspaceExcludeMatcher,
     ctx: &mut DiscoveryCtx<'_>,
     packages: &mut Vec<PackageModel>,
+    excluded_subworkspaces: &mut Vec<String>,
 ) -> Result<(), String> {
     let known_manifests: BTreeSet<PathBuf> =
         packages.iter().map(|p| p.manifest_path.clone()).collect();
@@ -807,12 +808,13 @@ pub(super) fn discover_standalone_nested_packages(
         })
         .collect();
 
-    let candidate_manifests = collect_nested_manifests_walk(
+    let (candidate_manifests, found_excluded_ws) = collect_nested_manifests_walk(
         ctx.workspace_root,
         exclude_matcher,
         &canonical_explicit,
         &known_manifests,
     );
+    excluded_subworkspaces.extend(found_excluded_ws);
 
     for nested_manifest in candidate_manifests {
         let Ok(doc) = read_toml_doc(&nested_manifest) else {
@@ -857,9 +859,11 @@ fn collect_nested_manifests_walk(
     exclude_matcher: &WorkspaceExcludeMatcher,
     explicit_paths: &[PathBuf],
     known_manifests: &BTreeSet<PathBuf>,
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, Vec<String>) {
     let mut found_set: BTreeSet<PathBuf> = BTreeSet::new();
     let mut nested_crate_roots: Vec<PathBuf> = Vec::new();
+    let excluded_subws: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>> =
+        std::sync::Arc::default();
 
     let ws_root_canon = ws_root
         .canonicalize()
@@ -867,6 +871,7 @@ fn collect_nested_manifests_walk(
     let ws_root_owned = ws_root_canon.clone();
     let explicit_owned = explicit_paths.to_vec();
     let exclude_clone = exclude_matcher.clone();
+    let excluded_subws_hook = std::sync::Arc::clone(&excluded_subws);
 
     let mut builder = ignore::WalkBuilder::new(&ws_root_canon);
     builder
@@ -911,6 +916,15 @@ fn collect_nested_manifests_walk(
             return false;
         }
         if exclude_clone.is_excluded_rel_unix(&rel_unix) && !explicitly_targeted {
+            let cand_manifest = can_dir.join("Cargo.toml");
+            if cand_manifest.is_file()
+                && read_toml_doc(&cand_manifest)
+                    .ok()
+                    .is_some_and(|doc| doc.get("workspace").is_some())
+                && let Ok(mut guard) = excluded_subws_hook.lock()
+            {
+                guard.insert(rel_unix);
+            }
             return false;
         }
         true
@@ -962,5 +976,9 @@ fn collect_nested_manifests_walk(
         }
     }
 
-    found_set.into_iter().collect()
+    let excluded_list: Vec<String> = excluded_subws
+        .lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+    (found_set.into_iter().collect(), excluded_list)
 }
