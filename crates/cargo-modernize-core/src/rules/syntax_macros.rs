@@ -453,9 +453,7 @@ fn parse_pin_macro_bindings(
     let parsed_stmts = parse_snippet(&stmts_src, FragmentEntryPoint::MacroStmts, edition).ok()?;
     let mut let_bindings = Vec::new();
     for child in parsed_stmts.children() {
-        let Some(ls) = ast::LetStmt::cast(child) else {
-            return None;
-        };
+        let ls = ast::LetStmt::cast(child)?;
         if ls.let_else().is_some() || ls.ty().is_some() {
             return None;
         }

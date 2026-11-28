@@ -260,7 +260,7 @@ fn apply_pass(
                     f.rel_path
                 )));
             }
-            if &text[s..e] != f.matched_text {
+            if text[s..e] != f.matched_text {
                 return Err(ModernizeError::Workspace(format!(
                     "file `{}` changed on disk since scan (expected `{}` at {s}..{e})",
                     f.rel_path, f.matched_text
