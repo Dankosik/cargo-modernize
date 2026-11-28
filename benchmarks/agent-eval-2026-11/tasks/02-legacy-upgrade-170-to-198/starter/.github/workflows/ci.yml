@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  RUSTFLAGS: "-Dwarnings"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.70
+        with:
+          components: clippy
+      - name: Run tests
+        run: cargo test -- --nocapture
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings

@@ -19,6 +19,7 @@
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
   <a href="#what-it-changes">What It Changes</a> ·
+  <a href="#benchmark">Benchmark</a> ·
   <a href="#install">Install</a> ·
   <a href="#whats-inside-the-catalog">Catalog</a> ·
   <a href="#usage">Usage</a> ·
@@ -29,7 +30,7 @@
 
 1. An **embedded Open Knowledge Catalog** (`141` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.100`, `1,837` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with compilable positive and negative fixtures for every executable rule).
 2. A **progressive-disclosure AI coding-agent skill & plugin** (`guidelines list` → `explain` → `--diff`) for Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI, and Antigravity — so agents write modern Rust without bloating context windows.
-3. A **sub-second, read-only-by-default workspace scanner** (~250–300 ms on large workspaces, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
+3. A **sub-second, read-only-by-default workspace scanner** (39 ms on this workspace; 126 ms on a 477k-LOC workspace, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
 
 ---
 
@@ -150,6 +151,22 @@ Beyond syntax-detectable rules, `cargo-modernize` also ships **`60` `C4` type-wa
 
 ---
 
+## Benchmark
+
+In our [November 2026 single-pass evaluation](benchmarks/agent-eval-2026-11/README.md) on `v0.1.0` (**30 runs**, 2 flagship models × 3 conditions × 5 realistic Rust tasks, **79.7% deterministic assertions + 20.3% cold blind qualitative review**, 0 retries), simply prompting frontier models to "write modern Rust" (`prompt-only`) barely moved the needle (`+0.7 pp`), whereas `cargo-modernize` raised combined pass rates to **`95.9%`** and eliminated **100%** of residual modernization debt across all 10 runs:
+
+| Condition | Combined (`148`) | Deterministic (`118`) | Blind Qual (`30`) | Zero-Finding Runs (Residual) | Median Duration |
+|---|---:|---:|---:|---:|---:|
+| `baseline` | 130/148 (`87.8%`) | 102/118 (`86.4%`) | 28/30 (`93.3%`) | 5/10 (`8` findings) | 60.3 s |
+| `prompt-only` | 131/148 (`88.5%`) | 103/118 (`87.3%`) | 28/30 (`93.3%`) | 6/10 (`9` findings) | 68.5 s |
+| **`cargo-modernize`** | **142/148 (`95.9%`)** | **113/118 (`95.8%`)** | **29/30 (`96.7%`)** | **10/10 (`0` findings)** | **56.0 s** |
+
+- **Per-model lift (`74` locked assertions/condition):** Claude Opus 5.5 rose from `87.8%` (`baseline` & `prompt-only`) to **`97.3%`** (`+9.5 pp`, `15/15` blind qual); GPT-6.2-Astra rose from `87.8%` / `89.2%` to **`94.6%`** (`+6.8 pp` / `+5.4 pp`). Biggest lifts came on newly stabilized Rust `1.98` greenfield APIs (`+23.1 pp` deterministic) and `--diff`-scoped PR reviews (`100%` vs `77.8%` / `83.3%`).
+- **Context & scanner speed (zero-LLM):** `guidelines list` shrinks catalog context by **92.9%** (`67.4k → 4.8k` est. tokens; **88.7% saved** even after fetching 5 full `explain` pages). The release binary scans this workspace in **39.4 ms** median (vs **91.3 ms** for warm no-op `cargo clippy`) and a **477k-LOC** external Rust workspace in **125.5 ms** median (`3,648` `.rs` files/s, 0 panics).
+- **Honest caveats:** Both flagship models already hit `100%` on `1.81–1.96` `C4` idioms (ceiling effect; `cargo-modernize` saved `13–18 s` there), extra tool turns increased `cache_read_tokens` on most tasks, and the evaluation surfaced a real `int-div-ceil` doc contradiction plus `--format compact` CLI friction that have since been fixed. See the [full report, raw `results.json`, and reproduction harness](benchmarks/agent-eval-2026-11/README.md).
+
+---
+
 ## Install
 
 ### 1. CLI Binary
@@ -264,7 +281,7 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 
 | Capability | `cargo clippy` | `cargo-modernize` |
 |---|---|---|
-| Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan, ~250–300 ms on large workspaces) |
+| Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan: ~39 ms on this repo, ~126 ms on 477k LOC) |
 | MSRV-aware (`rust-version`, `clippy.toml`, `rust-toolchain.toml`, `#[rustversion::since]`) | Partial (opt-in `msrv`) | **Always on**, per package & per `#[rustversion]` item |
 | `#![no_std]` (`core` / `alloc` / `std`) & `const` context gating | Type-checked | **Built-in** crate-tier & `const_since` gating |
 | Type-dependent modernization handbook for AI agents (`C4` guidelines) | No | **Yes** (`60` curated `C4` entries via `guidelines list` + `explain`) |

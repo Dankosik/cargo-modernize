@@ -1,0 +1,301 @@
+{
+  "schema_version": 1,
+  "measured_at": "2026-11-28T00:40:38.746931+00:00",
+  "machine": {
+    "platform": "macOS-26.4-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.3"
+  },
+  "binaries": {
+    "cargo_modernize": "<repo-root>/target/release/cargo-modernize",
+    "cargo_modernize_version": "cargo-modernize 0.1.0",
+    "cargo_modernize_size_bytes": 8559520,
+    "rustc_version": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  },
+  "context_budget": {
+    "representative_explain_ids": [
+      "std-lazy-lock",
+      "duration-units",
+      "let-chains",
+      "strip-circumfix",
+      "rwlock-downgrade"
+    ],
+    "token_estimator": "chars / 4 (rounded)",
+    "measurements": {
+      "full_catalog_all_132": {
+        "bytes": 269601,
+        "chars": 269589,
+        "lines": 5567,
+        "words": 25688,
+        "tokens_chars_div_4": 67397,
+        "rule_count": 132
+      },
+      "full_catalog_msrv_198_119": {
+        "bytes": 242181,
+        "chars": 242171,
+        "lines": 5007,
+        "words": 23129,
+        "tokens_chars_div_4": 60543,
+        "rule_count": 119
+      },
+      "step1_list_198_ed2024": {
+        "bytes": 19231,
+        "chars": 19231,
+        "lines": 122,
+        "words": 2122,
+        "tokens_chars_div_4": 4808,
+        "rule_count": 119,
+        "vs_all_132": {
+          "tokens_saved_pct": 92.87,
+          "bytes_saved_pct": 92.87,
+          "reduction_factor_bytes": 14.02,
+          "reduction_factor_tokens": 14.02
+        },
+        "vs_198_119": {
+          "tokens_saved_pct": 92.06,
+          "bytes_saved_pct": 92.06,
+          "reduction_factor_bytes": 12.59,
+          "reduction_factor_tokens": 12.59
+        }
+      },
+      "step1_list_198_ed2024_high": {
+        "bytes": 8083,
+        "chars": 8083,
+        "lines": 50,
+        "words": 885,
+        "tokens_chars_div_4": 2021,
+        "rule_count": 47,
+        "vs_all_132": {
+          "tokens_saved_pct": 97.0,
+          "bytes_saved_pct": 97.0,
+          "reduction_factor_bytes": 33.35,
+          "reduction_factor_tokens": 33.35
+        },
+        "vs_198_119": {
+          "tokens_saved_pct": 96.66,
+          "bytes_saved_pct": 96.66,
+          "reduction_factor_bytes": 29.96,
+          "reduction_factor_tokens": 29.96
+        }
+      },
+      "step1_list_198_ed2024_c4_high": {
+        "bytes": 4211,
+        "chars": 4211,
+        "lines": 24,
+        "words": 479,
+        "tokens_chars_div_4": 1053,
+        "rule_count": 21,
+        "vs_all_132": {
+          "tokens_saved_pct": 98.44,
+          "bytes_saved_pct": 98.44,
+          "reduction_factor_bytes": 64.02,
+          "reduction_factor_tokens": 64.0
+        },
+        "vs_198_119": {
+          "tokens_saved_pct": 98.26,
+          "bytes_saved_pct": 98.26,
+          "reduction_factor_bytes": 57.51,
+          "reduction_factor_tokens": 57.5
+        }
+      },
+      "step2_explain_5_ids_only": {
+        "bytes": 11343,
+        "chars": 11343,
+        "lines": 223,
+        "words": 1147,
+        "tokens_chars_div_4": 2836,
+        "rule_count": 5
+      },
+      "step1_plus_step2_5_ids": {
+        "bytes": 30575,
+        "chars": 30575,
+        "lines": 346,
+        "words": 3269,
+        "tokens_chars_div_4": 7644,
+        "index_rules": 119,
+        "explained_rules": 5,
+        "vs_all_132": {
+          "tokens_saved_pct": 88.66,
+          "bytes_saved_pct": 88.66,
+          "reduction_factor_bytes": 8.82,
+          "reduction_factor_tokens": 8.82
+        },
+        "vs_198_119": {
+          "tokens_saved_pct": 87.37,
+          "bytes_saved_pct": 87.38,
+          "reduction_factor_bytes": 7.92,
+          "reduction_factor_tokens": 7.92
+        }
+      },
+      "step1_high_plus_step2_5_ids": {
+        "bytes": 19427,
+        "chars": 19427,
+        "lines": 274,
+        "words": 2032,
+        "tokens_chars_div_4": 4857,
+        "index_rules": 47,
+        "explained_rules": 5,
+        "vs_all_132": {
+          "tokens_saved_pct": 92.79,
+          "bytes_saved_pct": 92.79,
+          "reduction_factor_bytes": 13.88,
+          "reduction_factor_tokens": 13.88
+        },
+        "vs_198_119": {
+          "tokens_saved_pct": 91.98,
+          "bytes_saved_pct": 91.98,
+          "reduction_factor_bytes": 12.47,
+          "reduction_factor_tokens": 12.47
+        }
+      }
+    }
+  },
+  "scanner_speed": {
+    "cargo_renew_vs_clippy": {
+      "repo": "<repo-root>",
+      "source_counts": {
+        "total_rs_files": 192,
+        "total_loc": 63985,
+        "workspace_non_fixture_rs_files": 67,
+        "workspace_non_fixture_loc": 60531,
+        "catalog_fixture_rs_files": 125,
+        "catalog_fixture_loc": 3454
+      },
+      "git_status_unchanged": true,
+      "cargo_modernize": {
+        "command": [
+          "<repo-root>/target/release/cargo-modernize",
+          "-p",
+          "cargo-modernize-catalog",
+          "-p",
+          "cargo-modernize-core",
+          "-p",
+          "cargo-modernize",
+          "-p",
+          "xtask",
+          "--format",
+          "json"
+        ],
+        "warmup_runs": 2,
+        "timed_runs": 5,
+        "runs_ms": [
+          42.99,
+          40.63,
+          36.67,
+          36.95,
+          39.37
+        ],
+        "median_ms": 39.37,
+        "mean_ms": 39.32,
+        "min_ms": 36.67,
+        "max_ms": 42.99,
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "scan_stats": {
+          "sites_reported": 74,
+          "rules_matched": 11,
+          "warnings": [],
+          "rust_files_scanned": 65,
+          "manifest_files_scanned": 4,
+          "text_files_scanned": 0,
+          "outside_module_tree_files": 125,
+          "skipped_generated_files": 2,
+          "files_with_parse_errors": 0,
+          "macro_calls_seen": 2075,
+          "macro_fragments_parsed": 4361,
+          "panicked_locations_count": 0
+        }
+      },
+      "cargo_clippy_warm_noop": {
+        "command": [
+          "cargo",
+          "clippy",
+          "--workspace",
+          "--all-targets"
+        ],
+        "warmup_runs": 2,
+        "timed_runs": 5,
+        "runs_ms": [
+          95.91,
+          99.17,
+          91.32,
+          86.7,
+          90.71
+        ],
+        "median_ms": 91.32,
+        "mean_ms": 92.76,
+        "min_ms": 86.7,
+        "max_ms": 99.17,
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "speedup_vs_warm_clippy": {
+        "median_factor": 2.32,
+        "mean_factor": 2.36
+      }
+    },
+    "external_readonly_scan": {
+      "repo": "<external-repo>/rust-service-template-rest",
+      "source_counts": {
+        "total_rs_files": 1302,
+        "total_loc": 477005
+      },
+      "git_status_unchanged": true,
+      "cargo_modernize": {
+        "command": [
+          "<repo-root>/target/release/cargo-modernize",
+          "--format",
+          "json"
+        ],
+        "warmup_runs": 2,
+        "timed_runs": 5,
+        "runs_ms": [
+          125.54,
+          122.99,
+          127.15,
+          125.33,
+          126.42
+        ],
+        "median_ms": 125.54,
+        "mean_ms": 125.49,
+        "min_ms": 122.99,
+        "max_ms": 127.15,
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "scan_stats": {
+          "sites_reported": 0,
+          "rules_matched": 0,
+          "warnings": [],
+          "rust_files_scanned": 458,
+          "manifest_files_scanned": 37,
+          "text_files_scanned": 125,
+          "outside_module_tree_files": 4,
+          "skipped_generated_files": 1,
+          "files_with_parse_errors": 0,
+          "macro_calls_seen": 12934,
+          "macro_fragments_parsed": 28135,
+          "panicked_locations_count": 0
+        }
+      },
+      "throughput_at_median": {
+        "scanned_rs_files": 458,
+        "scanned_files_per_sec": 3648.2
+      }
+    }
+  }
+}
