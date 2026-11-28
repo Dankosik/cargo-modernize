@@ -1,8 +1,9 @@
-pub fn positive(s: &str) -> (Option<&str>, bool, bool) {
+pub fn positive(s: &str, flag: bool) -> (Option<&str>, bool, bool, bool) {
     let a = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')); //~ strip-circumfix
     let b = s.starts_with('<') && s.ends_with('>'); //~ strip-circumfix
     let c = s.len() > 4 && s.starts_with("{{") && s.ends_with("}}"); //~ strip-circumfix
-    (a, b, c)
+    let d = flag || (s.len() > 4 && s.starts_with("{{") && s.ends_with("}}")); //~ strip-circumfix
+    (a, b, c, d)
 }
 
 pub fn positive_try_chain(s: &str) -> Option<&str> {

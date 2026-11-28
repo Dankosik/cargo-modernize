@@ -637,9 +637,10 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && ast_utils::match_bin_op(n, SyntaxKind::AMP2).is_some()
     {
         // Only run on the outermost `&&` chain so nested `&&` pairs are inspected once.
-        if n.parent()
-            .is_some_and(|p| ast_utils::match_bin_op(&p, SyntaxKind::AMP2).is_some())
-        {
+        if n.parent().is_some_and(|p| {
+            p.kind() == SyntaxKind::BIN_EXPR
+                && ast_utils::match_bin_op(&p, SyntaxKind::AMP2).is_some()
+        }) {
             return;
         }
         let terms = ast_utils::flatten_bin_op(n, SyntaxKind::AMP2);
