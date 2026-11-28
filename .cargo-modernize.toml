@@ -1,0 +1,2 @@
+# Exclude intentional legacy starter fixtures used by the agent benchmark suite.
+exclude = ["benchmarks/**"]

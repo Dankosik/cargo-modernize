@@ -1213,9 +1213,8 @@ status = "stable"
 default = "on"
 check = "requires `TyCtxt` to confirm unsigned integer operands"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "operands are signed integers or custom numeric types"
+keep-when = "operands are signed integers, custom numeric types, or intermediate `a + b - 1` overflow/wrapping behavior is intentionally relied upon"
 clippy-lint = { name = "clippy::manual_div_ceil", relation = "same-fix" }
 before-example = """
 let blocks = (len + block_size - 1) / block_size;
@@ -1223,6 +1222,13 @@ let blocks = (len + block_size - 1) / block_size;
 after-example = """
 let blocks = len.div_ceil(block_size);
 """
+[entry.behavior]
+evaluation = "same when `a + b - 1` does not overflow and `b != 0`"
+drop-order = "same"
+panic-overflow = "`a.div_ceil(b)` avoids intermediate `a + b - 1` overflow (does not panic/wrap when `a + b - 1 > T::MAX`; still panics when `b == 0`); `next_multiple_of` panics on overflow when the next multiple exceeds `T::MAX`"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same (`div_ceil` and `next_multiple_of` are `const fn` since Rust 1.73)"
 
 [[entry]]
 id = "num-midpoint"
@@ -1237,9 +1243,8 @@ status = "stable"
 default = "on"
 check = "requires `TyCtxt` to confirm numeric types (signed integers require Rust 1.87)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "rounding upward instead of toward `a` is required"
+keep-when = "rounding upward instead of toward `a` is required, or intermediate `a + b` overflow behavior is intentionally relied upon"
 clippy-lint = { name = "clippy::manual_midpoint", relation = "same-fix" }
 before-example = """
 let mid = lo + (hi - lo) / 2;
@@ -1247,6 +1252,13 @@ let mid = lo + (hi - lo) / 2;
 after-example = """
 let mid = lo.midpoint(hi);
 """
+[entry.behavior]
+evaluation = "rounds toward `a` (not always toward zero or `+inf`, unlike `(a + b) / 2` for asymmetric or signed operands)"
+drop-order = "same"
+panic-overflow = "`a.midpoint(b)` avoids intermediate `a + b` overflow on integers and floats"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same (`midpoint` is `const fn` on integers since Rust 1.85/1.87)"
 
 [[entry]]
 id = "integer-sign-cast"
@@ -2000,7 +2012,6 @@ status = "stable"
 default = "on"
 check = "note `Box::new_uninit().write(v)` invokes `MaybeUninit::write` returning `&mut T`; use `Box::write(Box::new_uninit(), v)` (1.87+) for safe `Box<T>` ownership, and `new_zeroed_slice` (1.92+) only for all-zeros-valid types"
 verified-by = "reading"
-behavior = "none"
 semver = "none"
 keep-when = "supporting MSRV < 1.82 (or < 1.87 for `Box::write`, < 1.92 for `new_zeroed_slice`) or initializing small values where `Box::new` is already inlined"
 before-example = """
@@ -2012,3 +2023,10 @@ let boxed: Box<Big> = unsafe { slot.as_mut_ptr().write(Big::new()); slot.assume_
 // Rust 1.87+: let boxed: Box<Big> = Box::write(Box::new_uninit(), Big::new());
 // Rust 1.92+: let buf: Box<[u8]> = unsafe { Box::<[u8]>::new_zeroed_slice(n).assume_init() };
 """
+[entry.behavior]
+evaluation = "same after initialization"
+drop-order = "same"
+panic-overflow = "allocates directly on the heap without staging `[0; N]` on the stack, avoiding stack overflow on large `N`"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const"

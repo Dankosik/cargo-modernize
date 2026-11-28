@@ -1282,7 +1282,6 @@ status = "stable"
 default = "on"
 check = "requires `TyCtxt` to confirm receiver is `std::sync::RwLockWriteGuard` and verify poison handling matches callers"
 verified-by = "reading"
-behavior = "none"
 semver = "none"
 keep-when = "another writer is intentionally allowed to interleave before reacquiring the read lock, or supporting MSRV < 1.92"
 before-example = """
@@ -1292,6 +1291,13 @@ let read_guard = lock.read()?;
 after-example = """
 let read_guard = std::sync::RwLockWriteGuard::downgrade(write_guard);
 """
+[entry.behavior]
+evaluation = "atomically downgrades without releasing the lock, preventing intervening writers (eliminates TOCTOU)"
+drop-order = "same"
+panic-overflow = "infallible once the write guard is held (no second `LockResult` / `PoisonError`)"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const"
 
 [[entry]]
 id = "vec-push-mut"

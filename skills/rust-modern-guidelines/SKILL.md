@@ -11,19 +11,19 @@ Requires the `cargo-modernize` CLI (`cargo modernize --version`). If it is not i
 
 ## Step 1 — Load the Compact Index (Before Writing Code)
 
-Run `cargo modernize guidelines list` inside the target workspace so `cargo-modernize` auto-detects the workspace MSRV and edition (or pass explicit `--msrv` / `--since` / `--edition` filters):
+Run `cargo modernize guidelines list` inside the target workspace so `cargo-modernize` auto-detects the workspace MSRV and edition. Start with `--impact high --format compact` (or `--since <1.NN>`) to stay compact and avoid extra tool turns; omit `--impact high` only for full crate-wide modernization audits:
 
 ```sh
-cargo modernize guidelines list --msrv <M> --impact high
+cargo modernize guidelines list --impact high --format compact
 ```
 
-- Omit `--since` to load the full `1.64–1.100` catalog, or filter by release window with `--since 1.80` or `--since 1.88` (for focused reviews of `1.88–1.100`) to keep agent context compact.
-- For high-leverage architectural / type-wall idioms (`!` (`never-type`), `Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, strict provenance, `async fn` in traits, `core::error::Error`), inspect `--class c4 --impact high`.
+- When migrating from an older MSRV or auditing recent releases, filter by release window (e.g., `--since 1.80` or `--since 1.88`) instead of loading all 1.64–1.100 entries.
+- For high-leverage architectural / type-wall idioms (`!` (`never-type`), `Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, strict provenance, `async fn` in traits, `core::error::Error`), inspect `--class c4 --impact high --format compact`.
 - Machine-readable output is available via `--format json`.
 
-## Step 2 — Pull Full Details Only for Relevant IDs
+## Step 2 — Pull Full Details in One Batched Call
 
-Select the 3–8 guideline IDs relevant to the code you are about to write or review, then fetch their exact before/after examples, behavioral edge cases, `const` availability, SemVer notes, and upstream rustdoc links in a single call:
+Select the 3–8 guideline IDs relevant to the code you are about to write or review, then fetch **all** of their before/after examples, behavioral edge cases, `const` availability, SemVer notes, and upstream rustdoc links in **a single batched call** (avoid calling `explain` one ID at a time):
 
 ```sh
 cargo modernize explain strip-circumfix map-or-default assert-matches drop-guard
@@ -31,14 +31,15 @@ cargo modernize explain strip-circumfix map-or-default assert-matches drop-guard
 
 Apply the modern forms directly while respecting each rule's `When to keep old form` and `Behavioral differences` notes.
 
-## Step 3 — Verify Changed Lines After Editing
+## Step 3 — Verify Changed Lines Once After Editing
 
-After making edits, run the fast read-only scanner on your diff (never touches the working tree or `.git/index`):
+After making edits, run the fast read-only scanner on your diff (never touches the working tree or `.git/index`) — batch it in the same verification shell command as `cargo test` / `cargo clippy` to minimize round-trips:
 
 ```sh
 cargo modernize --diff --format compact
 ```
 
+- When reviewing or modernizing a PR branch against a base branch, scope strictly to the branch diff with `cargo modernize --diff <base> --format compact` (e.g., `--diff main`).
 - If a site is intentionally kept in the older form, add a reasoned inline keep (`// cargo-modernize: keep <rule-id> — <reason>`) or record it in `.cargo-modernize.toml`.
 - If a rule did not fire where expected, inspect the exact rejection gate with `cargo modernize why <rule-id> <file>:<line>`.
 - For CI enforcement, run `cargo modernize --diff origin/main --check` (exits `0` clean, `1` findings, `2` error).

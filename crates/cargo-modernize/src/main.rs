@@ -17,8 +17,8 @@ use cargo_modernize_core::{
     DiscoveryOptions, EffectiveConfig, GuidelinesFilter, ModernizeError, PostScanFilterOptions,
     ScanScope, VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters,
     explain_builtin_rules, explain_why_not_matched, install_cli_silent_panic_hook,
-    list_builtin_guidelines, render_guidelines_json, render_guidelines_text, resolve_diff,
-    scan_workspace, write_keep_entries_to_config,
+    list_builtin_guidelines, render_guidelines_compact, render_guidelines_json,
+    render_guidelines_text, resolve_diff, scan_workspace, write_keep_entries_to_config,
 };
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -84,6 +84,7 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
                     let rows = list_builtin_guidelines(&filter);
                     match format {
                         GuidelinesFormat::Text => render_guidelines_text(&rows, &filter),
+                        GuidelinesFormat::Compact => render_guidelines_compact(&rows, &filter),
                         GuidelinesFormat::Json => render_guidelines_json(&rows)?,
                     }
                 }

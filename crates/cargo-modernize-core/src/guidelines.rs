@@ -333,30 +333,34 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
     rows.into_iter().map(|(_, _, r)| r).collect()
 }
 
+/// Renders an ultra-compact 1-line-per-rule index for tight AI agent context budgets.
+pub fn render_guidelines_compact(rows: &[GuidelineRow], filter: &GuidelinesFilter) -> String {
+    let mut out = String::new();
+    let scope_desc = format_scope_desc(filter);
+    let _ = writeln!(
+        out,
+        "rust-modern-guidelines ({} entries; {scope_desc}):",
+        rows.len()
+    );
+    for r in rows {
+        let ed_tag = r
+            .edition
+            .as_deref()
+            .map_or(String::new(), |e| format!(",ed{e}"));
+        let default_tag = if r.default == "off" { ",off" } else { "" };
+        let _ = writeln!(
+            out,
+            "{} [{}{ed_tag},{}{default_tag}] {}",
+            r.id, r.since, r.class, r.summary
+        );
+    }
+    out
+}
+
 /// Renders the ultra-compact 1-line-per-rule index for AI coding agents and humans.
 pub fn render_guidelines_text(rows: &[GuidelineRow], filter: &GuidelinesFilter) -> String {
     let mut out = String::new();
-    let mut scope_parts = Vec::new();
-    if let Some(m) = filter.msrv {
-        scope_parts.push(format!("msrv <= {m}"));
-    }
-    if let Some(s) = filter.since {
-        scope_parts.push(format!("since >= {s}"));
-    }
-    if let Some(ed) = filter.edition {
-        scope_parts.push(format!("edition <= {}", ed.as_str()));
-    }
-    if let Some(imp) = filter.impact {
-        scope_parts.push(format!("impact = {}", imp.as_str()));
-    }
-    if let Some(cls) = filter.class {
-        scope_parts.push(format!("class = {}", cls.label()));
-    }
-    let scope_desc = if scope_parts.is_empty() {
-        "all".to_string()
-    } else {
-        scope_parts.join(", ")
-    };
+    let scope_desc = format_scope_desc(filter);
     let _ = writeln!(
         out,
         "rust-modern-guidelines ({} entries; {scope_desc}):",
@@ -376,6 +380,30 @@ pub fn render_guidelines_text(rows: &[GuidelineRow], filter: &GuidelinesFilter) 
     }
     out.push_str("\nhint: run `cargo modernize explain <id1> [<id2> ...]` for before/after examples, edge cases, and API docs.\n");
     out
+}
+
+fn format_scope_desc(filter: &GuidelinesFilter) -> String {
+    let mut scope_parts = Vec::new();
+    if let Some(m) = filter.msrv {
+        scope_parts.push(format!("msrv <= {m}"));
+    }
+    if let Some(s) = filter.since {
+        scope_parts.push(format!("since >= {s}"));
+    }
+    if let Some(ed) = filter.edition {
+        scope_parts.push(format!("edition <= {}", ed.as_str()));
+    }
+    if let Some(imp) = filter.impact {
+        scope_parts.push(format!("impact = {}", imp.as_str()));
+    }
+    if let Some(cls) = filter.class {
+        scope_parts.push(format!("class = {}", cls.label()));
+    }
+    if scope_parts.is_empty() {
+        "all".to_string()
+    } else {
+        scope_parts.join(", ")
+    }
 }
 
 /// Renders the guidelines list as JSON.
@@ -418,5 +446,51 @@ mod tests {
         for f in &filters {
             assert_eq!(list_builtin_guidelines(f), list_guidelines(cat, f));
         }
+    }
+
+    #[test]
+    fn compact_guidelines_format_is_denser_and_preserves_every_id_and_summary() {
+        let filter = GuidelinesFilter {
+            msrv: Some(RustMinorVersion::new(1, 98)),
+            edition: Some(RustEdition::Edition2024),
+            include_preview: true,
+            ..Default::default()
+        };
+        let rows = list_builtin_guidelines(&filter);
+        let text = render_guidelines_text(&rows, &filter);
+        let compact = render_guidelines_compact(&rows, &filter);
+        assert!(
+            compact.len() < text.len(),
+            "compact output ({} B) should be smaller than text output ({} B)",
+            compact.len(),
+            text.len()
+        );
+        for row in &rows {
+            assert!(compact.contains(&row.id), "missing id {}", row.id);
+            assert!(
+                compact.contains(&row.summary),
+                "missing summary for {}",
+                row.id
+            );
+        }
+    }
+
+    #[test]
+    fn overflow_and_lock_c4_entries_document_behavioral_differences() {
+        let out = crate::explain_builtin_rules(&[
+            "int-div-ceil".to_string(),
+            "num-midpoint".to_string(),
+            "rwlock-downgrade".to_string(),
+            "new-zeroed-uninit-alloc".to_string(),
+        ])
+        .expect("explain builtin rules");
+        assert!(
+            !out.contains("Behavioral differences: none"),
+            "expected explicit behavioral differences, got:\n{out}"
+        );
+        assert!(out.contains("avoids intermediate `a + b - 1` overflow"));
+        assert!(out.contains("rounds toward `a`"));
+        assert!(out.contains("eliminates TOCTOU"));
+        assert!(out.contains("avoiding stack overflow"));
     }
 }

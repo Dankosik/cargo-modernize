@@ -43,8 +43,8 @@ pub use error::ModernizeError;
 pub use explain::{WhyOptions, explain_builtin_rules, explain_rules, explain_why_not_matched};
 pub use filters::{ClippyMessagesIndex, PostScanFilterOptions, apply_post_scan_filters};
 pub use guidelines::{
-    GuidelinesFilter, list_builtin_guidelines, list_guidelines, render_guidelines_json,
-    render_guidelines_text,
+    GuidelinesFilter, list_builtin_guidelines, list_guidelines, render_guidelines_compact,
+    render_guidelines_json, render_guidelines_text,
 };
 pub use manifest_rules::ManifestRulesFile;
 pub use rule::{

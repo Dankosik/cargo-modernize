@@ -21,6 +21,7 @@ pub(crate) enum OutputFormat {
 pub(crate) enum GuidelinesFormat {
     #[default]
     Text,
+    Compact,
     Json,
 }
 
@@ -44,7 +45,7 @@ pub(crate) enum GuidelinesSubcommand {
         /// Filter by detection class (`c1` | `c3` | `c4`).
         #[arg(long = "class", value_name = "CLASS")]
         class: Option<RuleClass>,
-        /// Output format (`text` or `json`).
+        /// Output format (`text`, `compact`, or `json`).
         #[arg(long = "format", value_enum, default_value_t = GuidelinesFormat::Text)]
         format: GuidelinesFormat,
     },
@@ -292,6 +293,28 @@ mod tests {
                     impact: Some(RuleImpact::High),
                     class: Some(RuleClass::C4),
                     format: GuidelinesFormat::Json,
+                }
+            })
+        );
+
+        let gl_compact = CliArgs::parse_from_iter([
+            "cargo-modernize",
+            "modernize",
+            "guidelines",
+            "list",
+            "--format",
+            "compact",
+        ]);
+        assert_eq!(
+            gl_compact.command,
+            Some(ModernizeSubcommand::Guidelines {
+                action: GuidelinesSubcommand::List {
+                    msrv: None,
+                    since: None,
+                    edition: None,
+                    impact: None,
+                    class: None,
+                    format: GuidelinesFormat::Compact,
                 }
             })
         );
