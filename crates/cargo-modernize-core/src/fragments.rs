@@ -107,9 +107,11 @@ pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
         "assert"
             | "assert_eq"
             | "assert_ne"
+            | "assert_matches"
             | "debug_assert"
             | "debug_assert_eq"
             | "debug_assert_ne"
+            | "debug_assert_matches"
             | "format_args"
             | "print"
             | "println"
@@ -134,6 +136,11 @@ pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
             slice,
             [_] | ["std" | "alloc", _] | ["std" | "alloc", "prelude", _, _]
         );
+    }
+    // `core::pin::pin!` / `std::pin::pin!` is a pure expression macro; never allowlist bare
+    // `pin!` because `use tokio::pin;` is a statement-position macro with different semantics.
+    if matches!(slice, ["std" | "core", "pin", "pin"]) {
+        return true;
     }
     false
 }
@@ -809,6 +816,40 @@ fn extract_segment(
     {
         return;
     }
+    // Support block-bodied macro arms without trailing comma (e.g. `tokio::select! { a = f => { ... } b = g => { ... } }`).
+    if !ctx.is_attr_mode
+        && ctx.lexed.kind(lo) == SyntaxKind::L_CURLY
+        && let Some(close_idx) = close_at(&ctx.scratch.matching_close, lo)
+        && close_idx + 1 < hi
+        && try_parse_and_record(ctx, lo..(close_idx + 1), FragmentEntryPoint::Expr)
+    {
+        extract_range_recursive(ctx, (close_idx + 1)..hi, depth + 1);
+        return;
+    }
+    // Support branch guards starting with `if <guard>` (e.g. `tokio::select!` `, if cond =>`).
+    if !ctx.is_attr_mode
+        && ctx.lexed.kind(lo) == SyntaxKind::IF_KW
+        && lo + 1 < hi
+        && (try_parse_and_record(ctx, (lo + 1)..hi, FragmentEntryPoint::Expr)
+            || try_parse_lookahead(ctx, (lo + 1)..hi, depth))
+    {
+        ctx.scratch.tok_flags[lo] |= TOK_COVERED;
+        return;
+    }
+    // Support pattern guards `Pat if <guard>` (e.g. `assert_matches!(x, Ok(v) if cond)` / `matches!`).
+    if !ctx.is_attr_mode
+        && let Some(if_idx) =
+            find_top_level_pat_guard_if(ctx.lexed, &ctx.scratch.matching_close, lo..hi)
+        && if_idx + 1 < hi
+        && (try_parse_and_record(ctx, (if_idx + 1)..hi, FragmentEntryPoint::Expr)
+            || try_parse_lookahead(ctx, (if_idx + 1)..hi, depth))
+    {
+        if !try_parse_and_record(ctx, lo..if_idx, FragmentEntryPoint::Pattern) {
+            descend_into_bracket_groups(ctx, lo..if_idx, depth + 1);
+        }
+        ctx.scratch.tok_flags[if_idx] |= TOK_COVERED;
+        return;
+    }
     if ctx.over_budget() {
         return;
     }
@@ -1295,6 +1336,35 @@ fn split_top_level_into(
     }
 }
 
+/// Finds the first top-level `if` keyword after a pattern prefix (`Pat if <guard>`) inside `range`,
+/// aborting if a standalone `=` or `:` appears first so `key = if ...` / `pat = fut` is untouched.
+fn find_top_level_pat_guard_if(
+    lexed: &LexedBuffer<'_>,
+    matching_close: &[u32],
+    range: Range<usize>,
+) -> Option<usize> {
+    let mut i = range.start;
+    while i < range.end {
+        if let Some(close_idx) = close_at(matching_close, i)
+            && close_idx < range.end
+        {
+            i = close_idx + 1;
+            continue;
+        }
+        let k = lexed.kind(i);
+        if k == SyntaxKind::IF_KW && i > range.start {
+            return Some(i);
+        }
+        if is_standalone_colon(lexed, i, range.clone())
+            || is_standalone_assign_eq(lexed, i, range.clone())
+        {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Checks if token `i` is a single `:` (NOT part of `::`!).
 fn is_standalone_colon(lexed: &LexedBuffer<'_>, i: usize, bounds: Range<usize>) -> bool {
     if lexed.kind(i) != SyntaxKind::COLON {
@@ -1654,6 +1724,59 @@ fn demo(t: ((i32, i32),), v: Vec<i32>) {
                 .iter()
                 .any(|f| f.has_nested_macro_or_attr && f.root.text().to_string().contains("vec!")),
             "nested macro fragment must still be materialized"
+        );
+    }
+
+    #[test]
+    fn allowlists_assert_matches_and_qualified_std_pin_and_extracts_guards_and_select_arms() {
+        assert!(is_allowlisted_pure_macro("assert_matches"));
+        assert!(is_allowlisted_pure_macro("std::assert_matches"));
+        assert!(is_allowlisted_pure_macro("core::debug_assert_matches"));
+        assert!(is_allowlisted_pure_macro("std::pin::pin"));
+        assert!(is_allowlisted_pure_macro("core::pin::pin"));
+        assert!(!is_allowlisted_pure_macro("pin"));
+        assert!(!is_allowlisted_pure_macro("tokio::pin"));
+
+        let code = r#"
+fn demo(res: Result<u64, &str>, ready: bool) {
+    std::assert_matches!(res, Ok(v) if v == std::time::Duration::from_secs(60).as_secs());
+    let _ = matches!(res, Err(s) if s.strip_prefix("a").unwrap_or(s) == "b");
+    tokio::select! {
+        a = fut1() => {
+            let _ = a;
+        }
+        b = fut2(), if ready && std::time::Duration::from_secs(120).as_secs() > 0 => {
+            let _ = b;
+        }
+    }
+}
+"#;
+        let ed = RustEdition::Edition2024;
+        let parsed = parse_source_file(code, ed);
+        let mut seen = FxHashSet::default();
+        let mut stats = FragmentStats::default();
+        let frags = extract_fragments_from_tree(&parsed.root, code, 0, ed, &mut seen, &mut stats);
+        assert_eq!(
+            stats.macros_with_unparsed_tokens, 0,
+            "assert_matches/matches guards and tokio::select! no-comma/guarded arms should parse cleanly"
+        );
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text().to_string().contains("from_secs(60)")),
+            "assert_matches! `if` guard expression must be extracted"
+        );
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text().to_string().contains("strip_prefix(\"a\")")),
+            "matches! `if` guard expression must be extracted"
+        );
+        assert!(
+            frags
+                .iter()
+                .any(|f| f.root.text().to_string().contains("from_secs(120)")),
+            "tokio::select! `, if <guard>` expression must be extracted"
         );
     }
 }
