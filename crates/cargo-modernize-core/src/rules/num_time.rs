@@ -779,6 +779,13 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let arg = ast_utils::peel_parens(&args[0]);
+    if expr_has_additive_op(&arg) {
+        ctx.reject(
+            n,
+            "composite additive duration expression preserves mixed-unit readability",
+        );
+        return;
+    }
     let Some(eval) = eval_const_int_typed(&arg, ConstIntTy::U64) else {
         ctx.reject(
             n,
@@ -813,6 +820,19 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
+}
+
+fn expr_has_additive_op(expr: &SyntaxNode) -> bool {
+    expr.descendants().any(|node| {
+        ast::BinExpr::cast(node).is_some_and(|bin| {
+            matches!(
+                bin.op_kind(),
+                Some(ast::BinaryOp::ArithOp(
+                    ast::ArithOp::Add | ast::ArithOp::Sub
+                ))
+            )
+        })
+    })
 }
 
 // ============================================================================

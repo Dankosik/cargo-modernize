@@ -1126,6 +1126,115 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![owned.text_range()]);
 }
 
+fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::RefType(_) | ast::Type::PtrType(_) => true,
+        ast::Type::PathType(pt) => pt
+            .path()
+            .and_then(|p| extract_path_segments(p.syntax()))
+            .and_then(|(_, segs)| segs.last().cloned())
+            .is_some_and(|leaf| matches!(leaf.as_str(), "Arc" | "Rc" | "Cow")),
+        _ => false,
+    }
+}
+
+fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+    let mut cur = ast_utils::peel_parens(owned);
+    ast::FieldExpr::cast(cur.clone())?;
+    while let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
+        let base = fe.expr()?;
+        cur = ast_utils::peel_parens(base.syntax());
+    }
+    if matches!(cur.kind(), SyntaxKind::PREFIX_EXPR | SyntaxKind::INDEX_EXPR) {
+        return Some(
+            "cannot move field out of a dereferenced or indexed container into `String::from_utf8_lossy_owned`"
+                .to_string(),
+        );
+    }
+    if ast::PathExpr::cast(cur.clone()).is_some_and(|pe| pe.syntax().text() == "self") {
+        for anc in site.ancestors() {
+            if let Some(fn_node) = ast::Fn::cast(anc) {
+                if let Some(sp) = fn_node.param_list().and_then(|pl| pl.self_param())
+                    && (sp.amp_token().is_some()
+                        || sp.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty)))
+                {
+                    return Some(
+                        "cannot move field out of borrowed or shared `self` receiver into `String::from_utf8_lossy_owned`"
+                            .to_string(),
+                    );
+                }
+                break;
+            }
+        }
+        return None;
+    }
+    let ident = extract_binding_ident_str(&cur)?;
+    let site_start = site.text_range().start();
+    for anc in site.ancestors() {
+        if anc.kind() == SyntaxKind::STMT_LIST {
+            let mut found = None;
+            for stmt in anc.children() {
+                if stmt.text_range().start() >= site_start {
+                    break;
+                }
+                if let Some(ls) = ast::LetStmt::cast(stmt)
+                    && ls
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                {
+                    found = Some(ls);
+                }
+            }
+            if let Some(ls) = found {
+                if ls.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty))
+                    || ls.initializer().is_some_and(|init| {
+                        ast_utils::peel_parens(init.syntax()).kind() == SyntaxKind::REF_EXPR
+                    })
+                {
+                    return Some(format!(
+                        "cannot move field out of borrowed or shared `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+            if let Some(pl) = cl.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        if param.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty)) {
+                            return Some(format!(
+                                "cannot move field out of borrowed or shared closure parameter `{ident}`"
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+        } else if let Some(fn_node) = ast::Fn::cast(anc) {
+            if let Some(pl) = fn_node.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        if param.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty)) {
+                            return Some(format!(
+                                "cannot move field out of borrowed or shared parameter `{ident}`"
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+            break;
+        }
+    }
+    None
+}
+
 fn type_is_non_vec_u8(ty: &ast::Type) -> bool {
     match ty {
         ast::Type::RefType(_) | ast::Type::ArrayType(_) | ast::Type::SliceType(_) => true,
@@ -1174,16 +1283,31 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
         }
         break;
     }
+    if matches!(
+        cur.kind(),
+        SyntaxKind::ARRAY_EXPR
+            | SyntaxKind::LITERAL
+            | SyntaxKind::REF_EXPR
+            | SyntaxKind::INDEX_EXPR
+    ) {
+        return true;
+    }
     if let Some((_, m, _)) = ast_utils::match_method_call(&cur)
         && matches!(
             strip_raw_ident(m.text()),
             "to_bytes"
+                | "bytes"
                 | "freeze"
                 | "split_to"
                 | "split_off"
                 | "copy_to_bytes"
                 | "slice"
                 | "as_bytes"
+                | "as_slice"
+                | "as_ref"
+                | "to_be_bytes"
+                | "to_le_bytes"
+                | "to_ne_bytes"
                 | "into_bytes_mut"
                 | "into_boxed_slice"
         )
@@ -1204,9 +1328,12 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
 }
 
 fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+    if let Some(reason) = borrowed_field_root_reason(owned, site) {
+        return Some(reason);
+    }
     if expr_produces_non_vec_u8(owned) {
         return Some(
-            "argument expression produces a non-`Vec<u8>` byte container (e.g. `Bytes` / `BytesMut`)"
+            "argument expression produces a non-`Vec<u8>` byte container (e.g. `[u8; N]` / `Bytes` / `BytesMut`)"
                 .to_string(),
         );
     }
@@ -1242,6 +1369,22 @@ fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<Strin
                     ));
                 }
                 return None;
+            }
+        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+            if let Some(pl) = cl.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        if param.ty().is_some_and(|ty| type_is_non_vec_u8(&ty)) {
+                            return Some(format!(
+                                "closure parameter `{ident}` has a non-`Vec<u8>` type annotation"
+                            ));
+                        }
+                        return None;
+                    }
+                }
             }
         } else if let Some(fn_node) = ast::Fn::cast(anc.clone()) {
             if let Some(pl) = fn_node.param_list() {

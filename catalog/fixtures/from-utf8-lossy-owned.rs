@@ -22,13 +22,40 @@ impl Bytes {
     }
 }
 
-pub fn negative_non_vec_bytes(raw: Bytes, other: &Bytes) -> (String, String, String) {
+pub enum Output {
+    Captured { stdout: Vec<u8> },
+    Empty,
+}
+
+pub fn positive_destructured(out: Output) -> String {
+    match out {
+        Output::Captured { stdout } => String::from_utf8_lossy(&stdout).into_owned(), //~ from-utf8-lossy-owned
+        Output::Empty => String::new(),
+    }
+}
+
+pub struct Response {
+    pub body: Bytes,
+}
+impl Response {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+pub fn negative_non_vec_bytes(raw: Bytes, other: &Bytes, resp: &Response) -> (String, String, String, String, String, String) {
     let a = String::from_utf8_lossy(&raw).into_owned();
     let collected = other.to_bytes();
     let b = String::from_utf8_lossy(&collected).into_owned();
     let frozen = raw.freeze();
     let c = String::from_utf8_lossy(&frozen).into_owned();
-    (a, b, c)
+    let mut stack_buf = [0u8; 12];
+    stack_buf[0] = b'H';
+    let d = String::from_utf8_lossy(&stack_buf).into_owned();
+    let from_borrowed_field = String::from_utf8_lossy(&resp.body).into_owned();
+    let be = 42u64.to_be_bytes();
+    let e = String::from_utf8_lossy(&be).into_owned();
+    (a, b, c, d, from_borrowed_field, e)
 }
 
 pub fn negative(slice: &[u8], buf: Vec<u8>) -> (std::borrow::Cow<'_, str>, String, String, String, Vec<u8>) {
