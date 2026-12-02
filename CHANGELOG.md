@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-02
+
+### Added
+
+- **5 new and upgraded executable `rust-ast` rules** (expanding the catalog from `141` → `145` entries: `86` executable [`78` Rust CST (`38` `C1` + `40` `C3`) + `6` manifest + `2` text] + `59` `C4` guidelines):
+  - `std-env-home-dir` (`1.87`, `C1`, `MaybeIncorrect`): replaces `home::home_dir()` / `use home::home_dir;` with `std::env::home_dir()` (skipping `home::cargo_home`, `rustup_home`, `home::env::*`, and the `home` crate itself) and flags stale single-call `#[allow(deprecated)]` / `#![allow(deprecated)]` around `std::env::home_dir()`.
+  - `std-fs-set-times` (upgraded `C4` → `C1` advisory, `1.75` / `1.99`, dep-gated on `filetime`): flags `filetime::set_file_handle_times` at MSRV `1.75+` (`File::set_times`) and path/symlink setters (`set_file_times`, `set_file_mtime`, `set_file_atime`, `set_symlink_file_times`) at MSRV `1.99+` (`std::fs::set_times` / `set_times_nofollow`), while ignoring `filetime::FileTime` value helpers.
+  - `pathbuf-into-string` (`1.98`, `C3`, `MaybeIncorrect`): simplifies `p.into_os_string().into_string()` → `p.into_string()` when the outer combinator discards `Err(OsString)` (`.ok()`, `.unwrap()`, `.expect(...)`, `.is_ok()`, `.is_err()`, `.unwrap_or(...)`, `.unwrap_or_else(|_| ...)`, `.map_err(|_| ...)`) and folds `.map_err(PathBuf::from)` completely while staying silent whenever `Err(OsString)` is observed.
+  - `io-error-kind-more` (`1.83` / `1.85`, `C3`, `MaybeIncorrect`, dep-gated on `libc`): replaces strict 1-to-1 Unix `err.raw_os_error() == Some(libc::E*)` and single-errno `matches!` checks with cross-platform `std::io::ErrorKind` variants (16 variants in `1.83` + `CrossesDevices` / `QuotaExceeded` in `1.85`), excluding ambiguous errnos (`EPERM`/`EACCES`/`EAGAIN`/`EWOULDBLOCK`/`EDEADLOCK`) and multi-errno syscall chains.
+  - `os-str-display` (upgraded `C4` → `C3`, `1.87`, `MaybeIncorrect`): replaces direct `Display`-only `.to_string_lossy()` arguments in std formatting macros with `.display()` (honestly attributing both `OsStr::display` 1.87 and `Path::display` 1.0), parsing implicit `{ident}` / positional / named format arguments while rejecting `{:?}` and other non-Display specifiers, wrapped arguments, and `CStr`/`CString` receivers.
+- **New `C4` guideline `io-error-downcast`** (`1.79`, `std::io::Error::downcast::<E>()`) and enriched `path-with-added-extension` `C4` behavioral notes covering the `OsString::push` idiom and edge cases (`".ext"` double dots, trailing separators, `""`, `"."`, `".."`).
+
+### Fixed
+
+- **Move-liveness predicate & `from-utf8-lossy-owned` / `io-read-to-string` safety**:
+  - Replaced single-block liveness checks with scope-aware `is_safe_to_move_after`, preventing `E0382`/`E0505` moves across enclosing loops (`for`/`while`/`loop`), enclosing outer blocks (`if`/`match`), same-statement siblings (`(f(&buf), buf.len())`), and captured outer bindings inside closures (`Fn`/`FnMut` → `FnOnce`), while fixing false rejection on self-shadowing `let buf = String::from_utf8_lossy(&buf).into_owned();`.
+  - Extended `from-utf8-lossy-owned` to check root-binding liveness for `FieldExpr` (`o.stdout`), reject uppercase/qualified `const`/`static` paths (`CONST_ARR`, `STATIC_ARR`), and filter additional non-`Vec<u8>` containers (`BString`, `CString`, `CStr`, `Box`/`Arc`/`Rc::from`, `.chunk()`, `.to_bytes_with_nul()`).
+  - Recognized read-only std formatting/assertion macros (`assert!`, `assert_eq!`, `format!`, `println!`, `dbg!`, etc.) in `subtree_may_mutate_var` so `io-read-to-string` no longer emits spurious `let mut s` (`unused_mut`) before read-only assertions.
+- **`libtest-no-capture` safety**: downgraded applicability to `MaybeIncorrect`, excluded historical `CHANGELOG*` / `RELEASES*` / `RELEASE-NOTES*` files, and skipped lines where `--no-capture` already co-occurs (preventing logic corruption on `arg == "--nocapture" || arg == "--no-capture"`).
+- **Workspace package discovery**:
+  - Removed the hardcoded `"catalog"` skip so user crates under `catalog/` are discovered normally.
+  - Pruned nested test/fixture/container subdirectories (`tests/`, `fixtures/`, `containers/`, `testdata/`) inside already-known workspace members and `[package.metadata] cargo-fuzz = true` harnesses unless explicitly targeted.
+  - Disambiguated MSRV warnings with relative manifest paths when multiple packages share the same name.
+- **`ConditionalNoStd` transitive `[features]`**: computes the transitive closure of features implying `std` (e.g. `preserve_order = ["dep:indexmap", "std"]`) so `std` rules fire under `#[cfg(feature = "preserve_order")]`, and records explicit `why` rejections in `std-hash-exports` when `std` is unavailable.
+- **`result-flatten` `Option` guard**: rejects syntactically obvious `Option<Option<T>>` receivers (`.or_else(|| Some(...))`, `.ok()`, `.err()`, `Some(...)`, and tail returns of `fn -> Option<...>`) instead of misattributing Rust `1.40` `Option::flatten` as Rust `1.89` `Result::flatten`.
+- **`option-get-or-insert-default` & `map-or-default` consistency**: wired `classify_default_supplier` into both `option-get-or-insert-default` (catching `<T>::default`, `Vec::new`, `String::new`, and `|| ...` closures) and `map-or-default`'s `.map(f).unwrap_or_else(supplier)` chain.
+- **`std-future-primitives` & `task-ready` coverage**:
+  - `std-future-primitives` now emits an advisory on nested imports like `use futures::{future::{pending, ready}, FutureExt};`.
+  - `task-ready` now matches statement-position `match expr { Poll::Pending => return Poll::Pending, Poll::Ready(() | _) => {} }` (`MachineApplicable` for `()`, `MaybeIncorrect` with `#[must_use]` check note for `_`).
+- **`cargo-workspace-pkg-inherit`**: removed `authors` from inheritable keys (deprecated in Cargo PR #16951).
+
+### Changed
+
+- **Applicability & `-D warnings` hygiene**:
+  - Downgraded `std-future-primitives` to `confidence = "check"` (`MaybeIncorrect`, `verified-by = "build"`) to reflect nominal `Ready`/`Pending` type differences, `FusedFuture`, and `Ready::into_inner()`.
+  - `raw-ref-op` and `file-create-new` now downgrade to `MaybeIncorrect` when rewriting an imported item whose `use` import has no remaining references in scope (preventing `-D warnings` `unused_imports` failures under `--fix`); `file-create-new` also emits `File::create_new(...)` when `std::fs::File` is already imported.
+- **Diagnostic precision & UX**:
+  - `cargo-lints-table` now surfaces the detected crate-root lint attributes and `.rs` file path in its finding note.
+  - `ptr-from-ref` passport copy now accurately documents only the implemented `from_ref` / `from_mut` rewrites (dropping unimplemented `.cast_const()` / `.cast_mut()` wording).
+  - `option-is-some-and` suggests `.is_ok_and(...)` on syntactically unambiguous stdlib `Result` receivers (e.g. `.parse()`, `std::fs::metadata`, `std::env::var`), while `option-is-none-or` skips them and notes that `Result<T, E>` has no `is_err_or` equivalent.
+  - `array-windows` skips `.windows(N).map(<fn>)` non-closure consumers (e.g. `Cow::Borrowed`) and warns about downstream `&[T]` generics in its check note.
+  - `assert-matches` conservatively suppresses same-file strictly private `!Debug` enums that cannot implement `Debug`.
+
 ## [0.2.2] - 2026-12-02
 
 ### Fixed
