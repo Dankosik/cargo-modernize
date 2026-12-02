@@ -246,6 +246,8 @@ pub struct FileContext {
     pub dev_known_deps: Option<Arc<BTreeSet<String>>>,
     /// Normalized Clippy lints (`"clippy::<snake_case>"`) allowed/expected via `[lints.clippy]` or crate-root `#![allow|expect]`.
     pub crate_allowed_clippy_lints: Arc<BTreeSet<String>>,
+    /// Cargo crate features that transitively imply `env_tier`'s `std_cfg` (e.g. `preserve_order = ["std"]`).
+    pub std_implying_features: Arc<BTreeSet<String>>,
     /// Context inherited from ancestor `mod` declarations and Cargo target `required-features`.
     pub inherited: InheritedModContext,
     /// Scope keys of enclosing crate root files (for resolving `crate::...` in `scope/`).
@@ -271,6 +273,7 @@ impl FileContext {
             known_deps: None,
             dev_known_deps: None,
             crate_allowed_clippy_lints: Arc::default(),
+            std_implying_features: Arc::default(),
             inherited: InheritedModContext::default(),
             crate_root_keys: Arc::default(),
         }
@@ -554,11 +557,72 @@ pub(crate) fn top_level_cfg_conjuncts(pred: &str) -> Vec<&str> {
     }
 }
 
+/// Computes the transitive set of Cargo `[features]` that imply the feature named in `env_tier`'s
+/// `ConditionalNoStd { std_cfg: Some("feature=\"<name>\"") }` (e.g. `preserve_order = ["std"]`).
+pub(crate) fn compute_std_implying_features(
+    features: &BTreeMap<String, Vec<String>>,
+    env_tier: &EnvTier,
+) -> BTreeSet<String> {
+    let mut implying = BTreeSet::new();
+    let EnvTier::ConditionalNoStd {
+        std_cfg: Some(std_cfg),
+        ..
+    } = env_tier
+    else {
+        return implying;
+    };
+    let Some(root_feat) = std_cfg
+        .strip_prefix("feature=\"")
+        .and_then(|s| s.strip_suffix('"'))
+    else {
+        return implying;
+    };
+    implying.insert(root_feat.to_string());
+    loop {
+        let mut changed = false;
+        for (feat, deps) in features {
+            if implying.contains(feat.as_str()) {
+                continue;
+            }
+            if deps.iter().any(|d| implying.contains(d.as_str())) {
+                implying.insert(feat.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    implying
+}
+
+fn conj_implies_std_cfg(
+    conj: &str,
+    expected_std_cfg: Option<&str>,
+    std_implying_features: &BTreeSet<String>,
+) -> bool {
+    if let Some(std_pred) = expected_std_cfg
+        && conj == std_pred
+    {
+        return true;
+    }
+    if !std_implying_features.is_empty()
+        && let Some(feat) = conj
+            .strip_prefix("feature=\"")
+            .and_then(|s| s.strip_suffix('"'))
+        && std_implying_features.contains(feat)
+    {
+        return true;
+    }
+    false
+}
+
 /// Applies a single compact attribute (`#[...]` or `#![...]`) to an `InheritedModContext`.
 /// Shared between module-edge discovery (`scan_scope/`) and intra-file AST evaluation (`compute_node_effective_context`).
 pub(crate) fn apply_compact_attr_to_mod_ctx(
     compact: &str,
     expected_std_cfg: Option<&str>,
+    std_implying_features: &BTreeSet<String>,
     ctx: &mut InheritedModContext,
 ) {
     apply_lint_attr_to_allowed_clippy(compact, &mut ctx.allowed_clippy_lints);
@@ -576,9 +640,7 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
             if conj == "test" {
                 ctx.under_cfg_test = true;
             }
-            if let Some(std_pred) = expected_std_cfg
-                && conj == std_pred
-            {
+            if conj_implies_std_cfg(conj, expected_std_cfg, std_implying_features) {
                 ctx.matched_std_cfg = true;
             }
         }
@@ -602,7 +664,7 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
         if pred == "all()" {
             for item in items {
                 let synth = format!("#[{item}]");
-                apply_compact_attr_to_mod_ctx(&synth, expected_std_cfg, ctx);
+                apply_compact_attr_to_mod_ctx(&synth, expected_std_cfg, std_implying_features, ctx);
             }
         } else {
             for item in items {
@@ -704,7 +766,12 @@ pub(crate) fn compute_node_effective_context_with_extras(
             );
             for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
                 let compact = compact_attr_tokens(&attr);
-                apply_compact_attr_to_mod_ctx(&compact, expected_std_cfg, &mut ctx);
+                apply_compact_attr_to_mod_ctx(
+                    &compact,
+                    expected_std_cfg,
+                    &file_ctx.std_implying_features,
+                    &mut ctx,
+                );
                 if is_item_like && !compact.starts_with("#![") {
                     let (pm, cfg_pm) = inspect_outer_proc_macro_attr(&compact);
                     under_proc_macro_attr |= pm;

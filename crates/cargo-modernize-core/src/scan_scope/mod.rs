@@ -371,7 +371,8 @@ pub fn scan_workspace(
         inline_keeps_by_file: BTreeMap::new(),
         findings: Vec::new(),
     };
-    let mut crate_root_unconditional_lints: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    let mut crate_root_unconditional_lints: HashMap<PathBuf, (Vec<String>, Vec<String>)> =
+        HashMap::new();
 
     for outcome in ast_outcomes {
         match outcome {
@@ -394,6 +395,8 @@ pub fn scan_workspace(
                 for rid in done.scanned_rules {
                     acc.scanned_file_rules.insert((done.rel_path.clone(), rid));
                 }
+                let root_rel_for_lints =
+                    (!done.unconditional_root_lints.is_empty()).then(|| done.rel_path.clone());
                 if !done.inline_keeps.is_empty() {
                     acc.inline_keeps_by_file
                         .insert(done.rel_path, done.inline_keeps);
@@ -415,11 +418,14 @@ pub fn scan_workspace(
                         .entry(off_id)
                         .or_insert(0) += cnt;
                 }
-                if !done.unconditional_root_lints.is_empty() {
-                    crate_root_unconditional_lints
+                if let Some(root_rel) = root_rel_for_lints {
+                    let entry = crate_root_unconditional_lints
                         .entry(done.manifest_path)
-                        .or_default()
-                        .extend(done.unconditional_root_lints);
+                        .or_default();
+                    entry.0.extend(done.unconditional_root_lints);
+                    if !entry.1.contains(&root_rel) {
+                        entry.1.push(root_rel);
+                    }
                 }
                 for wf in done.findings {
                     if wf.applicability == Some(Applicability::HasPlaceholders) {
@@ -529,6 +535,7 @@ pub(crate) enum SingleFileAttachment {
         effective_edition: Option<RustEdition>,
         rel_path: String,
         unconditional_root_lints: Vec<String>,
+        crate_root_lint_files: Vec<String>,
     },
     Text {
         effective_msrv: RustMinorVersion,
@@ -565,6 +572,7 @@ pub(crate) fn attach_single_file_in_workspace(
     if fname == "Cargo.toml" {
         let mf = make_manifest_task(ws, canon_file);
         let mut root_lints = Vec::new();
+        let mut root_lint_files = Vec::new();
         if let Some(pkg) = ws.packages.iter().find(|p| p.manifest_path == canon_file) {
             let mut dummy_cache = HashMap::new();
             let mut dummy_stats = WorkspaceScanStats::default();
@@ -583,6 +591,11 @@ pub(crate) fn attach_single_file_in_workspace(
                         &mut dummy_cache,
                         &mut dummy_stats,
                     ) {
+                        if !disc.unconditional_root_lints.is_empty()
+                            && !root_lint_files.contains(&root_disp)
+                        {
+                            root_lint_files.push(root_disp);
+                        }
                         root_lints.extend(disc.unconditional_root_lints.iter().cloned());
                     }
                 }
@@ -597,6 +610,7 @@ pub(crate) fn attach_single_file_in_workspace(
             effective_edition: mf.effective_edition,
             rel_path: mf.rel_path,
             unconditional_root_lints: root_lints,
+            crate_root_lint_files: root_lint_files,
         };
     }
 

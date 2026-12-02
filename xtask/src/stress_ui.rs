@@ -304,6 +304,7 @@ fn run_one_buffer(
         known_deps: None,
         dev_known_deps: None,
         crate_allowed_clippy_lints: std::sync::Arc::default(),
+        std_implying_features: std::sync::Arc::default(),
         inherited: InheritedModContext::default(),
         crate_root_keys: std::sync::Arc::default(),
     };

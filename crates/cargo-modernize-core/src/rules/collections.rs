@@ -819,6 +819,19 @@ fn check_array_windows(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
+    if let Some(parent) = n.parent()
+        && let Some((p_recv, p_m, p_args)) = ast_utils::match_method_call(&parent)
+        && p_recv == *n
+        && strip_raw_ident(p_m.text()) == "map"
+        && p_args.len() == 1
+        && ast_utils::peel_parens(&p_args[0]).kind() == SyntaxKind::PATH_EXPR
+    {
+        ctx.reject(
+            n,
+            "`.windows(N).map(<fn>)` passes `&[T]` directly to a function or constructor that may not accept `&[T; N]`",
+        );
+        return;
+    }
     let repl = format!("{}.array_windows::<{val}>()", sugg::recv(&recv));
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
@@ -1122,6 +1135,10 @@ const STD_HASH_REEXPORT_NAMES: &[&str] = &["DefaultHasher", "RandomState"];
 
 fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.supports_std(n) {
+        ctx.reject(
+            n,
+            "`std::hash` requires `std` availability (outside `std` cfg in `#![no_std]` crate)",
+        );
         return;
     }
     let Some(std_hash) = sugg::qualify_root_mod(ctx, n, "std::hash", "std::hash") else {

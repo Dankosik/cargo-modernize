@@ -6,13 +6,14 @@ pub fn positive(opt: Option<&str>, res: Result<&str, ()>) -> (usize, usize, usiz
     (a, b, c, d)
 }
 
-pub fn positive_extended<'a>(opt: Option<&'a str>) -> (usize, String, Vec<u8>, &'a str, &'a [u8]) {
+pub fn positive_extended<'a>(opt: Option<&'a str>) -> (usize, String, Vec<u8>, &'a str, &'a [u8], Vec<u8>) {
     let a = opt.map_or_else(usize::default, str::len); //~ map-or-default
     let b = opt.map_or_else(String::new, str::to_owned); //~ map-or-default
     let c = opt.map_or_else(Vec::new, |s| s.as_bytes().to_vec()); //~ map-or-default
     let d = opt.map_or("", |s| s); //~ map-or-default
     let e: &[u8] = opt.map_or(&[], str::as_bytes); //~ map-or-default
-    (a, b, c, d, e)
+    let f = opt.map(|s| s.as_bytes().to_vec()).unwrap_or_else(Vec::new); //~ map-or-default
+    (a, b, c, d, e, f)
 }
 
 pub struct Custom;

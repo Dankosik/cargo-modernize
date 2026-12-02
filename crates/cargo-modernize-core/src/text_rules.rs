@@ -505,10 +505,14 @@ fn build_file_globset(patterns: &[String], rule_id: &str) -> Result<GlobSet, Str
 
 /// Hard safety exclusions that text rules can never match or suggest edits in:
 /// - `Cargo.toml` / `Cargo.lock`
+/// - Historical release notes (`CHANGELOG*`, `RELEASES*`)
 /// - `trybuild` / `ui_test` / `insta` snapshot & reference outputs:
 ///   `*.stderr`, `*.stdout`, `*.snap`, `*.snap.new`, `*.expect`
 pub(crate) fn is_hard_excluded_from_text_rules(file_name: &str) -> bool {
     if matches!(file_name, "Cargo.toml" | "Cargo.lock") {
+        return true;
+    }
+    if is_changelog_or_releases_doc(file_name) {
         return true;
     }
     file_name.ends_with(".stderr")
@@ -516,6 +520,40 @@ pub(crate) fn is_hard_excluded_from_text_rules(file_name: &str) -> bool {
         || file_name.ends_with(".snap")
         || file_name.ends_with(".snap.new")
         || file_name.ends_with(".expect")
+}
+
+fn is_changelog_or_releases_doc(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".md")
+        .or_else(|| lower.strip_suffix(".markdown"))
+        .or_else(|| lower.strip_suffix(".txt"))
+        .or_else(|| lower.strip_suffix(".rst"))
+        .unwrap_or(&lower);
+    matches!(
+        stem,
+        "changelog" | "releases" | "release-notes" | "release_notes"
+    ) || stem.starts_with("changelog-")
+        || stem.starts_with("changelog_")
+        || stem.starts_with("releases-")
+        || stem.starts_with("releases_")
+}
+
+fn line_already_contains_replacement(
+    raw_text: &str,
+    disk_range: &Range<usize>,
+    replacement: &str,
+) -> bool {
+    if replacement.is_empty() || raw_text.get(disk_range.clone()) == Some(replacement) {
+        return false;
+    }
+    let start = disk_range.start.min(raw_text.len());
+    let end = disk_range.end.min(raw_text.len());
+    let line_start = raw_text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = raw_text[end..]
+        .find('\n')
+        .map_or(raw_text.len(), |i| end + i);
+    raw_text[line_start..line_end].contains(replacement)
 }
 
 /// Finding emitted by a `text-rules.toml` rule.
@@ -649,6 +687,11 @@ pub(crate) fn scan_text_file(
                 caps.expand(rep_tpl, &mut dst);
                 dst
             });
+            if let Some(ref rep) = suggested_replacement
+                && line_already_contains_replacement(raw_text, &disk_range, rep)
+            {
+                continue;
+            }
             let mut notes = Vec::new();
             if let Some(ref cm) = rule.spec.check_message {
                 notes.push(cm.clone());
@@ -871,5 +914,44 @@ RUSTFLAGS += \"-D warnings\"
         assert_eq!(extract_required_literals("[^^]abc"), vec!["abc"]);
         assert_eq!(extract_required_literals("[^]]abc"), vec!["abc"]);
         assert_eq!(extract_required_literals("ab?cde"), vec!["cde"]);
+    }
+
+    #[test]
+    fn libtest_no_capture_skips_changelogs_and_cooccurring_replacement_lines() {
+        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
+            .expect("load embedded text rules");
+        let raw = tf
+            .rules
+            .iter()
+            .find(|r| r.id == "libtest-no-capture")
+            .expect("libtest-no-capture present");
+        assert_eq!(raw.confidence, Confidence::Check);
+        let compiled = CompiledTextRule::compile(raw).expect("compile");
+        assert!(!compiled.matches_rel_path("CHANGELOG.md"));
+        assert!(!compiled.matches_rel_path("docs/RELEASES.md"));
+        assert!(!compiled.matches_rel_path("RELEASE-NOTES.md"));
+        assert!(compiled.matches_rel_path("README.md"));
+
+        let rs_src = r#"pub fn parse(arg: &str) -> bool {
+    let dual = arg == "--nocapture" || arg == "--no-capture";
+    let old = "--nocapture";
+    dual || !old.is_empty()
+}
+"#;
+        let hits = scan_text_file(
+            rs_src,
+            "src/lib.rs",
+            RustMinorVersion::new(1, 88),
+            Some(RustEdition::Edition2024),
+            true,
+            &[&compiled],
+        );
+        assert_eq!(
+            hits.len(),
+            1,
+            "co-occurring --no-capture line must be skipped"
+        );
+        assert_eq!(hits[0].start.line, 3);
+        assert_eq!(hits[0].applicability, Some(Applicability::MaybeIncorrect));
     }
 }

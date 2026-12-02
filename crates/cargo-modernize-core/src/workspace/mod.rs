@@ -82,6 +82,9 @@ pub struct PackageModel {
     pub(crate) normal_known_deps: Arc<BTreeSet<String>>,
     pub(crate) dev_known_deps: Arc<BTreeSet<String>>,
     pub(crate) build_known_deps: Arc<BTreeSet<String>>,
+    /// Cargo `[features]` map (`feature_name -> enabled entries`) used to resolve transitive
+    /// `feature = "std"` implications in `ConditionalNoStd` crates.
+    pub(crate) features: Arc<BTreeMap<String, Vec<String>>>,
     pub(crate) targets: Vec<TargetModel>,
 }
 
@@ -639,6 +642,7 @@ fn build_from_cargo_metadata(
             normal_known_deps: Arc::new(deps.normal_known),
             dev_known_deps: Arc::new(deps.dev_known),
             build_known_deps: Arc::new(deps.build_known),
+            features: Arc::new(pkg.features.into_iter().collect()),
             targets,
         });
     }
@@ -680,6 +684,9 @@ pub(super) fn finalize_workspace_model(
     packages.sort_by(|a, b| a.manifest_path.cmp(&b.manifest_path));
     let manifest_ctx = build_workspace_manifest_ctx(root_doc, &packages);
 
+    let mut warnings = std::mem::take(ctx.warnings);
+    disambiguate_duplicate_package_warnings(&mut warnings, &packages, ctx.workspace_root);
+
     Ok(WorkspaceModel {
         workspace_root: ctx.workspace_root.to_path_buf(),
         root_manifest_path,
@@ -689,8 +696,47 @@ pub(super) fn finalize_workspace_model(
         excluded_subworkspaces,
         packages,
         manifest_ctx,
-        warnings: std::mem::take(ctx.warnings),
+        warnings,
     })
+}
+
+fn disambiguate_duplicate_package_warnings(
+    warnings: &mut [String],
+    packages: &[PackageModel],
+    workspace_root: &Path,
+) {
+    let mut paths_by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for pkg in packages {
+        let rel = pkg
+            .manifest_path
+            .strip_prefix(workspace_root)
+            .unwrap_or(&pkg.manifest_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        paths_by_name.entry(&pkg.name).or_default().push(rel);
+    }
+    let mut cursor_by_name: BTreeMap<String, usize> = BTreeMap::new();
+    for w in warnings.iter_mut() {
+        let Some(rest) = w.strip_prefix("package `") else {
+            continue;
+        };
+        let Some(end) = rest.find('`') else {
+            continue;
+        };
+        let name = rest[..end].to_string();
+        let Some(paths) = paths_by_name.get(name.as_str()) else {
+            continue;
+        };
+        if paths.len() <= 1 {
+            continue;
+        }
+        let idx = cursor_by_name.entry(name.clone()).or_insert(0);
+        if let Some(rel_manifest) = paths.get(*idx) {
+            let tail = &rest[end + 1..];
+            *w = format!("package `{name}` (`{rel_manifest}`){tail}");
+        }
+        *idx += 1;
+    }
 }
 
 fn classify_cargo_metadata_target(kinds: &[cargo_metadata::TargetKind]) -> Option<TargetKind> {

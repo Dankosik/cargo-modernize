@@ -2204,3 +2204,209 @@ fn run_out_of_line(fut: i32) {
         "unexpected findings: {findings:#?}"
     );
 }
+
+#[test]
+fn discovery_prunes_member_fixtures_and_cargo_fuzz_but_scans_user_catalog_dir() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[workspace]
+members = ["crates/support"]
+resolver = "3"
+"#,
+    );
+    write_file_all(
+        &ws.join("crates/support/Cargo.toml"),
+        r#"[package]
+name = "support"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+"#,
+    );
+    write_file_all(&ws.join("crates/support/src/lib.rs"), "pub fn ok() {}\n");
+
+    // Nested fixture inside a known workspace member: must be pruned.
+    write_file_all(
+        &ws.join("crates/support/containers/apache/bar/Cargo.toml"),
+        r#"[package]
+name = "bar"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file_all(
+        &ws.join("crates/support/containers/apache/bar/src/lib.rs"),
+        "pub fn f() -> std::io::Error { std::io::Error::new(std::io::ErrorKind::Other, \"x\") }\n",
+    );
+
+    // Nightly cargo-fuzz harness: must be skipped by default.
+    write_file_all(
+        &ws.join("fuzz/Cargo.toml"),
+        r#"[package]
+name = "my-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+"#,
+    );
+    write_file_all(
+        &ws.join("fuzz/src/lib.rs"),
+        "pub fn f(o: Option<i32>) -> bool { o.map_or(false, |v| v > 0) }\n",
+    );
+
+    // User-authored standalone crate under `catalog/`: must NOT be hardcoded-skipped!
+    write_file_all(
+        &ws.join("catalog/subcrate/Cargo.toml"),
+        r#"[package]
+name = "catalog-subcrate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+"#,
+    );
+    write_file_all(
+        &ws.join("catalog/subcrate/src/lib.rs"),
+        "pub fn f(o: Option<i32>) -> bool { o.map_or(false, |v| v > 0) }\n",
+    );
+
+    let out = Command::new(cargo_modernize_bin())
+        .current_dir(ws)
+        .args(["--format", "json", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut files: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            files.push(
+                v["message"]["spans"][0]["file_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+    }
+    assert_eq!(
+        files,
+        vec!["catalog/subcrate/src/lib.rs"],
+        "member container fixture and cargo-fuzz must be pruned while user `catalog/subcrate` is scanned"
+    );
+}
+
+#[test]
+fn conditional_no_std_transitive_features_and_import_unused_downgrades() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "nostd-feat-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[features]
+default = ["std"]
+std = []
+preserve_order = ["std"]
+"#,
+    );
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"#![cfg_attr(not(feature = "std"), no_std)]
+
+#[cfg(feature = "preserve_order")]
+pub type ImpliedStdHasher = std::collections::hash_map::RandomState;
+
+#[cfg(feature = "std")]
+pub type DirectStdHasher = std::collections::hash_map::RandomState;
+
+#[cfg(feature = "std")]
+pub mod unused_import_check {
+    use core::ptr::addr_of;
+    use std::fs::{File, OpenOptions};
+    use std::path::Path;
+
+    pub fn raw(x: &u32) -> *const u32 {
+        addr_of!(*x)
+    }
+
+    pub fn create(path: &Path) -> std::io::Result<File> {
+        OpenOptions::new().read(true).write(true).create_new(true).open(path)
+    }
+}
+"#,
+    );
+
+    let out = Command::new(cargo_modernize_bin())
+        .current_dir(ws)
+        .args([
+            "--rule",
+            "std-hash-exports,raw-ref-op,file-create-new",
+            "--format",
+            "json",
+            "--ignore-clippy-conf-dir",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut hits: Vec<(String, u64, String, Option<String>)> = Vec::new();
+    for line in stdout.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["reason"] == "compiler-message" {
+            let rule = v["modernize"]["rule_id"].as_str().unwrap().to_string();
+            let line_no = v["message"]["spans"][0]["line_start"].as_u64().unwrap();
+            let app = v["modernize"]["applicability"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let repl = v["message"]["children"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|c| c["spans"].as_array())
+                .and_then(|s| s.first())
+                .and_then(|s| s["suggested_replacement"].as_str())
+                .map(str::to_string);
+            hits.push((rule, line_no, app, repl));
+        }
+    }
+    hits.sort_by_key(|h| h.1);
+    assert_eq!(hits.len(), 4, "expected 4 findings, got: {hits:#?}");
+    assert_eq!(hits[0].0, "std-hash-exports");
+    assert_eq!(hits[0].1, 4);
+    assert_eq!(hits[1].0, "std-hash-exports");
+    assert_eq!(hits[1].1, 7);
+    assert_eq!(hits[2].0, "raw-ref-op");
+    assert_eq!(
+        hits[2].2, "MaybeIncorrect",
+        "single-use imported `addr_of!` must downgrade to MaybeIncorrect"
+    );
+    assert_eq!(hits[3].0, "file-create-new");
+    assert_eq!(
+        hits[3].2, "MaybeIncorrect",
+        "single-use imported `OpenOptions` must downgrade to MaybeIncorrect"
+    );
+    assert_eq!(
+        hits[3].3.as_deref(),
+        Some("File::create_new(path)"),
+        "already-imported `File` should be reused"
+    );
+}

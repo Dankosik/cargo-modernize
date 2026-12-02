@@ -652,6 +652,105 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             let _ = eb;
             return;
         }
+
+        // Form 1b: Statement-position `match expr { Poll::Pending => return Poll::Pending, Poll::Ready(() | _) => {} }`
+        #[derive(Clone, Copy)]
+        enum EmptyReadyPat {
+            Unit,
+            Wildcard,
+        }
+        let empty_ready_kind = |(pat, val): &(SyntaxNode, SyntaxNode)| -> Option<EmptyReadyPat> {
+            let inner_p = ast_utils::extract_tuple_pat_1(pat, "Ready")?;
+            let peeled_p = ast_utils::peel_parens(&inner_p);
+            let pat_kind = match peeled_p.kind() {
+                SyntaxKind::TUPLE_PAT
+                    if ast::TuplePat::cast(peeled_p.clone())
+                        .is_some_and(|tp| tp.fields().next().is_none()) =>
+                {
+                    EmptyReadyPat::Unit
+                }
+                SyntaxKind::WILDCARD_PAT => EmptyReadyPat::Wildcard,
+                _ => return None,
+            };
+            let is_empty_block = ast::BlockExpr::cast(val.clone()).is_some_and(|be| {
+                be.stmt_list().is_some_and(|sl| {
+                    sl.statements().next().is_none()
+                        && sl.tail_expr().is_none()
+                        && !sl.syntax().descendants_with_tokens().any(|el| {
+                            el.into_token()
+                                .is_some_and(|t| t.kind() == SyntaxKind::COMMENT)
+                        })
+                })
+            });
+            is_empty_block.then_some(pat_kind)
+        };
+        let stmt_ready_match = if let Some(kind) = empty_ready_kind(&arms[0])
+            && is_pending_return_arm(&arms[1].0, &arms[1].1)
+        {
+            Some((kind, &arms[1].0))
+        } else if let Some(kind) = empty_ready_kind(&arms[1])
+            && is_pending_return_arm(&arms[0].0, &arms[0].1)
+        {
+            Some((kind, &arms[0].0))
+        } else {
+            None
+        };
+        if let Some((pat_kind, pending_pat)) = stmt_ready_match {
+            let parent = n.parent();
+            let in_stmt_pos = parent.as_ref().is_some_and(|p| {
+                p.kind() == SyntaxKind::EXPR_STMT || p.kind() == SyntaxKind::STMT_LIST
+            });
+            if in_stmt_pos {
+                let res = ctx.resolves_to(
+                    pending_pat,
+                    &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+                );
+                if res == Tri::No {
+                    ctx.reject(
+                        n,
+                        "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+                    );
+                    return;
+                }
+                let Some(qual) =
+                    sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")
+                else {
+                    return;
+                };
+                let parent_has_semi = parent
+                    .as_ref()
+                    .and_then(|p| ast::ExprStmt::cast(p.clone()))
+                    .is_some_and(|es| es.semicolon_token().is_some());
+                let (repl, repl_kind) = if parent_has_semi {
+                    (
+                        format!("{qual}!({})", scrut.syntax().text()),
+                        ReplacementKind::Expr,
+                    )
+                } else {
+                    (
+                        format!("{qual}!({});", scrut.syntax().text()),
+                        ReplacementKind::Stmts,
+                    )
+                };
+                let mut eb = ctx
+                    .emit(ast_utils::non_attr_range(n), Some(repl))
+                    .replacement_kind(repl_kind)
+                    .preserved_holes(vec![scrut.syntax().text_range()]);
+                if matches!(pat_kind, EmptyReadyPat::Wildcard) {
+                    eb = eb
+                        .downgrade_to_check(
+                            "if the `Poll` output is `#[must_use]` (e.g. `Result`), bind with `let _ = ...` or handle the value",
+                        )
+                        .verified_by(VerifiedBy::Build);
+                } else if res != Tri::Yes {
+                    eb = eb
+                        .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
+                        .verified_by(VerifiedBy::Build);
+                }
+                let _ = eb;
+                return;
+            }
+        }
     }
 
     // Form 2: Multi-arm `match expr { Poll::Ready(p1) => e1, ..., Poll::Pending => return Poll::Pending }`

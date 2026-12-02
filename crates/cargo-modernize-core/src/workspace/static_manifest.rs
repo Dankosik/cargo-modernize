@@ -434,6 +434,7 @@ fn build_static_package_model(
     );
 
     let deps = collect_static_deps_from_doc(doc, &ws_inherit.deps);
+    let features = collect_static_features_from_doc(doc);
     let targets = discover_static_targets(doc, pkg_tbl, &pkg_dir, &name, edition);
 
     Ok(Some(PackageModel {
@@ -454,8 +455,38 @@ fn build_static_package_model(
         normal_known_deps: Arc::new(deps.normal_known),
         dev_known_deps: Arc::new(deps.dev_known),
         build_known_deps: Arc::new(deps.build_known),
+        features: Arc::new(features),
         targets,
     }))
+}
+
+fn collect_static_features_from_doc(doc: &DocumentMut) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Some(tbl) = doc.get("features").and_then(Item::as_table_like) else {
+        return out;
+    };
+    for (feat, item) in tbl.iter() {
+        let vals = item
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(feat.to_string(), vals);
+    }
+    out
+}
+
+fn is_cargo_fuzz_manifest(doc: &DocumentMut) -> bool {
+    doc.get("package")
+        .or_else(|| doc.get("project"))
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("cargo-fuzz"))
+        .and_then(Item::as_bool)
+        == Some(true)
 }
 
 pub(super) fn parse_workspace_dependencies_table(
@@ -823,6 +854,12 @@ pub(super) fn discover_standalone_nested_packages(
         let Some(nested_dir) = nested_manifest.parent() else {
             continue;
         };
+        let explicitly_targeted = canonical_explicit
+            .iter()
+            .any(|ep| ep.starts_with(nested_dir) || nested_dir.starts_with(ep));
+        if !explicitly_targeted && is_cargo_fuzz_manifest(&doc) {
+            continue;
+        }
         let sub_manifests = if doc.get("workspace").is_some() {
             discover_static_member_manifests(nested_dir, &nested_manifest, &doc, &nested_manifest)
         } else {
@@ -869,6 +906,11 @@ fn collect_nested_manifests_walk(
         .canonicalize()
         .unwrap_or_else(|_| ws_root.to_path_buf());
     let ws_root_owned = ws_root_canon.clone();
+    let known_member_dirs: Vec<PathBuf> = known_manifests
+        .iter()
+        .filter_map(|m| m.parent().map(Path::to_path_buf))
+        .filter(|d| *d != ws_root_canon)
+        .collect();
     let explicit_owned = explicit_paths.to_vec();
     let exclude_clone = exclude_matcher.clone();
     let excluded_subws_hook = std::sync::Arc::clone(&excluded_subws);
@@ -893,9 +935,7 @@ fn collect_nested_manifests_walk(
             return entry.file_name() == "Cargo.toml";
         }
         let dname = entry.file_name().to_str().unwrap_or_default();
-        if dname.starts_with('.')
-            || matches!(dname, "target" | "node_modules" | "catalog" | "vendor")
-        {
+        if dname.starts_with('.') || matches!(dname, "target" | "node_modules" | "vendor") {
             return false;
         }
         // `ws_root_owned` is already canonical and `follow_links(false)` is set, so
@@ -913,6 +953,19 @@ fn collect_nested_manifests_walk(
             .iter()
             .any(|ep| ep.starts_with(&can_dir) || can_dir.starts_with(ep));
         if (rel_unix == "tests" || rel_unix.starts_with("tests/")) && !explicitly_targeted {
+            return false;
+        }
+        // Inside an already-known workspace member, prune test/fixture/container subtrees
+        // (e.g. `crates/cargo-test-support/containers/*/bar/Cargo.toml`) unless explicitly targeted.
+        if !explicitly_targeted
+            && matches!(
+                dname,
+                "tests" | "fixtures" | "containers" | "testdata" | "test_data" | "test-data"
+            )
+            && known_member_dirs
+                .iter()
+                .any(|md| can_dir != *md && can_dir.starts_with(md))
+        {
             return false;
         }
         if exclude_clone.is_excluded_rel_unix(&rel_unix) && !explicitly_targeted {

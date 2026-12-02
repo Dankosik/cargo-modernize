@@ -16,6 +16,18 @@ pub fn positive_multi_arm(p: Poll<Option<i32>>) -> Poll<i32> {
     }
 }
 
+pub fn positive_stmt(p1: Poll<()>, p2: Poll<()>) -> Poll<()> {
+    match p1 { //~ task-ready
+        Poll::Pending => return Poll::Pending,
+        Poll::Ready(()) => {}
+    }
+    match p2 { //~ task-ready
+        Poll::Pending => return Poll::Pending,
+        Poll::Ready(_) => {}
+    }
+    Poll::Ready(())
+}
+
 pub fn negative(p: Poll<i32>) -> i32 {
     match p {
         Poll::Ready(t) => t,

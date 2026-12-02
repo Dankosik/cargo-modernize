@@ -12,6 +12,12 @@ pub fn positive_multi_arm(p: Poll<Option<i32>>) -> Poll<i32> {
     }
 }
 
+pub fn positive_stmt(p1: Poll<()>, p2: Poll<()>) -> Poll<()> {
+    std::task::ready!(p1);
+    std::task::ready!(p2);
+    Poll::Ready(())
+}
+
 pub fn negative(p: Poll<i32>) -> i32 {
     match p {
         Poll::Ready(t) => t,

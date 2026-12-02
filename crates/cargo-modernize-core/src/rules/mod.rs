@@ -25,8 +25,9 @@ use crate::scope::{
     resolve_path_at_in_context, summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
+use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
-    AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils,
+    AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
 };
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
@@ -380,6 +381,18 @@ impl CompiledSpecInfo {
             macro_names_static: match id {
                 "cfg-select" => &["cfg_if"],
                 "build-script-cargo-directives" => &["println", "writeln"],
+                "io-error-kind-more" => &["matches"],
+                "os-str-display" => &[
+                    "format",
+                    "format_args",
+                    "write",
+                    "writeln",
+                    "print",
+                    "println",
+                    "eprint",
+                    "eprintln",
+                    "panic",
+                ],
                 _ => &[],
             },
             is_assert_matches: id == "assert-matches",
@@ -422,6 +435,9 @@ impl CompiledSpecInfo {
                 "std-is-terminal"
                     | "std-fs-file-lock"
                     | "std-io-pipe"
+                    | "std-env-home-dir"
+                    | "std-fs-set-times"
+                    | "io-error-kind-more"
                     | "std-once-lock"
                     | "std-lazy-lock"
                     | "drop-guard"
@@ -531,6 +547,7 @@ fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
         "bool-ok-or" => &["ok_or", "ok_or_else"],
         "fs-exists" => &["try_exists"],
         "path-is-empty" => &["is_empty"],
+        "pathbuf-into-string" => &["into_string", "map_err"],
         "file-create-new" => &["open"],
         "arc-unwrap-or-clone" => &["unwrap_or_else"],
         "arc-into-inner" => &["ok"],
@@ -541,7 +558,12 @@ fn method_call_names_for_rule(id: &str) -> &'static [&'static str] {
         "nonzero-min-max" | "nonzero-const-block" | "c-str-literals" => &["unwrap", "expect"],
         "int-lowest-highest-one" => &["then"],
         "result-flatten" => &["and_then"],
-        "map-or-default" => &["unwrap_or_default", "map_or_else", "map_or"],
+        "map-or-default" => &[
+            "unwrap_or_default",
+            "unwrap_or_else",
+            "map_or_else",
+            "map_or",
+        ],
         "option-is-none-or" | "option-is-some-and" => &["map_or", "unwrap_or"],
         "option-get-or-insert-default" => &["get_or_insert_with"],
         "option-as-slice" => &["map_or", "unwrap_or", "unwrap_or_default"],
@@ -582,6 +604,7 @@ fn call_expr_qualified_names_for_rule(id: &str) -> &'static [&'static str] {
             "from_utf8_unchecked_mut",
         ],
         "std-future-primitives" => &["poll_fn", "pending", "ready"],
+        "std-env-home-dir" => &["home_dir"],
         _ => &[],
     }
 }
@@ -608,6 +631,12 @@ pub(crate) fn rule_kind_eligible_for_file(
             file_ctx.has_dependency_anywhere("fs2") || file_ctx.has_dependency_anywhere("fd-lock")
         }
         ("std-io-pipe", _) => file_ctx.has_dependency_anywhere("os_pipe"),
+        ("std-env-home-dir", SyntaxKind::USE_TREE | SyntaxKind::CALL_EXPR) => {
+            file_ctx.has_dependency_anywhere("home")
+        }
+        ("std-env-home-dir", SyntaxKind::ATTR) => true,
+        ("std-fs-set-times", _) => file_ctx.has_dependency_anywhere("filetime"),
+        ("io-error-kind-more", _) => file_ctx.has_dependency_anywhere("libc"),
         ("std-once-lock", _) => file_ctx.has_dependency_anywhere("once_cell"),
         ("std-lazy-lock", SyntaxKind::MACRO_CALL) => {
             file_ctx.has_dependency_anywhere("lazy_static")
@@ -1144,6 +1173,123 @@ pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
 #[inline]
 pub(crate) fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
     crate::syntax_adapter::pat_green_introduces_ident(pat, ident)
+}
+
+/// Checks whether eliminating the reference to `ident` at `site` (covering `excluded_range`,
+/// plus any sibling references ignored by `ignore_token`) may leave a `use` import of `ident`
+/// unused in its declaring block/module (which breaks `-D warnings` CI under `--fix`).
+/// When `require_path_qualifier` is `true` (for module imports like `use core::ptr;`), only
+/// qualified `ident::...` path uses count, ignoring unrelated local variables or functions
+/// sharing the same name (e.g. `let ptr = ...;`).
+pub(crate) fn import_may_become_unused(
+    site: &SyntaxNode,
+    ident: &str,
+    excluded_range: TextRange,
+    require_path_qualifier: bool,
+    ignore_token: impl Fn(&crate::syntax_adapter::SyntaxToken) -> bool,
+) -> bool {
+    let scope_root = site.ancestors().find(|anc| {
+        matches!(
+            anc.kind(),
+            SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE
+        ) && anc.children().any(|c| {
+            ast::Use::cast(c)
+                .and_then(|u| u.use_tree())
+                .is_some_and(|ut| use_tree_binds_ident(&ut, None, ident))
+        })
+    });
+    let Some(scope_root) = scope_root else {
+        return false;
+    };
+    for el in scope_root.descendants_with_tokens() {
+        let Some(tok) = el.into_token() else {
+            continue;
+        };
+        if tok.kind() != SyntaxKind::IDENT || strip_raw_ident(tok.text()) != ident {
+            continue;
+        }
+        let tr = tok.text_range();
+        if tr.start() >= excluded_range.start() && tr.end() <= excluded_range.end() {
+            continue;
+        }
+        if tok.parent_ancestors().any(|a| a.kind() == SyntaxKind::USE) {
+            continue;
+        }
+        let Some(nr) = tok.parent().filter(|p| p.kind() == SyntaxKind::NAME_REF) else {
+            // Skip declaration `NAME` nodes (`let ptr = ...`, `fn ptr(...)`) and raw tokens.
+            if !tok
+                .parent_ancestors()
+                .any(|a| a.kind() == SyntaxKind::TOKEN_TREE)
+            {
+                continue;
+            }
+            if require_path_qualifier {
+                // Inside a macro token tree, only treat `ident::` as a module path use.
+                let followed_by_cc = tok
+                    .next_token()
+                    .is_some_and(|nt| nt.kind() == SyntaxKind::COLON2);
+                if !followed_by_cc {
+                    continue;
+                }
+            }
+            if ignore_token(&tok) {
+                continue;
+            }
+            return false;
+        };
+        if let Some(gp) = nr.parent() {
+            if matches!(
+                gp.kind(),
+                SyntaxKind::FIELD_EXPR | SyntaxKind::METHOD_CALL_EXPR
+            ) {
+                continue;
+            }
+            if require_path_qualifier {
+                let is_path_qual = gp.kind() == SyntaxKind::PATH_SEGMENT
+                    && gp
+                        .parent()
+                        .filter(|p| p.kind() == SyntaxKind::PATH)
+                        .and_then(|p| p.parent())
+                        .is_some_and(|outer| outer.kind() == SyntaxKind::PATH);
+                if !is_path_qual {
+                    continue;
+                }
+            }
+        }
+        if ignore_token(&tok) {
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+fn use_tree_binds_ident(ut: &ast::UseTree, parent_last_seg: Option<&str>, ident: &str) -> bool {
+    let cur_last_owned: Option<String> = ut.path().and_then(|p| {
+        let seg = p.segment()?;
+        if seg.self_token().is_some() {
+            return parent_last_seg.map(str::to_string);
+        }
+        seg.name_ref()
+            .and_then(|nr| nr.ident_token())
+            .map(|t| strip_raw_ident(t.text()).to_string())
+    });
+    let cur_last = cur_last_owned.as_deref().or(parent_last_seg);
+    if let Some(list) = ut.use_tree_list() {
+        return list
+            .use_trees()
+            .any(|sub| use_tree_binds_ident(&sub, cur_last, ident));
+    }
+    if ut.star_token().is_some() {
+        return false;
+    }
+    if let Some(rename) = ut.rename() {
+        return rename
+            .name()
+            .and_then(|n| n.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == ident);
+    }
+    cur_last == Some(ident)
 }
 
 /// Adapts a predicate passed to `Option::<&T>::is_some_and(pred)` so it compiles with

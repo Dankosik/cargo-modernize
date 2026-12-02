@@ -1343,7 +1343,14 @@ impl<'a> DispatchTable<'a> {
                                 && info.recv_peeled_kind == SyntaxKind::RANGE_EXPR)
                                 || (self.method_has_inspect && info.arg0_closure_body_is_block))
                     }
-                    "map_err" => info.arg_count == 1 && info.arg0_closure_body_is_block,
+                    "into_string" => {
+                        info.arg_count == 0 && info.recv_method_name == Some("into_os_string")
+                    }
+                    "map_err" => {
+                        info.arg_count == 1
+                            && (info.arg0_closure_body_is_block
+                                || info.recv_method_name == Some("into_string"))
+                    }
                     "then" => {
                         info.arg_count == 1
                             && info.recv_peeled_kind == SyntaxKind::BIN_EXPR
@@ -1362,7 +1369,11 @@ impl<'a> DispatchTable<'a> {
                         info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::METHOD_CALL_EXPR
                     }
                     "get_or_insert_with" => {
-                        info.arg_count == 1 && info.arg0_peeled_kind == Some(SyntaxKind::PATH_EXPR)
+                        info.arg_count == 1
+                            && matches!(
+                                info.arg0_peeled_kind,
+                                Some(SyntaxKind::PATH_EXPR | SyntaxKind::CLOSURE_EXPR)
+                            )
                     }
                     "set" | "windows" | "and_then" | "encode_utf8" | "encode_utf16" => {
                         info.arg_count == 1

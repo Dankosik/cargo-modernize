@@ -7,6 +7,7 @@ use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, apply_dep_rename, extract_path_segments,
     resolve_path_at_in_context,
 };
+use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
     AstNode, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils, is_any_literal_node,
     is_float_literal_node, is_noise_kind, non_noise_tokens, parse_int_literal_node,
@@ -356,6 +357,258 @@ pub(crate) fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
     }
 }
 
+/// Checks that `var_ident` can be moved at `moved_site` without causing reuse after move in:
+/// - sibling expressions of the same statement (e.g. `(f(&buf), buf.len())`),
+/// - subsequent statements in the current or any enclosing `STMT_LIST` (accounting for
+///   self-shadowing `let var_ident = ...;` within the same block, while still checking outer
+///   scopes when `var_ident` was declared outside),
+/// - repeated loop iterations (`loop` / `while` / `for` when `var_ident` is outer),
+/// - enclosing closures (moving a captured outer binding turns `Fn`/`FnMut` into `FnOnce`).
+pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+    let mut cur = moved_site.clone();
+    let mut cur_shadows_in_parent_stmt_list = false;
+
+    while let Some(parent) = cur.parent() {
+        match parent.kind() {
+            SyntaxKind::STMT_LIST => {
+                if !cur_shadows_in_parent_stmt_list {
+                    let mut next_sib = cur.next_sibling();
+                    while let Some(sib) = next_sib {
+                        if sib.kind() == SyntaxKind::LET_STMT {
+                            for child in sib.children() {
+                                if !ast::Pat::can_cast(child.kind())
+                                    && !ast::Type::can_cast(child.kind())
+                                    && ast_utils::mentions_ident(&child, var_ident)
+                                {
+                                    return false;
+                                }
+                            }
+                            if let Some(pat) = sib.children().find(|c| ast::Pat::can_cast(c.kind()))
+                                && pat_binds_ident(&pat, var_ident)
+                            {
+                                break;
+                            }
+                        } else if ast_utils::mentions_ident(&sib, var_ident) {
+                            return false;
+                        }
+                        next_sib = sib.next_sibling();
+                    }
+                }
+                cur_shadows_in_parent_stmt_list = false;
+                if stmt_list_introduces_before(&parent, &cur, var_ident) {
+                    return true;
+                }
+            }
+            SyntaxKind::LET_STMT => {
+                for child in parent.children() {
+                    if child != cur
+                        && !ast::Pat::can_cast(child.kind())
+                        && !ast::Type::can_cast(child.kind())
+                        && ast_utils::mentions_ident(&child, var_ident)
+                    {
+                        return false;
+                    }
+                }
+                if let Some(pat) = parent.children().find(|c| ast::Pat::can_cast(c.kind()))
+                    && pat_binds_ident(&pat, var_ident)
+                {
+                    cur_shadows_in_parent_stmt_list = true;
+                }
+            }
+            SyntaxKind::LOOP_EXPR => return false,
+            SyntaxKind::WHILE_EXPR => {
+                if let Some(we) = ast::WhileExpr::cast(parent.clone())
+                    && we.loop_body().is_some_and(|b| b.syntax() == &cur)
+                    && we
+                        .condition()
+                        .is_some_and(|c| cond_binds_ident(c.syntax(), var_ident))
+                {
+                    return true;
+                }
+                return false;
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(fe) = ast::ForExpr::cast(parent.clone()) {
+                    if fe.loop_body().is_some_and(|b| b.syntax() == &cur) {
+                        if fe
+                            .pat()
+                            .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident))
+                        {
+                            return true;
+                        }
+                        return false;
+                    }
+                    // Moving inside `for _ in <iterable>` runs once, but `loop_body` must not use it.
+                    if !fe
+                        .pat()
+                        .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident))
+                        && fe
+                            .loop_body()
+                            .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
+                    {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+            SyntaxKind::CLOSURE_EXPR => {
+                if let Some(cl) = ast::ClosureExpr::cast(parent.clone())
+                    && cl.param_list().is_some_and(|pl| {
+                        pl.params().any(|p| {
+                            p.pat()
+                                .is_some_and(|pat| pat_binds_ident(pat.syntax(), var_ident))
+                        })
+                    })
+                {
+                    return true;
+                }
+                return false;
+            }
+            SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::SOURCE_FILE
+            | SyntaxKind::ITEM_LIST => return true,
+            SyntaxKind::IF_EXPR => {
+                if let Some(ie) = ast::IfExpr::cast(parent.clone()) {
+                    let is_then = ie.then_branch().is_some_and(|b| b.syntax() == &cur);
+                    let is_else = ie.else_branch().is_some_and(|eb| eb.syntax() == &cur);
+                    if is_then {
+                        if ie
+                            .condition()
+                            .is_some_and(|c| cond_binds_ident(c.syntax(), var_ident))
+                        {
+                            return true;
+                        }
+                    } else if !is_else
+                        && !cond_binds_ident(&cur, var_ident)
+                        && (ie
+                            .then_branch()
+                            .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
+                            || ie.else_branch().is_some_and(|eb| {
+                                ast_utils::mentions_ident(eb.syntax(), var_ident)
+                            }))
+                    {
+                        return false;
+                    }
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                if let Some(ma) = ast::MatchArm::cast(parent.clone()) {
+                    let arm_binds = ma
+                        .pat()
+                        .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident));
+                    if ma.guard().is_some_and(|g| g.syntax() == &cur) {
+                        if ma
+                            .expr()
+                            .is_some_and(|e| ast_utils::mentions_ident(e.syntax(), var_ident))
+                        {
+                            return false;
+                        }
+                        if arm_binds {
+                            return true;
+                        }
+                    } else if arm_binds {
+                        return true;
+                    }
+                }
+            }
+            SyntaxKind::MATCH_ARM_LIST => {}
+            SyntaxKind::MATCH_EXPR => {
+                if let Some(me) = ast::MatchExpr::cast(parent.clone())
+                    && me.expr().is_some_and(|e| e.syntax() == &cur)
+                    && me
+                        .match_arm_list()
+                        .is_some_and(|al| ast_utils::mentions_ident(al.syntax(), var_ident))
+                {
+                    return false;
+                }
+            }
+            SyntaxKind::RECORD_EXPR_FIELD_LIST => {
+                for sib in parent.children() {
+                    if sib == cur {
+                        continue;
+                    }
+                    if let Some(rf) = ast::RecordExprField::cast(sib.clone()) {
+                        if rf
+                            .expr()
+                            .is_some_and(|e| ast_utils::mentions_ident(e.syntax(), var_ident))
+                        {
+                            return false;
+                        }
+                    } else if ast_utils::mentions_ident(&sib, var_ident) {
+                        return false;
+                    }
+                }
+            }
+            SyntaxKind::BLOCK_EXPR
+            | SyntaxKind::EXPR_STMT
+            | SyntaxKind::PAREN_EXPR
+            | SyntaxKind::TRY_EXPR
+            | SyntaxKind::AWAIT_EXPR
+            | SyntaxKind::RETURN_EXPR
+            | SyntaxKind::BREAK_EXPR
+            | SyntaxKind::RECORD_EXPR_FIELD
+            | SyntaxKind::MATCH_GUARD
+            | SyntaxKind::LET_ELSE
+            | SyntaxKind::LET_EXPR => {}
+            _ => {
+                for sib in parent.children() {
+                    if sib == cur
+                        || matches!(
+                            sib.kind(),
+                            SyntaxKind::NAME_REF | SyntaxKind::NAME | SyntaxKind::GENERIC_ARG_LIST
+                        )
+                        || ast::Pat::can_cast(sib.kind())
+                        || ast::Type::can_cast(sib.kind())
+                    {
+                        continue;
+                    }
+                    if ast_utils::mentions_ident(&sib, var_ident) {
+                        return false;
+                    }
+                }
+            }
+        }
+        cur = parent;
+    }
+    true
+}
+
+fn stmt_list_introduces_before(
+    stmt_list: &SyntaxNode,
+    before_stmt: &SyntaxNode,
+    var_ident: &str,
+) -> bool {
+    let limit = before_stmt.text_range().start();
+    for stmt in stmt_list.children() {
+        if stmt.text_range().start() >= limit {
+            break;
+        }
+        if stmt.kind() == SyntaxKind::LET_STMT
+            && let Some(pat) = stmt.children().find(|c| ast::Pat::can_cast(c.kind()))
+            && pat_binds_ident(&pat, var_ident)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn cond_binds_ident(cond: &SyntaxNode, var_ident: &str) -> bool {
+    for desc in cond.descendants() {
+        if let Some(le) = ast::LetExpr::cast(desc)
+            && le
+                .pat()
+                .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Checks that `var_ident` is NOT read or mutated in any statement following `last_matched_stmt`
 /// within the same `STMT_LIST` (accounting for shadowing `let var_ident = init;` after checking `init`).
 pub(crate) fn is_unused_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
@@ -422,10 +675,130 @@ fn climb_to_stmt_in_list(node: &SyntaxNode) -> Option<SyntaxNode> {
     (stmt.parent().map(|p| p.kind()) == Some(SyntaxKind::STMT_LIST)).then_some(stmt)
 }
 
+const KNOWN_READONLY_STR_METHODS: &[&str] = &[
+    "len",
+    "is_empty",
+    "as_str",
+    "as_bytes",
+    "chars",
+    "bytes",
+    "lines",
+    "trim",
+    "trim_start",
+    "trim_end",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "find",
+    "split",
+    "parse",
+    "clone",
+    "into_bytes",
+];
+
+fn is_known_readonly_macro(mc: &ast::MacroCall) -> bool {
+    let Some(path) = mc.path() else {
+        return false;
+    };
+    let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+        return false;
+    };
+    let leaf = match segs.as_slice() {
+        [only] => only.as_str(),
+        [root, leaf] if root == "core" || root == "std" => leaf.as_str(),
+        _ => return false,
+    };
+    matches!(
+        leaf,
+        "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "assert_matches"
+            | "debug_assert_matches"
+            | "format"
+            | "format_args"
+            | "print"
+            | "println"
+            | "eprint"
+            | "eprintln"
+            | "dbg"
+            | "panic"
+            | "todo"
+            | "unimplemented"
+            | "unreachable"
+            | "matches"
+    )
+}
+
+fn readonly_macro_tt_may_mutate_var(mc: &ast::MacroCall, var_ident: &str) -> bool {
+    let Some(tt) = mc.token_tree() else {
+        return true;
+    };
+    let tokens: Vec<_> = tt
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|el| el.into_token())
+        .filter(|t| !is_noise_kind(t.kind()))
+        .collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        if tok.kind() != SyntaxKind::IDENT || strip_raw_ident(tok.text()) != var_ident {
+            continue;
+        }
+        // Preceded by `mut` (e.g. `&mut s`) -> mutates.
+        if i > 0 && tokens[i - 1].kind() == SyntaxKind::MUT_KW {
+            return true;
+        }
+        // Followed by assignment operator (`s = ...`, `s += ...`).
+        if let Some(next) = tokens.get(i + 1) {
+            if matches!(
+                next.kind(),
+                SyntaxKind::EQ
+                    | SyntaxKind::PLUSEQ
+                    | SyntaxKind::MINUSEQ
+                    | SyntaxKind::STAREQ
+                    | SyntaxKind::SLASHEQ
+                    | SyntaxKind::PERCENTEQ
+                    | SyntaxKind::AMPEQ
+                    | SyntaxKind::PIPEEQ
+                    | SyntaxKind::CARETEQ
+                    | SyntaxKind::SHLEQ
+                    | SyntaxKind::SHREQ
+            ) {
+                return true;
+            }
+            // Followed by `.method(...)` where `method` is not a known read-only method.
+            if next.kind() == SyntaxKind::DOT
+                && let Some(m_tok) = tokens.get(i + 2)
+                && m_tok.kind() == SyntaxKind::IDENT
+            {
+                let m = strip_raw_ident(m_tok.text());
+                let is_call = tokens
+                    .get(i + 3)
+                    .is_some_and(|t| matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::COLON2));
+                if is_call && !KNOWN_READONLY_STR_METHODS.contains(&m) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn subtree_may_mutate_var(root: &SyntaxNode, var_ident: &str) -> bool {
     for node in root.descendants() {
         match node.kind() {
-            SyntaxKind::MACRO_CALL if ast_utils::mentions_ident(&node, var_ident) => return true,
+            SyntaxKind::MACRO_CALL if ast_utils::mentions_ident(&node, var_ident) => {
+                if let Some(mc) = ast::MacroCall::cast(node.clone())
+                    && is_known_readonly_macro(&mc)
+                    && !readonly_macro_tt_may_mutate_var(&mc, var_ident)
+                {
+                    continue;
+                }
+                return true;
+            }
             SyntaxKind::REF_EXPR
                 if node
                     .children_with_tokens()
@@ -465,28 +838,7 @@ fn subtree_may_mutate_var(root: &SyntaxNode, var_ident: &str) -> bool {
                 {
                     let m = strip_raw_ident(m_tok.text());
                     // Common read-only methods on `String`/`str` do not require `mut`; anything else conservatively may mutate.
-                    let known_readonly = matches!(
-                        m,
-                        "len"
-                            | "is_empty"
-                            | "as_str"
-                            | "as_bytes"
-                            | "chars"
-                            | "bytes"
-                            | "lines"
-                            | "trim"
-                            | "trim_start"
-                            | "trim_end"
-                            | "contains"
-                            | "starts_with"
-                            | "ends_with"
-                            | "find"
-                            | "split"
-                            | "parse"
-                            | "clone"
-                            | "into_bytes"
-                    );
-                    if !known_readonly {
+                    if !KNOWN_READONLY_STR_METHODS.contains(&m) {
                         return true;
                     }
                 }

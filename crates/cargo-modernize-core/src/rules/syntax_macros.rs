@@ -4,8 +4,9 @@ use crate::context::TargetKind;
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
+use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::HasName;
+use crate::syntax_adapter::ast::{HasName, HasVisibility};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode,
     SyntaxToken, TextRange, ast, ast_utils, is_noise_kind, non_noise_tokens, parse_snippet,
@@ -109,6 +110,17 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     if let Some(m_args_raw) = extract_matches_args(&cond_expr) {
+        if let Some(enum_name) = extract_matches_enum_name(&m_args_raw, edition)
+            && same_file_private_enum_lacks_debug(n, &enum_name)
+        {
+            ctx.reject(
+                n,
+                format!(
+                    "private enum `{enum_name}` does not implement `Debug`, which `assert_matches!` requires"
+                ),
+            );
+            return;
+        }
         let leaf_name = core_m.rsplit("::").next().unwrap_or(core_m);
         let qual = if ctx.is_imported_item(leaf_name, n, &[core_m, std_m]) {
             leaf_name.to_string()
@@ -217,6 +229,175 @@ fn count_all_matches_tree(
         return Some(a + b);
     }
     None
+}
+
+fn extract_matches_enum_name(m_args_raw: &str, edition: RustEdition) -> Option<String> {
+    let (_scrut, pat_and_guard) = ast_utils::split_first_top_comma(m_args_raw, edition);
+    let pat_src = pat_and_guard?.trim();
+    // Strip trailing `if <guard>` at top level before parsing pattern.
+    let pat_only = strip_top_level_if_guard(pat_src, edition);
+    let pat_node = parse_snippet(pat_only.trim(), FragmentEntryPoint::Pattern, edition).ok()?;
+    extract_uniform_enum_from_pat(&pat_node)
+}
+
+fn strip_top_level_if_guard(src: &str, edition: RustEdition) -> &str {
+    let lexed = LexedBuffer::new(src, edition);
+    let mut depth = 0i32;
+    for idx in 0..lexed.len() {
+        match lexed.kind(idx) {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => depth -= 1,
+            SyntaxKind::IF_KW if depth == 0 => {
+                return &src[..lexed.text_range(idx).start];
+            }
+            _ => {}
+        }
+    }
+    src
+}
+
+fn extract_uniform_enum_from_pat(pat: &SyntaxNode) -> Option<String> {
+    let p = ast_utils::peel_parens(pat);
+    if let Some(or_pat) = ast::OrPat::cast(p.clone()) {
+        let mut common: Option<String> = None;
+        for sub in or_pat.pats() {
+            let name = extract_uniform_enum_from_pat(sub.syntax())?;
+            if let Some(ref prev) = common {
+                if prev != &name {
+                    return None;
+                }
+            } else {
+                common = Some(name);
+            }
+        }
+        return common;
+    }
+    let path = ast::TupleStructPat::cast(p.clone())
+        .and_then(|tp| tp.path())
+        .or_else(|| ast::RecordPat::cast(p.clone()).and_then(|rp| rp.path()))
+        .or_else(|| ast::PathPat::cast(p).and_then(|pp| pp.path()))?;
+    let (lc, segs) = extract_path_segments(path.syntax())?;
+    if !lc && segs.len() == 2 {
+        Some(segs[0].clone())
+    } else {
+        None
+    }
+}
+
+fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> bool {
+    let Some(root) = site.ancestors().last() else {
+        return false;
+    };
+    if root.kind() != SyntaxKind::SOURCE_FILE {
+        return false;
+    }
+    // Reject if the file declares any out-of-line `mod foo;` which could `impl Debug`.
+    if root
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|m| m.item_list().is_none())
+    {
+        return false;
+    }
+    let matching_enums: Vec<ast::Enum> = root
+        .descendants()
+        .filter_map(ast::Enum::cast)
+        .filter(|e| {
+            e.name()
+                .and_then(|n| n.ident_token())
+                .is_some_and(|t| strip_raw_ident(t.text()) == enum_name)
+        })
+        .collect();
+    if matching_enums.len() != 1 {
+        return false;
+    }
+    let en = &matching_enums[0];
+    // Only suppress for strictly private enums (no `pub`, `pub(crate)`, or `pub(super)`).
+    if en.visibility().is_some() {
+        return false;
+    }
+    const SAFE_NON_DEBUG_DERIVES: &[&str] = &[
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Hash",
+        "Default",
+    ];
+    const SAFE_BUILTIN_ATTRS: &[&str] = &[
+        "doc",
+        "allow",
+        "warn",
+        "deny",
+        "expect",
+        "cfg",
+        "cfg_attr",
+        "derive",
+        "repr",
+        "non_exhaustive",
+        "must_use",
+        "deprecated",
+    ];
+    for attr in en.syntax().children().filter_map(ast::Attr::cast) {
+        let Some(meta) = attr.meta() else {
+            return false;
+        };
+        let Some(ap) = meta.path() else {
+            return false;
+        };
+        let Some((_, segs)) = extract_path_segments(ap.syntax()) else {
+            return false;
+        };
+        let attr_leaf = segs.last().map(String::as_str).unwrap_or("");
+        if !SAFE_BUILTIN_ATTRS.contains(&attr_leaf) {
+            return false;
+        }
+        if attr_leaf == "derive" {
+            let Some(tt) = meta
+                .syntax()
+                .descendants()
+                .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
+            else {
+                return false;
+            };
+            for el in tt.descendants_with_tokens() {
+                let Some(tok) = el.into_token() else {
+                    continue;
+                };
+                if tok.kind() == SyntaxKind::IDENT {
+                    let id = strip_raw_ident(tok.text());
+                    if id == "Debug" || !SAFE_NON_DEBUG_DERIVES.contains(&id) {
+                        return false;
+                    }
+                }
+            }
+        } else if attr_leaf == "cfg_attr" && meta.syntax().text().to_string().contains("Debug") {
+            return false;
+        }
+    }
+    // Check no `impl ... Debug for EnumName` exists in the file.
+    for imp in root.descendants().filter_map(ast::Impl::cast) {
+        if let Some(tr) = imp.trait_()
+            && tr.syntax().text().to_string().contains("Debug")
+            && imp
+                .self_ty()
+                .is_some_and(|st| ast_utils::mentions_ident(st.syntax(), enum_name))
+        {
+            return false;
+        }
+    }
+    // Check no item-level macro call mentions `enum_name` (could generate `impl Debug`).
+    for mc in root.descendants().filter_map(ast::MacroCall::cast) {
+        if mc.syntax().ancestors().any(|a| a.kind() == SyntaxKind::FN) {
+            continue;
+        }
+        if ast_utils::mentions_ident(mc.syntax(), enum_name) {
+            return false;
+        }
+    }
+    true
 }
 
 // ============================================================================

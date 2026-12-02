@@ -3,6 +3,7 @@
 
 use core::future::ready;
 use core::future::{pending, poll_fn};
+use futures::{future::{pending as p2, ready as r2}, FutureExt};
 
 pub fn positive() {
     let _a = core::future::pending::<()>();

@@ -3076,9 +3076,8 @@ checked-sources = ["catalog/inventory/1.75.toml"]
 [[entry]]
 key = "1.75::lib::file_set_times"
 since = "1.75"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["std-fs-set-times"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.75.toml"]
 
 [[entry]]
@@ -4266,7 +4265,8 @@ checked-sources = ["catalog/inventory/1.79.toml"]
 key = "1.79::lib::io_error_downcast"
 since = "1.79"
 outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+rules = ["io-error-downcast"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.79.toml"]
 
 [[entry]]
@@ -6251,113 +6251,113 @@ checked-sources = ["catalog/inventory/1.83.toml"]
 [[entry]]
 key = "1.83::note::stabilized_apis::04b140fe"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::1e867aef"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::2e597ed3"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::3407d128"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::4ae5541e"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::56ae0b0d"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::6bcbbdfd"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::7f126593"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::7fbdb22c"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::885cc55d"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::937b1e8a"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::96dfb47d"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::9acb1feb"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::d48b52e3"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::eff44e8f"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
 key = "1.83::note::stabilized_apis::f077599a"
 since = "1.83"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.83.toml"]
 
 [[entry]]
@@ -6970,15 +6970,15 @@ checked-sources = ["catalog/inventory/1.85.toml"]
 [[entry]]
 key = "1.85::note::stabilized_apis::73192a1d"
 since = "1.85"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.85.toml"]
 
 [[entry]]
 key = "1.85::note::stabilized_apis::b7c2164e"
 since = "1.85"
-outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+outcome = "rule"
+rules = ["io-error-kind-more"]
 checked-sources = ["catalog/inventory/1.85.toml"]
 
 [[entry]]
@@ -7507,9 +7507,8 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 [[entry]]
 key = "1.87::lib::os_str_display"
 since = "1.87"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["os-str-display"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -7748,8 +7747,8 @@ checked-sources = ["catalog/inventory/1.87.toml"]
 [[entry]]
 key = "1.87::note::libraries::pr137327"
 since = "1.87"
-outcome = "no-old-form"
-reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+outcome = "rule"
+rules = ["std-env-home-dir"]
 checked-sources = ["catalog/inventory/1.87.toml"]
 
 [[entry]]
@@ -11280,8 +11279,8 @@ checked-sources = ["catalog/inventory/1.98.toml"]
 [[entry]]
 key = "1.98::lib::pathbuf_into_string"
 since = "1.98"
-outcome = "needs-types"
-reason = "stdlib convenience method/wrapper (C4: requires TyCtxt receiver/type resolution for sound detection)"
+outcome = "rule"
+rules = ["pathbuf-into-string"]
 checked-sources = ["catalog/inventory/1.98.toml"]
 
 [[entry]]
@@ -12205,9 +12204,8 @@ checked-sources = ["catalog/inventory/1.99.toml"]
 [[entry]]
 key = "1.99::lib::fs_set_times"
 since = "1.99"
-outcome = "needs-types"
+outcome = "rule"
 rules = ["std-fs-set-times"]
-reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
 checked-sources = ["catalog/inventory/1.99.toml"]
 
 [[entry]]

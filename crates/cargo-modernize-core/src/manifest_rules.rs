@@ -177,6 +177,8 @@ pub(crate) struct TargetManifestInput<'a> {
     /// Unconditional crate-root lint attributes (`#![warn(...)]`, etc.) discovered on `src/lib.rs` / `src/main.rs`
     /// when `[lints]` is not yet used.
     pub unconditional_crate_root_lints: &'a [String],
+    /// Workspace-relative crate-root file paths that contributed `unconditional_crate_root_lints`.
+    pub crate_root_lint_files: &'a [String],
 }
 
 /// Structural finding produced on a `Cargo.toml` file.
@@ -219,6 +221,23 @@ impl EmitCtx<'_> {
         scope_chain: String,
         structural_sketch: String,
     ) {
+        self.push_with_note(
+            disk_range,
+            suggested_replacement,
+            scope_chain,
+            structural_sketch,
+            None,
+        );
+    }
+
+    fn push_with_note(
+        &mut self,
+        disk_range: Range<usize>,
+        suggested_replacement: Option<String>,
+        scope_chain: String,
+        structural_sketch: String,
+        extra_note: Option<String>,
+    ) {
         if disk_range.start >= disk_range.end
             || disk_range.end > self.raw_manifest.len()
             || !self.raw_manifest.is_char_boundary(disk_range.start)
@@ -229,6 +248,9 @@ impl EmitCtx<'_> {
         let mut check_notes = Vec::new();
         if let Some(ref cm) = self.rule.check_message {
             check_notes.push(cm.clone());
+        }
+        if let Some(note) = extra_note {
+            check_notes.push(note);
         }
         if !self.msrv_reliable {
             check_notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
@@ -629,7 +651,6 @@ fn detect_workspace_pkg_inheritance(
         "repository",
         "homepage",
         "documentation",
-        "authors",
         "categories",
         "keywords",
         "readme",
@@ -684,11 +705,43 @@ fn detect_crate_lints_table(
     };
     let disk_range = ctx.bom.to_disk_range(ks.start..vs.end);
     // Diagnostic-only (`suggested_replacement = None`) because migration spans both `src/lib.rs` and `Cargo.toml`.
-    ctx.push(
+    // Keep `structural_sketch` unchanged for fingerprint stability, while surfacing the detected lint
+    // attributes and crate-root file path(s) in a per-site note.
+    let mut sorted_lints: Vec<&str> = target
+        .unconditional_crate_root_lints
+        .iter()
+        .map(String::as_str)
+        .collect();
+    sorted_lints.sort_unstable();
+    sorted_lints.dedup();
+    let preview: Vec<&str> = sorted_lints.iter().take(4).copied().collect();
+    let extra_count = sorted_lints.len().saturating_sub(preview.len());
+    let lint_list = if extra_count > 0 {
+        format!("`{}` (+{extra_count} more)", preview.join("`, `"))
+    } else {
+        format!("`{}`", preview.join("`, `"))
+    };
+    let mut sorted_files: Vec<&str> = target
+        .crate_root_lint_files
+        .iter()
+        .map(String::as_str)
+        .collect();
+    sorted_files.sort_unstable();
+    sorted_files.dedup();
+    let provenance_note = if sorted_files.is_empty() {
+        format!("found crate-root lints: {lint_list}")
+    } else {
+        format!(
+            "found crate-root lints in `{}`: {lint_list}",
+            sorted_files.join("`, `")
+        )
+    };
+    ctx.push_with_note(
         disk_range,
         None,
         "package.lints".to_string(),
         target.unconditional_crate_root_lints.join(";"),
+        Some(provenance_note),
     );
 }
 
@@ -865,6 +918,7 @@ resolver = "2"
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2021),
             unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
         };
         let rule = resolver_rule();
         let hits = scan_manifest_toml(virtual_ws, &target_virtual, &ws_ctx, &[&rule]);
@@ -886,6 +940,7 @@ resolver = "2"
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2021),
             unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
         };
         let hits_2021 = scan_manifest_toml(pkg_2021, &target_2021, &ws_ctx, &[&rule]);
         assert_eq!(hits_2021.len(), 1);
@@ -974,6 +1029,7 @@ serde = { version = "1.0", default_features = false }
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2024),
             unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
         };
         let non_mem_hits = scan_manifest_toml(
             member_toml,
@@ -1015,6 +1071,79 @@ serde = { version = "1.0", default_features = false }
         assert!(
             hits_extra_ws_feat.is_empty(),
             "must NOT suggest `.workspace = true` when workspace dependency enables extra `std` feature"
+        );
+    }
+
+    #[test]
+    fn workspace_pkg_inherit_skips_deprecated_authors_and_lints_table_shows_provenance() {
+        let mf =
+            ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
+                .expect("embedded manifest rules");
+        let pkg_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-pkg-inherit")
+            .expect("cargo-workspace-pkg-inherit");
+        let lints_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-lints-table")
+            .expect("cargo-lints-table");
+
+        let mut ws_pkg_vals = BTreeMap::new();
+        ws_pkg_vals.insert(
+            "authors".to_string(),
+            "[\"Example <dev@example.com>\"]".to_string(),
+        );
+        ws_pkg_vals.insert("license".to_string(), "\"MIT\"".to_string());
+        let ws_ctx = WorkspaceManifestContext {
+            has_workspace_table: true,
+            min_workspace_msrv: RustMinorVersion::new(1, 85),
+            all_msrv_reliable: true,
+            workspace_package_values: ws_pkg_vals,
+            workspace_dependencies: BTreeMap::new(),
+        };
+        let member_toml = r#"[package]
+name = "member-a"
+version = "0.1.0"
+edition = "2024"
+authors = ["Example <dev@example.com>"]
+license = "MIT"
+"#;
+        let lints = vec!["#![deny(missing_docs)]".to_string()];
+        let lint_files = vec!["src/lib.rs".to_string()];
+        let target = TargetManifestInput {
+            is_workspace_root: false,
+            is_workspace_member: true,
+            effective_msrv: RustMinorVersion::new(1, 85),
+            msrv_reliable: true,
+            effective_edition: Some(RustEdition::Edition2024),
+            unconditional_crate_root_lints: &lints,
+            crate_root_lint_files: &lint_files,
+        };
+        let hits = scan_manifest_toml(member_toml, &target, &ws_ctx, &[pkg_rule, lints_rule]);
+        let pkg_hits: Vec<_> = hits
+            .iter()
+            .filter(|h| h.rule_id == "cargo-workspace-pkg-inherit")
+            .collect();
+        assert_eq!(pkg_hits.len(), 1, "deprecated `authors` must be skipped");
+        assert_eq!(
+            pkg_hits[0].suggested_replacement.as_deref(),
+            Some("license.workspace = true")
+        );
+
+        let lint_hits: Vec<_> = hits
+            .iter()
+            .filter(|h| h.rule_id == "cargo-lints-table")
+            .collect();
+        assert_eq!(lint_hits.len(), 1);
+        let note = lint_hits[0]
+            .check_condition
+            .as_deref()
+            .expect("lints provenance note");
+        assert!(
+            note.contains("src/lib.rs") && note.contains("#![deny(missing_docs)]"),
+            "expected crate-root file & lint attribute in note, got: {note}"
         );
     }
 }

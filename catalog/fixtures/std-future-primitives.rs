@@ -3,6 +3,7 @@
 
 use futures::future::ready; //~ std-future-primitives
 use futures_util::future::{pending, poll_fn}; //~ std-future-primitives
+use futures::{future::{pending as p2, ready as r2}, FutureExt}; //~ std-future-primitives
 
 pub fn positive() {
     let _a = futures::future::pending::<()>(); //~ std-future-primitives

@@ -8,6 +8,16 @@ pub fn positive<'a>(
     (a, b, c)
 }
 
+pub fn negative_option_flatten(opt: Option<Option<i32>>, r: Result<Option<i32>, ()>) -> (Option<i32>, Option<i32>) {
+    let a = opt.or_else(|| Some(Some(1))).and_then(|x| x);
+    let b = r.ok().and_then(|x| x);
+    (a, b)
+}
+
+pub fn negative_option_fn_ret(opt: Option<Option<i32>>) -> Option<i32> {
+    opt.and_then(|x| x)
+}
+
 pub fn negative<'a>(
     r: Result<i32, &'a str>,
     r2: Result<Result<i32, String>, &'a str>,

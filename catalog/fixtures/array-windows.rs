@@ -6,6 +6,8 @@ pub fn positive(xs: &[i32]) -> usize {
     count
 }
 
-pub fn negative(xs: &[i32], n: usize) -> usize {
-    xs.windows(n).count()
+pub fn negative(xs: &[i32], n: usize) -> (usize, Vec<std::borrow::Cow<'_, [i32]>>) {
+    let a = xs.windows(n).count();
+    let b = xs.windows(3).map(std::borrow::Cow::Borrowed).collect();
+    (a, b)
 }

@@ -313,6 +313,7 @@ fn trace_manifest_rule_why(
             msrv_reliable,
             effective_edition,
             unconditional_root_lints,
+            crate_root_lint_files,
             ..
         }),
     ) = (ws_opt, attachment_opt)
@@ -377,6 +378,7 @@ fn trace_manifest_rule_why(
         msrv_reliable: *msrv_reliable,
         effective_edition: *effective_edition,
         unconditional_crate_root_lints: unconditional_root_lints,
+        crate_root_lint_files,
     };
     let hits = scan_manifest_toml(raw_text, &target_input, &ws.manifest_ctx, &[rule]);
     if let Some(hit) = hits

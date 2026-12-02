@@ -2,8 +2,8 @@
 
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
-    Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_place_expr,
-    is_unused_after_stmt_slice, same_pure_expr,
+    Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_place_expr, is_safe_to_move_after,
+    same_pure_expr,
 };
 use crate::rule::VerifiedBy;
 use crate::rules::{
@@ -11,11 +11,11 @@ use crate::rules::{
 };
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasLoopBody, HasName};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils,
-    literal_pattern_bytes, parse_int_literal_node, parse_snippet, parse_string_literal_value,
-    parse_string_token_value, strip_raw_ident,
+    AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast,
+    ast_utils, is_noise_kind, literal_pattern_bytes, parse_int_literal_node, parse_snippet,
+    parse_string_literal_value, parse_string_token_value, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -28,6 +28,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     CHAR_MAX_LEN,
     STRING_LEAK,
     STR_FROM_UTF8,
+    OS_STR_DISPLAY,
 ];
 
 // ============================================================================
@@ -1108,11 +1109,23 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     if let Some(ident) = extract_binding_ident_str(&owned)
-        && !is_unused_after_stmt_slice(&ident, n)
+        && !is_safe_to_move_after(&ident, n)
     {
         ctx.reject(
             n,
-            format!("`{ident}` is still used later in the block and cannot be moved into `from_utf8_lossy_owned`"),
+            format!("`{ident}` may still be used after this point and cannot be moved into `from_utf8_lossy_owned`"),
+        );
+        return;
+    }
+    if let Some(root_ident) = extract_field_root_ident(&owned)
+        && !is_safe_to_move_after(&root_ident, n)
+    {
+        ctx.reject(
+            n,
+            format!(
+                "`{root_ident}` is still used after this point; moving `{}` may fail borrow check",
+                owned.text()
+            ),
         );
         return;
     }
@@ -1235,6 +1248,35 @@ fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<S
     None
 }
 
+fn extract_field_root_ident(owned: &SyntaxNode) -> Option<String> {
+    let mut cur = ast_utils::peel_parens(owned);
+    ast::FieldExpr::cast(cur.clone())?;
+    while let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
+        let base = fe.expr()?;
+        cur = ast_utils::peel_parens(base.syntax());
+    }
+    if ast::PathExpr::cast(cur.clone()).is_some_and(|pe| pe.syntax().text() == "self") {
+        return Some("self".to_string());
+    }
+    extract_binding_ident_str(&cur)
+}
+
+fn is_const_or_static_path(owned: &SyntaxNode) -> bool {
+    let cur = ast_utils::peel_parens(owned);
+    if cur.kind() != SyntaxKind::PATH_EXPR {
+        return false;
+    }
+    let Some((_, segs)) = extract_path_segments(&cur) else {
+        return false;
+    };
+    if segs.len() > 1 {
+        return true;
+    }
+    segs.first().is_some_and(|s| {
+        s.chars().any(|c| c.is_ascii_uppercase()) && !s.chars().any(|c| c.is_ascii_lowercase())
+    })
+}
+
 fn type_is_non_vec_u8(ty: &ast::Type) -> bool {
     match ty {
         ast::Type::RefType(_) | ast::Type::ArrayType(_) | ast::Type::SliceType(_) => true,
@@ -1247,6 +1289,12 @@ fn type_is_non_vec_u8(ty: &ast::Type) -> bool {
                     leaf.as_str(),
                     "Bytes"
                         | "BytesMut"
+                        | "BString"
+                        | "BStr"
+                        | "CStr"
+                        | "CString"
+                        | "OsStr"
+                        | "OsString"
                         | "Cow"
                         | "Box"
                         | "Arc"
@@ -1296,13 +1344,17 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
         && matches!(
             strip_raw_ident(m.text()),
             "to_bytes"
+                | "to_bytes_with_nul"
+                | "as_bytes_with_nul"
                 | "bytes"
+                | "chunk"
                 | "freeze"
                 | "split_to"
                 | "split_off"
                 | "copy_to_bytes"
                 | "slice"
                 | "as_bytes"
+                | "as_bstr"
                 | "as_slice"
                 | "as_ref"
                 | "to_be_bytes"
@@ -1310,6 +1362,7 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
                 | "to_ne_bytes"
                 | "into_bytes_mut"
                 | "into_boxed_slice"
+                | "into_c_string"
         )
     {
         return true;
@@ -1319,7 +1372,18 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
         && segs.len() >= 2
         && matches!(
             segs[segs.len() - 2].as_str(),
-            "Bytes" | "BytesMut" | "Cow" | "SmallVec" | "TinyVec" | "ArrayVec"
+            "Bytes"
+                | "BytesMut"
+                | "BString"
+                | "CString"
+                | "CStr"
+                | "Box"
+                | "Arc"
+                | "Rc"
+                | "Cow"
+                | "SmallVec"
+                | "TinyVec"
+                | "ArrayVec"
         )
     {
         return true;
@@ -1328,6 +1392,12 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
 }
 
 fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+    if is_const_or_static_path(owned) {
+        return Some(
+            "constant or static path cannot be moved by value as an owned `Vec<u8>` into `String::from_utf8_lossy_owned`"
+                .to_string(),
+        );
+    }
     if let Some(reason) = borrowed_field_root_reason(owned, site) {
         return Some(reason);
     }
@@ -1566,4 +1636,430 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
     ctx.emit(qual.syntax().text_range(), Some("str".to_string()))
         .replacement_kind(ReplacementKind::Path);
+}
+
+// ============================================================================
+// `os-str-display` (1.87::lib::os_str_display, C3 — `OsStr::display` 1.87 / `Path::display` 1.0)
+// ============================================================================
+
+pub(crate) const OS_STR_DISPLAY: RuleSpec = RuleSpec {
+    id: "os-str-display",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::all_idents(&["to_string_lossy"]),
+    check: check_os_str_display,
+};
+
+fn fmt_macro_format_arg_index(path: &ast::Path) -> Option<usize> {
+    let (_lc, segs) = extract_path_segments(path.syntax())?;
+    let leaf = match segs.as_slice() {
+        [only] => only.as_str(),
+        [root, leaf] if root == "core" || root == "std" => leaf.as_str(),
+        _ => return None,
+    };
+    match leaf {
+        "write" | "writeln" => Some(1),
+        "format" | "format_args" | "print" | "println" | "eprint" | "eprintln" | "panic" => Some(0),
+        _ => None,
+    }
+}
+
+fn split_top_level_args(src: &str, edition: RustEdition) -> Vec<(usize, usize)> {
+    let lexed = LexedBuffer::new(src, edition);
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut seg_start = 0usize;
+    for idx in 0..lexed.len() {
+        match lexed.kind(idx) {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => depth -= 1,
+            SyntaxKind::COMMA if depth == 0 => {
+                let r = lexed.text_range(idx);
+                out.push((seg_start, r.start));
+                seg_start = r.end;
+            }
+            _ => {}
+        }
+    }
+    if seg_start <= src.len() && !src[seg_start..].trim().is_empty() {
+        out.push((seg_start, src.len()));
+    }
+    out
+}
+
+/// Parses optional `name = <expr>` prefix on a format argument, returning `(Option<name>, val_start, val_end)`.
+fn split_named_fmt_arg(
+    src: &str,
+    start: usize,
+    end: usize,
+    edition: RustEdition,
+) -> (Option<String>, usize, usize) {
+    let slice = &src[start..end];
+    let lead_ws = slice.len() - slice.trim_start().len();
+    let trail_ws = slice.len() - slice.trim_end().len();
+    let s = start + lead_ws;
+    let e = end.saturating_sub(trail_ws);
+    if s >= e {
+        return (None, s, e);
+    }
+    let trimmed = &src[s..e];
+    let lexed = LexedBuffer::new(trimmed, edition);
+    let mut first_ident: Option<(String, usize)> = None;
+    for idx in 0..lexed.len() {
+        let k = lexed.kind(idx);
+        if is_noise_kind(k) {
+            continue;
+        }
+        if first_ident.is_none() {
+            if k == SyntaxKind::IDENT {
+                let r = lexed.text_range(idx);
+                first_ident = Some((strip_raw_ident(&trimmed[r.start..r.end]).to_string(), r.end));
+                continue;
+            }
+            break;
+        }
+        if k == SyntaxKind::EQ {
+            let eq_end = lexed.text_range(idx).end;
+            let rest = &trimmed[eq_end..];
+            let rest_ws = rest.len() - rest.trim_start().len();
+            return (first_ident.map(|(n, _)| n), s + eq_end + rest_ws, e);
+        }
+        break;
+    }
+    (None, s, e)
+}
+
+/// Returns `(is_pure_display, extra_arg_refs)` for a Rust format specifier after `:`.
+/// Pure Display requires empty `type` (no `?`, `x`, `X`, `o`, `b`, `p`, `e`, `E`) and no `#`.
+fn analyze_fmt_spec(
+    spec: &str,
+    named_map: &[(&str, usize)],
+    next_pos: &mut usize,
+    non_display_refs: &mut Vec<usize>,
+) -> bool {
+    if spec.is_empty() {
+        return true;
+    }
+    let mut rest = spec;
+    // Optional [[fill]align]
+    let mut chars = rest.chars();
+    let c0 = chars.next();
+    let c1 = chars.next();
+    if let Some(ch1) = c1
+        && matches!(ch1, '<' | '^' | '>')
+    {
+        rest = chars.as_str();
+    } else if let Some(ch0) = c0
+        && matches!(ch0, '<' | '^' | '>')
+    {
+        rest = &rest[ch0.len_utf8()..];
+    }
+    // Optional sign `+` / `-`
+    if let Some(r) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
+        rest = r;
+    }
+    // `#` is never valid for Display-only formatting
+    if rest.starts_with('#') {
+        return false;
+    }
+    // Optional `0`
+    if let Some(r) = rest.strip_prefix('0') {
+        rest = r;
+    }
+    // Optional width (`count` = `integer` | `parameter$`)
+    rest = consume_fmt_count(rest, named_map, non_display_refs);
+    // Optional `.precision` (`*` | `count`)
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        if let Some(after_star) = after_dot.strip_prefix('*') {
+            non_display_refs.push(*next_pos);
+            *next_pos += 1;
+            rest = after_star;
+        } else {
+            rest = consume_fmt_count(after_dot, named_map, non_display_refs);
+        }
+    }
+    // Remaining `type` must be empty for pure Display (`?`, `x?`, `X?`, `x`, `X`, `o`, `b`, `p`, `e`, `E` all fail here).
+    rest.is_empty()
+}
+
+fn consume_fmt_count<'a>(
+    s: &'a str,
+    named_map: &[(&str, usize)],
+    non_display_refs: &mut Vec<usize>,
+) -> &'a str {
+    if let Some(dollar) = s.find('$') {
+        let param = &s[..dollar];
+        if !param.is_empty()
+            && param
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            if param.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(idx) = param.parse::<usize>() {
+                    non_display_refs.push(idx);
+                }
+            } else if let Some(&(_, idx)) = named_map.iter().find(|&&(n, _)| n == param) {
+                non_display_refs.push(idx);
+            }
+            return &s[dollar + 1..];
+        }
+    }
+    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    &s[digits..]
+}
+
+fn parse_display_only_arg_flags(
+    fmt_str: &str,
+    num_args: usize,
+    named_map: &[(&str, usize)],
+) -> Option<Vec<bool>> {
+    let mut used_display = vec![false; num_args];
+    let mut used_non_display = vec![false; num_args];
+    let bytes = fmt_str.as_bytes();
+    let mut i = 0usize;
+    let mut next_pos = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                if bytes.get(i + 1) == Some(&b'{') {
+                    i += 2;
+                    continue;
+                }
+                let start = i + 1;
+                let rel_end = fmt_str[start..].find('}')?;
+                let inside = &fmt_str[start..start + rel_end];
+                i = start + rel_end + 1;
+                let (arg_part, spec_part) = match inside.split_once(':') {
+                    Some((a, s)) => (a, s),
+                    None => (inside, ""),
+                };
+                let target_idx: Option<usize> = if arg_part.is_empty() {
+                    let idx = next_pos;
+                    next_pos += 1;
+                    Some(idx)
+                } else if arg_part.bytes().all(|b| b.is_ascii_digit()) {
+                    arg_part.parse::<usize>().ok()
+                } else {
+                    named_map
+                        .iter()
+                        .find(|&&(n, _)| n == arg_part)
+                        .map(|&(_, idx)| idx)
+                };
+                let mut extra_non_display = Vec::new();
+                let is_display =
+                    analyze_fmt_spec(spec_part, named_map, &mut next_pos, &mut extra_non_display);
+                for idx in extra_non_display {
+                    if let Some(slot) = used_non_display.get_mut(idx) {
+                        *slot = true;
+                    }
+                }
+                if let Some(idx) = target_idx
+                    && idx < num_args
+                {
+                    if is_display {
+                        used_display[idx] = true;
+                    } else {
+                        used_non_display[idx] = true;
+                    }
+                }
+            }
+            b'}' => {
+                if bytes.get(i + 1) == Some(&b'}') {
+                    i += 2;
+                    continue;
+                }
+                return None;
+            }
+            _ => i += 1,
+        }
+    }
+    Some(
+        used_display
+            .into_iter()
+            .zip(used_non_display)
+            .map(|(d, nd)| d && !nd)
+            .collect(),
+    )
+}
+
+fn type_is_cstr(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::RefType(rt) => rt.ty().is_some_and(|inner| type_is_cstr(&inner)),
+        ast::Type::PathType(pt) => pt
+            .path()
+            .and_then(|p| extract_path_segments(p.syntax()))
+            .and_then(|(_, segs)| segs.last().cloned())
+            .is_some_and(|leaf| matches!(leaf.as_str(), "CStr" | "CString")),
+        _ => false,
+    }
+}
+
+fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
+    let cur = ast_utils::peel_parens(expr);
+    if let Some((_, m, _)) = ast_utils::match_method_call(&cur)
+        && matches!(strip_raw_ident(m.text()), "as_c_str" | "into_c_string")
+    {
+        return true;
+    }
+    if let Some((callee, _)) = ast_utils::match_call(&cur)
+        && let Some((_, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
+        && segs.len() >= 2
+        && matches!(segs[segs.len() - 2].as_str(), "CStr" | "CString")
+    {
+        return true;
+    }
+    false
+}
+
+fn looks_like_cstr_receiver(recv: &SyntaxNode, site: &SyntaxNode) -> bool {
+    if expr_produces_cstr(recv) {
+        return true;
+    }
+    let Some(ident) = extract_binding_ident_str(recv) else {
+        return false;
+    };
+    let site_start = site.text_range().start();
+    for anc in site.ancestors() {
+        if anc.kind() == SyntaxKind::STMT_LIST {
+            let mut found = None;
+            for stmt in anc.children() {
+                if stmt.text_range().start() >= site_start {
+                    break;
+                }
+                if let Some(ls) = ast::LetStmt::cast(stmt)
+                    && ls
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                {
+                    found = Some(ls);
+                }
+            }
+            if let Some(ls) = found {
+                return ls.ty().is_some_and(|ty| type_is_cstr(&ty))
+                    || ls
+                        .initializer()
+                        .is_some_and(|init| expr_produces_cstr(init.syntax()));
+            }
+        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+            if let Some(pl) = cl.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        return param.ty().is_some_and(|ty| type_is_cstr(&ty));
+                    }
+                }
+            }
+        } else if let Some(fn_node) = ast::Fn::cast(anc) {
+            if let Some(pl) = fn_node.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        return param.ty().is_some_and(|ty| type_is_cstr(&ty));
+                    }
+                }
+            }
+            break;
+        }
+    }
+    false
+}
+
+fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    let Some(fmt_idx) = fmt_macro_format_arg_index(&path) else {
+        return;
+    };
+    let Some(tt) = mc.token_tree() else { return };
+    let tt_start = usize::from(tt.syntax().text_range().start());
+    let tt_raw = tt.syntax().text().to_string();
+    if tt_raw.len() < 2 {
+        return;
+    }
+    let interior = &tt_raw[1..tt_raw.len() - 1];
+    let arg_spans = split_top_level_args(interior, ctx.edition());
+    if arg_spans.len() <= fmt_idx + 1 {
+        return;
+    }
+    let (fmt_s, fmt_e) = arg_spans[fmt_idx];
+    let fmt_src = interior[fmt_s..fmt_e].trim();
+    let Ok(fmt_node) = parse_snippet(fmt_src, FragmentEntryPoint::Expr, ctx.edition()) else {
+        return;
+    };
+    let Some(fmt_str) = parse_string_literal_value(&fmt_node) else {
+        return;
+    };
+
+    let value_arg_spans = &arg_spans[fmt_idx + 1..];
+    let mut parsed_args: Vec<(Option<String>, usize, usize)> =
+        Vec::with_capacity(value_arg_spans.len());
+    for &(s, e) in value_arg_spans {
+        parsed_args.push(split_named_fmt_arg(interior, s, e, ctx.edition()));
+    }
+    let named_map: Vec<(&str, usize)> = parsed_args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (name, _, _))| name.as_deref().map(|n| (n, i)))
+        .collect();
+    let Some(display_only_flags) =
+        parse_display_only_arg_flags(&fmt_str, parsed_args.len(), &named_map)
+    else {
+        return;
+    };
+
+    for (i, &(_, val_s, val_e)) in parsed_args.iter().enumerate() {
+        if val_s >= val_e {
+            continue;
+        }
+        let val_src = &interior[val_s..val_e];
+        if !val_src.contains("to_string_lossy") {
+            continue;
+        }
+        let Ok(val_node) = parse_snippet(val_src, FragmentEntryPoint::Expr, ctx.edition()) else {
+            continue;
+        };
+        let peeled = ast_utils::peel_parens(&val_node);
+        if ast::MethodCallExpr::cast(peeled.clone())
+            .and_then(|mc_expr| mc_expr.generic_arg_list())
+            .is_some()
+        {
+            continue;
+        }
+        let Some((recv, m, m_args)) = ast_utils::match_method_call(&peeled) else {
+            continue;
+        };
+        if strip_raw_ident(m.text()) != "to_string_lossy" || !m_args.is_empty() {
+            continue;
+        }
+        if !display_only_flags[i] {
+            ctx.reject(
+                n,
+                "`OsStr::display()` formats non-Display specifiers (such as `{:?}`) differently from `to_string_lossy()`",
+            );
+            continue;
+        }
+        if looks_like_cstr_receiver(&recv, n) {
+            ctx.reject(n, "`CStr` / `CString` does not have a `.display()` method");
+            continue;
+        }
+        let span_start = tt_start + 1 + val_s + usize::from(peeled.text_range().start());
+        let span_end = tt_start + 1 + val_s + usize::from(peeled.text_range().end());
+        if ctx.tree_text.get(span_start..span_end) != Some(peeled.text().to_string().as_str()) {
+            continue;
+        }
+        let repl = format!("{}.display()", sugg::recv(&recv));
+        ctx.emit(
+            TextRange::new((span_start as u32).into(), (span_end as u32).into()),
+            Some(repl),
+        )
+        .verified_by(VerifiedBy::Build);
+    }
 }

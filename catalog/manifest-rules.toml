@@ -28,7 +28,7 @@ behavior = "none"
 semver = "none"
 detector = "workspace_package_inheritance"
 summary = "Inherit matching package metadata fields from `[workspace.package]` via `workspace = true`"
-explanation = "Since Rust 1.64, fields such as `edition`, `license`, `rust-version`, `authors`, and `repository` can be inherited from `[workspace.package]`."
+explanation = "Since Rust 1.64, fields such as `edition`, `license`, `rust-version`, and `repository` can be inherited from `[workspace.package]` (note: Cargo deprecated `workspace.package.authors`)."
 keep-when = "a member crate intentionally overrides metadata independently of the workspace"
 verified-by = "build"
 requires = ["1.64::note::cargo::pr10859"]

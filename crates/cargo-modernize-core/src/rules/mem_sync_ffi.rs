@@ -4,7 +4,7 @@ use crate::engine::subtree_has_escaping_control_flow;
 use crate::inventory::RustMinorVersion;
 use crate::preds::{Tri, is_place_expr, is_pure_value_expr, same_pure_expr};
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
+use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName, HasVisibility};
@@ -1014,7 +1014,28 @@ fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         format!("{op} {rendered_operand}")
     };
-    ctx.emit(ast_utils::non_attr_range(&macro_expr), Some(repl));
+    let mut em = ctx.emit(ast_utils::non_attr_range(&macro_expr), Some(repl));
+    if let Some((lc, segs)) = extract_path_segments(path.syntax())
+        && !lc
+        && let Some(lead) = segs.first().map(String::as_str)
+        && !matches!(lead, "core" | "std")
+        && import_may_become_unused(n, lead, macro_expr.text_range(), segs.len() >= 2, |tok| {
+            tok.parent_ancestors()
+                .find_map(ast::MacroCall::cast)
+                .and_then(|other_mc| other_mc.path())
+                .and_then(|p| extract_path_segments(p.syntax()))
+                .and_then(|(_, s)| s.last().cloned())
+                .is_some_and(|leaf| matches!(leaf.as_str(), "addr_of" | "addr_of_mut"))
+        })
+    {
+        em = em
+            .downgrade_to_check(format!(
+                "removing `{}` may leave imported `{lead}` unused under `-D warnings`",
+                path.syntax().text()
+            ))
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = em;
 }
 
 // ============================================================================
@@ -1632,6 +1653,13 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         .verified_by(VerifiedBy::Build);
                 }
             }
+            ["futures" | "futures_util"]
+                if ut.use_tree_list().is_some()
+                    && use_tree_contains_nested_future_primitive(&ut) =>
+            {
+                ctx.emit(ast_utils::non_attr_range(n), None)
+                    .verified_by(VerifiedBy::Build);
+            }
             _ => {}
         }
         return;
@@ -1672,4 +1700,52 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
     }
     let _ = em;
+}
+
+fn use_tree_contains_nested_future_primitive(ut: &ast::UseTree) -> bool {
+    let Some(list) = ut.use_tree_list() else {
+        return false;
+    };
+    for sub in list.use_trees() {
+        let Some(sp) = sub.path() else { continue };
+        let Some((lc, segs)) = extract_path_segments(sp.syntax()) else {
+            continue;
+        };
+        if lc {
+            continue;
+        }
+        match segs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["future", item]
+                if sub.use_tree_list().is_none()
+                    && sub.star_token().is_none()
+                    && STD_FUTURE_PRIMITIVE_NAMES.contains(item) =>
+            {
+                return true;
+            }
+            ["future"] if sub.use_tree_list().is_some() => {
+                if let Some(inner) = sub.use_tree_list()
+                    && inner.use_trees().any(|leaf_ut| {
+                        leaf_ut.use_tree_list().is_none()
+                            && leaf_ut.star_token().is_none()
+                            && leaf_ut
+                                .path()
+                                .and_then(|lp| extract_path_segments(lp.syntax()))
+                                .is_some_and(|(llc, ls)| {
+                                    !llc && ls.len() == 1
+                                        && STD_FUTURE_PRIMITIVE_NAMES.contains(&ls[0].as_str())
+                                })
+                    })
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }

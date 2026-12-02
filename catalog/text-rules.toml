@@ -5,13 +5,14 @@
 id = "libtest-no-capture"
 requires = ["1.88::note::libraries::pr139224"]
 since = "1.88"
-confidence = "exact"
+confidence = "check"
 status = "stable"
 default = "on"
 behavior = "none"
 summary = "Use `--no-capture` instead of deprecated `--nocapture` for `cargo test` / libtest"
 explanation = "Rust 1.88 stabilized `--no-capture` as the consistent kebab-case flag replacing `--nocapture` in libtest."
 keep-when = "CI scripts or test runners must support Rust toolchains older than 1.88"
+check-message = "verify the match is a test invocation rather than a CLI flag compatibility parser or historical release note"
 verified-by = "reading"
 files = [
     ".github/workflows/*.yml",

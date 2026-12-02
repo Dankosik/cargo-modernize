@@ -10,7 +10,7 @@ use super::{MAX_FILE_BYTES, WorkspaceScanStats};
 use crate::config::EffectiveConfig;
 use crate::context::{
     EnvTier, FileContext, InheritedModContext, TargetKind, apply_compact_attr_to_mod_ctx,
-    apply_lint_attr_to_allowed_clippy, normalize_clippy_lint_name,
+    apply_lint_attr_to_allowed_clippy, compute_std_implying_features, normalize_clippy_lint_name,
 };
 use crate::fingerprint::normalize_pkg_rel_path_unix;
 use crate::inventory::RustMinorVersion;
@@ -39,6 +39,7 @@ struct TargetEnvInfo {
     root_disp: String,
     crate_root_keys: Arc<Vec<String>>,
     target_allowed_clippy_lints: Arc<BTreeSet<String>>,
+    std_implying_features: Arc<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +118,7 @@ fn push_parent_attachment(
 fn build_inherited_mod_context(
     target: &TargetModel,
     env_tier: &EnvTier,
+    std_implying_features: &BTreeSet<String>,
     root_inner_attrs: &[String],
     edge_attrs_top_down: &[String],
 ) -> InheritedModContext {
@@ -128,19 +130,18 @@ fn build_inherited_mod_context(
     if !target.required_features.is_empty() {
         ctx.cfg_guarded = true;
         if let Some(scfg) = expected_std_cfg
-            && target
-                .required_features
-                .iter()
-                .any(|f| scfg == format!("feature=\"{f}\""))
+            && target.required_features.iter().any(|f| {
+                scfg == format!("feature=\"{f}\"") || std_implying_features.contains(f.as_str())
+            })
         {
             ctx.matched_std_cfg = true;
         }
     }
     for ra in root_inner_attrs {
-        apply_compact_attr_to_mod_ctx(ra, expected_std_cfg, &mut ctx);
+        apply_compact_attr_to_mod_ctx(ra, expected_std_cfg, std_implying_features, &mut ctx);
     }
     for ea in edge_attrs_top_down {
-        apply_compact_attr_to_mod_ctx(ea, expected_std_cfg, &mut ctx);
+        apply_compact_attr_to_mod_ctx(ea, expected_std_cfg, std_implying_features, &mut ctx);
     }
     ctx
 }
@@ -329,11 +330,18 @@ pub(super) fn plan_workspace_files(
                     let inherited = if is_root {
                         // On the crate root itself, `compute_node_effective_context` walks its own `#![...]`
                         // inner attributes directly; only target-level `required-features` come from `inherited`.
-                        build_inherited_mod_context(target, &ti.env_tier, &[], &[])
+                        build_inherited_mod_context(
+                            target,
+                            &ti.env_tier,
+                            &ti.std_implying_features,
+                            &[],
+                            &[],
+                        )
                     } else {
                         build_inherited_mod_context(
                             target,
                             &ti.env_tier,
+                            &ti.std_implying_features,
                             &ti.root_inner_attrs,
                             &edge_attrs,
                         )
@@ -812,6 +820,7 @@ fn intersect_target_envs_for_file(
             )),
             dev_known_deps: Some(Arc::clone(pkg.dev_known_deps_for(target.kind))),
             crate_allowed_clippy_lints,
+            std_implying_features: Arc::clone(&ti.std_implying_features),
             inherited: inst.inherited.clone(),
             crate_root_keys: Arc::clone(&ti.crate_root_keys),
         };
@@ -887,6 +896,7 @@ fn intersect_target_envs_for_file(
     let mut known_deps = BTreeSet::new();
     let mut dev_known_deps = BTreeSet::new();
     let mut crate_allowed_clippy_lints: Option<BTreeSet<String>> = None;
+    let mut std_implying_features: Option<BTreeSet<String>> = None;
 
     for inst in ordered {
         let ti = &target_infos[inst.target_info_idx];
@@ -918,6 +928,10 @@ fn intersect_target_envs_for_file(
         match &mut crate_allowed_clippy_lints {
             None => crate_allowed_clippy_lints = Some(target_allowed),
             Some(acc) => acc.retain(|lint| target_allowed.contains(lint)),
+        }
+        match &mut std_implying_features {
+            None => std_implying_features = Some((*ti.std_implying_features).clone()),
+            Some(acc) => acc.retain(|f| ti.std_implying_features.contains(f)),
         }
 
         let t_renames = p.dep_renames_for(t.kind, inst.inherited.under_cfg_test);
@@ -954,6 +968,7 @@ fn intersect_target_envs_for_file(
         known_deps: Some(Arc::new(known_deps)),
         dev_known_deps: Some(Arc::new(dev_known_deps)),
         crate_allowed_clippy_lints: Arc::new(crate_allowed_clippy_lints.unwrap_or_default()),
+        std_implying_features: Arc::new(std_implying_features.unwrap_or_default()),
         inherited,
         crate_root_keys: Arc::new(crate_root_keys),
     };
@@ -1023,6 +1038,8 @@ fn inspect_target_root(
         stats,
     ) {
         let (env_tier, has_cfg_test_extern_std) = disc.env_for_target_kind(target.kind);
+        let std_implying_features =
+            Arc::new(compute_std_implying_features(&pkg.features, &env_tier));
         for root_attr in &disc.unconditional_root_lints {
             apply_lint_attr_to_allowed_clippy(root_attr, &mut target_allowed);
         }
@@ -1037,6 +1054,7 @@ fn inspect_target_root(
             root_disp,
             crate_root_keys,
             target_allowed_clippy_lints: Arc::new(target_allowed),
+            std_implying_features,
         }
     } else {
         TargetEnvInfo {
@@ -1050,6 +1068,7 @@ fn inspect_target_root(
             root_disp,
             crate_root_keys,
             target_allowed_clippy_lints: Arc::new(target_allowed),
+            std_implying_features: Arc::default(),
         }
     }
 }
@@ -1102,11 +1121,18 @@ fn attach_file_bottom_up(
                 );
                 let ti = &target_infos[ti_idx];
                 let inherited = if curr == cand_file {
-                    build_inherited_mod_context(t, &ti.env_tier, &[], &[])
+                    build_inherited_mod_context(
+                        t,
+                        &ti.env_tier,
+                        &ti.std_implying_features,
+                        &[],
+                        &[],
+                    )
                 } else {
                     build_inherited_mod_context(
                         t,
                         &ti.env_tier,
+                        &ti.std_implying_features,
                         &ti.root_inner_attrs,
                         &suffix_attrs,
                     )

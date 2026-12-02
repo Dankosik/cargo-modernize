@@ -126,10 +126,207 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_identity_closure && !is_identity_fn {
         return;
     }
+    if is_syntactically_option_expr(&recv, ctx) || expr_returns_fn_option(n, ctx) {
+        ctx.reject(
+            n,
+            "receiver appears to be `Option<Option<T>>` (`Option::flatten` stabilized in Rust 1.40), not `Result<Result<T, E>, E>`",
+        );
+        return;
+    }
     let repl = format!("{}.flatten()", sugg::recv(&recv));
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![recv.text_range()]);
+}
+
+fn is_option_variant_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let e = ast_utils::peel_blocks_and_parens(expr);
+    if (ast_utils::path_eq_segments(&e, &["None"])
+        && ctx.is_unshadowed_prelude("None", &e) != Tri::No)
+        || ast_utils::path_eq_segments(&e, &["core", "option", "Option", "None"])
+        || ast_utils::path_eq_segments(&e, &["std", "option", "Option", "None"])
+    {
+        return true;
+    }
+    if let Some((callee, c_args)) = ast_utils::match_call(&e)
+        && c_args.len() == 1
+    {
+        let c = ast_utils::peel_parens(&callee);
+        return (ast_utils::path_eq_segments(&c, &["Some"])
+            && ctx.is_unshadowed_prelude("Some", &c) != Tri::No)
+            || ast_utils::path_eq_segments(&c, &["core", "option", "Option", "Some"])
+            || ast_utils::path_eq_segments(&c, &["std", "option", "Option", "Some"]);
+    }
+    false
+}
+
+fn is_syntactically_option_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let e = ast_utils::peel_parens(expr);
+    if is_option_variant_expr(&e, ctx) {
+        return true;
+    }
+    if let Some((callee, _)) = ast_utils::match_call(&e)
+        && ctx.resolves_to(&callee, &["std::env::var_os"]) == Tri::Yes
+    {
+        return true;
+    }
+    let Some((recv, m, args)) = ast_utils::match_method_call(&e) else {
+        return false;
+    };
+    match strip_raw_ident(m.text()) {
+        "ok" | "err" if args.is_empty() => true,
+        "or" if args.len() == 1 => {
+            is_option_variant_expr(&args[0], ctx) || is_syntactically_option_expr(&recv, ctx)
+        }
+        "or_else" if args.len() == 1 => {
+            let a = ast_utils::peel_parens(&args[0]);
+            if let Some(cl) = ast::ClosureExpr::cast(a)
+                && let Some(body) = cl.body()
+                && is_option_variant_expr(body.syntax(), ctx)
+            {
+                return true;
+            }
+            is_syntactically_option_expr(&recv, ctx)
+        }
+        "cloned" | "copied" | "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "filter"
+        | "map" | "and_then" => is_syntactically_option_expr(&recv, ctx),
+        _ => false,
+    }
+}
+
+fn expr_returns_fn_option(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let mut cur = expr.clone();
+    let fn_node = loop {
+        let Some(parent) = cur.parent() else {
+            return false;
+        };
+        match parent.kind() {
+            SyntaxKind::PAREN_EXPR | SyntaxKind::RETURN_EXPR => {}
+            SyntaxKind::STMT_LIST => {
+                // Only tail expression (no following siblings, not an EXPR_STMT with `;`).
+                if cur.next_sibling().is_some() {
+                    return false;
+                }
+            }
+            SyntaxKind::BLOCK_EXPR => {
+                if parent
+                    .children_with_tokens()
+                    .any(|e| matches!(e.kind(), SyntaxKind::ASYNC_KW | SyntaxKind::TRY_KW))
+                {
+                    return false;
+                }
+            }
+            SyntaxKind::IF_EXPR => {
+                let Some(ie) = ast::IfExpr::cast(parent.clone()) else {
+                    return false;
+                };
+                let is_branch = ie.then_branch().is_some_and(|b| b.syntax() == &cur)
+                    || ie.else_branch().is_some_and(|b| b.syntax() == &cur);
+                if !is_branch {
+                    return false;
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                let Some(ma) = ast::MatchArm::cast(parent.clone()) else {
+                    return false;
+                };
+                if !ma.expr().is_some_and(|e| e.syntax() == &cur) {
+                    return false;
+                }
+            }
+            SyntaxKind::MATCH_ARM_LIST | SyntaxKind::MATCH_EXPR => {}
+            SyntaxKind::FN => break ast::Fn::cast(parent),
+            _ => return false,
+        }
+        cur = parent;
+    };
+    let Some(fn_node) = fn_node else {
+        return false;
+    };
+    let Some(ret_ty) = fn_node.ret_type().and_then(|rt| rt.ty()) else {
+        return false;
+    };
+    let ast::Type::PathType(pt) = ret_ty else {
+        return false;
+    };
+    let Some(path) = pt.path() else {
+        return false;
+    };
+    let Some((_, segs)) = extract_path_segments(path.syntax()) else {
+        return false;
+    };
+    match segs
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["Option"] => ctx.is_unshadowed_prelude("Option", path.syntax()) != Tri::No,
+        ["core" | "std", "option", "Option"] => true,
+        _ => false,
+    }
+}
+
+fn is_known_std_result_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let mut cur = ast_utils::peel_parens(expr);
+    loop {
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur) {
+            match strip_raw_ident(m.text()) {
+                "parse" | "try_into" if args.is_empty() => return true,
+                "ok_or" | "ok_or_else" if args.len() == 1 => return true,
+                "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" if args.is_empty() => {
+                    cur = ast_utils::peel_parens(&recv);
+                    continue;
+                }
+                "map_err" if args.len() == 1 => {
+                    cur = ast_utils::peel_parens(&recv);
+                    continue;
+                }
+                _ => return false,
+            }
+        }
+        break;
+    }
+    if let Some((callee, c_args)) = ast_utils::match_call(&cur) {
+        let c = ast_utils::peel_parens(&callee);
+        if c_args.len() == 1
+            && (is_result_variant_path(&c, "Ok", ctx) || is_result_variant_path(&c, "Err", ctx))
+        {
+            return true;
+        }
+        if ctx.resolves_to(
+            &c,
+            &[
+                "std::fs::metadata",
+                "std::fs::symlink_metadata",
+                "std::fs::read",
+                "std::fs::read_to_string",
+                "std::fs::read_dir",
+                "std::fs::canonicalize",
+                "std::fs::File::open",
+                "std::env::var",
+                "std::env::current_dir",
+                "std::env::current_exe",
+                "core::str::from_utf8",
+                "std::str::from_utf8",
+                "alloc::string::String::from_utf8",
+                "std::string::String::from_utf8",
+                "str::from_utf8",
+            ],
+        ) == Tri::Yes
+        {
+            return true;
+        }
+        if c_args.len() == 1
+            && let Some((_, segs)) = extract_path_segments(&c)
+            && segs.len() >= 2
+            && segs[segs.len() - 2] == "Url"
+            && segs[segs.len() - 1] == "parse"
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // ============================================================================
@@ -139,7 +336,12 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
     id: "map-or-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::any_ident(&["unwrap_or_default", "map_or_else", "map_or"]),
+    filter: DetectorFilter::any_ident(&[
+        "unwrap_or_default",
+        "unwrap_or_else",
+        "map_or_else",
+        "map_or",
+    ]),
     check: check_map_or_default,
 };
 
@@ -212,7 +414,11 @@ fn classify_default_path(p: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<DefaultSup
     None
 }
 
-fn classify_default_supplier(arg: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<DefaultSupplierKind> {
+fn classify_default_supplier(
+    arg: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
+    allow_one_wildcard: bool,
+) -> Option<DefaultSupplierKind> {
     let a = ast_utils::peel_parens(arg);
     if let Some(kind) = classify_default_path(&a, ctx) {
         return Some(kind);
@@ -227,7 +433,7 @@ fn classify_default_supplier(arg: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<Defa
         let params: Vec<ast::Param> = pl.params().collect();
         let params_ok = match params.as_slice() {
             [] => true,
-            [only] => only
+            [only] if allow_one_wildcard => only
                 .pat()
                 .is_some_and(|p| p.syntax().kind() == SyntaxKind::WILDCARD_PAT),
             _ => false,
@@ -278,8 +484,45 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
+    } else if m_name == "unwrap_or_else" && args.len() == 1 {
+        let Some(kind) = classify_default_supplier(&args[0], ctx, true) else {
+            return;
+        };
+        let Some((inner_recv, map_args, via_ufcs, _qual)) =
+            ast_utils::match_method_or_ufcs(&recv, "map")
+        else {
+            return;
+        };
+        if map_args.len() != 1 {
+            return;
+        }
+        let target_indent = ctx.line_indent(n);
+        let repl = format!(
+            "{}.map_or_default({})",
+            sugg::recv(&inner_recv),
+            sugg::reindent_node(&map_args[0], target_indent, ctx)
+        );
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
+            .verified_by(VerifiedBy::Build)
+            .via_ufcs(via_ufcs)
+            .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
+        match kind {
+            DefaultSupplierKind::TraitDefault => {}
+            DefaultSupplierKind::TypeQualifiedDefault => {
+                em = em.downgrade_to_check(
+                    "verify `<T>::default` delegates to `Default::default` and return type remains inferred",
+                );
+            }
+            DefaultSupplierKind::StdEmptyNew => {
+                em = em.downgrade_to_check(
+                    "verify return type inference does not rely on explicit empty constructor",
+                );
+            }
+        }
+        let _ = em;
     } else if m_name == "map_or_else" && args.len() == 2 {
-        let Some(kind) = classify_default_supplier(&args[0], ctx) else {
+        let Some(kind) = classify_default_supplier(&args[0], ctx, true) else {
             ctx.reject(
                 n,
                 "first argument to `map_or_else` is not a recognized `Default` supplier",
@@ -429,6 +672,13 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && args.len() == 2
         && ast_utils::peel_blocks_and_parens(&args[0]).text() == "true"
     {
+        if is_known_std_result_expr(&recv, ctx) {
+            ctx.reject(
+                n,
+                "receiver appears to be `Result<T, E>`, which has no `is_err_or` equivalent in std",
+            );
+            return;
+        }
         let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.is_none_or({})",
@@ -445,6 +695,13 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ast_utils::match_method_or_ufcs(&recv, "map")
         && map_args.len() == 1
     {
+        if is_known_std_result_expr(&inner_recv, ctx) {
+            ctx.reject(
+                n,
+                "receiver appears to be `Result<T, E>`, which has no `is_err_or` equivalent in std",
+            );
+            return;
+        }
         let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.is_none_or({})",
@@ -475,15 +732,22 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let m_name = strip_raw_ident(m.text());
     if m_name == "map_or" && args.len() == 2 && ast_utils::peel_parens(&args[0]).text() == "false" {
+        let is_res = is_known_std_result_expr(&recv, ctx);
+        let method = if is_res { "is_ok_and" } else { "is_some_and" };
         let target_indent = ctx.line_indent(n);
         let repl = format!(
-            "{}.is_some_and({})",
+            "{}.{method}({})",
             sugg::recv(&recv),
             sugg::reindent_node(&args[1], target_indent, ctx)
         );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
+        if is_res {
+            em = em.downgrade_to_check("verify receiver is `Result<T, E>` for `is_ok_and`");
+        }
+        let _ = em;
     } else if m_name == "unwrap_or"
         && args.len() == 1
         && ast_utils::peel_parens(&args[0]).text() == "false"
@@ -491,16 +755,23 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ast_utils::match_method_or_ufcs(&recv, "map")
         && map_args.len() == 1
     {
+        let is_res = is_known_std_result_expr(&inner_recv, ctx);
+        let method = if is_res { "is_ok_and" } else { "is_some_and" };
         let target_indent = ctx.line_indent(n);
         let repl = format!(
-            "{}.is_some_and({})",
+            "{}.{method}({})",
             sugg::recv(&inner_recv),
             sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
+        if is_res {
+            em = em.downgrade_to_check("verify receiver is `Result<T, E>` for `is_ok_and`");
+        }
+        let _ = em;
     }
 }
 
@@ -511,7 +782,7 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const OPTION_GET_OR_INSERT_DEFAULT: RuleSpec = RuleSpec {
     id: "option-get-or-insert-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["get_or_insert_with", "default"]),
+    filter: DetectorFilter::all_idents(&["get_or_insert_with"]),
     check: check_option_get_or_insert_default,
 };
 
@@ -522,17 +793,32 @@ fn check_option_get_or_insert_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if strip_raw_ident(m.text()) != "get_or_insert_with" || args.len() != 1 {
         return;
     }
-    let arg = ast_utils::peel_parens(&args[0]);
-    let is_default_fn = ast_utils::path_eq_segments(&arg, &["Default", "default"])
-        || ast_utils::path_eq_segments(&arg, &["core", "default", "Default", "default"])
-        || ast_utils::path_eq_segments(&arg, &["std", "default", "Default", "default"]);
-    if !is_default_fn {
+    let Some(kind) = classify_default_supplier(&args[0], ctx, false) else {
+        ctx.reject(
+            n,
+            "argument to `get_or_insert_with` is not a recognized `Default` supplier",
+        );
         return;
-    }
+    };
     let repl = format!("{}.get_or_insert_default()", sugg::recv(&recv));
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+    let mut em = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![recv.text_range()]);
+    match kind {
+        DefaultSupplierKind::TraitDefault => {}
+        DefaultSupplierKind::TypeQualifiedDefault => {
+            em = em.downgrade_to_check(
+                "verify `<T>::default` delegates to `Default::default` and receiver is `Option<T>`",
+            );
+        }
+        DefaultSupplierKind::StdEmptyNew => {
+            em = em.downgrade_to_check(
+                "verify receiver is `Option<T>` and type inference does not rely on explicit empty constructor",
+            );
+        }
+    }
+    let _ = em;
 }
 
 // ============================================================================

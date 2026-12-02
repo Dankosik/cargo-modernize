@@ -127,13 +127,13 @@ id = "array-windows"
 class = "c3"
 impact = "high"
 track = "rust-ast"
-summary = "Use `slice.array_windows::<N>()` instead of `slice.windows(N)` with fixed indexing"
-message = "use `slice::array_windows` instead of `windows(N)` with manual fixed-size slice indexing"
+summary = "Use `slice.array_windows::<N>()` instead of `slice.windows(N)` for fixed-size windows"
+message = "use `slice::array_windows` instead of `windows(N)` when fixed-size `&[T; N]` windows are desired"
 requires = ["1.94::lib::array_windows"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is a slice (`&[T]`) so `array_windows` yields `&[T; N]` without bounds checks"
+check = "verify receiver is a slice (`&[T]`) and downstream consumers accept `&[T; N]` rather than requiring `&[T]`"
 verified-by = "build"
 semver = "none"
 keep-when = "window size `N` is determined at runtime, downstream code expects `&[T]` rather than `&[T; N]`, or receiver is a custom type"
@@ -523,6 +523,33 @@ if path.as_os_str().is_empty() {}
 """
 after-example = """
 if path.is_empty() {}
+"""
+
+[[entry]]
+id = "pathbuf-into-string"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `path_buf.into_string()` (1.98) instead of `path_buf.into_os_string().into_string()`"
+message = "use `PathBuf::into_string()` (Rust 1.98) instead of converting via `into_os_string().into_string()`"
+requires = ["1.98::lib::pathbuf_into_string"]
+crate-tier = "std"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `std::path::PathBuf` and callers do not expect `Err(OsString)` (`PathBuf::into_string` returns `Result<String, PathBuf>`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "callers inspect or return `Err(OsString)` rather than `Err(PathBuf)`, receiver is not `PathBuf`, or supporting MSRV < 1.98"
+before-example = """
+let s = path_buf.into_os_string().into_string().ok();
+let r = path_buf.into_os_string().into_string().map_err(PathBuf::from);
+"""
+after-example = """
+let s = path_buf.into_string().ok();
+let r = path_buf.into_string();
 """
 
 [[entry]]
@@ -1071,23 +1098,32 @@ id = "path-with-added-extension"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `path.with_added_extension(ext)` / `PathBuf::add_extension` (1.91) instead of `with_extension` overwriting extensions"
-message = "use `Path::with_added_extension` / `PathBuf::add_extension` to append an extension without replacing existing dot segments"
+summary = "Use `path.with_added_extension(ext)` / `PathBuf::add_extension` (1.91) instead of `OsString::push(\".ext\")` or `with_extension` workarounds"
+message = "use `Path::with_added_extension` / `PathBuf::add_extension` (Rust 1.91) to append an extension without replacing existing dot segments"
 requires = ["1.91::lib::path_add_extension"]
+crate-tier = "std"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `Path`/`PathBuf` and verify appending rather than replacing the extension is intended"
+check = "strip any leading `.` from the extension (passing `\".ext\"` produces a double dot `\"foo..ext\"`), and verify path is never `\"\"`, `\".\"`, `\"..\"`, or ending with a trailing separator (where `add_extension` is a no-op unlike `OsString::push`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "replacing an existing extension (e.g. `.rs` -> `.bak`) is intentionally desired"
+keep-when = "replacing an existing extension (use `with_extension`), appending to `\"\"`/`\".\"`/`\"..\"`/trailing-slash paths where `OsString::push` behavior is relied upon, or passing an extension string that already starts with `.`"
 before-example = """
-let out = Path::new(&format!("{}.gz", archive.display())).to_path_buf();
+let mut os = archive.into_os_string();
+os.push(".gz");
+let out = PathBuf::from(os);
 """
 after-example = """
 let out = archive.with_added_extension("gz");
 """
+[entry.behavior]
+evaluation = "returns unchanged path when the path has no `file_name()` (`\"\"`, `\".\"`, `\"..\"`, or root) and strips trailing slashes differently from raw `OsString::push`; passing a leading dot like `\".gz\"` produces `\"..gz\"`"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const"
 
 [[entry]]
 id = "fmt-from-fn"

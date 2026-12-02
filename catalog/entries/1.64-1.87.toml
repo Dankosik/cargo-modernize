@@ -206,7 +206,7 @@ requires = ["1.82::lib::is_none_or"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `Option<T>`"
+check = "verify receiver is `Option<T>` (`Result<T, E>` has no `is_err_or` equivalent)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -986,8 +986,8 @@ id = "ptr-from-ref"
 class = "c3"
 impact = "medium"
 track = "rust-ast"
-summary = "Use `core::ptr::from_ref(&x)` / `from_mut(&mut x)` (1.76) instead of `&x as *const _` / `&mut x as *mut _` (and `.cast_const()` / `.cast_mut()` since 1.65)"
-message = "use `core::ptr::from_ref` / `core::ptr::from_mut` (and `.cast_const()` / `.cast_mut()` for raw pointer constness) instead of `as` pointer casts"
+summary = "Use `core::ptr::from_ref(&x)` / `from_mut(&mut x)` (1.76) instead of `&x as *const _` / `&mut x as *mut _`"
+message = "use `core::ptr::from_ref` / `core::ptr::from_mut` instead of `as` pointer casts"
 requires = ["1.76::lib::ptr_from_ref"]
 crate-tier = "core"
 const = true
@@ -1182,10 +1182,11 @@ message = "use standard `core::future::{poll_fn, pending, ready}` instead of `fu
 requires = ["1.64::lib::future_poll_fn"]
 crate-tier = "core"
 const = false
-confidence = "exact"
+confidence = "check"
 status = "stable"
 default = "on"
-earned = "MachineApplicable"
+check = "verify callers do not depend on nominal `futures::future::{Ready, Pending, PollFn}` types, `FusedFuture` impls, `Ready::into_inner()` (std 1.82+), or leave an unused `use futures::future;` import under `-D warnings`"
+verified-by = "build"
 behavior = "none"
 semver = "none"
 keep-when = "supporting MSRV < 1.64 (`poll_fn`) or relying on `futures`-specific extension methods on the return type"
@@ -1196,8 +1197,76 @@ after-example = """
 let fut = core::future::pending::<()>();
 """
 
+[[entry]]
+id = "std-env-home-dir"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `std::env::home_dir()` (un-deprecated in 1.87) instead of the external `home` crate or stale `#[allow(deprecated)]`"
+message = "use `std::env::home_dir()` (un-deprecated in Rust 1.87) instead of `home::home_dir()`"
+requires = ["1.87::note::libraries::pr137327"]
+crate-tier = "std"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify callers do not rely on other `home` helpers (`cargo_home`, `rustup_home`, `home::env::*`) and drop unused `home` dependency if no longer needed"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.87 or needing `home::cargo_home` / `home::rustup_home` / `home::env::home_dir_with_env`"
+before-example = """
+let dir = home::home_dir();
+"""
+after-example = """
+let dir = std::env::home_dir();
+"""
+
+[[entry]]
+id = "io-error-kind-more"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use stabilized `std::io::ErrorKind` variants (1.83 / 1.85) instead of Unix `raw_os_error() == Some(libc::E*)` checks"
+message = "use stabilized cross-platform `std::io::ErrorKind` variants (Rust 1.83; `CrossesDevices` / `QuotaExceeded` in Rust 1.85) instead of comparing `raw_os_error()` against `libc` errno constants"
+requires = [
+  "1.83::note::stabilized_apis::04b140fe",
+  "1.83::note::stabilized_apis::1e867aef",
+  "1.83::note::stabilized_apis::2e597ed3",
+  "1.83::note::stabilized_apis::3407d128",
+  "1.83::note::stabilized_apis::4ae5541e",
+  "1.83::note::stabilized_apis::56ae0b0d",
+  "1.83::note::stabilized_apis::6bcbbdfd",
+  "1.83::note::stabilized_apis::7f126593",
+  "1.83::note::stabilized_apis::7fbdb22c",
+  "1.83::note::stabilized_apis::885cc55d",
+  "1.83::note::stabilized_apis::937b1e8a",
+  "1.83::note::stabilized_apis::96dfb47d",
+  "1.83::note::stabilized_apis::9acb1feb",
+  "1.83::note::stabilized_apis::d48b52e3",
+  "1.83::note::stabilized_apis::eff44e8f",
+  "1.83::note::stabilized_apis::f077599a",
+]
+crate-tier = "std"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `std::io::Error` and matching synthetic `io::Error::new(ErrorKind::..., ...)` (in addition to raw OS errors) is acceptable; `CrossesDevices` (`EXDEV`) and `QuotaExceeded` (`EDQUOT`) require Rust 1.85+"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "strictly distinguishing raw OS errors from synthetic `io::Error::new` values, handling platform-specific syscall loops alongside other raw errno values, or supporting MSRV < 1.83 (< 1.85 for `EXDEV`/`EDQUOT`)"
+before-example = """
+#[cfg(unix)]
+let read_only = err.raw_os_error() == Some(libc::EROFS);
+"""
+after-example = """
+let read_only = err.kind() == std::io::ErrorKind::ReadOnlyFilesystem;
+"""
+
 # ============================================================================
-# C4 Guideline-Only Passports for Rust 1.64..=1.87 (31 entries — type-wall)
+# C4 Guideline-Only Passports for Rust 1.64..=1.87
 # ============================================================================
 
 [[entry]]
@@ -1890,23 +1959,24 @@ fn inspect(svc: &dyn Service) {
 
 [[entry]]
 id = "os-str-display"
-class = "c4"
+class = "c3"
 impact = "medium"
-track = "guideline-only"
-summary = "Use `os_str.display()` (1.87) instead of `os_str.to_string_lossy()` or `Path::new(&os_str).display()` when formatting `OsStr` / `OsString`"
-message = "use `OsStr::display()` instead of `to_string_lossy()` or wrapping in `Path::new(&os_str).display()` when formatting for `Display` output"
+track = "rust-ast"
+summary = "Use `.display()` (`OsStr::display` 1.87 / `Path::display` 1.0) instead of `.to_string_lossy()` in `Display` format arguments"
+message = "use `.display()` (`OsStr::display` stabilized in Rust 1.87; `Path::display` since Rust 1.0) instead of `.to_string_lossy()` in `Display` format arguments to avoid heap allocation on non-UTF-8"
 requires = ["1.87::lib::os_str_display"]
+crate-tier = "std"
+const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `OsStr`/`OsString` and formatted rather than stored as `Cow<'_, str>`"
+check = "verify receiver is `OsStr`/`OsString` (Rust 1.87+) or `Path`/`PathBuf` (Rust 1.0+), not `CStr`/`CString` or a custom type without `.display()`"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "the caller needs a `Cow<'_, str>` string value rather than `Display` formatting"
+keep-when = "receiver is `CStr`/`CString` (no `.display()`), formatting uses `{:?}` (where `OsStr::display()` escapes bytes differently from `to_string_lossy()`), or the `Cow<'_, str>` value is passed to another helper rather than formatted directly"
 before-example = """
 println!("arg: {}", os_str.to_string_lossy());
-println!("path: {}", std::path::Path::new(&os_str).display());
 """
 after-example = """
 println!("arg: {}", os_str.display());
@@ -1914,21 +1984,22 @@ println!("arg: {}", os_str.display());
 
 [[entry]]
 id = "std-fs-set-times"
-class = "c4"
+class = "c1"
 impact = "medium"
-track = "guideline-only"
-summary = "Use `File::set_times` / `FileTimes` (1.75) and `std::fs::set_times` (1.99) instead of the external `filetime` crate"
-message = "use standard `std::fs::File::set_times` / `FileTimes` (Rust 1.75) or `std::fs::set_times` (Rust 1.99) instead of the `filetime` crate"
+track = "rust-ast"
+summary = "Use `File::set_times` / `FileTimes` (1.75) and `std::fs::set_times` / `set_times_nofollow` (1.99) instead of the external `filetime` crate"
+message = "use standard `std::fs::File::set_times` / `FileTimes` (Rust 1.75) or `std::fs::set_times` / `set_times_nofollow` (Rust 1.99) instead of the `filetime` crate"
 requires = ["1.75::lib::file_set_times"]
 crate-tier = "std"
+const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify platform requirements (setting symlink timestamps without following symlinks or nanosecond creation times may still need platform extensions; path-based `std::fs::set_times` requires Rust 1.99+)"
-verified-by = "build"
+check = "verify callers only set timestamps (std `FileTimes` is write-only, unlike `filetime::FileTime`); path-based `std::fs::set_times` and `std::fs::set_times_nofollow` require Rust 1.99+"
+verified-by = "reading"
 behavior = "none"
 semver = "none"
-keep-when = "setting timestamps on symlinks (`set_symlink_file_times`) or supporting MSRV < 1.75 (or < 1.99 for path-based `fs::set_times`)"
+keep-when = "reading/comparing `FileTime` metadata values (std `FileTimes` is write-only), setting creation time where unsupported, or supporting MSRV < 1.75 (or < 1.99 for path-based `std::fs::set_times` / `set_times_nofollow`)"
 before-example = """
 filetime::set_file_handle_times(&file, None, Some(mtime))?;
 """
@@ -2030,3 +2101,27 @@ panic-overflow = "allocates directly on the heap without staging `[0; N]` on the
 evaluation-count = "same"
 type-inference = "same"
 const-eval = "not const"
+
+[[entry]]
+id = "io-error-downcast"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `err.downcast::<E>()` (1.79) instead of `err.into_inner().and_then(|e| e.downcast::<E>().ok())`"
+message = "use `std::io::Error::downcast::<E>()` (Rust 1.79) to recover an owned custom payload `E` directly while preserving the original `io::Error` on mismatch"
+requires = ["1.79::lib::io_error_downcast"]
+crate-tier = "std"
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `std::io::Error` and callers want owned `E` (unboxed) rather than `Box<E>`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "callers require `Box<E>` without unboxing, or supporting MSRV < 1.79"
+before-example = """
+let custom: MyErr = *err.into_inner().unwrap().downcast::<MyErr>().unwrap();
+"""
+after-example = """
+let custom: MyErr = err.downcast::<MyErr>().unwrap();
+"""

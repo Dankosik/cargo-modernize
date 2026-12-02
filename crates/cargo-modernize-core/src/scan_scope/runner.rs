@@ -559,7 +559,7 @@ pub(super) fn run_manifest_file_scan(
     ws: &WorkspaceModel,
     all_manifest_rules: &[ManifestRuleSpec],
     config: &EffectiveConfig,
-    crate_root_lints: &HashMap<PathBuf, Vec<String>>,
+    crate_root_lints: &HashMap<PathBuf, (Vec<String>, Vec<String>)>,
     acc: &mut ScanAccumulator,
 ) {
     let raw_owned = match read_bounded_utf8(&task.disk_path, MAX_FILE_BYTES) {
@@ -606,9 +606,11 @@ pub(super) fn run_manifest_file_scan(
         }
     }
 
-    let root_lints = crate_root_lints
+    let (root_lints, root_lint_files) = crate_root_lints
         .get(&task.disk_path)
-        .map_or(&[][..], Vec::as_slice);
+        .map_or((&[][..], &[][..]), |(lints, files)| {
+            (lints.as_slice(), files.as_slice())
+        });
     let target_in = TargetManifestInput {
         is_workspace_root: task.is_workspace_root,
         is_workspace_member: task.is_workspace_member,
@@ -616,6 +618,7 @@ pub(super) fn run_manifest_file_scan(
         msrv_reliable: task.msrv_reliable,
         effective_edition: task.effective_edition,
         unconditional_crate_root_lints: root_lints,
+        crate_root_lint_files: root_lint_files,
     };
 
     if !off_rules.is_empty() {

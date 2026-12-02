@@ -58,6 +58,50 @@ pub fn negative_non_vec_bytes(raw: Bytes, other: &Bytes, resp: &Response) -> (St
     (a, b, c, d, from_borrowed_field, e)
 }
 
+pub fn positive_self_shadow(buf: Vec<u8>) -> usize {
+    let buf = String::from_utf8_lossy_owned(buf); //~ from-utf8-lossy-owned
+    buf.len()
+}
+
+const CONST_ARR: [u8; 4] = *b"test";
+static STATIC_ARR: [u8; 4] = *b"test";
+
+pub struct CmdOutput {
+    pub stdout: Vec<u8>,
+}
+
+pub fn positive_field_tail(o: CmdOutput) -> String {
+    String::from_utf8_lossy_owned(o.stdout) //~ from-utf8-lossy-owned
+}
+
+pub fn negative_liveness_and_consts(
+    buf: Vec<u8>,
+    buf2: Vec<u8>,
+    buf3: Vec<u8>,
+    buf4: Vec<u8>,
+    o: CmdOutput,
+    cond: bool,
+) -> (Vec<String>, String, usize, String, usize, String, String, String, usize, String, String) {
+    let mut out = Vec::new();
+    for _ in 0..2 {
+        out.push(String::from_utf8_lossy(&buf).into_owned());
+    }
+    let outer_if = if cond {
+        String::from_utf8_lossy(&buf2).into_owned()
+    } else {
+        String::new()
+    };
+    let outer_len = buf2.len();
+    let (same_stmt, same_len) = (String::from_utf8_lossy(&buf3).into_owned(), buf3.len());
+    let f = || String::from_utf8_lossy(&buf4).into_owned();
+    let (c1, c2) = (f(), f());
+    let field_s = String::from_utf8_lossy(&o.stdout).into_owned();
+    let field_len = o.stdout.len();
+    let from_const = String::from_utf8_lossy(&CONST_ARR).into_owned();
+    let from_static = String::from_utf8_lossy(&STATIC_ARR).into_owned();
+    (out, outer_if, outer_len, same_stmt, same_len, c1, c2, field_s, field_len, from_const, from_static)
+}
+
 pub fn negative(slice: &[u8], buf: Vec<u8>) -> (std::borrow::Cow<'_, str>, String, String, String, Vec<u8>) {
     let cow = String::from_utf8_lossy(slice);
     let borrowed_owned = String::from_utf8_lossy(slice).into_owned();
