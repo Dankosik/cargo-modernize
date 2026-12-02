@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-02
+
+### Fixed
+
+- **`from-utf8-lossy-owned` false-positive guards**:
+  - Rejects stack arrays (`let buf = [0u8; 12]`, `to_{be,le,ne}_bytes()`), byte literals, references, slices, `.bytes()`, and non-`Vec<u8>` closure parameters while preserving owned/destructured `Vec<u8>` findings.
+  - Rejects moving fields out of borrowed or shared receivers (`&self.body`, `&mut self.body`, `&resp.body` where `resp: &T` / `Arc<T>` / `Rc<T>`, dereferenced or indexed containers).
+- **`duration-units` readability guard**: skips composite additive/subtractive constant expressions (e.g., `Duration::from_secs(4 * 86_400 + 6 * 3_600 + 59 * 60)`) instead of collapsing mixed-unit durations into opaque single-unit literals like `Duration::from_mins(6179)`.
+
 ## [0.2.1] - 2026-11-28
 
 ### Added
