@@ -1018,6 +1018,15 @@ fn guard_cond_mutably_borrows_pat_binding(cond: &SyntaxNode, arm_pat: &SyntaxNod
         {
             return true;
         }
+        if let Some(bin) = ast::BinExpr::cast(desc.clone())
+            && matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+            && let Some(lhs) = bin.lhs()
+            && bound_idents
+                .iter()
+                .any(|b| ast_utils::mentions_ident(lhs.syntax(), b))
+        {
+            return true;
+        }
         if let Some((recv, m, _args)) = ast_utils::match_method_call(&desc) {
             let m_name = strip_raw_ident(m.text());
             let looks_mutating = m_name.ends_with("_mut")

@@ -413,10 +413,10 @@ requires = ["1.98::lib::result_option_map_or_default"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `Option<T>` or `Result<T, E>` and the return type remains inferable without the explicit default literal/constructor"
+check = "verify receiver is `Option<T>` or `Result<T, E>`, the return type implements `Default`, and inference/coercion does not rely on the explicit default literal/constructor"
 verified-by = "build"
 semver = "none"
-keep-when = "receiver is a custom type without `map_or_default`, or removing an explicit concrete default (`0usize`, `String::new()`) causes `E0282` type inference ambiguity"
+keep-when = "receiver is a custom type without `map_or_default`, or removing an explicit concrete default (`0usize`, `String::new()`, `\"\"`) causes `E0282` inference ambiguity or loses deref coercion (`E0277`, e.g. `Option<&String>::map_or(\"\", |s| s)`)"
 clippy-lint = { name = "clippy::map_unwrap_or", relation = "same-fix" }
 before-example = """
 let n = opt.map(|s| s.len()).unwrap_or_default();
@@ -429,7 +429,7 @@ evaluation = "same"
 drop-order = "same"
 panic-overflow = "same"
 evaluation-count = "same"
-type-inference = "removing a concrete default (e.g. `String::new()`, `0usize`, `&[]`) can remove a type-inference anchor and require a turbofish or type annotation (`E0282`)"
+type-inference = "removing a concrete default (e.g. `String::new()`, `0usize`, `\"\"`, `&[]`) can remove a type-inference or deref-coercion anchor (`E0282` / `E0277`, e.g. `Option<&String>::map_or(\"\", |s| s)` requires `&String: Default` without `\"\"`)"
 const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
@@ -488,10 +488,10 @@ requires = ["1.91::lib::round_char_boundary"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify `s` is `&str` and `i` is `usize` (note: `floor_char_boundary` clamps `i > s.len()` to `s.len()`)"
+check = "verify `s` is `&str` and `i` is `usize`"
 verified-by = "build"
 semver = "none"
-keep-when = "out-of-bounds `i > s.len()` must behave differently from clamping to `s.len()`"
+keep-when = "receiver is a custom type without `floor_char_boundary`, or supporting MSRV < 1.91"
 before-example = """
 while i > 0 && !s.is_char_boundary(i) {
     i -= 1;
@@ -501,9 +501,9 @@ after-example = """
 i = s.floor_char_boundary(i);
 """
 [entry.behavior]
-evaluation = "same for `i <= s.len()`"
+evaluation = "same for all `i` (for `i > s.len()`, both return `s.len()`, with `floor_char_boundary` clamping in O(1) instead of decrementing one byte at a time)"
 drop-order = "same"
-panic-overflow = "clamps `i > s.len()` to `s.len()` instead of iterating downward from `i`"
+panic-overflow = "same (never panics or underflows; `floor_char_boundary` clamps `i > s.len()` to `s.len()` in O(1))"
 evaluation-count = "same"
 type-inference = "same"
 const-eval = "same (`str::floor_char_boundary` is `const fn` since Rust 1.91)"

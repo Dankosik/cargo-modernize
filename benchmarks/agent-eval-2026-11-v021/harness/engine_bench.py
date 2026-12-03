@@ -102,6 +102,8 @@ def count_rust_sources(repo_dir: Path) -> dict[str, Any]:
     total_loc = 0
     fixture_files = 0
     fixture_loc = 0
+    vendor_files = 0
+    vendor_loc = 0
     for rel in proc.stdout.splitlines():
         rel = rel.strip()
         if not rel:
@@ -121,6 +123,9 @@ def count_rust_sources(repo_dir: Path) -> dict[str, Any]:
         if rel_path.parts[:2] == ("catalog", "fixtures"):
             fixture_files += 1
             fixture_loc += loc
+        if "vendor" in rel_path.parts:
+            vendor_files += 1
+            vendor_loc += loc
 
     result: dict[str, Any] = {
         "total_rs_files": total_files,
@@ -131,6 +136,11 @@ def count_rust_sources(repo_dir: Path) -> dict[str, Any]:
         result["workspace_non_fixture_loc"] = total_loc - fixture_loc
         result["catalog_fixture_rs_files"] = fixture_files
         result["catalog_fixture_loc"] = fixture_loc
+    if vendor_files > 0:
+        result["non_vendor_rs_files"] = total_files - vendor_files
+        result["non_vendor_loc"] = total_loc - vendor_loc
+        result["vendor_rs_files"] = vendor_files
+        result["vendor_loc"] = vendor_loc
     return result
 
 

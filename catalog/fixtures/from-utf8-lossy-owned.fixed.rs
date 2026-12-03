@@ -149,3 +149,93 @@ pub fn negative_move_analysis_edges(
 
     (n1, n2, n3, n4, n5)
 }
+
+pub fn positive_scalar_query_and_sibling_ref(pair: (Vec<u8>, Vec<u8>)) -> (usize, String, usize) {
+    let (ref first, second) = pair;
+    let len_before = second.len();
+    let owned = String::from_utf8_lossy_owned(second); //~ from-utf8-lossy-owned
+    (first.len(), owned, len_before)
+}
+
+pub fn negative_borrow_aliases_and_borrowed_patterns(
+    buf_closure: Vec<u8>,
+    buf_async: Vec<u8>,
+    buf_trans: Vec<u8>,
+    buf_trim: Vec<u8>,
+    buf_split: Vec<u8>,
+    buf_assign: Vec<u8>,
+    buf_let_ref: Vec<u8>,
+    opt_buf: Option<Vec<u8>>,
+    opt_buf_ref: &Option<Vec<u8>>,
+    vecs: Vec<Vec<u8>>,
+    vecs_slice: &[Vec<u8>],
+    items_slice: &[CmdOutput],
+    opt_item_ref: &Option<CmdOutput>,
+) -> usize {
+    let mut total = 0;
+
+    let get_len = || buf_closure.len();
+    total += String::from_utf8_lossy(&buf_closure).into_owned().len() + get_len();
+
+    let fut = async { buf_async.len() };
+    total += String::from_utf8_lossy(&buf_async).into_owned().len();
+    drop(fut);
+
+    let slice = &buf_trans[..];
+    let sub = &slice[1..];
+    total += String::from_utf8_lossy(&buf_trans).into_owned().len() + sub.len();
+
+    let trimmed = buf_trim.trim_ascii();
+    total += String::from_utf8_lossy(&buf_trim).into_owned().len() + trimmed.len();
+
+    let (head, _) = buf_split.split_at(0);
+    total += String::from_utf8_lossy(&buf_split).into_owned().len() + head.len();
+
+    let mut assigned: &[u8] = &[];
+    assigned = &buf_assign;
+    total += String::from_utf8_lossy(&buf_assign).into_owned().len() + assigned.len();
+
+    let ref borrowed_local = buf_let_ref;
+    total += String::from_utf8_lossy(&borrowed_local).into_owned().len();
+
+    if let Some(ref b) = opt_buf {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    if let Some(b) = opt_buf.as_ref() {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    if let Some(b) = &opt_buf {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    if let Some(b) = opt_buf_ref {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    if let Some(b) = match &opt_buf {
+        Some(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+        None => None,
+    } {
+        total += b.len();
+    }
+    match opt_buf {
+        Some(ref b) => total += String::from_utf8_lossy(&b).into_owned().len(),
+        None => {}
+    }
+    for b in &vecs {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    for b in vecs.iter() {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    for b in vecs_slice {
+        total += String::from_utf8_lossy(&b).into_owned().len();
+    }
+    for item in items_slice {
+        total += String::from_utf8_lossy(&item.stdout).into_owned().len();
+    }
+    match opt_item_ref {
+        Some(item) => total += String::from_utf8_lossy(&item.stdout).into_owned().len(),
+        None => {}
+    }
+
+    total
+}

@@ -73,3 +73,14 @@ pub fn negative_explicit_mut_ref_in_guard(item: Option<i32>) {
         _ => {}
     }
 }
+
+pub fn negative_assignment_in_guard(item: Option<i32>) {
+    match item {
+        Some(mut n) => {
+            if let Some(v) = { n += 1; Some(n) } {
+                let _ = v;
+            }
+        }
+        _ => {}
+    }
+}

@@ -910,7 +910,7 @@ fn preserve_multiday_hour_factors(arg: &SyntaxNode, secs: u128) -> Option<String
 }
 
 fn is_opaque_multiday_product(arg: &SyntaxNode, secs: u128) -> bool {
-    if secs < 86_400 {
+    if secs <= 86_400 {
         return false;
     }
     let mul_count = arg
@@ -920,7 +920,24 @@ fn is_opaque_multiday_product(arg: &SyntaxNode, secs: u128) -> bool {
                 .is_some_and(|b| b.op_kind() == Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul)))
         })
         .count();
-    mul_count >= 3
+    if mul_count >= 3 {
+        return true;
+    }
+    // Preserve multi-day products written with `86_400` (seconds/day) or reordered day/year
+    // chains like `3600 * 24 * 7` instead of folding them into opaque hour totals (`168`).
+    if mul_count >= 1 && expr_has_const_factor(arg, &[86_400]) {
+        return true;
+    }
+    mul_count >= 2 && expr_has_const_factor(arg, &[24, 365])
+}
+
+fn expr_has_const_factor(arg: &SyntaxNode, targets: &[u128]) -> bool {
+    arg.descendants().any(|node| {
+        node.kind() == SyntaxKind::LITERAL
+            && eval_const_int_typed(&node, ConstIntTy::U64)
+                .and_then(|e| e.value.as_u128())
+                .is_some_and(|v| targets.contains(&v))
+    })
 }
 
 // ============================================================================
