@@ -318,3 +318,54 @@ fn fix_rejects_invalid_flag_combinations() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn fix_rolls_back_earlier_files_when_later_file_in_pass_errors() {
+    use std::os::unix::fs::symlink;
+
+    let parent = TempDir::new().unwrap();
+    let outside_file = parent.path().join("outside.rs");
+    let outside_orig =
+        "pub fn ext() -> std::time::Duration { std::time::Duration::from_secs(60) }\n";
+    write_file_all(&outside_file, outside_orig);
+
+    let ws_dir = parent.path().join("ws");
+    write_file_all(
+        &ws_dir.join("Cargo.toml"),
+        r#"[package]
+name = "partial-rollback-test"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+"#,
+    );
+    write_file_all(
+        &ws_dir.join("src/lib.rs"),
+        "pub mod a_ok;\npub mod z_escaped;\n",
+    );
+    let a_orig =
+        "pub fn ok_fn() -> std::time::Duration { std::time::Duration::from_secs(5 * 60) }\n";
+    write_file_all(&ws_dir.join("src/a_ok.rs"), a_orig);
+    symlink(&outside_file, ws_dir.join("src/z_escaped.rs")).expect("create symlink");
+
+    let (code, _stdout, stderr) = run_cmd(&ws_dir, &["--fix"]);
+    assert_eq!(
+        code, 2,
+        "expected exit 2 on mid-pass symlink escape; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("escapes workspace root"),
+        "expected escape error in stderr:\n{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(ws_dir.join("src/a_ok.rs")).unwrap(),
+        a_orig,
+        "src/a_ok.rs written earlier in the same pass MUST be rolled back byte-for-byte"
+    );
+    assert_eq!(
+        fs::read_to_string(&outside_file).unwrap(),
+        outside_orig,
+        "external file outside workspace root must remain untouched"
+    );
+}

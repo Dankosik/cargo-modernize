@@ -24,6 +24,9 @@ pub struct GuidelinesFilter {
     pub impact: Option<RuleImpact>,
     /// Optional detection class filter (`c1` | `c3` | `c4`).
     pub class: Option<RuleClass>,
+    /// Optional per-member `(msrv, edition)` bounds for heterogeneous workspaces: when non-empty,
+    /// a guideline is eligible iff at least one member pair satisfies both its `since` and `edition`.
+    pub member_bounds: Vec<(Option<RustMinorVersion>, Option<RustEdition>)>,
     /// Include `status = "preview"` entries (default `true` for guidelines knowledge index).
     pub include_preview: bool,
 }
@@ -54,19 +57,34 @@ fn guideline_matches_filters(
     if !filter.include_preview && status == RuleStatus::Preview {
         return false;
     }
-    if let Some(max_msrv) = filter.msrv
-        && since > max_msrv
-    {
-        return false;
+    if !filter.member_bounds.is_empty() {
+        let any_member_matches = filter.member_bounds.iter().any(|&(m_msrv, m_ed)| {
+            let eff_msrv = filter.msrv.or(m_msrv);
+            let eff_ed = filter.edition.or(m_ed);
+            let msrv_ok = eff_msrv.is_none_or(|max_msrv| since <= max_msrv);
+            let ed_ok = eff_ed
+                .zip(edition)
+                .is_none_or(|(target_ed, req_ed)| target_ed >= req_ed);
+            msrv_ok && ed_ok
+        });
+        if !any_member_matches {
+            return false;
+        }
+    } else {
+        if let Some(max_msrv) = filter.msrv
+            && since > max_msrv
+        {
+            return false;
+        }
+        if let Some(target_ed) = filter.edition
+            && let Some(req_ed) = edition
+            && target_ed < req_ed
+        {
+            return false;
+        }
     }
     if let Some(min_since) = filter.since
         && since < min_since
-    {
-        return false;
-    }
-    if let Some(target_ed) = filter.edition
-        && let Some(req_ed) = edition
-        && target_ed < req_ed
     {
         return false;
     }
@@ -384,14 +402,36 @@ pub fn render_guidelines_text(rows: &[GuidelineRow], filter: &GuidelinesFilter) 
 
 fn format_scope_desc(filter: &GuidelinesFilter) -> String {
     let mut scope_parts = Vec::new();
-    if let Some(m) = filter.msrv {
-        scope_parts.push(format!("msrv <= {m}"));
+    if filter.member_bounds.len() > 1 {
+        let mut pairs = Vec::with_capacity(filter.member_bounds.len());
+        for &(m, ed) in &filter.member_bounds {
+            let eff_m = filter.msrv.or(m);
+            let eff_ed = filter.edition.or(ed);
+            let desc = match (eff_m, eff_ed) {
+                (Some(mv), Some(e)) => format!("{mv}/ed{}", e.as_str()),
+                (Some(mv), None) => format!("{mv}"),
+                (None, Some(e)) => format!("ed{}", e.as_str()),
+                (None, None) => "any".to_string(),
+            };
+            pairs.push(desc);
+        }
+        scope_parts.push(format!("members: [{}]", pairs.join(", ")));
+    } else {
+        let eff_msrv = filter
+            .msrv
+            .or_else(|| filter.member_bounds.first().and_then(|p| p.0));
+        let eff_ed = filter
+            .edition
+            .or_else(|| filter.member_bounds.first().and_then(|p| p.1));
+        if let Some(m) = eff_msrv {
+            scope_parts.push(format!("msrv <= {m}"));
+        }
+        if let Some(ed) = eff_ed {
+            scope_parts.push(format!("edition <= {}", ed.as_str()));
+        }
     }
     if let Some(s) = filter.since {
         scope_parts.push(format!("since >= {s}"));
-    }
-    if let Some(ed) = filter.edition {
-        scope_parts.push(format!("edition <= {}", ed.as_str()));
     }
     if let Some(imp) = filter.impact {
         scope_parts.push(format!("impact = {}", imp.as_str()));
@@ -491,6 +531,36 @@ mod tests {
         assert!(out.contains("avoids intermediate `a + b - 1` overflow"));
         assert!(out.contains("rounds toward `a`"));
         assert!(out.contains("eliminates TOCTOU"));
-        assert!(out.contains("avoiding stack overflow"));
+        assert!(out.contains("avoid staging `[0; N]` on the stack"));
+    }
+
+    #[test]
+    fn heterogeneous_member_bounds_do_not_synthesize_unreachable_pair() {
+        let filter = GuidelinesFilter {
+            msrv: None,
+            since: Some(RustMinorVersion::new(1, 88)),
+            edition: None,
+            member_bounds: vec![
+                (
+                    Some(RustMinorVersion::new(1, 98)),
+                    Some(RustEdition::Edition2021),
+                ),
+                (
+                    Some(RustMinorVersion::new(1, 85)),
+                    Some(RustEdition::Edition2024),
+                ),
+            ],
+            ..GuidelinesFilter::default()
+        };
+        let rows = list_builtin_guidelines(&filter);
+        let ids: Vec<&str> = rows.iter().map(|e| e.id.as_str()).collect();
+        assert!(
+            ids.contains(&"duration-units"),
+            "1.91 rule with no edition gate must match (1.98, Ed2021): {ids:?}"
+        );
+        assert!(
+            !ids.contains(&"let-chains"),
+            "1.88 + Ed2024 rule cannot run on either (1.98, Ed2021) or (1.85, Ed2024): {ids:?}"
+        );
     }
 }

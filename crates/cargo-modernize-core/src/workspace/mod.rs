@@ -226,26 +226,27 @@ impl WorkspaceModel {
         self.exclude_matcher.is_excluded_rel_unix(&rel_unix)
     }
 
-    /// Fast static-manifest MSRV & edition detection for `guidelines list` without spawning
-    /// `cargo metadata` or scanning dependencies, targets, or standalone nested crates.
-    pub fn detect_guidelines_bounds(
+    /// Fast member-aware `(msrv, edition)` pair discovery for `guidelines list` without spawning
+    /// `cargo metadata`: returns deduplicated per-member pairs so heterogeneous workspaces
+    /// (`1.98/ed2021` + `1.85/ed2024`) never synthesize an unattainable `(1.98, 2024)` combination.
+    pub fn detect_guidelines_member_bounds(
         opts: &DiscoveryOptions,
         selected_packages: &[String],
         need_msrv: bool,
         need_edition: bool,
-    ) -> (Option<RustMinorVersion>, Option<RustEdition>) {
+    ) -> Vec<(Option<RustMinorVersion>, Option<RustEdition>)> {
         if !need_msrv && !need_edition {
-            return (None, None);
+            return Vec::new();
         }
         let Ok((start_dir, nearest_manifest)) = resolve_start_and_manifest(opts) else {
-            return (None, None);
+            return Vec::new();
         };
         let Ok((workspace_root, packages)) = load_static_guideline_packages(&nearest_manifest)
         else {
-            return (None, None);
+            return Vec::new();
         };
         if packages.is_empty() {
-            return (None, None);
+            return Vec::new();
         }
 
         let canon_cwd = opts
@@ -288,13 +289,14 @@ impl WorkspaceModel {
                     .filter(|p| selected_packages.iter().any(|req| req == &p.name))
                     .collect();
                 if !matched.is_empty() {
-                    let max_ed = need_edition
-                        .then(|| matched.iter().map(|p| p.edition).max())
-                        .flatten();
-                    let max_msrv = need_msrv
-                        .then(|| matched.iter().map(|p| p.basis.version).max())
-                        .flatten();
-                    return (max_msrv, max_ed);
+                    let mut pairs = BTreeSet::new();
+                    for p in matched {
+                        pairs.insert((
+                            need_msrv.then_some(p.basis.version),
+                            need_edition.then_some(p.edition),
+                        ));
+                    }
+                    return pairs.into_iter().collect();
                 }
             }
             packages.iter().collect()
@@ -302,13 +304,12 @@ impl WorkspaceModel {
             selected
         };
 
-        let max_ed = if need_edition {
-            pkgs.iter().map(|p| p.edition).max()
-        } else {
-            None
-        };
         if !need_msrv {
-            return (None, max_ed);
+            let mut pairs = BTreeSet::new();
+            for p in &pkgs {
+                pairs.insert((None, need_edition.then_some(p.edition)));
+            }
+            return pairs.into_iter().collect();
         }
 
         let vcs_root = find_vcs_root(&workspace_root);
@@ -322,18 +323,30 @@ impl WorkspaceModel {
             cached_rustc: &mut cached_rustc,
             warnings: &mut warnings,
         };
-        let mut max_msrv: Option<RustMinorVersion> = None;
+        let mut pairs = BTreeSet::new();
         for pkg in &pkgs {
-            let Ok(basis) = ctx.resolve_package_basis(
-                &pkg.name,
-                &pkg.pkg_dir,
-                pkg.pkg_rv,
-                pkg.publish_is_false,
-            ) else {
-                return (opts.assume_rust_version, max_ed);
-            };
-            max_msrv = Some(max_msrv.map_or(basis.version, |m| m.max(basis.version)));
+            let msrv = ctx
+                .resolve_package_basis(&pkg.name, &pkg.pkg_dir, pkg.pkg_rv, pkg.publish_is_false)
+                .map(|b| b.version)
+                .ok()
+                .or(opts.assume_rust_version);
+            pairs.insert((msrv, need_edition.then_some(pkg.edition)));
         }
+        pairs.into_iter().collect()
+    }
+
+    /// Fast static-manifest MSRV & edition detection for `guidelines list` without spawning
+    /// `cargo metadata` or scanning dependencies, targets, or standalone nested crates.
+    pub fn detect_guidelines_bounds(
+        opts: &DiscoveryOptions,
+        selected_packages: &[String],
+        need_msrv: bool,
+        need_edition: bool,
+    ) -> (Option<RustMinorVersion>, Option<RustEdition>) {
+        let pairs =
+            Self::detect_guidelines_member_bounds(opts, selected_packages, need_msrv, need_edition);
+        let max_msrv = pairs.iter().filter_map(|p| p.0).max();
+        let max_ed = pairs.iter().filter_map(|p| p.1).max();
         (max_msrv, max_ed)
     }
 
@@ -853,6 +866,7 @@ fn build_workspace_manifest_ctx(
             min_workspace_msrv,
             all_msrv_reliable,
             workspace_package_values: BTreeMap::new(),
+            workspace_package_path_values: BTreeMap::new(),
             workspace_dependencies: BTreeMap::new(),
         };
     };
@@ -861,6 +875,7 @@ fn build_workspace_manifest_ctx(
     let has_workspace_table = ws_tbl.is_some();
 
     let mut workspace_package_values = BTreeMap::new();
+    let mut workspace_package_path_values = BTreeMap::new();
     if let Some(wp) = ws_tbl
         .and_then(|w| w.get("package"))
         .and_then(Item::as_table)
@@ -868,6 +883,11 @@ fn build_workspace_manifest_ctx(
         for (k, item) in wp.iter() {
             if let Some(v) = item.as_value() {
                 workspace_package_values.insert(k.to_string(), normalize_toml_value(v));
+                if matches!(k, "license-file" | "readme")
+                    && let Some(raw_path) = v.as_str()
+                {
+                    workspace_package_path_values.insert(k.to_string(), raw_path.to_string());
+                }
             }
         }
     }
@@ -882,6 +902,7 @@ fn build_workspace_manifest_ctx(
         min_workspace_msrv,
         all_msrv_reliable,
         workspace_package_values,
+        workspace_package_path_values,
         workspace_dependencies,
     }
 }

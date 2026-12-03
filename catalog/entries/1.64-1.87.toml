@@ -4,7 +4,7 @@
 # and `xtask export-clippy-candidates`.
 
 # ============================================================================
-# Executable Rust CST Rules (39 rules for 1.64..=1.87)
+# Executable Rust CST Rules (49 rules for 1.64..=1.87)
 # ============================================================================
 
 [[entry]]
@@ -284,19 +284,26 @@ track = "rust-ast"
 summary = "Use `Arc::unwrap_or_clone(x)` / `Rc::unwrap_or_clone(x)` instead of `Arc::try_unwrap(x).unwrap_or_else(|a| (*a).clone())`"
 message = "use `Arc::unwrap_or_clone` / `Rc::unwrap_or_clone` instead of `try_unwrap(...).unwrap_or_else(...)`"
 requires = ["1.76::lib::arc_unwrap_or_clone"]
-confidence = "exact"
+confidence = "check"
 status = "stable"
 default = "on"
-earned = "MachineApplicable"
-behavior = "none"
+check = "verify inner type `T` implements `core::clone::Clone` (not only an inherent `fn clone(&self)`) and that trait vs inherent `clone` dispatch is intended"
+verified-by = "build"
 semver = "none"
-keep-when = "the fallback branch performs extra work beyond cloning the inner value"
+keep-when = "the inner type relies on an inherent `fn clone(&self)` distinct from `Clone::clone`, or the fallback branch performs extra work beyond cloning"
 before-example = """
 let inner = std::sync::Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone());
 """
 after-example = """
 let inner = std::sync::Arc::unwrap_or_clone(arc);
 """
+[entry.behavior]
+evaluation = "calls `Clone::clone(&T)` rather than an inherent `T::clone(&self)` method when both exist"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "requires `T: Clone` bound (`E0277` if only an inherent `clone` method exists)"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "io-read-to-string"
@@ -309,11 +316,10 @@ requires = ["1.65::lib::io_read_to_string"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver implements `std::io::Read` and can be moved by value"
-verified-by = "build"
-behavior = "none"
+check = "verify receiver implements `std::io::Read`, can be moved by value, and dropping a moved local reader on return (instead of at enclosing block exit) is acceptable"
+verified-by = "reading"
 semver = "none"
-keep-when = "the `String` buffer is preallocated with `with_capacity` or reused across multiple reads"
+keep-when = "the `String` buffer is preallocated with `with_capacity`, reused across multiple reads, or the reader's `Drop` timing (e.g. file lock / guard) must stay at block exit"
 before-example = """
 let mut buf = String::new();
 reader.read_to_string(&mut buf)?;
@@ -321,6 +327,13 @@ reader.read_to_string(&mut buf)?;
 after-example = """
 let buf = std::io::read_to_string(reader)?;
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "moves a local `reader` into `std::io::read_to_string`, dropping it before returning rather than at enclosing block exit"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "byte-slice-trim-ascii"
@@ -362,11 +375,10 @@ requires = ["1.86::lib::vec_pop_if"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `Vec<T>`"
+check = "verify receiver is `Vec<T>` and that changing the predicate argument from `&T` to `&mut T` preserves method/trait dispatch (e.g. `DerefMut` or `impl Trait for &T` vs `&mut T`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "receiver is a custom stack type or `VecDeque` (`pop_back_if` is Rust 1.93)"
+keep-when = "receiver is a custom stack type, `VecDeque` (`pop_back_if` is Rust 1.93), or the predicate relies on shared `&T` trait dispatch / borrows `vec` inside the predicate"
 clippy-lint = { name = "clippy::manual_pop_if", relation = "same-fix" }
 before-example = """
 let top = if stack.last().is_some_and(|v| *v > 0) {
@@ -378,6 +390,13 @@ let top = if stack.last().is_some_and(|v| *v > 0) {
 after-example = """
 let top = stack.pop_if(|v| *v > 0);
 """
+[entry.behavior]
+evaluation = "passes `&mut T` instead of `&T` to the predicate; method or trait calls on the closure parameter can resolve differently under `DerefMut` or `&mut T` impls"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "predicate parameter changes from `&T` to `&mut T`"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "nonzero-min-max"
@@ -468,29 +487,31 @@ id = "iter-repeat-n"
 class = "c1"
 impact = "medium"
 track = "rust-ast"
-summary = "Use `core::iter::repeat_n(v, n)` instead of `core::iter::repeat(v).take(n)`"
-message = "use `iter::repeat_n(v, n)` instead of `iter::repeat(v).take(n)` to avoid one redundant clone on the last element"
+summary = "Use `core::iter::repeat_n(v, n)` instead of `core::iter::repeat(v).take(n)` or `(0..n).map(|_| pure_expr)`"
+message = "use `iter::repeat_n(v, n)` instead of `iter::repeat(v).take(n)` (or `(0..n).map(|_| expr)`) to avoid redundant clones or closures"
 requires = ["1.82::lib::iter_repeat_n"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify changing iterator type from `Take<Repeat<T>>` to `RepeatN<T>` is accepted"
+check = "verify changing iterator type to `RepeatN<T>` is accepted; for `(0..n).map(|_| expr)`, also verify `T: Clone` and that eager single construction of `expr` (even when `n == 0` or the iterator is unconsumed) is acceptable"
 verified-by = "build"
 semver = "none"
-keep-when = "an infinite `Repeat<T>` iterator is passed across API boundaries before calling `.take(n)`"
+keep-when = "an infinite `Repeat<T>` iterator crosses API boundaries before `.take(n)`, or in `(0..n).map(|_| expr)` the element type is `!Clone` or construction must remain lazy per yielded item"
 clippy-lint = { name = "clippy::manual_repeat_n", relation = "same-fix" }
 before-example = """
 let xs: Vec<_> = std::iter::repeat(item).take(4).collect();
+let ys: Vec<_> = (0..n).map(|_| String::new()).collect();
 """
 after-example = """
 let xs: Vec<_> = std::iter::repeat_n(item, 4).collect();
+let ys: Vec<_> = core::iter::repeat_n(String::new(), n).collect();
 """
 [entry.behavior]
-evaluation = "same"
+evaluation = "for `repeat(v).take(n)`, same; for `(0..n).map(|_| expr)`, evaluates `expr` eagerly once at iterator construction (even when `n == 0` or the iterator is dropped unconsumed) instead of lazily per item"
 drop-order = "moves `v` directly on the final element instead of cloning `v` and dropping the original"
-panic-overflow = "same"
-evaluation-count = "calls `Clone::clone` `n - 1` times instead of `n` times for `n >= 1`"
-type-inference = "produces `RepeatN<T>` instead of `Take<Repeat<T>>`"
+panic-overflow = "same for `repeat(v).take(n)`; for `(0..n).map(|_| expr)`, any panic in `expr` happens upfront even when `n == 0`"
+evaluation-count = "calls `Clone::clone` `n - 1` times instead of `n` times for `repeat(v).take(n)` (`n >= 1`); for `(0..n).map(|_| expr)`, constructs `expr` once and clones `n - 1` times instead of running the closure `n` times"
+type-inference = "produces `RepeatN<T>` (requires `T: Clone`) instead of `Take<Repeat<T>>` or `Map<Range<usize>, _>`"
 const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
@@ -528,11 +549,10 @@ requires = ["1.80::lib::option_take_if"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `Option<T>`"
+check = "verify receiver is `Option<T>` and that changing the predicate argument from `&T` to `&mut T` preserves method/trait dispatch (e.g. `DerefMut` or `impl Trait for &T` vs `&mut T`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "the predicate only inspects a shared reference and a mutable borrow cannot be taken"
+keep-when = "the predicate relies on shared `&T` trait dispatch, captures `opt` while borrowing it mutably, or a mutable borrow cannot be taken"
 before-example = """
 let taken = if opt.as_ref().is_some_and(|x| *x > 5) {
     opt.take()
@@ -543,6 +563,13 @@ let taken = if opt.as_ref().is_some_and(|x| *x > 5) {
 after-example = """
 let taken = opt.take_if(|x| *x > 5);
 """
+[entry.behavior]
+evaluation = "passes `&mut T` instead of `&T` to the predicate; method or trait calls on the closure parameter can resolve differently under `DerefMut` or `&mut T` impls"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "predicate parameter changes from `&T` to `&mut T`"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "c-str-literals"
@@ -616,12 +643,12 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "method-chaining on an existing `Path` value is preferred"
+keep-when = "argument implements only `AsRef<OsStr>` (not `AsRef<Path>`, `E0277`), is a `&mut` reference moved by value (`E0382`), or method-chaining on an existing `Path` value is preferred (non-literal path arguments are automatically downgraded to `check`)"
 before-example = """
-let ok = std::path::Path::new(p).try_exists()?;
+let ok = std::path::Path::new("config.toml").try_exists()?;
 """
 after-example = """
-let ok = std::fs::exists(p)?;
+let ok = std::fs::exists("config.toml")?;
 """
 
 [[entry]]
@@ -742,11 +769,10 @@ requires = ["1.73::lib::local_key_cell_methods"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `std::thread::LocalKey<Cell<T>>` or `LocalKey<RefCell<T>>`"
-verified-by = "build"
-behavior = "none"
+check = "verify receiver is `std::thread::LocalKey<Cell<T>>` or `LocalKey<RefCell<T>>`; for `.set(...)`, also verify skipping the `thread_local!` lazy initializer on first access is acceptable"
+verified-by = "reading"
 semver = "none"
-keep-when = "supporting MSRV < 1.73 or the closure operates on a non-`Cell`/non-`RefCell` `LocalKey`"
+keep-when = "supporting MSRV < 1.73, the closure operates on a non-`Cell`/non-`RefCell` `LocalKey`, or `KEY.with(|c| c.set(v))` relies on running a side-effecting `thread_local!` initializer before overwriting"
 before-example = """
 let v = COUNTER.with(|c| c.get());
 STATE.with(|s| s.borrow_mut().push(item));
@@ -755,6 +781,13 @@ after-example = """
 let v = COUNTER.get();
 STATE.with_borrow_mut(|s| s.push(item));
 """
+[entry.behavior]
+evaluation = "`LocalKey::set(v)` initializes the thread-local directly with `v` without running the `thread_local!` initializer expression on first access, unlike `KEY.with(|c| c.set(v))` which runs the initializer first"
+drop-order = "for `LocalKey::set(v)` on an uninitialized slot, the default initializer value is never constructed or dropped"
+panic-overflow = "for `LocalKey::set(v)`, a panic in the `thread_local!` initializer will not occur on first write"
+evaluation-count = "same for `.get()` / `.take()` / `.replace()` / `.with_borrow*()`"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "offset-of-macro"
@@ -818,7 +851,7 @@ default = "on"
 earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
-keep-when = "strict write-only (`O_WRONLY` without `.read(true)`) permissions or extra `OpenOptions` flags (e.g. `.mode(...)`) are required, or MSRV < 1.77"
+keep-when = "strict write-only (`O_WRONLY` without `.read(true)`) permissions, write-only sandbox policies, or extra `OpenOptions` flags (e.g. `.mode(...)`) are required, or MSRV < 1.77 (write-only `OpenOptions` sites are automatically downgraded to `check` because `File::create_new` opens `O_RDWR`)"
 before-example = """
 let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
 """
@@ -994,11 +1027,10 @@ const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify no unsized coercion (e.g. `&[T; N] as *const [T]`) or target type change occurs during the `as` cast"
-verified-by = "build"
-behavior = "none"
+check = "verify no unsized coercion (e.g. `&[T; N] as *const [T]`), target type change, or temporary lifetime extension (`&temp() as *const T` stays alive for the enclosing `let`, whereas `from_ref(&temp())` drops the temporary at the semicolon, creating a dangling pointer)"
+verified-by = "reading"
 semver = "none"
-keep-when = "the `as` cast simultaneously performs unsized coercion or changes the pointee type, or supporting MSRV < 1.76"
+keep-when = "the operand is a temporary value relying on `let` temporary lifetime extension (`&temp() as *const T`), the `as` cast performs unsized coercion or changes pointee type, or supporting MSRV < 1.76"
 clippy-lint = [
   { name = "clippy::borrow_as_ptr", relation = "same-fix" },
   { name = "clippy::ptr_cast_constness", relation = "risk" },
@@ -1011,6 +1043,13 @@ after-example = """
 let p = core::ptr::from_ref(&val);
 let m = core::ptr::from_mut(&mut val);
 """
+[entry.behavior]
+evaluation = "same for place expressions (locals, fields, derefs, statics)"
+drop-order = "`let p = &temp() as *const T;` extends the temporary's lifetime to the enclosing block, whereas `let p = ptr::from_ref(&temp());` drops `temp()` at the statement end (dangling pointer UB); temporaries are rejected by the detector"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "does not perform unsized or pointee-type coercions"
+const-eval = "same (`core::ptr::from_ref` / `from_mut` are `const fn` since Rust 1.76)"
 
 [[entry]]
 id = "waker-noop"
@@ -1266,7 +1305,7 @@ let read_only = err.kind() == std::io::ErrorKind::ReadOnlyFilesystem;
 """
 
 # ============================================================================
-# C4 Guideline-Only Passports for Rust 1.64..=1.87
+# C4 Guideline-Only Passports for Rust 1.64..=1.87 (30 entries — type-wall)
 # ============================================================================
 
 [[entry]]
@@ -1974,7 +2013,7 @@ check = "verify receiver is `OsStr`/`OsString` (Rust 1.87+) or `Path`/`PathBuf` 
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "receiver is `CStr`/`CString` (no `.display()`), formatting uses `{:?}` (where `OsStr::display()` escapes bytes differently from `to_string_lossy()`), or the `Cow<'_, str>` value is passed to another helper rather than formatted directly"
+keep-when = "receiver is `CStr`/`CString` (no `.display()`), formatting uses `{:?}` (escapes bytes differently) or width/alignment/precision specifiers like `{:10}` / `{:.2}` (Windows `Wtf8::fmt` can split/pad unpaired surrogates differently from `to_string_lossy()`), or the `Cow<'_, str>` value is passed to another helper rather than formatted directly"
 before-example = """
 println!("arg: {}", os_str.to_string_lossy());
 """
@@ -2074,14 +2113,14 @@ id = "new-zeroed-uninit-alloc"
 class = "c4"
 impact = "high"
 track = "guideline-only"
-summary = "Use `Box::new_uninit` (1.82), `Box::write` (1.87), and `Box::new_zeroed` / `new_zeroed_slice` (1.92) instead of stack `Box::new([0; N])` or raw `alloc_zeroed`"
-message = "use `Box`/`Rc`/`Arc` `new_uninit` (1.82), `Box::write` (1.87), and `new_zeroed` / `new_zeroed_slice` (1.92) to initialize large heap allocations directly without stack overflow or raw `alloc_zeroed`"
+summary = "Use `Box::new_uninit` (1.82), `Box::write` (1.87), and `Box::new_zeroed` / `new_zeroed_slice` (1.92) to initialize heap slots in place or zero-initialize directly without `vec![0; n].into_boxed_slice()` or raw `alloc_zeroed`"
+message = "use `Box`/`Rc`/`Arc` `new_uninit` (1.82), `Box::write` (1.87), and `new_zeroed` / `new_zeroed_slice` (1.92) for safe uninitialized/zeroed heap allocation (initialize large structs field-by-field or via `new_zeroed` rather than passing a large value by value)"
 requires = ["1.82::lib::new_uninit"]
 crate-tier = "alloc"
 confidence = "check"
 status = "stable"
 default = "on"
-check = "note `Box::new_uninit().write(v)` invokes `MaybeUninit::write` returning `&mut T`; use `Box::write(Box::new_uninit(), v)` (1.87+) for safe `Box<T>` ownership, and `new_zeroed_slice` (1.92+) only for all-zeros-valid types"
+check = "note `Box::new_uninit().write(v)` invokes `MaybeUninit::write` returning `&mut T`, while `Box::write(Box::new_uninit(), v)` (1.87+) returns `Box<T>` (passing a large `v` by value can still stage `v` on the stack unless initialized in place via `new_zeroed` or field writes); use `new_zeroed` / `new_zeroed_slice` (1.92+) only for all-zeros-valid types"
 verified-by = "reading"
 semver = "none"
 keep-when = "supporting MSRV < 1.82 (or < 1.87 for `Box::write`, < 1.92 for `new_zeroed_slice`) or initializing small values where `Box::new` is already inlined"
@@ -2089,15 +2128,16 @@ before-example = """
 let buf = vec![0u8; n].into_boxed_slice();
 """
 after-example = """
-let mut slot = Box::<Big>::new_uninit();
-let boxed: Box<Big> = unsafe { slot.as_mut_ptr().write(Big::new()); slot.assume_init() }; // 1.82
-// Rust 1.87+: let boxed: Box<Big> = Box::write(Box::new_uninit(), Big::new());
+// Rust 1.82+: zero-initialize or write fields in place through `slot.as_mut_ptr()`
+let mut slot = Box::<[u8; 65536]>::new_zeroed();
+let boxed: Box<[u8; 65536]> = unsafe { slot.assume_init() };
+// Rust 1.87+ (small/moderate values): let boxed: Box<Header> = Box::write(Box::new_uninit(), Header::new());
 // Rust 1.92+: let buf: Box<[u8]> = unsafe { Box::<[u8]>::new_zeroed_slice(n).assume_init() };
 """
 [entry.behavior]
 evaluation = "same after initialization"
 drop-order = "same"
-panic-overflow = "allocates directly on the heap without staging `[0; N]` on the stack, avoiding stack overflow on large `N`"
+panic-overflow = "`new_zeroed` / `new_zeroed_slice` and in-place pointer initialization avoid staging `[0; N]` on the stack; note that passing a large value by value into `Box::write` / `ptr::write` does not guarantee stack-copy elision"
 evaluation-count = "same"
 type-inference = "same"
 const-eval = "not const"

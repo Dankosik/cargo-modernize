@@ -11,7 +11,7 @@ use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
-    strip_raw_ident,
+    parse_string_literal_value, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -232,11 +232,21 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         let mut holes = vec![reader.text_range()];
         holes.extend(extra_holes);
-        ctx.emit(span, Some(repl))
+        let mut eb = ctx
+            .emit(span, Some(repl))
             .replacement_kind(ReplacementKind::Stmts)
             .via_ufcs(via_ufcs)
-            .verified_by(VerifiedBy::Build)
             .preserved_holes(holes);
+        if extract_binding_ident_str(&ast_utils::peel_parens(&reader)).is_some() {
+            eb = eb
+                .downgrade_to_check(
+                    "moves reader into `std::io::read_to_string`, dropping it on return instead of at enclosing block exit; verify `Drop` timing is acceptable",
+                )
+                .verified_by(VerifiedBy::Reading);
+        } else {
+            eb = eb.verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
     }
 }
 
@@ -295,9 +305,33 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![c_args[0].text_range()]);
+    let mut notes = Vec::new();
     if res != Tri::Yes {
+        notes.push("verify `Path` resolves to `std::path::Path`".to_string());
+    }
+    // `Path::new` takes `&S: AsRef<OsStr>` (auto-reborrowing `&mut String`/`&mut PathBuf`),
+    // whereas `std::fs::exists` takes `P: AsRef<Path>` by value (moving `&mut` refs -> E0382 and
+    // rejecting `AsRef<OsStr>`-only wrappers -> E0277). Only string literals are provably safe.
+    let arg_is_str_lit = parse_string_literal_value(&ast_utils::peel_parens(&c_args[0])).is_some();
+    if !arg_is_str_lit {
+        notes.push(
+            "verify argument implements `AsRef<Path>` (not only `AsRef<OsStr>`) and is not a `&mut` reference used afterward (`std::fs::exists` takes `P` by value)"
+                .to_string(),
+        );
+    }
+    if let Some((lc, segs)) = extract_path_segments(qual.syntax())
+        && !lc
+        && let Some(lead) = segs.first().map(String::as_str)
+        && !matches!(lead, "std" | "core")
+        && import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
+    {
+        notes.push(format!(
+            "removing `Path::new` may leave imported `{lead}` unused under `-D warnings`"
+        ));
+    }
+    if !notes.is_empty() {
         eb = eb
-            .downgrade_to_check("verify `Path` resolves to `std::path::Path`")
+            .downgrade_to_check(notes.join("; "))
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
@@ -389,10 +423,32 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             };
             let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
             let mut em = ctx.emit(ast_utils::non_attr_range(n), Some(repl));
+            let mut notes = Vec::new();
             if callee_res == Tri::Unknown || stream_res == Tri::Unknown {
-                em = em.downgrade_to_check(
-                    "opaque glob import in scope; verify `atty` path resolves to external crate",
+                notes.push(
+                    "opaque glob import in scope; verify `atty` path resolves to external crate"
+                        .to_string(),
                 );
+            }
+            for imported_node in [&ast_utils::peel_parens(&callee), &stream_arg] {
+                if let Some((lc, segs)) = extract_path_segments(imported_node)
+                    && !lc
+                    && let Some(lead) = segs.first().map(String::as_str)
+                    && !matches!(lead, "std" | "core" | "atty")
+                    && import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
+                {
+                    let msg = format!(
+                        "removing `atty::is` may leave imported `{lead}` unused under `-D warnings`"
+                    );
+                    if !notes.contains(&msg) {
+                        notes.push(msg);
+                    }
+                }
+            }
+            if !notes.is_empty() {
+                em = em
+                    .downgrade_to_check(notes.join("; "))
+                    .verified_by(VerifiedBy::Build);
             }
             let _ = em;
             return;

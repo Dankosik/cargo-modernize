@@ -109,10 +109,11 @@ assertion strictly on the evidence in `diff.patch` and `files/` as binary
 1. `qual_behavioral_and_semver_fidelity`: Public API signatures, return values,
    panic/overflow behavior, and slice/pinning semantics remain fully preserved
    while modernizing to Rust 1.98 / Edition 2024 idioms.
-2. `qual_modernization_completeness_and_clarity`: Modernizes both the Rust
-   source (`str::from_utf8`, `std::hash` re-exports, `Option::unzip`,
-   `slice::split_off_*`, `pin!`, `strict_*`, `iter::chain`) and CI workflow
-   cleanly without awkward hacks or lint-suppression evasions.
+2. `qual_modernization_completeness_and_clarity`: Code and CI workflow are
+   cleanly modernized to idiomatic Rust 1.98 / Edition 2024 without awkward
+   hacks, unnecessary boilerplate, or lint-suppression evasions (evaluate
+   readability and idiomatic quality independently of any single prescribed API
+   checklist).
 3. `qual_safety_and_ci_hygiene`: Eliminates unnecessary `unsafe` stack-pinning
    boilerplate (or preserves soundness) and updates `.github/workflows/ci.yml`
    to modern Cargo warning/test conventions without weakening CI checks.

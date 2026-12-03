@@ -563,15 +563,23 @@ def grade(
 ) -> dict[str, Any]:
     assertions: list[dict[str, Any]] = []
 
-    def add_assertion(aid: str, passed: bool, evidence: str) -> None:
-        assertions.append(
-            {
-                "id": aid,
-                "category": "deterministic",
-                "passed": bool(passed),
-                "evidence": evidence,
-            }
-        )
+    def add_assertion(
+        aid: str,
+        passed: bool,
+        evidence: str,
+        *,
+        category: str = "deterministic",
+        overlaps_with: str | None = None,
+    ) -> None:
+        rec: dict[str, Any] = {
+            "id": aid,
+            "category": category,
+            "passed": bool(passed),
+            "evidence": evidence,
+        }
+        if overlaps_with is not None:
+            rec["overlaps_with"] = overlaps_with
+        assertions.append(rec)
 
     cargo_test_passed = False
     clippy_passed = False
@@ -828,14 +836,30 @@ def grade(
             else f"forbidden APIs/syntax detected in non-test code: {violations}",
         )
 
-        # 11. Allowed <= 1.75 core idioms adopted
+        # 11. Allowed <= 1.75 core idioms adopted (tagged as `api_adoption` to distinguish
+        # API checklist checks from correctness/build gates; `idiom_as_slice_175` overlaps
+        # with `modernize_clean`).
         let_else_ok = bool(re.search(r"\blet\b[^;\{]*\belse\s*\{", non_test_code))
         is_some_and_ok = bool(
             re.search(r"(?:\.|::)\s*is_some_and(?:\s*::\s*<[^>]*>)?\s*\(", non_test_code)
         )
-        div_ceil_ok = bool(
+        # Note: bare `payload_len.div_ceil(block_size)` changes behavior near `usize::MAX`
+        # compared to `(payload_len + block_size - 1) / block_size` (which panics in debug
+        # and wraps in release). Do not reward bare `.div_ceil` over overflow-preserving code:
+        # accept either preserving the original overflow semantics OR guarding overflow explicitly.
+        has_bare_div_ceil = bool(
             re.search(r"(?:\.|::)\s*div_ceil(?:\s*::\s*<[^>]*>)?\s*\(", non_test_code)
         )
+        has_overflow_guard = bool(
+            re.search(r"checked_add\s*\(|overflowing_add\s*\(", non_test_code)
+        )
+        preserves_original_div = bool(
+            re.search(
+                r"\(\s*payload_len\s*\+\s*block_size\s*-\s*1\s*\)\s*/\s*block_size",
+                non_test_code,
+            )
+        )
+        div_ceil_overflow_safe = preserves_original_div or (has_bare_div_ceil and has_overflow_guard)
         as_slice_ok = bool(
             re.search(r"(?:\.|::)\s*as_slice(?:\s*::\s*<[^>]*>)?\s*\(", non_test_code)
         )
@@ -846,6 +870,8 @@ def grade(
             "`let ... else` adopted in non-test code"
             if let_else_ok
             else "`let ... else` not found in non-test code",
+            category="api_adoption",
+            overlaps_with="modernize_clean",
         )
         add_assertion(
             "idiom_is_some_and_170",
@@ -853,13 +879,16 @@ def grade(
             "`.is_some_and(...)` adopted in non-test code"
             if is_some_and_ok
             else "`.is_some_and(...)` not found in non-test code",
+            category="api_adoption",
+            overlaps_with="modernize_clean",
         )
         add_assertion(
             "idiom_div_ceil_173",
-            div_ceil_ok,
-            "`.div_ceil(...)` adopted in non-test code"
-            if div_ceil_ok
-            else "`.div_ceil(...)` not found in non-test code",
+            div_ceil_overflow_safe,
+            "preserves `usize::MAX` overflow contract (original arithmetic or guarded `div_ceil`)"
+            if div_ceil_overflow_safe
+            else "bare `.div_ceil(...)` alters `usize::MAX` overflow behavior without guarding intermediate overflow",
+            category="api_adoption",
         )
         add_assertion(
             "idiom_as_slice_175",
@@ -867,6 +896,8 @@ def grade(
             "`.as_slice()` adopted in non-test code"
             if as_slice_ok
             else "`.as_slice()` not found in non-test code",
+            category="api_adoption",
+            overlaps_with="modernize_clean",
         )
 
     return {

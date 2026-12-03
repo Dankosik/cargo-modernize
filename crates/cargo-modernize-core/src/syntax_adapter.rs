@@ -2862,10 +2862,12 @@ fn build_green_from_lexed_output(
 
 /// Parses a complete Rust source text (after stripping UTF-8 BOM if any) using `edition`.
 ///
-/// Builds the `rowan::GreenNode` via `FastGreenBuilder` instead of `ra_ap_syntax::Parse<T>`,
-/// avoiding `ParseNodeDropper`'s 100 ms deferred-drop memory retention thread,
-/// `ra_ap_syntax::validation::validate`'s extra full red-tree pass, and `NodeCache`'s recursive
-/// `node_hash` rehashing.
+/// Builds the `rowan::GreenNode` directly via `FastGreenBuilder` instead of going through
+/// `ra_ap_syntax::SourceFile::parse` / `Parse<T>`, avoiding `ParseNodeDropper`'s background drop
+/// thread (which drains queued green trees and sleeps 100 ms between batches), skipping
+/// `Parse::errors()`'s post-parse `ra_ap_syntax::validation::validate` red-tree pass, and
+/// replacing `rowan::NodeCache`'s per-file hash-table deduplication (and recursive `node_hash` on
+/// rehash) with direct-mapped token/1-child caches.
 pub(crate) fn parse_source_file(body: &str, edition: RustEdition) -> ParsedSource {
     let ra_ed = edition.to_ra();
     let lexed = LexedStr::new(ra_ed, body);

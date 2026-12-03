@@ -7,7 +7,7 @@ use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, apply_dep_rename, extract_path_segments,
     resolve_path_at_in_context,
 };
-use crate::syntax_adapter::ast::HasLoopBody;
+use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils, is_any_literal_node,
     is_float_literal_node, is_noise_kind, non_noise_tokens, parse_int_literal_node,
@@ -108,17 +108,23 @@ pub(crate) fn eval_resolves_to_node(
     }
 }
 
-/// Pure value expression: guaranteed side-effect-free, panic-free, and non-`Drop`-calling
-/// (literals, paths, references to pure values, tuples/arrays/struct literals of pure values,
-/// pure tuple-struct / enum-variant constructors, and zero-argument value `Type::new()` / `Type::default()`).
+/// Strictly pure value expression: guaranteed side-effect-free, panic-free, and safe to evaluate
+/// eagerly without changing `Drop` order (literals, uppercase unit/enum-variant paths, immutable
+/// references to pure values, tuples/arrays of pure values, literal prefix ops, and `Some`/`Ok`/`Err`
+/// wrappers over pure values). Never treats arbitrary local bindings, struct literals, or user
+/// `Type::new()` / `Type::default()` calls as pure.
 pub(crate) fn is_pure_value_expr(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     match n.kind() {
-        SyntaxKind::LITERAL | SyntaxKind::PATH_EXPR | SyntaxKind::PATH => true,
-        SyntaxKind::REF_EXPR => n
-            .children()
-            .filter(|c| ast::Expr::can_cast(c.kind()))
-            .all(|c| is_pure_value_expr(&c)),
+        SyntaxKind::LITERAL => true,
+        SyntaxKind::PATH_EXPR | SyntaxKind::PATH => is_pure_unit_or_variant_path(&n),
+        SyntaxKind::REF_EXPR => {
+            !n.children_with_tokens()
+                .any(|e| matches!(e.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW))
+                && n.children()
+                    .filter(|c| ast::Expr::can_cast(c.kind()))
+                    .all(|c| is_pure_value_expr(&c))
+        }
         SyntaxKind::TUPLE_EXPR | SyntaxKind::ARRAY_EXPR => n
             .children()
             .filter(|c| ast::Expr::can_cast(c.kind()))
@@ -133,51 +139,25 @@ pub(crate) fn is_pure_value_expr(node: &SyntaxNode) -> bool {
                         .filter(|c| ast::Expr::can_cast(c.kind()))
                         .all(|c| is_any_literal_node(&c)))
         }
-        SyntaxKind::RECORD_EXPR => n
-            .children()
-            .find(|c| c.kind() == SyntaxKind::RECORD_EXPR_FIELD_LIST)
-            .is_some_and(|fl| {
-                fl.children()
-                    .filter(|f| f.kind() == SyntaxKind::RECORD_EXPR_FIELD)
-                    .all(|f| {
-                        f.children()
-                            .filter(|c| ast::Expr::can_cast(c.kind()))
-                            .all(|c| is_pure_value_expr(&c))
-                    })
-            }),
         SyntaxKind::CALL_EXPR => is_pure_value_call_expr(&n),
         _ => false,
     }
 }
 
-fn is_impure_or_shared_identity_type(ty_name: &str) -> bool {
-    matches!(
-        ty_name,
-        "Box"
-            | "Rc"
-            | "Arc"
-            | "Weak"
-            | "Cell"
-            | "RefCell"
-            | "UnsafeCell"
-            | "OnceCell"
-            | "OnceLock"
-            | "LazyCell"
-            | "LazyLock"
-            | "Mutex"
-            | "RwLock"
-            | "Condvar"
-            | "Barrier"
-            | "Instant"
-            | "SystemTime"
-            | "Uuid"
-            | "ThreadRng"
-            | "RandomState"
-            | "DefaultHasher"
-    ) || ty_name.starts_with("Atomic")
-        || ty_name.ends_with("Mutex")
-        || ty_name.ends_with("RwLock")
-        || ty_name.ends_with("Cell")
+fn is_pure_unit_or_variant_path(node: &SyntaxNode) -> bool {
+    let Some((_lc, segs)) = extract_path_segments(node) else {
+        return false;
+    };
+    let Some(last) = segs.last().map(String::as_str) else {
+        return false;
+    };
+    // Only accept uppercase unit-variant / unit-struct paths (e.g. `None`, `MyError::Invalid`)
+    // — never lowercase local owned bindings (like `errors: Vec<String>`) whose move/drop order
+    // changes if lifted into an eager call argument.
+    last.starts_with(|c: char| c.is_ascii_uppercase())
+        && !last
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_pure_value_call_expr(call: &SyntaxNode) -> bool {
@@ -198,19 +178,19 @@ fn is_pure_value_call_expr(call: &SyntaxNode) -> bool {
         .filter(|c| ast::Expr::can_cast(c.kind()))
         .collect();
 
-    if last.starts_with(|c: char| c.is_ascii_uppercase())
-        && !is_impure_or_shared_identity_type(last)
+    // Only stdlib Option/Result tuple-variant wrappers over already-pure arguments;
+    // never trust arbitrary user `Type::new()`, `Type::default()`, or PascalCase functions.
+    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if matches!(last, "Some" | "Ok" | "Err")
+        && (seg_refs.len() == 1
+            || matches!(
+                seg_refs.as_slice(),
+                ["Option" | "Result", _]
+                    | ["core" | "std", "option", "Option", _]
+                    | ["core" | "std", "result", "Result", _]
+            ))
     {
         return args.iter().all(is_pure_value_expr);
-    }
-
-    if args.is_empty()
-        && segs.len() >= 2
-        && matches!(last, "new" | "default")
-        && let Some(ty_seg) = segs.get(segs.len() - 2).map(String::as_str)
-    {
-        return ty_seg.starts_with(|c: char| c.is_ascii_uppercase())
-            && !is_impure_or_shared_identity_type(ty_seg);
     }
 
     false
@@ -365,10 +345,20 @@ pub(crate) fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
 /// - repeated loop iterations (`loop` / `while` / `for` when `var_ident` is outer),
 /// - enclosing closures (moving a captured outer binding turns `Fn`/`FnMut` into `FnOnce`).
 pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+    if !is_ident_unused_after(var_ident, moved_site) {
+        return false;
+    }
+    !has_live_borrow_alias_after(var_ident, moved_site)
+}
+
+fn is_ident_unused_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
     let mut cur = moved_site.clone();
     let mut cur_shadows_in_parent_stmt_list = false;
+    let mut from_match_guard = false;
 
     while let Some(parent) = cur.parent() {
+        let was_from_guard = from_match_guard;
+        from_match_guard = false;
         match parent.kind() {
             SyntaxKind::STMT_LIST => {
                 if !cur_shadows_in_parent_stmt_list {
@@ -481,16 +471,22 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
                         {
                             return true;
                         }
-                    } else if !is_else
-                        && !cond_binds_ident(&cur, var_ident)
-                        && (ie
-                            .then_branch()
-                            .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
-                            || ie.else_branch().is_some_and(|eb| {
-                                ast_utils::mentions_ident(eb.syntax(), var_ident)
-                            }))
-                    {
-                        return false;
+                    } else if !is_else {
+                        // Moving inside the `if` condition: `cond_binds_ident` only shadows
+                        // `var_ident` inside `then_branch`, NEVER inside `else_branch`!
+                        if !cond_binds_ident(&cur, var_ident)
+                            && ie
+                                .then_branch()
+                                .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
+                        {
+                            return false;
+                        }
+                        if ie
+                            .else_branch()
+                            .is_some_and(|eb| ast_utils::mentions_ident(eb.syntax(), var_ident))
+                        {
+                            return false;
+                        }
                     }
                 }
             }
@@ -500,21 +496,41 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
                         .pat()
                         .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident));
                     if ma.guard().is_some_and(|g| g.syntax() == &cur) {
+                        // Pattern bindings are borrowed immutably for the duration of a match guard (E0507 on move).
+                        if arm_binds {
+                            return false;
+                        }
                         if ma
                             .expr()
                             .is_some_and(|e| ast_utils::mentions_ident(e.syntax(), var_ident))
                         {
                             return false;
                         }
-                        if arm_binds {
-                            return true;
-                        }
+                        from_match_guard = true;
                     } else if arm_binds {
                         return true;
                     }
                 }
             }
-            SyntaxKind::MATCH_ARM_LIST => {}
+            SyntaxKind::MATCH_ARM_LIST => {
+                if was_from_guard {
+                    // If a guard evaluates to `false`, subsequent arms still execute and can read `var_ident` (E0382).
+                    let mut next_arm = cur.next_sibling();
+                    while let Some(sib) = next_arm {
+                        if let Some(ma) = ast::MatchArm::cast(sib.clone()) {
+                            let sib_binds = ma
+                                .pat()
+                                .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident));
+                            if !sib_binds && ast_utils::mentions_ident(&sib, var_ident) {
+                                return false;
+                            }
+                        } else if ast_utils::mentions_ident(&sib, var_ident) {
+                            return false;
+                        }
+                        next_arm = sib.next_sibling();
+                    }
+                }
+            }
             SyntaxKind::MATCH_EXPR => {
                 if let Some(me) = ast::MatchExpr::cast(parent.clone())
                     && me.expr().is_some_and(|e| e.syntax() == &cur)
@@ -574,6 +590,113 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
         cur = parent;
     }
     true
+}
+
+/// Checks whether an earlier `let` binding in an enclosing block created a borrow/view referencing
+/// `var_ident` (`let view = &buf;`, `let s = buf.as_slice();`, `let ref view = buf;`) that is
+/// still used after `moved_site` (`E0505`).
+fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+    let site_start = moved_site.text_range().start();
+    let mut cur = moved_site.clone();
+    while let Some(parent) = cur.parent() {
+        match parent.kind() {
+            SyntaxKind::STMT_LIST => {
+                let mut borrow_aliases: Vec<String> = Vec::new();
+                for stmt in parent.children() {
+                    if stmt.text_range().start() >= site_start {
+                        break;
+                    }
+                    let Some(ls) = ast::LetStmt::cast(stmt) else {
+                        continue;
+                    };
+                    let Some(pat) = ls.pat() else { continue };
+                    let Some(init) = ls.initializer() else {
+                        continue;
+                    };
+                    let init_syn = init.syntax();
+                    if pat_binds_ident(pat.syntax(), var_ident) {
+                        // Previous aliases borrowed an older shadowed `var_ident`, not the new binding.
+                        borrow_aliases.clear();
+                    }
+                    if !ast_utils::mentions_ident(init_syn, var_ident) {
+                        continue;
+                    }
+                    let pat_has_ref = pat
+                        .syntax()
+                        .descendants_with_tokens()
+                        .any(|el| el.kind() == SyntaxKind::REF_KW);
+                    if pat_has_ref || expr_may_borrow_ident(init_syn, var_ident) {
+                        collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
+                    }
+                }
+                for alias in borrow_aliases {
+                    if alias != var_ident && !is_ident_unused_after(&alias, moved_site) {
+                        return true;
+                    }
+                }
+                if stmt_list_introduces_before(&parent, &cur, var_ident) {
+                    return false;
+                }
+            }
+            SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::SOURCE_FILE
+            | SyntaxKind::ITEM_LIST => return false,
+            _ => {}
+        }
+        cur = parent;
+    }
+    false
+}
+
+fn expr_may_borrow_ident(expr: &SyntaxNode, var_ident: &str) -> bool {
+    for desc in expr.descendants() {
+        if desc.kind() == SyntaxKind::REF_EXPR && ast_utils::mentions_ident(&desc, var_ident) {
+            return true;
+        }
+        if let Some((recv, m, _args)) = ast_utils::match_method_call(&desc)
+            && ast_utils::mentions_ident(&recv, var_ident)
+            && matches!(
+                strip_raw_ident(m.text()),
+                "as_slice"
+                    | "as_bytes"
+                    | "as_str"
+                    | "as_ref"
+                    | "as_mut"
+                    | "as_ptr"
+                    | "as_mut_ptr"
+                    | "iter"
+                    | "iter_mut"
+                    | "chunks"
+                    | "chunks_exact"
+                    | "windows"
+                    | "split"
+                    | "get"
+                    | "get_mut"
+                    | "first"
+                    | "last"
+                    | "deref"
+                    | "deref_mut"
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_pat_bound_idents(pat: &SyntaxNode, out: &mut Vec<String>) {
+    for desc in pat.descendants() {
+        if let Some(ip) = ast::IdentPat::cast(desc)
+            && let Some(tok) = ip.name().and_then(|n| n.ident_token())
+        {
+            let name = strip_raw_ident(tok.text());
+            if name != "_" && !out.iter().any(|existing| existing == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
 }
 
 fn stmt_list_introduces_before(

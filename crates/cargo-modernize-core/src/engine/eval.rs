@@ -729,7 +729,10 @@ fn compute_applicability(
             allowlisted_pure_macro,
             ..
         } => *allowlisted_pure_macro,
-        FindingOrigin::AttrArg { .. } | FindingOrigin::DocExample { .. } => false,
+        FindingOrigin::AttrArg { .. }
+        | FindingOrigin::DocExample { .. }
+        | FindingOrigin::Manifest
+        | FindingOrigin::Text => false,
     };
 
     let skeleton_clean = !flags.has_inner_expect

@@ -17,7 +17,7 @@ pub(crate) mod syntax_macros;
 
 use crate::context::{FileContext, NodeEffectiveContext, TargetKind};
 use crate::engine::CoordMapper;
-use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
+use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node, extract_binding_ident_str};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
@@ -1058,6 +1058,41 @@ impl<'a> RuleCtx<'a> {
         }
     }
 
+    /// Returns `Tri::Yes` when primitive type `prim` (`"u8"`, `"char"`, `"str"`, ...) is unshadowed
+    /// in the lexical/module scope at `at_node`, `Tri::No` when shadowed by a local item/alias/generic,
+    /// and `Tri::Unknown` when an opaque glob import may shadow it.
+    pub(crate) fn is_primitive_unshadowed(&self, prim: &str, at_node: &SyntaxNode) -> Tri {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        match resolve_path_at_in_context(
+            false,
+            &[prim, "__primitive_probe"],
+            anchor,
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                if actual == format!("{prim}::__primitive_probe")
+                    || actual == format!("core::primitive::{prim}::__primitive_probe")
+                    || actual == format!("std::primitive::{prim}::__primitive_probe")
+                {
+                    Tri::Yes
+                } else {
+                    Tri::No
+                }
+            }
+            Res::Unknown => Tri::Unknown,
+            Res::Local => Tri::No,
+        }
+    }
+
     /// Returns `true` when bare `str::<fn_name>` resolves cleanly to the primitive `str` or
     /// `core::str` / `std::str` (i.e. `str` is not shadowed by a local module/type or foreign import).
     pub(crate) fn is_str_primitive_unshadowed(&self, fn_name: &str, at_node: &SyntaxNode) -> bool {
@@ -1292,11 +1327,23 @@ fn use_tree_binds_ident(ut: &ast::UseTree, parent_last_seg: Option<&str>, ident:
     cur_last == Some(ident)
 }
 
-/// Adapts a predicate passed to `Option::<&T>::is_some_and(pred)` so it compiles with
-/// `Vec::pop_if` / `Option::take_if` (which pass `&mut T` rather than `&T`):
+/// Result of adapting a `&T` predicate for `Vec::pop_if` / `VecDeque::pop_if` / `Option::take_if`
+/// (which pass `&mut T`).
+pub(crate) struct AdaptedMutRefPred {
+    pub rendered: String,
+    /// True when the closure passes its unannotated parameter directly as a method receiver or
+    /// function argument where `&mut T` vs `&T` could select a different trait implementation.
+    pub may_change_ref_dispatch: bool,
+}
+
+/// Adapts a predicate passed to `Option::<&T>::is_some_and(pred)` so it safely works with
+/// `Vec::pop_if` / `VecDeque::pop_if` / `Option::take_if` (which pass `&mut T` rather than `&T`):
 /// - Rejects `|&x|` (ref-pattern cannot match `&mut T`) and explicit `|x: &T|` annotations.
-/// - Wraps bare function paths (`String::is_empty`) in `|x| f(x)` so `&mut T` auto-derefs to `&T`.
-pub(crate) fn adapt_ref_pred_for_mut_ref(pred: &SyntaxNode) -> Option<String> {
+/// - Wraps bare function paths (`String::is_empty`, `Pick::pick`) in `|x| f(&*x)` so shared `&T`
+///   dispatch is preserved.
+/// - Flags unannotated closures that use the parameter outside `*x` / `x.field` so callers never
+///   silently change `<&T as Trait>` to `<&mut T as Trait>`.
+pub(crate) fn adapt_ref_pred_for_mut_ref(pred: &SyntaxNode) -> Option<AdaptedMutRefPred> {
     let p = ast_utils::peel_parens(pred);
     if let Some(cl) = ast::ClosureExpr::cast(p.clone()) {
         let param_list = cl.param_list()?;
@@ -1309,7 +1356,7 @@ pub(crate) fn adapt_ref_pred_for_mut_ref(pred: &SyntaxNode) -> Option<String> {
         if matches!(pat, ast::Pat::RefPat(_)) {
             return None;
         }
-        if let Some(ty) = only.ty() {
+        let explicit_mut_ty = if let Some(ty) = only.ty() {
             let ty_txt: String = ty
                 .syntax()
                 .text()
@@ -1320,16 +1367,109 @@ pub(crate) fn adapt_ref_pred_for_mut_ref(pred: &SyntaxNode) -> Option<String> {
             if !ty_txt.starts_with("&mut") {
                 return None;
             }
-        }
-        return Some(pred.text().to_string());
+            true
+        } else {
+            false
+        };
+        let may_change_ref_dispatch = if explicit_mut_ty {
+            false
+        } else if let Some(param_name) = extract_binding_ident_str(pat.syntax())
+            && let Some(body) = cl.body()
+        {
+            closure_param_may_change_ref_dispatch(body.syntax(), &param_name)
+        } else {
+            false
+        };
+        return Some(AdaptedMutRefPred {
+            rendered: pred.text().to_string(),
+            may_change_ref_dispatch,
+        });
     }
     if p.kind() == SyntaxKind::PATH_EXPR {
         let param = ["x", "v", "item"]
             .into_iter()
             .find(|&cand| !ast_utils::mentions_ident(&p, cand))?;
-        return Some(format!("|{param}| {}({param})", p.text()));
+        return Some(AdaptedMutRefPred {
+            rendered: format!("|{param}| {}(&*{param})", p.text()),
+            may_change_ref_dispatch: false,
+        });
     }
     None
+}
+
+/// Returns `true` if `param_name` appears in `body` outside plain dereference (`*x`) or field
+/// projection (`x.field`), where switching `x` from `&T` to `&mut T` could dispatch a different
+/// trait impl (`impl Trait for &T` vs `impl Trait for &mut T`).
+fn closure_param_may_change_ref_dispatch(body: &SyntaxNode, param_name: &str) -> bool {
+    for desc in body.descendants() {
+        if desc.kind() != SyntaxKind::PATH_EXPR {
+            continue;
+        }
+        if !ast_utils::path_eq_segments(&desc, &[param_name]) {
+            continue;
+        }
+        let mut node = desc;
+        while let Some(par) = node.parent() {
+            if par.kind() == SyntaxKind::PAREN_EXPR {
+                node = par;
+            } else {
+                break;
+            }
+        }
+        let Some(parent) = node.parent() else {
+            return true;
+        };
+        let safe_deref = parent.kind() == SyntaxKind::PREFIX_EXPR
+            && parent
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::STAR);
+        let safe_field = parent.kind() == SyntaxKind::FIELD_EXPR
+            && parent
+                .children()
+                .find(|c| c.kind() != SyntaxKind::ATTR)
+                .as_ref()
+                == Some(&node);
+        let safe_index = parent.kind() == SyntaxKind::INDEX_EXPR
+            && parent
+                .children()
+                .find(|c| ast::Expr::can_cast(c.kind()))
+                .as_ref()
+                == Some(&node);
+        if !(safe_deref || safe_field || safe_index) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `pred` references `recv_ident` (outside a closure parameter shadowing it),
+/// which would cause `E0502` when lifted into `recv.take_if(pred)` / `recv.pop_if(pred)`.
+pub(crate) fn pred_captures_receiver_ident(pred: &SyntaxNode, recv: &SyntaxNode) -> bool {
+    let mut cur = ast_utils::peel_parens(recv);
+    while let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
+        let Some(base) = fe.expr() else { break };
+        cur = ast_utils::peel_parens(base.syntax());
+    }
+    let Some(root_ident) = extract_binding_ident_str(&cur) else {
+        return false;
+    };
+    let p = ast_utils::peel_parens(pred);
+    if let Some(cl) = ast::ClosureExpr::cast(p) {
+        let shadowed = cl.param_list().is_some_and(|pl| {
+            pl.params().any(|param| {
+                param
+                    .pat()
+                    .is_some_and(|pat| pat_introduces_ident(pat.syntax(), &root_ident))
+            })
+        });
+        if shadowed {
+            return false;
+        }
+        return cl
+            .body()
+            .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), &root_ident));
+    }
+    ast_utils::mentions_ident(pred, &root_ident)
 }
 
 /// Returns `true` when `path` refers to `Result::{variant}` (`Ok`/`Err`, `Result::Ok`/`Err`, or

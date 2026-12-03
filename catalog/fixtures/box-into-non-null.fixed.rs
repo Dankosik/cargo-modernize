@@ -4,6 +4,10 @@ pub fn positive(b: Box<i32>) -> NonNull<i32> {
     Box::into_non_null(b) //~ box-into-non-null
 }
 
+pub fn positive_solo_unsafe(b: Box<i32>) -> NonNull<i32> {
+    Box::into_non_null(b) //~ box-into-non-null
+}
+
 pub unsafe fn positive_from_raw(p: NonNull<i32>) -> Box<i32> {
     unsafe { Box::from_non_null(p) } //~ box-into-non-null
 }

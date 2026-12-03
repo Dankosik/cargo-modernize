@@ -81,11 +81,21 @@ fn check_let_else(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(ok_val_id) = extract_binding_ident_str(&ok.1) else {
         return;
     };
-    // Ensure `ok.1` is actually bound by `ok.0` (avoid rewriting `match flag { Flag::Yes => outer, ... }`).
+    // Ensure `ok.1` is actually bound by `ok.0` (avoid rewriting `match flag { Flag::Yes => outer, ... }`),
+    // AND reject patterns introducing extra non-wildcard bindings (e.g. `Some((x, y)) => x`) because
+    // `let Some((x, y)) = a else { ... };` leaks `y` into the enclosing scope (shadowing outer `y`
+    // and extending `Drop` lifetimes).
     if !pat_introduces_ident(&ok.0, &ok_val_id) {
         ctx.reject(
             n,
             "ok arm expression is not a binding introduced by the arm pattern",
+        );
+        return;
+    }
+    if pat_introduces_other_binding(&ok.0, &ok_val_id) {
+        ctx.reject(
+            n,
+            "ok arm pattern introduces extra bindings beyond the returned value that would leak into the enclosing scope",
         );
         return;
     }
@@ -485,7 +495,8 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         };
         let target_indent = ctx.line_indent(n);
         let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
-        let repl = if is_pure_value_expr(&err_expr) {
+        let is_pure = is_pure_value_expr(&err_expr);
+        let repl = if is_pure {
             format_bool_ok_or_call(&recv, "ok_or", "", &err_txt, target_indent, in_fragment)
         } else if subtree_has_escaping_control_flow(&err_expr) {
             ctx.reject(
@@ -503,9 +514,21 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 in_fragment,
             )
         };
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![cond.syntax().text_range(), err_expr.text_range()]);
+        if !is_pure
+            && !expr_is_tail_of_callable(n)
+            && extract_binding_ident_str(&ast_utils::peel_parens(&err_expr)).is_some()
+        {
+            em = em
+                .downgrade_to_check(
+                    "closure `|| err` moves and drops the local error value at call time even on `Ok(())`; verify `Drop` timing is acceptable",
+                )
+                .verified_by(VerifiedBy::Reading);
+        }
+        let _ = em;
         return;
     }
 
@@ -853,6 +876,20 @@ pub(crate) const IF_LET_GUARD: RuleSpec = RuleSpec {
     check: check_if_let_guard,
 };
 
+fn pat_introduces_other_binding(pat: &SyntaxNode, allowed_ident: &str) -> bool {
+    for desc in pat.descendants() {
+        if let Some(ip) = ast::IdentPat::cast(desc)
+            && let Some(tok) = ip.name().and_then(|nm| nm.ident_token())
+        {
+            let name = strip_raw_ident(tok.text());
+            if name != "_" && name != allowed_ident {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_irrefutable_catch_all_pat(pat: &SyntaxNode) -> bool {
     let p = ast_utils::peel_parens(pat);
     if p.kind() == SyntaxKind::WILDCARD_PAT {
@@ -938,9 +975,108 @@ fn check_if_let_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    // Emit diagnostic-only (check with `cargo check` for `E0507` move out of borrowed binding).
+    // Pattern bindings are immutable for the duration of a match guard (`E0596` on mutable borrow):
+    // reject when the lifted `if let` condition takes `&mut` or calls a mutating method (e.g. `items.get_mut(i)`)
+    // on any variable bound by the arm pattern.
+    if let Some(arm_pat) = arm.pat()
+        && guard_cond_mutably_borrows_pat_binding(cond.syntax(), arm_pat.syntax())
+    {
+        ctx.reject(
+            n,
+            "lifted `if let` condition mutably borrows a pattern binding, which is forbidden in match guards (E0596)",
+        );
+        return;
+    }
+    // Emit diagnostic-only (check with `cargo check` for `E0507`/`E0596` on borrowed pattern bindings).
     ctx.emit(ast_utils::non_attr_range(n), None)
         .verified_by(VerifiedBy::Build);
+}
+
+fn guard_cond_mutably_borrows_pat_binding(cond: &SyntaxNode, arm_pat: &SyntaxNode) -> bool {
+    let mut bound_idents: Vec<String> = Vec::new();
+    for desc in arm_pat.descendants() {
+        if let Some(ip) = ast::IdentPat::cast(desc)
+            && let Some(tok) = ip.name().and_then(|nm| nm.ident_token())
+        {
+            let name = strip_raw_ident(tok.text());
+            if name != "_" && !bound_idents.iter().any(|b| b == name) {
+                bound_idents.push(name.to_string());
+            }
+        }
+    }
+    if bound_idents.is_empty() {
+        return false;
+    }
+    for desc in cond.descendants() {
+        if desc.kind() == SyntaxKind::REF_EXPR
+            && desc
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::MUT_KW)
+            && bound_idents
+                .iter()
+                .any(|b| ast_utils::mentions_ident(&desc, b))
+        {
+            return true;
+        }
+        if let Some((recv, m, _args)) = ast_utils::match_method_call(&desc) {
+            let m_name = strip_raw_ident(m.text());
+            let looks_mutating = m_name.ends_with("_mut")
+                || m_name.contains("_mut_")
+                || matches!(
+                    m_name,
+                    "push"
+                        | "push_str"
+                        | "push_front"
+                        | "push_back"
+                        | "pop"
+                        | "pop_front"
+                        | "pop_back"
+                        | "insert"
+                        | "remove"
+                        | "swap_remove"
+                        | "take"
+                        | "replace"
+                        | "drain"
+                        | "clear"
+                        | "retain"
+                        | "append"
+                        | "extend"
+                        | "truncate"
+                        | "sort"
+                        | "sort_by"
+                        | "sort_unstable"
+                        | "reverse"
+                        | "dedup"
+                        | "resize"
+                        | "fill"
+                        | "next"
+                        | "next_back"
+                        | "read"
+                        | "read_exact"
+                        | "read_to_end"
+                        | "read_to_string"
+                        | "write"
+                        | "write_all"
+                        | "flush"
+                        | "seek"
+                        | "entry"
+                        | "or_insert"
+                        | "or_insert_with"
+                        | "or_default"
+                        | "split_off"
+                        | "split_off_first"
+                        | "split_off_last"
+                );
+            if looks_mutating
+                && bound_idents
+                    .iter()
+                    .any(|b| ast_utils::mentions_ident(&recv, b))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // ============================================================================

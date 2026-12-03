@@ -111,11 +111,14 @@ fn check_arc_unwrap_or_clone(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![c_args[0].text_range()]);
-    if res != Tri::Yes {
-        eb = eb
-            .downgrade_to_check("verify `Arc` / `Rc` resolves to standard library type")
-            .verified_by(VerifiedBy::Build);
-    }
+    // Without type information we cannot prove `(*p).clone()` resolves to `core::clone::Clone::clone`
+    // rather than an inherent `fn clone(&self)` method (E0277 or silent dispatch change).
+    let note = if res != Tri::Yes {
+        "verify `Arc`/`Rc` resolves to stdlib and inner type implements `Clone` without a distinct inherent `clone` method"
+    } else {
+        "verify inner type implements `Clone` and does not define a distinct inherent `clone` method"
+    };
+    eb = eb.downgrade_to_check(note).verified_by(VerifiedBy::Build);
     let _ = eb;
 }
 
@@ -365,19 +368,51 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 let box_res =
                     ctx.resolves_to(bqual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]);
                 if box_res != Tri::No {
+                    // Check whether `n` is the sole expression inside an unattributed `unsafe { ... }` block
+                    // so we can remove the now-unnecessary `unsafe` wrapper cleanly (avoiding `unused_unsafe`).
+                    let solo_unsafe_block = sole_unsafe_block_enclosing(n);
+                    let emit_node = solo_unsafe_block.as_ref().unwrap_or(n);
+                    let inside_other_unsafe = solo_unsafe_block.is_none()
+                        && n.ancestors().any(|anc| {
+                            (anc.kind() == SyntaxKind::BLOCK_EXPR
+                                && anc
+                                    .children_with_tokens()
+                                    .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+                                || (anc.kind() == SyntaxKind::FN
+                                    && anc
+                                        .children_with_tokens()
+                                        .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+                        });
                     let repl = format!(
                         "{}::into_non_null({})",
                         bqual.syntax().text(),
                         box_args[0].text()
                     );
                     let mut eb = ctx
-                        .emit(ast_utils::non_attr_range(n), Some(repl))
+                        .emit(ast_utils::non_attr_range(emit_node), Some(repl))
                         .preserved_holes(vec![box_args[0].text_range()]);
+                    let mut notes = Vec::new();
                     if nn_res != Tri::Yes || box_res != Tri::Yes {
+                        notes.push(
+                            "verify `NonNull` and `Box` resolve to standard library types"
+                                .to_string(),
+                        );
+                    }
+                    if inside_other_unsafe {
+                        notes.push(
+                            "replacing `NonNull::new_unchecked` with safe `Box::into_non_null` may leave an `unused_unsafe` block under `-D warnings`"
+                                .to_string(),
+                        );
+                    }
+                    if let Some(lead) = non_null_import_may_become_unused(qual.syntax(), emit_node)
+                    {
+                        notes.push(format!(
+                            "removing `NonNull::new_unchecked` may leave imported `{lead}` unused under `-D warnings`"
+                        ));
+                    }
+                    if !notes.is_empty() {
                         eb = eb
-                            .downgrade_to_check(
-                                "verify `NonNull` and `Box` resolve to standard library types",
-                            )
+                            .downgrade_to_check(notes.join("; "))
                             .verified_by(VerifiedBy::Build);
                     }
                     let _ = eb;
@@ -448,17 +483,87 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 let mut eb = ctx
                     .emit(ast_utils::non_attr_range(n), Some(repl))
                     .preserved_holes(vec![box_args[0].text_range()]);
+                let mut notes = Vec::new();
                 if nn_res != Tri::Yes || box_res != Tri::Yes {
+                    notes.push(
+                        "verify `NonNull` and `Box` resolve to standard library types".to_string(),
+                    );
+                }
+                if let Some(lead) = non_null_import_may_become_unused(qual.syntax(), n) {
+                    notes.push(format!(
+                        "removing `NonNull::new` may leave imported `{lead}` unused under `-D warnings`"
+                    ));
+                }
+                if !notes.is_empty() {
                     eb = eb
-                        .downgrade_to_check(
-                            "verify `NonNull` and `Box` resolve to standard library types",
-                        )
+                        .downgrade_to_check(notes.join("; "))
                         .verified_by(VerifiedBy::Build);
                 }
                 let _ = eb;
             }
         }
     }
+}
+
+fn sole_unsafe_block_enclosing(expr: &SyntaxNode) -> Option<SyntaxNode> {
+    let mut cur = expr.clone();
+    while let Some(p) = cur.parent() {
+        if p.kind() == SyntaxKind::PAREN_EXPR {
+            cur = p;
+        } else {
+            break;
+        }
+    }
+    let stmt_list = cur.parent()?;
+    if stmt_list.kind() != SyntaxKind::STMT_LIST {
+        return None;
+    }
+    let block = stmt_list.parent()?;
+    if block.kind() != SyntaxKind::BLOCK_EXPR
+        || !block
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::UNSAFE_KW)
+        || block
+            .children_with_tokens()
+            .any(|e| matches!(e.kind(), SyntaxKind::LABEL | SyntaxKind::ATTR))
+    {
+        return None;
+    }
+    let be = ast::BlockExpr::cast(block.clone())?;
+    let sl = be.stmt_list()?;
+    if sl.statements().next().is_some()
+        || sl.tail_expr().is_none_or(|t| t.syntax() != &cur)
+        || block.descendants_with_tokens().any(|el| {
+            el.into_token().is_some_and(|t| {
+                matches!(
+                    t.kind(),
+                    SyntaxKind::COMMENT
+                        | SyntaxKind::DOC_COMMENT
+                        | SyntaxKind::INNER_DOC_COMMENT
+                        | SyntaxKind::OUTER_DOC_COMMENT
+                )
+            })
+        })
+    {
+        return None;
+    }
+    Some(block)
+}
+
+fn non_null_import_may_become_unused(qual: &SyntaxNode, emit_node: &SyntaxNode) -> Option<String> {
+    let (lc, segs) = extract_path_segments(qual)?;
+    if lc {
+        return None;
+    }
+    let lead = segs.first()?.as_str();
+    if matches!(lead, "core" | "std" | "alloc") {
+        return None;
+    }
+    let is_mod_qual = segs.len() >= 2;
+    import_may_become_unused(emit_node, lead, emit_node.text_range(), is_mod_qual, |_| {
+        false
+    })
+    .then(|| lead.to_string())
 }
 
 // ============================================================================
@@ -569,6 +674,19 @@ fn check_ptr_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         return;
     }
+    // `let p = &temp() as *const T;` extends the temporary's lifetime to the enclosing block,
+    // whereas `let p = core::ptr::from_ref(&temp());` drops the temporary at the semicolon,
+    // creating a dangling pointer (UB) that still compiles! Reject any non-place or constant operand.
+    let Some(ref_operand) = peeled_expr.last_child() else {
+        return;
+    };
+    if !is_non_temp_ptr_place(&ref_operand) {
+        ctx.reject(
+            n,
+            "operand may produce a temporary whose lifetime is extended by `&expr as *const _`, whereas `core::ptr::from_ref` drops it at the semicolon (dangling pointer UB)",
+        );
+        return;
+    }
     let expr_is_mut = peeled_expr
         .children_with_tokens()
         .any(|e| e.kind() == SyntaxKind::MUT_KW);
@@ -631,8 +749,44 @@ fn check_ptr_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let const_ok = !ptr_is_mut || ctx.node_ctx(n).effective_msrv >= RustMinorVersion::new(1, 83);
     ctx.emit(outer_span, Some(repl))
         .const_ok(const_ok)
-        .verified_by(VerifiedBy::Build)
+        .verified_by(VerifiedBy::Reading)
         .preserved_holes(vec![expr_range]);
+}
+
+/// Returns `true` only when `operand` (inside `&operand` / `&mut operand`) refers to an existing
+/// memory place rather than an rvalue temporary (like `String::from("x")`, `Guard`, or a `const`
+/// item whose value creates a temporary when borrowed).
+fn is_non_temp_ptr_place(operand: &SyntaxNode) -> bool {
+    let peeled = ast_utils::peel_parens(operand);
+    match peeled.kind() {
+        SyntaxKind::PATH_EXPR => {
+            let Some((_lc, segs)) = extract_path_segments(&peeled) else {
+                return false;
+            };
+            // Reject multi-segment paths (could be `MOD::CONST` or `Enum::Unit`) and uppercase
+            // identifiers (unit structs like `Guard` or `CONST_VAL` items create temporaries!).
+            segs.len() == 1
+                && segs[0].starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                && segs[0] != "_"
+        }
+        SyntaxKind::FIELD_EXPR => peeled
+            .children()
+            .find(|c| c.kind() != SyntaxKind::ATTR)
+            .is_some_and(|base| is_non_temp_ptr_place(&base)),
+        SyntaxKind::INDEX_EXPR => peeled
+            .children()
+            .find(|c| ast::Expr::can_cast(c.kind()))
+            .is_some_and(|base| is_non_temp_ptr_place(&base)),
+        SyntaxKind::PREFIX_EXPR => {
+            peeled
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::STAR)
+                && peeled
+                    .last_child()
+                    .is_some_and(|base| is_non_temp_ptr_place(&base))
+        }
+        _ => false,
+    }
 }
 
 // ============================================================================
@@ -1197,7 +1351,10 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             let v_txt = sugg::reindent_node(rhs.syntax(), target_indent, ctx);
             let repl = format!("{}.set({v_txt})", sugg::recv(&recv));
             ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-                .verified_by(VerifiedBy::Build)
+                .downgrade_to_check(
+                    "`LocalKey::set` skips running the `thread_local!` lazy initializer on first access (unlike `.with(...)`) and changes drop/borrow timing; verify initializer side effects are not required",
+                )
+                .verified_by(VerifiedBy::Reading)
                 .preserved_holes(vec![recv.text_range(), rhs.syntax().text_range()]);
             return;
         }
@@ -1234,9 +1391,19 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             } else {
                 repl
             };
-            ctx.emit(ast_utils::non_attr_range(n), Some(final_repl))
-                .verified_by(VerifiedBy::Build)
+            let mut eb = ctx
+                .emit(ast_utils::non_attr_range(n), Some(final_repl))
                 .preserved_holes(holes);
+            if cm_name == "set" {
+                eb = eb
+                    .downgrade_to_check(
+                        "`LocalKey::set` skips running the `thread_local!` lazy initializer on first access (unlike `.with(...)`); verify initializer side effects are not required",
+                    )
+                    .verified_by(VerifiedBy::Reading);
+            } else {
+                eb = eb.verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
         return;
     }

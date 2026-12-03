@@ -371,9 +371,13 @@ fn trace_manifest_rule_why(
         return;
     }
 
+    let member_rel_dir = canon_file
+        .parent()
+        .and_then(|d| d.strip_prefix(&ws.workspace_root).ok());
     let target_input = TargetManifestInput {
         is_workspace_root: *is_workspace_root,
         is_workspace_member: *is_workspace_member,
+        member_rel_dir,
         effective_msrv: *effective_msrv,
         msrv_reliable: *msrv_reliable,
         effective_edition: *effective_edition,

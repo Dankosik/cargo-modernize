@@ -40,25 +40,53 @@ pub(crate) const ITER_REPEAT_N: RuleSpec = RuleSpec {
 /// Pure deterministic stdlib empty constructors (excludes third-party crate types and
 /// `HashMap`/`HashSet`, whose `::new()` seeds a fresh `RandomState` per call whereas
 /// `repeat_n` clones one `RandomState` seed into all `n` copies).
-const KNOWN_PURE_EMPTY_CTOR_TYPES: &[&str] = &[
-    "String",
-    "Vec",
-    "BTreeMap",
-    "BTreeSet",
-    "VecDeque",
-    "BinaryHeap",
-    "LinkedList",
-    "OsString",
-    "PathBuf",
+/// Each entry maps canonical type paths that must be verified via `ctx.resolves_to(...)` so
+/// locally shadowed types like `struct Vec;` are never treated as pure.
+const KNOWN_PURE_EMPTY_CTOR_PATHS: &[&str] = &[
+    "alloc::string::String",
+    "std::string::String",
+    "alloc::vec::Vec",
+    "std::vec::Vec",
+    "alloc::collections::BTreeMap",
+    "alloc::collections::btree_map::BTreeMap",
+    "std::collections::BTreeMap",
+    "std::collections::btree_map::BTreeMap",
+    "alloc::collections::BTreeSet",
+    "alloc::collections::btree_set::BTreeSet",
+    "std::collections::BTreeSet",
+    "std::collections::btree_set::BTreeSet",
+    "alloc::collections::VecDeque",
+    "alloc::collections::vec_deque::VecDeque",
+    "std::collections::VecDeque",
+    "std::collections::vec_deque::VecDeque",
+    "alloc::collections::BinaryHeap",
+    "alloc::collections::binary_heap::BinaryHeap",
+    "std::collections::BinaryHeap",
+    "std::collections::binary_heap::BinaryHeap",
+    "alloc::collections::LinkedList",
+    "alloc::collections::linked_list::LinkedList",
+    "std::collections::LinkedList",
+    "std::collections::linked_list::LinkedList",
+    "std::ffi::OsString",
+    "std::path::PathBuf",
 ];
 
-const KNOWN_PURE_WRAPPER_CTORS: &[&str] = &["Some", "Ok", "Err", "Borrowed"];
+const KNOWN_PURE_WRAPPER_PATHS: &[&str] = &[
+    "core::option::Option::Some",
+    "std::option::Option::Some",
+    "core::result::Result::Ok",
+    "std::result::Result::Ok",
+    "core::result::Result::Err",
+    "std::result::Result::Err",
+    "alloc::borrow::Cow::Borrowed",
+    "std::borrow::Cow::Borrowed",
+];
 
 /// Strict purity check for `(0..n).map(|_| expr)` -> `iter::repeat_n(expr, n)`:
 /// guarantees `expr` has zero side effects, cannot panic on `n == 0` (e.g. unary `-x`),
 /// and does NOT construct distinct shared-identity/randomly-seeded objects
 /// (like `HashMap::new()`, `Mutex::new()`, `TempDir::new()`, `span()`, `rng.gen()`).
-fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
+fn is_strictly_repeatable_pure_expr(node: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
     let n = ast_utils::peel_blocks_and_parens(node);
     match n.kind() {
         SyntaxKind::LITERAL | SyntaxKind::PATH_EXPR | SyntaxKind::PATH => true,
@@ -67,12 +95,12 @@ fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
                 .any(|e| matches!(e.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW))
                 && n.children()
                     .filter(|c| ast::Expr::can_cast(c.kind()))
-                    .all(|c| is_strictly_repeatable_pure_expr(&c))
+                    .all(|c| is_strictly_repeatable_pure_expr(&c, ctx))
         }
         SyntaxKind::TUPLE_EXPR | SyntaxKind::ARRAY_EXPR => n
             .children()
             .filter(|c| ast::Expr::can_cast(c.kind()))
-            .all(|c| is_strictly_repeatable_pure_expr(&c)),
+            .all(|c| is_strictly_repeatable_pure_expr(&c, ctx)),
         SyntaxKind::PREFIX_EXPR => {
             parse_int_literal_node(&n).is_some()
                 || is_float_literal_node(&n)
@@ -81,27 +109,29 @@ fn is_strictly_repeatable_pure_expr(node: &SyntaxNode) -> bool {
                     .any(|e| e.kind() == SyntaxKind::BANG)
                     && n.children()
                         .filter(|c| ast::Expr::can_cast(c.kind()))
-                        .all(|c| is_strictly_repeatable_pure_expr(&c)))
+                        .all(|c| is_strictly_repeatable_pure_expr(&c, ctx)))
         }
         SyntaxKind::CALL_EXPR => {
             let Some((callee, args)) = ast_utils::match_call(&n) else {
                 return false;
             };
-            let Some((_lc, segs)) = extract_path_segments(&callee) else {
-                return false;
-            };
-            let Some(last) = segs.last().map(String::as_str) else {
-                return false;
-            };
-            if KNOWN_PURE_WRAPPER_CTORS.contains(&last) {
-                return args.iter().all(is_strictly_repeatable_pure_expr);
+            let peeled_callee = ast_utils::peel_parens(&callee);
+            if ctx.resolves_to(&peeled_callee, KNOWN_PURE_WRAPPER_PATHS) == Tri::Yes {
+                return args
+                    .iter()
+                    .all(|a| is_strictly_repeatable_pure_expr(a, ctx));
             }
             if args.is_empty()
-                && matches!(last, "new" | "default")
-                && segs.len() >= 2
-                && let Some(ty_seg) = segs.get(segs.len() - 2).map(String::as_str)
+                && let Some(pe) = ast::PathExpr::cast(peeled_callee)
+                && let Some(path) = pe.path()
+                && path
+                    .segment()
+                    .and_then(|s| s.name_ref())
+                    .and_then(|nr| nr.ident_token())
+                    .is_some_and(|t| matches!(strip_raw_ident(t.text()), "new" | "default"))
+                && let Some(qual) = path.qualifier()
             {
-                return KNOWN_PURE_EMPTY_CTOR_TYPES.contains(&ty_seg);
+                return ctx.resolves_to(qual.syntax(), KNOWN_PURE_EMPTY_CTOR_PATHS) == Tri::Yes;
             }
             false
         }
@@ -348,7 +378,7 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         }
         let peeled_body = ast_utils::peel_blocks_and_parens(body.syntax());
         if subtree_has_escaping_control_flow(&peeled_body)
-            || !is_strictly_repeatable_pure_expr(&peeled_body)
+            || !is_strictly_repeatable_pure_expr(&peeled_body, ctx)
         {
             ctx.reject(
                 n,
@@ -454,6 +484,15 @@ fn check_collection_pop_if(
         if ctx.is_unshadowed_prelude("None", n) == Tri::No {
             return;
         }
+        if crate::rules::pred_captures_receiver_ident(&c_args[0], &v_recv) {
+            ctx.reject(
+                n,
+                format!(
+                    "predicate captures the receiver, which would cause a conflicting mutable borrow (E0502) in `{type_label}::{target_method}`"
+                ),
+            );
+            return;
+        }
         let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
             ctx.reject(
                 n,
@@ -463,7 +502,20 @@ fn check_collection_pop_if(
             );
             return;
         };
-        let repl = format!("{}.{target_method}({adapted_pred})", sugg::recv(&v_recv));
+        if adapted_pred.may_change_ref_dispatch {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .downgrade_to_check(format!(
+                    "predicate parameter changes from `&T` to `&mut T`; verify no distinct `&mut T` trait impl changes dispatch before rewriting to `{type_label}::{target_method}`"
+                ))
+                .verified_by(VerifiedBy::Reading)
+                .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
+            return;
+        }
+        let repl = format!(
+            "{}.{target_method}({})",
+            sugg::recv(&v_recv),
+            adapted_pred.rendered
+        );
         ctx.emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);

@@ -109,3 +109,43 @@ pub fn negative(slice: &[u8], buf: Vec<u8>) -> (std::borrow::Cow<'_, str>, Strin
     let reused = String::from_utf8_lossy(&buf).into_owned();
     (cow, borrowed_owned, subslice, reused, buf)
 }
+
+pub fn negative_move_analysis_edges(
+    buf_borrow: Vec<u8>,
+    buf_if_let: Vec<u8>,
+    buf_guard_outer: Vec<u8>,
+    opt_guard_arm: Option<Vec<u8>>,
+    items: Vec<CmdOutput>,
+    opt_item: Option<CmdOutput>,
+    tag: u8,
+) -> (usize, usize, usize, usize, usize) {
+    let view = &buf_borrow;
+    let s1 = String::from_utf8_lossy(&buf_borrow).into_owned();
+    let n1 = s1.len() + view.len();
+
+    let n2 = if let Some(buf_if_let) = Some(String::from_utf8_lossy(&buf_if_let).into_owned()) {
+        buf_if_let.len()
+    } else {
+        buf_if_let.len()
+    };
+
+    let n3 = match tag {
+        1 if !String::from_utf8_lossy(&buf_guard_outer).into_owned().is_empty() => 1,
+        _ => buf_guard_outer.len(),
+    };
+
+    let n4 = match opt_guard_arm {
+        Some(b) if !String::from_utf8_lossy(&b).into_owned().is_empty() => 1,
+        _ => 0,
+    };
+
+    let mut n5 = 0;
+    for item in &items {
+        n5 += String::from_utf8_lossy(&item.stdout).into_owned().len();
+    }
+    if let Some(item) = &opt_item {
+        n5 += String::from_utf8_lossy(&item.stdout).into_owned().len();
+    }
+
+    (n1, n2, n3, n4, n5)
+}

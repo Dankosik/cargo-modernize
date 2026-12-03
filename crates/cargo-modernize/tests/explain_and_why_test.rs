@@ -146,8 +146,8 @@ rust-version = "1.75"
         run_modernize(&mixed_ws, &["guidelines", "list", "--since", "1.88"]);
     assert!(ok_m1, "stderr: {err_m1}");
     assert!(
-        root_txt.contains("msrv <= 1.98, since >= 1.88, edition <= 2024"),
-        "workspace root should use max MSRV across members:\n{root_txt}"
+        root_txt.contains("members: [1.85/ed2021, 1.98/ed2024], since >= 1.88"),
+        "workspace root should report exact per-member MSRV/edition pairs:\n{root_txt}"
     );
     assert!(root_txt.contains("duration-units"));
 

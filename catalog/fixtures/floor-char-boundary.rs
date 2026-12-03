@@ -20,3 +20,10 @@ pub fn negative(s: &str, mut i: usize, min_bound: usize) -> usize {
     }
     i
 }
+
+pub fn negative_non_place_recv(mut next_str: impl FnMut() -> &'static str, mut i: usize) -> usize {
+    while i > 0 && !next_str().is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}

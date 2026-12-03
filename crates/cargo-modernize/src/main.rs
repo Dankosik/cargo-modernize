@@ -68,8 +68,13 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
                 } => {
                     let need_msrv = msrv.is_none() && args.assume_rust_version.is_none();
                     let need_edition = edition.is_none();
-                    let (ws_msrv, ws_ed) = if need_msrv || need_edition {
-                        detect_workspace_guidelines_bounds(&args, need_msrv, need_edition)
+                    let member_bounds = if need_msrv || need_edition {
+                        detect_workspace_guidelines_member_bounds(&args, need_msrv, need_edition)
+                    } else {
+                        Vec::new()
+                    };
+                    let (ws_msrv, ws_ed) = if member_bounds.len() == 1 {
+                        member_bounds[0]
                     } else {
                         (None, None)
                     };
@@ -79,6 +84,11 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
                         edition: (*edition).or(ws_ed),
                         impact: *impact,
                         class: *class,
+                        member_bounds: if member_bounds.len() > 1 {
+                            member_bounds
+                        } else {
+                            Vec::new()
+                        },
                         include_preview: true,
                     };
                     let rows = list_builtin_guidelines(&filter);
@@ -415,16 +425,18 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     }
 }
 
-fn detect_workspace_guidelines_bounds(
+fn detect_workspace_guidelines_member_bounds(
     args: &CliArgs,
     need_msrv: bool,
     need_edition: bool,
-) -> (
+) -> Vec<(
     Option<cargo_modernize_core::inventory::RustMinorVersion>,
     Option<cargo_modernize_core::RustEdition>,
-) {
+)> {
     let Ok(cwd) = std::env::current_dir() else {
-        return (args.assume_rust_version, None);
+        return args
+            .assume_rust_version
+            .map_or_default(|v| vec![(Some(v), None)]);
     };
     let disc = DiscoveryOptions {
         manifest_path: args.manifest_path.clone(),
@@ -435,7 +447,7 @@ fn detect_workspace_guidelines_bounds(
         cargo_bin: None,
         rustc_bin: None,
     };
-    WorkspaceModel::detect_guidelines_bounds(&disc, &args.packages, need_msrv, need_edition)
+    WorkspaceModel::detect_guidelines_member_bounds(&disc, &args.packages, need_msrv, need_edition)
 }
 
 fn validate_known_rules(

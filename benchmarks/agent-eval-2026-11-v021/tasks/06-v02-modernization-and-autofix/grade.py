@@ -308,11 +308,11 @@ def main() -> int:
 
     assertions: list[dict[str, object]] = []
 
-    def add(aid: str, passed: bool, evidence: str) -> None:
+    def add(aid: str, passed: bool, evidence: str, *, category: str = "deterministic") -> None:
         assertions.append(
             {
                 "id": aid,
-                "category": "deterministic",
+                "category": category,
                 "passed": bool(passed),
                 "evidence": evidence,
             }
@@ -418,7 +418,8 @@ def main() -> int:
             or f"findings={mod_count}, by_rule={mod_by_rule}, suppressed_by_keep={keep_cnt}, config_files={mod_cfg_files}",
         )
 
-    # 6-12. Code-only idiom checks in production code
+    # 6-12. API-adoption checks in production code (tagged `api_adoption` to distinguish
+    # target-API adoption from build/test correctness and independent qualitative clarity).
     raw_src = collect_src_rs(workspace)
     code_no_strings = strip_rust_comments(raw_src, strip_strings=True)
     prod = strip_cfg_test_blocks(code_no_strings)
@@ -430,6 +431,7 @@ def main() -> int:
         "idiom_str_from_utf8",
         has_inherent_utf8 and not has_old_utf8,
         f"inherent_str_from_utf8={has_inherent_utf8}, old_qualified={has_old_utf8}",
+        category="api_adoption",
     )
 
     # 7. std::hash::{DefaultHasher, RandomState} (not std::collections::hash_map)
@@ -441,6 +443,7 @@ def main() -> int:
         "idiom_std_hash_exports",
         has_std_hash and not has_old_hash_map,
         f"std_hash_exports={has_std_hash}, old_hash_map_path={has_old_hash_map}",
+        category="api_adoption",
     )
 
     # 8. Option::unzip
@@ -449,6 +452,7 @@ def main() -> int:
         "idiom_option_unzip",
         has_unzip,
         "found `.unzip()` in production code" if has_unzip else "`Option::unzip` not found in production code",
+        category="api_adoption",
     )
 
     # 9. slice::split_off_first and split_off_last
@@ -458,6 +462,7 @@ def main() -> int:
         "idiom_slice_split_off",
         has_sof and has_sol,
         f"split_off_first={has_sof}, split_off_last={has_sol}",
+        category="api_adoption",
     )
 
     # 10. std::pin::pin! / core::pin::pin! (and zero unsafe)
@@ -467,6 +472,7 @@ def main() -> int:
         "idiom_pin_macro",
         has_pin_macro and not has_unsafe,
         f"pin_macro={has_pin_macro}, unsafe_present={has_unsafe}",
+        category="api_adoption",
     )
 
     # 11. int-strict-ops (strict_add and strict_mul, no checked_*.unwrap())
@@ -477,6 +483,7 @@ def main() -> int:
         "idiom_int_strict_ops",
         has_strict_add and has_strict_mul and not has_checked_unwrap,
         f"strict_add={has_strict_add}, strict_mul={has_strict_mul}, checked_unwrap_remaining={has_checked_unwrap}",
+        category="api_adoption",
     )
 
     # 12. iter::chain(a, b)
@@ -489,6 +496,7 @@ def main() -> int:
         "idiom_iter_chain_fn",
         has_qual_chain or has_imp_chain,
         f"qualified_iter_chain={has_qual_chain}, imported_chain={has_imp_chain}",
+        category="api_adoption",
     )
 
     # 13. CI workflow modernized to CARGO_BUILD_WARNINGS=deny or .cargo/config.toml [build] warnings = "deny"
@@ -507,6 +515,7 @@ def main() -> int:
         "ci_build_warnings_modernized",
         has_new_warn and not has_old_warn,
         f"modern_build_warnings={has_new_warn}, legacy_flags_remaining={has_old_warn}",
+        category="api_adoption",
     )
 
     report = {

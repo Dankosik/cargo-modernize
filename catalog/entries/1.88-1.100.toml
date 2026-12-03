@@ -4,7 +4,7 @@
 # and `xtask export-clippy-candidates`.
 
 # ============================================================================
-# Executable Rust CST Rules (28 rules for 1.88..=1.100)
+# Executable Rust CST Rules (29 rules for 1.88..=1.100)
 # ============================================================================
 
 [[entry]]
@@ -44,10 +44,10 @@ requires = ["1.98::lib::strip_circumfix"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `&str` or `&[T]`, patterns are compatible, and eager evaluation of the suffix pattern is acceptable"
-verified-by = "build"
+check = "verify receiver is `&str` or `&[T]`, patterns are compatible, eager evaluation (including panics) of the second pattern is acceptable, and argument-order reversal from `strip_suffix(...).and_then(|r| r.strip_prefix(...))` is safe"
+verified-by = "reading"
 semver = "none"
-keep-when = "the receiver is a custom type without `strip_circumfix` or the suffix pattern is expensive/side-effecting and must stay lazy"
+keep-when = "the receiver is a custom type without `strip_circumfix`, the second pattern is expensive/side-effecting/panicking and must stay lazy, or suffix-first evaluation order matters"
 before-example = """
 let inner = s.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
 """
@@ -55,9 +55,9 @@ after-example = """
 let inner = s.strip_circumfix('[', ']');
 """
 [entry.behavior]
-evaluation = "evaluates both `prefix` and `suffix` eagerly (previously the second pattern was evaluated lazily only when the first matched)"
+evaluation = "evaluates both `prefix` and `suffix` eagerly in `(prefix, suffix)` order (previously the second pattern was evaluated lazily only when the first matched, and `strip_suffix(...).and_then(|r| r.strip_prefix(...))` evaluated suffix before prefix)"
 drop-order = "both pattern arguments remain alive until `strip_circumfix` returns"
-panic-overflow = "same"
+panic-overflow = "a panicking second pattern now panics even when the first pattern does not match (and suffix-first chains reverse which pattern panics first)"
 evaluation-count = "evaluates the second pattern even when the first pattern does not match"
 type-inference = "same"
 const-eval = "not const-fn; skipped in const contexts"
@@ -73,24 +73,24 @@ requires = ["1.98::lib::bool_to_result"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify the error expression has no side effects when switching to eager `ok_or`, or prefer `ok_or_else`"
+check = "verify condition is `bool` (not a custom `Not<Output = bool>` on negated `if !x`), eager `ok_or` has no side effects, and moving/dropping any captured local error inside `ok_or_else(|| e)` at call time is acceptable"
 verified-by = "build"
 semver = "none"
-keep-when = "early return (`if !cond { return Err(e); }`) or multi-statement error handling is clearer"
+keep-when = "early return (`if !cond { return Err(e); }`) or multi-statement error handling is clearer, `!cond` uses a custom `Not<Output = bool>`, or a local `Drop` error value must stay alive past the `if` on the `Ok(())` branch"
 before-example = """
 let res = if is_valid { Ok(()) } else { Err("invalid") };
-let res2 = is_valid.then_some(()).ok_or("invalid");
+let res2 = if is_valid { Ok(()) } else { Err(make_err()) };
 """
 after-example = """
 let res = is_valid.ok_or("invalid");
-let res2 = is_valid.ok_or("invalid");
+let res2 = is_valid.ok_or_else(|| make_err());
 """
 [entry.behavior]
-evaluation = "same (uses `ok_or_else` when error expression is non-pure)"
-drop-order = "same"
-panic-overflow = "same"
-evaluation-count = "same"
-type-inference = "may require type annotation if error type was inferred from surrounding context"
+evaluation = "`ok_or(err)` evaluates `err` eagerly even when `cond` is `true`; `ok_or_else(|| err)` keeps evaluation lazy"
+drop-order = "both `ok_or(e)` and `ok_or_else(|| e)` move an owned local `e` into the call/closure and drop it immediately on `Ok(())` rather than at enclosing block exit"
+panic-overflow = "eager `ok_or(err)` would panic even when `cond` is `true`; the detector restricts `ok_or` to pure literals/unit variants and emits `ok_or_else` otherwise"
+evaluation-count = "same when using `ok_or_else`; eager `ok_or` evaluates `err` unconditionally"
+type-inference = "may require type annotation if error type was inferred from surrounding context, and negated `if !x` requires `x: bool` rather than custom `Not<Output = bool>`"
 const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
@@ -213,7 +213,7 @@ const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify lifting `if let` into a guard does not move out of a borrowed match binding (E0507)"
+check = "verify lifting `if let` into a guard does not move out of a borrowed match binding (`E0507`) or mutably borrow a pattern binding (`E0596`)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
@@ -413,11 +413,10 @@ requires = ["1.98::lib::result_option_map_or_default"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `Option<T>` or `Result<T, E>`"
+check = "verify receiver is `Option<T>` or `Result<T, E>` and the return type remains inferable without the explicit default literal/constructor"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "receiver is a custom type that does not implement `map_or_default`"
+keep-when = "receiver is a custom type without `map_or_default`, or removing an explicit concrete default (`0usize`, `String::new()`) causes `E0282` type inference ambiguity"
 clippy-lint = { name = "clippy::map_unwrap_or", relation = "same-fix" }
 before-example = """
 let n = opt.map(|s| s.len()).unwrap_or_default();
@@ -425,6 +424,13 @@ let n = opt.map(|s| s.len()).unwrap_or_default();
 after-example = """
 let n = opt.map_or_default(|s| s.len());
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "removing a concrete default (e.g. `String::new()`, `0usize`, `&[]`) can remove a type-inference anchor and require a turbofish or type annotation (`E0282`)"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "vec-from-fn"
@@ -649,11 +655,10 @@ requires = ["1.93::lib::vec_deque_pop_if"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `VecDeque<T>` and predicate accepts `&mut T`"
+check = "verify receiver is `VecDeque<T>` and that changing the predicate argument from `&T` to `&mut T` preserves method/trait dispatch (e.g. `DerefMut` or `impl Trait for &T` vs `&mut T`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.93 or the predicate mutates external state differently before popping"
+keep-when = "supporting MSRV < 1.93, the predicate relies on shared `&T` trait dispatch, or it borrows the deque while popping"
 clippy-lint = { name = "clippy::manual_pop_if", relation = "same-fix" }
 before-example = """
 let next = if q.front().is_some_and(|x| x.is_ready()) { q.pop_front() } else { None };
@@ -661,6 +666,13 @@ let next = if q.front().is_some_and(|x| x.is_ready()) { q.pop_front() } else { N
 after-example = """
 let next = q.pop_front_if(|x| x.is_ready());
 """
+[entry.behavior]
+evaluation = "passes `&mut T` instead of `&T` to the predicate; method or trait calls on the closure parameter can resolve differently under `DerefMut` or `&mut T` impls"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "predicate parameter changes from `&T` to `&mut T`"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "let-chains"
@@ -775,7 +787,7 @@ let _guard = core::mem::DropGuard::new(file, |f| cleanup(f));
 """
 
 # ============================================================================
-# C4 Guideline-Only Passports for Rust 1.88..=1.100 (22 entries — type-wall)
+# C4 Guideline-Only Passports for Rust 1.88..=1.100 (25 entries — type-wall)
 # ============================================================================
 
 [[entry]]
@@ -789,11 +801,10 @@ requires = ["1.88::lib::hash_extract_if"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm receiver is `HashMap`/`HashSet` and predicate ownership"
+check = "requires `TyCtxt` to confirm receiver is `HashMap`/`HashSet`, predicate ownership, and that partial removal on predicate panic is acceptable"
 verified-by = "reading"
-behavior = "none"
 semver = "none"
-keep-when = "removed items are simply discarded (`retain` is simpler and does not yield removed entries)"
+keep-when = "removed items are simply discarded (`retain` is simpler and does not yield removed entries), or the map must remain completely untouched if the predicate panics"
 clippy-candidate-note = "Detect `let mut removed = Vec::new(); map.retain(|k, v| ...);` or key-collect + `remove` loops on `HashMap`/`HashSet`."
 before-example = """
 let keys: Vec<_> = map.iter().filter(|(_, v)| v.expired()).map(|(k, _)| k.clone()).collect();
@@ -802,6 +813,13 @@ let removed: Vec<_> = keys.into_iter().filter_map(|k| map.remove(&k)).collect();
 after-example = """
 let removed: Vec<_> = map.extract_if(|_, v| v.expired()).map(|(_, v)| v).collect();
 """
+[entry.behavior]
+evaluation = "removes matching entries lazily during iteration instead of scanning all keys before mutating"
+drop-order = "yielded entries are removed one by one as the iterator advances"
+panic-overflow = "if the predicate panics mid-iteration, entries already matched remain removed from the map/set (unlike a pre-collected key list where panicking during collection leaves the map unmodified)"
+evaluation-count = "same when fully consumed; stops early if the iterator is dropped early"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "slice-as-chunks"
@@ -1400,11 +1418,10 @@ const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify prefix `iter::chain(a, b)` improves readability over left-to-right method chaining"
-verified-by = "reading"
-behavior = "none"
+check = "verify prefix `iter::chain(a, b)` improves readability and (on Edition 2015/2018) that neither argument is an owned array `[T; N]` whose `.into_iter()` method resolved to `&[T]::into_iter` (`&T`) rather than `IntoIterator::into_iter` (`T`)"
+verified-by = "build"
 semver = "none"
-keep-when = "chaining three or more iterators or continuing a multi-stage method pipeline where `.chain(...)` reads more naturally left-to-right, or supporting MSRV < 1.91"
+keep-when = "chaining three or more iterators, continuing a multi-stage method pipeline, passing an owned array `[T; N]` on Edition 2015/2018 where `a.into_iter()` yields `&T` instead of `T` (`E0271`), or supporting MSRV < 1.91"
 before-example = """
 for item in first.into_iter().chain(second) {
     process(item);
@@ -1415,6 +1432,13 @@ for item in core::iter::chain(first, second) {
     process(item);
 }
 """
+[entry.behavior]
+evaluation = "same on Edition 2021+; on Edition 2015/2018, `core::iter::chain(array, b)` uses `IntoIterator for [T; N]` (yielding owned `T`) instead of method dispatch `[T; N]::into_iter` (yielding `&T`)"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "on Edition 2015/2018, passing an owned array `[T; N]` changes yielded element type from `&T` to `T` (`E0271` if chained with `&[T]`)"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "rustc-hygiene-lints"

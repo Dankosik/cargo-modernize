@@ -5,6 +5,7 @@ use crate::preds::{Tri, extract_binding_ident_str, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::rules::{
     DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, is_result_variant_path,
+    pat_introduces_ident,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg;
@@ -326,7 +327,174 @@ fn is_known_std_result_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
             return true;
         }
     }
+    if let Some(ident) = extract_binding_ident_str(&cur)
+        && local_binding_is_annotated_result(&ident, &cur, ctx)
+    {
+        return true;
+    }
     false
+}
+
+fn type_is_result_annotation(ty: &ast::Type, ctx: &RuleCtx<'_>) -> bool {
+    let ast::Type::PathType(pt) = ty else {
+        return false;
+    };
+    let Some(p) = pt.path() else { return false };
+    let Some((_lc, segs)) = extract_path_segments(p.syntax()) else {
+        return false;
+    };
+    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    match seg_refs.as_slice() {
+        ["Result"] => ctx.is_unshadowed_prelude("Result", p.syntax()) != Tri::No,
+        [.., "Result"] => {
+            ctx.resolves_to(
+                p.syntax(),
+                &[
+                    "core::result::Result",
+                    "std::result::Result",
+                    "std::io::Result",
+                    "core::fmt::Result",
+                    "std::fmt::Result",
+                ],
+            ) != Tri::No
+        }
+        _ => false,
+    }
+}
+
+fn local_binding_is_annotated_result(ident: &str, site: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let site_start = site.text_range().start();
+    for anc in site.ancestors() {
+        if anc.kind() == SyntaxKind::STMT_LIST {
+            let mut found = None;
+            for stmt in anc.children() {
+                if stmt.text_range().start() >= site_start {
+                    break;
+                }
+                if let Some(ls) = ast::LetStmt::cast(stmt)
+                    && ls
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                {
+                    found = Some(ls);
+                }
+            }
+            if let Some(ls) = found {
+                return ls
+                    .ty()
+                    .is_some_and(|ty| type_is_result_annotation(&ty, ctx));
+            }
+        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+            if let Some(pl) = cl.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    {
+                        return param
+                            .ty()
+                            .is_some_and(|ty| type_is_result_annotation(&ty, ctx));
+                    }
+                }
+            }
+        } else if let Some(fn_node) = ast::Fn::cast(anc) {
+            if let Some(pl) = fn_node.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    {
+                        return param
+                            .ty()
+                            .is_some_and(|ty| type_is_result_annotation(&ty, ctx));
+                    }
+                }
+            }
+            break;
+        }
+    }
+    false
+}
+
+fn is_known_std_option_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let mut cur = ast_utils::peel_parens(expr);
+    loop {
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur) {
+            match strip_raw_ident(m.text()) {
+                "ok" | "err" | "first" | "last" | "pop" | "next" | "find" | "position"
+                | "strip_prefix" | "strip_suffix" | "strip_circumfix" | "split_once"
+                | "rsplit_once" | "filter" | "get" | "get_mut" | "file_name" | "file_stem"
+                | "extension" | "parent" | "to_str" | "as_str" => return true,
+                "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "cloned" | "copied"
+                    if args.is_empty() =>
+                {
+                    cur = ast_utils::peel_parens(&recv);
+                    continue;
+                }
+                _ => break,
+            }
+        }
+        break;
+    }
+    if is_option_variant_expr(&cur, ctx) {
+        return true;
+    }
+    if let Some(ident) = extract_binding_ident_str(&cur) {
+        let site_start = cur.text_range().start();
+        for anc in cur.ancestors() {
+            if anc.kind() == SyntaxKind::STMT_LIST {
+                let mut found = None;
+                for stmt in anc.children() {
+                    if stmt.text_range().start() >= site_start {
+                        break;
+                    }
+                    if let Some(ls) = ast::LetStmt::cast(stmt)
+                        && ls
+                            .pat()
+                            .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        found = Some(ls);
+                    }
+                }
+                if let Some(ls) = found {
+                    return ls
+                        .ty()
+                        .is_some_and(|ty| type_is_option_annotation(&ty, ctx));
+                }
+            } else if let Some(fn_node) = ast::Fn::cast(anc) {
+                if let Some(pl) = fn_node.param_list() {
+                    for param in pl.params() {
+                        if param
+                            .pat()
+                            .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+                        {
+                            return param
+                                .ty()
+                                .is_some_and(|ty| type_is_option_annotation(&ty, ctx));
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn type_is_option_annotation(ty: &ast::Type, ctx: &RuleCtx<'_>) -> bool {
+    let ast::Type::PathType(pt) = ty else {
+        return false;
+    };
+    let Some(p) = pt.path() else { return false };
+    let Some((_lc, segs)) = extract_path_segments(p.syntax()) else {
+        return false;
+    };
+    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    match seg_refs.as_slice() {
+        ["Option"] => ctx.is_unshadowed_prelude("Option", p.syntax()) != Tri::No,
+        ["core" | "std", "option", "Option"] => true,
+        _ => false,
+    }
 }
 
 // ============================================================================
@@ -451,13 +619,39 @@ fn classify_default_supplier(
 
 fn is_unambiguous_empty_str_or_slice(arg: &SyntaxNode) -> bool {
     let a = ast_utils::peel_parens(arg);
-    let compact: String = a
-        .text()
-        .to_string()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    matches!(compact.as_str(), "\"\"" | "&[]" | "&[][..]")
+    // Check string literals via their unescaped value so `" "` (single space) is NEVER treated as `""`!
+    if let Some(s) = crate::syntax_adapter::parse_string_literal_value(&a) {
+        return s.is_empty();
+    }
+    // Check `&[]` and `&[][..]` structurally without stripping whitespace inside literals.
+    if a.kind() == SyntaxKind::REF_EXPR
+        && !a
+            .children_with_tokens()
+            .any(|e| matches!(e.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW))
+        && let Some(inner) = a.last_child()
+    {
+        let inner = ast_utils::peel_parens(&inner);
+        if is_empty_array_expr(&inner) {
+            return true;
+        }
+        if inner.kind() == SyntaxKind::INDEX_EXPR {
+            let mut exprs = inner.children().filter(|c| ast::Expr::can_cast(c.kind()));
+            if let (Some(base), Some(idx)) = (exprs.next(), exprs.next())
+                && is_empty_array_expr(&ast_utils::peel_parens(&base))
+                && ast_utils::peel_parens(&idx).kind() == SyntaxKind::RANGE_EXPR
+                && ast_utils::peel_parens(&idx)
+                    .children()
+                    .all(|c| !ast::Expr::can_cast(c.kind()))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_empty_array_expr(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::ARRAY_EXPR && node.children().all(|c| !ast::Expr::can_cast(c.kind()))
 }
 
 fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -639,6 +833,13 @@ fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ctx.is_unshadowed_prelude("None", n) == Tri::No {
         return;
     }
+    if crate::rules::pred_captures_receiver_ident(&c_args[0], &opt_recv) {
+        ctx.reject(
+            n,
+            "predicate captures the receiver, which would cause a conflicting mutable borrow (E0502) in `Option::take_if`",
+        );
+        return;
+    }
     let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
         ctx.reject(
             n,
@@ -646,7 +847,20 @@ fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     };
-    let repl = format!("{}.take_if({adapted_pred})", sugg::recv(&opt_recv));
+    if adapted_pred.may_change_ref_dispatch {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .downgrade_to_check(
+                "predicate parameter changes from `&T` to `&mut T`; verify no distinct `&mut T` trait impl changes dispatch before rewriting to `Option::take_if`",
+            )
+            .verified_by(VerifiedBy::Reading)
+            .preserved_holes(vec![opt_recv.text_range(), c_args[0].text_range()]);
+        return;
+    }
+    let repl = format!(
+        "{}.take_if({})",
+        sugg::recv(&opt_recv),
+        adapted_pred.rendered
+    );
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![opt_recv.text_range(), c_args[0].text_range()]);
@@ -679,15 +893,23 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         }
+        let is_opt = is_known_std_option_expr(&recv, ctx);
         let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.is_none_or({})",
             sugg::recv(&recv),
             sugg::reindent_node(&args[1], target_indent, ctx)
         );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
+        if !is_opt {
+            em = em.downgrade_to_check(
+                "receiver type is unknown without rustc: verify it is `Option<T>` (`Result<T, E>` has no `is_none_or` equivalent in std)",
+            );
+        }
+        let _ = em;
     } else if m_name == "unwrap_or"
         && args.len() == 1
         && ast_utils::peel_blocks_and_parens(&args[0]).text() == "true"
@@ -702,16 +924,24 @@ fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         }
+        let is_opt = is_known_std_option_expr(&inner_recv, ctx);
         let target_indent = ctx.line_indent(n);
         let repl = format!(
             "{}.is_none_or({})",
             sugg::recv(&inner_recv),
             sugg::reindent_node(&map_args[0], target_indent, ctx)
         );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        let mut em = ctx
+            .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .via_ufcs(via_ufcs)
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
+        if !is_opt {
+            em = em.downgrade_to_check(
+                "receiver type is unknown without rustc: verify it is `Option<T>` (`Result<T, E>` has no `is_none_or` equivalent in std)",
+            );
+        }
+        let _ = em;
     }
 }
 
@@ -733,6 +963,7 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let m_name = strip_raw_ident(m.text());
     if m_name == "map_or" && args.len() == 2 && ast_utils::peel_parens(&args[0]).text() == "false" {
         let is_res = is_known_std_result_expr(&recv, ctx);
+        let is_opt = !is_res && is_known_std_option_expr(&recv, ctx);
         let method = if is_res { "is_ok_and" } else { "is_some_and" };
         let target_indent = ctx.line_indent(n);
         let repl = format!(
@@ -746,6 +977,10 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
         if is_res {
             em = em.downgrade_to_check("verify receiver is `Result<T, E>` for `is_ok_and`");
+        } else if !is_opt {
+            em = em.downgrade_to_check(
+                "receiver type is unknown without rustc: verify it is `Option<T>` (use `Result::is_ok_and` for `Result<T, E>`)",
+            );
         }
         let _ = em;
     } else if m_name == "unwrap_or"
@@ -756,6 +991,7 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && map_args.len() == 1
     {
         let is_res = is_known_std_result_expr(&inner_recv, ctx);
+        let is_opt = !is_res && is_known_std_option_expr(&inner_recv, ctx);
         let method = if is_res { "is_ok_and" } else { "is_some_and" };
         let target_indent = ctx.line_indent(n);
         let repl = format!(
@@ -770,6 +1006,10 @@ fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
         if is_res {
             em = em.downgrade_to_check("verify receiver is `Result<T, E>` for `is_ok_and`");
+        } else if !is_opt {
+            em = em.downgrade_to_check(
+                "receiver type is unknown without rustc: verify it is `Option<T>` (use `Result::is_ok_and` for `Result<T, E>`)",
+            );
         }
         let _ = em;
     }

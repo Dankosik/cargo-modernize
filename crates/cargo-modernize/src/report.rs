@@ -1018,14 +1018,19 @@ fn write_compiler_message_envelope(
         )),
     };
 
-    let (kind_str, crate_type_str) = match f.target_kind.unwrap_or(TargetKind::Lib) {
-        TargetKind::Lib => ("lib", "lib"),
-        TargetKind::ProcMacro => ("proc-macro", "proc-macro"),
-        TargetKind::Bin => ("bin", "bin"),
-        TargetKind::Test => ("test", "bin"),
-        TargetKind::Example => ("example", "bin"),
-        TargetKind::Bench => ("bench", "bin"),
-        TargetKind::CustomBuild => ("custom-build", "bin"),
+    let (kind_str, crate_type_str) = match f.target_kind {
+        Some(TargetKind::Lib) => ("lib", "lib"),
+        Some(TargetKind::ProcMacro) => ("proc-macro", "proc-macro"),
+        Some(TargetKind::Bin) => ("bin", "bin"),
+        Some(TargetKind::Test) => ("test", "bin"),
+        Some(TargetKind::Example) => ("example", "bin"),
+        Some(TargetKind::Bench) => ("bench", "bin"),
+        Some(TargetKind::CustomBuild) => ("custom-build", "bin"),
+        None => match f.track {
+            RuleTrack::Manifest => ("manifest", "manifest"),
+            RuleTrack::Text => ("text", "text"),
+            RuleTrack::Ast => ("lib", "lib"),
+        },
     };
 
     let target = CargoJsonTarget {
@@ -1040,7 +1045,7 @@ fn write_compiler_message_envelope(
         edition: f.target_edition.map_or("2021", |e| e.as_str()),
         doc: matches!(f.target_kind, Some(TargetKind::Lib | TargetKind::Bin)),
         doctest: f.target_kind == Some(TargetKind::Lib),
-        test: true,
+        test: f.target_kind.is_some(),
     };
 
     let span_lines: Vec<RustcDiagnosticSpanLine<'_>> = f

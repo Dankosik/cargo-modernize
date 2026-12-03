@@ -1953,6 +1953,11 @@ impl Padded {
 pub const TEST_CMD: &str = "cargo test -- --nocapture";
 "#,
     );
+    // Non-Rust CI workflow file to verify non-AST text findings report `target.kind = ["text"]`.
+    write_file_all(
+        &ws.join(".github/workflows/ci.yml"),
+        "jobs:\n  test:\n    steps:\n      - run: cargo test -- --nocapture\n",
+    );
     // [P2-7] Standalone nested crate outside `[workspace].members`.
     write_file_all(
         &ws.join("examples/legacy/Cargo.toml"),
@@ -2057,15 +2062,55 @@ rust-version = "1.70"
         "top-level OR_PAT in let-else must be parenthesized, got:\n{or_pat_repl}"
     );
 
-    // [P2-2] Text rule JSON finding preserves non-empty `modernize.requires`.
-    let text_msg = msgs
+    // [P2-2] Text rule JSON finding preserves non-empty `modernize.requires` and accurate origin/target.
+    let rs_text_msg = msgs
         .iter()
-        .find(|v| v["modernize"]["rule_id"] == "libtest-no-capture")
-        .expect("expected libtest-no-capture finding");
+        .find(|v| {
+            v["modernize"]["rule_id"] == "libtest-no-capture"
+                && v["message"]["spans"][0]["file_name"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("src/cases.rs"))
+        })
+        .expect("expected libtest-no-capture finding in src/cases.rs");
     assert_eq!(
-        text_msg["modernize"]["requires"],
+        rs_text_msg["modernize"]["requires"],
         serde_json::json!(["1.88::note::libraries::pr139224"]),
         "text rule JSON must preserve requires"
+    );
+    assert_eq!(
+        rs_text_msg["modernize"]["origin"]["kind"],
+        serde_json::json!("text"),
+        "text rule JSON must report origin.kind = \"text\""
+    );
+    assert_eq!(
+        rs_text_msg["target"]["kind"],
+        serde_json::json!(["lib"]),
+        "text rule inside src/lib.rs keeps its real Rust target kind"
+    );
+
+    let ci_text_msg = msgs
+        .iter()
+        .find(|v| {
+            v["modernize"]["rule_id"] == "libtest-no-capture"
+                && v["message"]["spans"][0]["file_name"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with(".github/workflows/ci.yml"))
+        })
+        .expect("expected libtest-no-capture finding in .github/workflows/ci.yml");
+    assert_eq!(
+        ci_text_msg["modernize"]["origin"]["kind"],
+        serde_json::json!("text"),
+        "CI text rule JSON must report origin.kind = \"text\""
+    );
+    assert_eq!(
+        ci_text_msg["target"]["kind"],
+        serde_json::json!(["text"]),
+        "CI text rule JSON must report target.kind = [\"text\"]"
+    );
+    assert_eq!(
+        ci_text_msg["target"]["test"],
+        serde_json::json!(false),
+        "CI text rule JSON must report target.test = false"
     );
 
     // [P2-3] `explain os-str-display` is compact (pre-existing OsStr impls trimmed).
