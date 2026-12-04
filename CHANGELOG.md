@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-04
+
+### Fixed
+
+- **Soundness fixes for pointer, manifest, and default machine-applicable rules**:
+  - `ptr-from-ref`: rejects temporaries, unit structs, and constants so `let` temporary lifetime extension is never broken into a dangling pointer; marked `verified-by = "reading"`.
+  - `cargo-workspace-dep-inherit`: skips workspace dependencies carrying `path` / `git` / `registry` sources so inheriting never rewrites dependency source.
+  - `cargo-workspace-pkg-inherit`: normalizes lexical relative paths before inheriting `license-file` / `readme` so member-local files are not switched to workspace-root paths.
+  - Scope resolution: stops bypassing local shadowing for relative `std`/`core`/`alloc` paths and primitive names (`u8`..`isize`, `f32`, `f64`, `bool`, `char`, `str`).
+  - Default machine-applicable fixes: downgraded `arc-unwrap-or-clone` (`Clone` trait vs inherent `clone`), guarded `fs-exists` (`AsRef<OsStr>`, `&mut` move, unused `Path` import), stripped solo `unsafe` blocks in `box-into-non-null`, checked unused imports in `std-is-terminal`, and verified `writeln!` stdout target + local macro shadowing in `build-script-cargo-directives`.
+- **Move liveness, ownership, evaluation order, and `from-utf8-lossy-owned` safety**:
+  - Tightened `is_pure_value_expr` so `bool-ok-or` never evaluates arbitrary `Type::new()` / `Type::default()` or owned local bindings eagerly (emitting `ok_or_else(|| ...)` and warning on `Drop` timing when appropriate).
+  - Closed `E0382` (`if let ... else` and `match` guard fallthrough), `E0507` (moving pattern bindings in `match` guards), and `E0505` (live borrow aliases across closures, `async` blocks, transitive `let` chains, assignments, nested `if let`/`while let`/`for`/`match` patterns, and slice-borrowing methods) in `is_safe_to_move_after`.
+  - Unified borrowed-binding detection across bare bindings and struct-field roots in `from-utf8-lossy-owned`, rejecting `ref` patterns, `for` over `&vecs`/`.iter()`/`&[T]` parameters, and `if let`/`match` over `&Option<T>` parameters without falsely rejecting unrelated sibling `ref` bindings.
+  - Fixed whitespace string-literal matching (`" "`) in `map-or-default`, rejected extra leaked bindings in `let-else`, and warned on skipped TLS initialization in `local-key-cell-methods`, early reader `Drop` in `io-read-to-string`, and `&T` → `&mut T` dispatch in `option-take-if` / `vec-pop-if` / `vec-deque-pop-if`.
+- **Rule precision, context, rollback, and engine correctness**:
+  - `if-let-guard`: rejects mutable borrows, mutating methods, and assignments (`E0596` / `E0594`) on pattern bindings in lifted `if let` conditions.
+  - `duration-units`: preserves self-documenting multi-day/year leading factors (`Duration::from_hours(10 * 365 * 24)`, `Duration::from_hours(14 * 24)`) and avoids folding `7 * 86_400` or `3600 * 24 * 7` into opaque hour totals.
+  - `os-str-display`: rejects width/alignment/precision format specifiers (where `Wtf8::fmt` / chunked display differs from `to_string_lossy()`).
+  - `floor-char-boundary` requires a place receiver; `iter-repeat-n` resolves constructors; conditional `cfg_attr(..., rustversion::since(...))` no longer raises the MSRV floor.
+  - Fixed `--fix` partial-write rollback and restoration error reporting, replaced greedy conflict suppression with a dominance kernel in `conflicts.rs`, reset per-file overlap tracking in `compute_rustfix_deferred_indices`, emitted accurate `Manifest`/`Text` origins in JSON output, and preserved per-member `(MSRV, edition)` pairs in `guidelines list`.
+- **Catalog metadata & benchmark harness accuracy**:
+  - Updated catalog passports for `map-or-default` (`E0282`/`E0277` inference & deref-coercion anchors), `floor-char-boundary` (`O(1)` vs `O(i - len)` clamping for `i > s.len()`), `bool-ok-or`, `if-let-guard`, `strip-circumfix`, `iter-chain-fn`, `hash-extract-if`, and `new-zeroed-uninit-alloc`, plus corrected the `syntax_adapter.rs` parser doc-comment.
+  - Hardened `benchmarks/agent-eval-2026-11-v021` harness scripts (`merge_blind.py`, Task 05/06 graders, and `vendor/` LOC breakdown in `engine_bench.py`) while keeping historical `results.json` and `engine_bench.json` untouched.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
