@@ -54,6 +54,8 @@ pub enum FindingOrigin {
         fence_edition: Option<RustEdition>,
         crosses_hidden_line: bool,
     },
+    Manifest,
+    Text,
 }
 
 /// De-conflicted modernization finding with exact disk byte spans, SemVer/`cfg`/`const` metadata,

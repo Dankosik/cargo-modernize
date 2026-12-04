@@ -140,9 +140,6 @@ impl ResolveCtx<'_> {
         if leading_coloncolon && self.file_ctx.edition >= RustEdition::Edition2018 {
             return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
         }
-        if matches!(first, "std" | "core" | "alloc") && segs.len() >= 2 {
-            return Res::Path(join_segs(segs));
-        }
 
         let is_anchored_rel = !leading_coloncolon && matches!(first, "crate" | "self" | "super");
         let check_type_param = !is_anchored_rel && segs.len() <= 2;
@@ -262,6 +259,40 @@ impl ResolveCtx<'_> {
             let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
             let mut full = String::with_capacity(prelude_path.len() + tail_len);
             full.push_str(prelude_path);
+            for seg in rest {
+                full.push_str("::");
+                full.push_str(seg);
+            }
+            return Res::Path(full);
+        }
+
+        if matches!(
+            first,
+            "std"
+                | "core"
+                | "alloc"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "f32"
+                | "f64"
+                | "bool"
+                | "char"
+                | "str"
+        ) && !rest.is_empty()
+        {
+            let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
+            let mut full = String::with_capacity(first.len() + tail_len);
+            full.push_str(first);
             for seg in rest {
                 full.push_str("::");
                 full.push_str(seg);
@@ -862,9 +893,6 @@ impl ResolveCtx<'_> {
         if first == "Self" {
             return Res::Local;
         }
-        if matches!(first, "std" | "core" | "alloc") && segs.len() >= 2 {
-            return Res::Path(join_segs(segs));
-        }
         if matches!(first, "crate" | "self" | "super") {
             return self.resolve_anchored_module_path(segs, defining_mod, depth, visited);
         }
@@ -873,20 +901,6 @@ impl ResolveCtx<'_> {
         }
         self.resolve_prelude_or_external(first, rest)
     }
-}
-
-#[inline]
-fn join_segs(segs: &[&str]) -> String {
-    let cap: usize = segs.iter().map(|s| s.len()).sum::<usize>()
-        + segs.len().saturating_sub(1).saturating_mul(2);
-    let mut out = String::with_capacity(cap);
-    for (i, seg) in segs.iter().enumerate() {
-        if i > 0 {
-            out.push_str("::");
-        }
-        out.push_str(seg);
-    }
-    out
 }
 
 fn stmt_list_has_scope_items(block: &SyntaxNode) -> bool {

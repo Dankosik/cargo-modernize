@@ -74,14 +74,17 @@ pub(crate) fn run_fix_mode(
 
     // Pass 1 operates directly on the already-filtered `initial_findings`.
     summary.passes_run = 1;
-    let pass1 = apply_pass(
+    let pass1 = match apply_pass(
         initial_findings,
         &canon_root,
         opts,
         true,
         &mut summary,
         &mut originals,
-    )?;
+    ) {
+        Ok(res) => res,
+        Err(err) => return Err(rollback_on_fix_error(&originals, err)),
+    };
     deferred_files.extend(pass1.deferred_files);
     summary.remaining_deferred = pass1.deferred_count;
 
@@ -98,7 +101,10 @@ pub(crate) fn run_fix_mode(
                 paths: deferred_files.iter().cloned().collect(),
                 paths_are_exhaustive: true,
             };
-            let mut next_report = scan_workspace(ws, catalog, config, &scope)?;
+            let mut next_report = match scan_workspace(ws, catalog, config, &scope) {
+                Ok(rep) => rep,
+                Err(err) => return Err(rollback_on_fix_error(&originals, err)),
+            };
             apply_post_scan_filters(
                 &mut next_report,
                 ws,
@@ -112,14 +118,17 @@ pub(crate) fn run_fix_mode(
                 },
             );
             summary.passes_run = pass_num;
-            let pass_res = apply_pass(
+            let pass_res = match apply_pass(
                 &next_report.findings,
                 &canon_root,
                 opts,
                 false,
                 &mut summary,
                 &mut originals,
-            )?;
+            ) {
+                Ok(res) => res,
+                Err(err) => return Err(rollback_on_fix_error(&originals, err)),
+            };
             deferred_files = pass_res.deferred_files;
             summary.remaining_deferred = pass_res.deferred_count;
             if pass_res.applied_in_pass == 0 {
@@ -278,10 +287,7 @@ fn apply_pass(
             applied_in_pass += file_applied;
             if !opts.dry_run {
                 originals.entry(canon_target.clone()).or_insert(raw_bytes);
-                if let Err(err) = write_file_atomically(&canon_target, updated.as_bytes()) {
-                    let _ = rollback_files(originals);
-                    return Err(err);
-                }
+                write_file_atomically(&canon_target, updated.as_bytes())?;
             }
         }
     }
@@ -415,6 +421,25 @@ fn rollback_files(originals: &BTreeMap<PathBuf, Vec<u8>>) -> Result<(), Moderniz
     }
 }
 
+fn rollback_on_fix_error(
+    originals: &BTreeMap<PathBuf, Vec<u8>>,
+    primary: ModernizeError,
+) -> ModernizeError {
+    if originals.is_empty() {
+        return primary;
+    }
+    match rollback_files(originals) {
+        Ok(()) => ModernizeError::Workspace(format!(
+            "{primary} (rolled back {} modified file(s))",
+            originals.len()
+        )),
+        Err(rb_err) => ModernizeError::Workspace(format!(
+            "{primary}; FAILED to roll back {} modified file(s): {rb_err}",
+            originals.len()
+        )),
+    }
+}
+
 fn verify_or_rollback(
     ws: &WorkspaceModel,
     originals: &BTreeMap<PathBuf, Vec<u8>>,
@@ -429,19 +454,23 @@ fn verify_or_rollback(
     let output = match output {
         Ok(out) => out,
         Err(err) => {
-            let _ = rollback_files(originals);
-            return Err(ModernizeError::io(
-                format!(
-                    "failed to run `cargo check` for `--verify` (rolled back {} file(s))",
+            return match rollback_files(originals) {
+                Ok(()) => Err(ModernizeError::io(
+                    format!(
+                        "failed to run `cargo check` for `--verify` (rolled back {} file(s))",
+                        originals.len()
+                    ),
+                    err,
+                )),
+                Err(rb_err) => Err(ModernizeError::Workspace(format!(
+                    "failed to run `cargo check` for `--verify` ({err}); FAILED to roll back {} modified file(s): {rb_err}",
                     originals.len()
-                ),
-                err,
-            ));
+                ))),
+            };
         }
     };
 
     if !output.status.success() {
-        rollback_files(originals)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: Vec<&str> = stderr
             .lines()
@@ -451,12 +480,20 @@ fn verify_or_rollback(
             .into_iter()
             .rev()
             .collect();
-        return Err(ModernizeError::Workspace(format!(
-            "`--verify` failed (`cargo check --workspace --all-targets` exited with {}); rolled back {} modified file(s):\n{}",
-            output.status,
-            originals.len(),
-            tail.join("\n")
-        )));
+        return match rollback_files(originals) {
+            Ok(()) => Err(ModernizeError::Workspace(format!(
+                "`--verify` failed (`cargo check --workspace --all-targets` exited with {}); rolled back {} modified file(s):\n{}",
+                output.status,
+                originals.len(),
+                tail.join("\n")
+            ))),
+            Err(rb_err) => Err(ModernizeError::Workspace(format!(
+                "`--verify` failed (`cargo check --workspace --all-targets` exited with {}); FAILED to roll back {} modified file(s) ({rb_err}):\n{}",
+                output.status,
+                originals.len(),
+                tail.join("\n")
+            ))),
+        };
     }
     Ok(())
 }

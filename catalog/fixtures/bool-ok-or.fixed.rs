@@ -1,8 +1,27 @@
-pub fn positive(flag: bool, make_err: impl Fn() -> &'static str) -> (Result<(), &'static str>, Result<(), &'static str>, Result<(), &'static str>) {
+pub struct CustomErr;
+impl CustomErr {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+pub fn positive(
+    flag: bool,
+    make_err: impl Fn() -> &'static str,
+    errors: Vec<String>,
+) -> (
+    Result<(), &'static str>,
+    Result<(), &'static str>,
+    Result<(), &'static str>,
+    Result<(), CustomErr>,
+    Result<(), Vec<String>>,
+) {
     let a = flag.ok_or("bad"); //~ bool-ok-or
     let b = flag.ok_or("bad"); //~ bool-ok-or
     let c = flag.ok_or_else(|| make_err()); //~ bool-ok-or
-    (a, b, c)
+    let d = flag.ok_or_else(|| CustomErr::new()); //~ bool-ok-or
+    let e = flag.ok_or_else(|| errors); //~ bool-ok-or
+    (a, b, c, d, e)
 }
 
 pub fn positive_guard_negated(valid: bool) -> Result<(), &'static str> {

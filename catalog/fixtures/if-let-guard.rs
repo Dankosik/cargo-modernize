@@ -47,3 +47,40 @@ pub fn negative_arm_already_has_guard(item: Option<&str>, allow: bool) {
         _ => {}
     }
 }
+
+pub fn negative_mut_borrow_in_guard(item: Option<Vec<i32>>, idx: usize) {
+    match item {
+        Some(mut items) => {
+            if let Some(slot) = items.get_mut(idx) {
+                *slot += 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn take_mut(x: &mut i32) -> Option<&mut i32> {
+    Some(x)
+}
+
+pub fn negative_explicit_mut_ref_in_guard(item: Option<i32>) {
+    match item {
+        Some(mut x) => {
+            if let Some(r) = take_mut(&mut x) {
+                *r += 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn negative_assignment_in_guard(item: Option<i32>) {
+    match item {
+        Some(mut n) => {
+            if let Some(v) = { n += 1; Some(n) } {
+                let _ = v;
+            }
+        }
+        _ => {}
+    }
+}

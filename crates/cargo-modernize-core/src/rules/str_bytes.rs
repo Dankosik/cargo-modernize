@@ -355,6 +355,13 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         return;
     }
+    if !is_place_expr(&s_recv) {
+        ctx.reject(
+            n,
+            "receiver expression in `while !s.is_char_boundary(i)` is not a stable place and may have side effects across loop iterations",
+        );
+        return;
+    }
     let parent_is_semi_stmt = n.parent().is_some_and(|p| {
         p.kind() == SyntaxKind::EXPR_STMT
             && p.children_with_tokens()
@@ -564,10 +571,10 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             };
             if a1.len() == 1 && a2.len() == 1 && ast_utils::path_eq_segments(&r2, &[&param]) {
-                let (p, q, lazy_arg) =
+                let (p, q, lazy_arg, reversed_order) =
                     match (strip_raw_ident(m1.text()), strip_raw_ident(m2.text())) {
-                        ("strip_prefix", "strip_suffix") => (&a1[0], &a2[0], &a2[0]),
-                        ("strip_suffix", "strip_prefix") => (&a2[0], &a1[0], &a2[0]),
+                        ("strip_prefix", "strip_suffix") => (&a1[0], &a2[0], &a2[0], false),
+                        ("strip_suffix", "strip_prefix") => (&a2[0], &a1[0], &a2[0], true),
                         _ => return,
                     };
                 if ast_utils::mentions_ident(q, &param) || ast_utils::mentions_ident(p, &param) {
@@ -588,9 +595,19 @@ fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     sugg::reindent_node(p, target_indent, ctx),
                     sugg::reindent_node(q, target_indent, ctx)
                 );
-                ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-                    .verified_by(VerifiedBy::Build)
+                let mut eb = ctx
+                    .emit(ast_utils::non_attr_range(n), Some(repl))
                     .preserved_holes(vec![s.text_range(), p.text_range(), q.text_range()]);
+                if reversed_order {
+                    eb = eb
+                        .downgrade_to_check(
+                            "reverses evaluation order from `(suffix, prefix)` to `(prefix, suffix)` and evaluates both eagerly",
+                        )
+                        .verified_by(VerifiedBy::Reading);
+                } else {
+                    eb = eb.verified_by(VerifiedBy::Build);
+                }
+                let _ = eb;
             }
         } else if name == "strip_suffix"
             && recv.kind() == SyntaxKind::TRY_EXPR
@@ -1134,9 +1151,16 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         qual.syntax().text(),
         owned.text()
     );
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![owned.text_range()]);
+    if ast::FieldExpr::can_cast(owned.kind()) {
+        eb = eb.downgrade_to_check(
+            "verify parent struct is owned (not borrowed) and does not implement `Drop` (E0509)",
+        );
+    }
+    let _ = eb;
 }
 
 fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
@@ -1149,6 +1173,205 @@ fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
             .is_some_and(|leaf| matches!(leaf.as_str(), "Arc" | "Rc" | "Cow")),
         _ => false,
     }
+}
+
+fn pat_binds_ident_by_ref(pat: &SyntaxNode, ident: &str) -> bool {
+    pat.descendants().any(|desc| {
+        ast::IdentPat::cast(desc).is_some_and(|ip| {
+            ip.ref_token().is_some()
+                && ip
+                    .name()
+                    .and_then(|nm| nm.ident_token())
+                    .is_some_and(|t| strip_raw_ident(t.text()) == ident)
+        })
+    })
+}
+
+fn borrowed_binding_reason(
+    ident: &str,
+    site: &SyntaxNode,
+    for_field: bool,
+    depth: u8,
+) -> Option<String> {
+    let site_range = site.text_range();
+    let site_start = site_range.start();
+    let noun = if for_field { "field out of " } else { "" };
+    for anc in site.ancestors() {
+        if anc.kind() == SyntaxKind::STMT_LIST {
+            let mut found = None;
+            for stmt in anc.children() {
+                if stmt.text_range().start() >= site_start {
+                    break;
+                }
+                if let Some(ls) = ast::LetStmt::cast(stmt)
+                    && ls
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                {
+                    found = Some(ls);
+                }
+            }
+            if let Some(ls) = found {
+                if ls
+                    .pat()
+                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
+                {
+                    return Some(format!(
+                        "cannot move {noun}borrowed `ref` binding `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                if ls.ty().is_some_and(|ty| {
+                    type_is_borrowed_or_shared(&ty) || (!for_field && type_is_non_vec_u8(&ty))
+                }) {
+                    return Some(format!(
+                        "cannot move {noun}borrowed or non-`Vec<u8>` `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                if ls.initializer().is_some_and(|init| {
+                    let init_syn = init.syntax();
+                    (!for_field && expr_produces_non_vec_u8(init_syn))
+                        || expr_yields_borrowed_item_at(init_syn, ls.syntax(), depth)
+                }) {
+                    return Some(format!(
+                        "cannot move {noun}borrowed or non-`Vec<u8>` `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(fe) = ast::ForExpr::cast(anc.clone()) {
+            if fe
+                .loop_body()
+                .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
+                && fe
+                    .pat()
+                    .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+            {
+                let pat_has_ref = fe
+                    .pat()
+                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
+                let iter_is_borrowed = fe.iterable().is_some_and(|it| {
+                    expr_yields_borrowed_item_at(it.syntax(), fe.syntax(), depth)
+                });
+                if pat_has_ref || iter_is_borrowed {
+                    return Some(format!(
+                        "cannot move {noun}borrowed loop item `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(ie) = ast::IfExpr::cast(anc.clone()) {
+            if ie
+                .then_branch()
+                .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
+                && let Some(cond) = ie.condition()
+                && let Some(le) = find_let_expr_binding_ident(cond.syntax(), ident)
+            {
+                let pat_has_ref = le
+                    .pat()
+                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
+                let init_borrowed = le
+                    .expr()
+                    .is_some_and(|e| expr_yields_borrowed_item_at(e.syntax(), ie.syntax(), depth));
+                if pat_has_ref || init_borrowed {
+                    return Some(format!(
+                        "cannot move {noun}borrowed `if let` binding `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(we) = ast::WhileExpr::cast(anc.clone()) {
+            if we
+                .loop_body()
+                .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
+                && let Some(cond) = we.condition()
+                && let Some(le) = find_let_expr_binding_ident(cond.syntax(), ident)
+            {
+                let pat_has_ref = le
+                    .pat()
+                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
+                let init_borrowed = le
+                    .expr()
+                    .is_some_and(|e| expr_yields_borrowed_item_at(e.syntax(), we.syntax(), depth));
+                if pat_has_ref || init_borrowed {
+                    return Some(format!(
+                        "cannot move {noun}borrowed `while let` binding `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(ma) = ast::MatchArm::cast(anc.clone()) {
+            if ma
+                .pat()
+                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+            {
+                let pat_has_ref = ma
+                    .pat()
+                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
+                let scrut_borrowed = ma
+                    .syntax()
+                    .ancestors()
+                    .find_map(ast::MatchExpr::cast)
+                    .and_then(|me| me.expr().map(|e| (me, e)))
+                    .is_some_and(|(me, e)| {
+                        expr_yields_borrowed_item_at(e.syntax(), me.syntax(), depth)
+                    });
+                if pat_has_ref || scrut_borrowed {
+                    return Some(format!(
+                        "cannot move {noun}borrowed match binding `{ident}` into `String::from_utf8_lossy_owned`"
+                    ));
+                }
+                return None;
+            }
+        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
+            if let Some(pl) = cl.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    {
+                        if param
+                            .pat()
+                            .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
+                            || param.ty().is_some_and(|ty| {
+                                type_is_borrowed_or_shared(&ty)
+                                    || (!for_field && type_is_non_vec_u8(&ty))
+                            })
+                        {
+                            return Some(format!(
+                                "cannot move {noun}borrowed or non-`Vec<u8>` closure parameter `{ident}`"
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+        } else if let Some(fn_node) = ast::Fn::cast(anc) {
+            if let Some(pl) = fn_node.param_list() {
+                for param in pl.params() {
+                    if param
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    {
+                        if param
+                            .pat()
+                            .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
+                            || param.ty().is_some_and(|ty| {
+                                type_is_borrowed_or_shared(&ty)
+                                    || (!for_field && type_is_non_vec_u8(&ty))
+                            })
+                        {
+                            return Some(format!(
+                                "cannot move {noun}borrowed or non-`Vec<u8>` parameter `{ident}`"
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+            break;
+        }
+    }
+    None
 }
 
 fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
@@ -1182,70 +1405,56 @@ fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<S
         return None;
     }
     let ident = extract_binding_ident_str(&cur)?;
-    let site_start = site.text_range().start();
-    for anc in site.ancestors() {
-        if anc.kind() == SyntaxKind::STMT_LIST {
-            let mut found = None;
-            for stmt in anc.children() {
-                if stmt.text_range().start() >= site_start {
-                    break;
-                }
-                if let Some(ls) = ast::LetStmt::cast(stmt)
-                    && ls
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                {
-                    found = Some(ls);
-                }
-            }
-            if let Some(ls) = found {
-                if ls.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty))
-                    || ls.initializer().is_some_and(|init| {
-                        ast_utils::peel_parens(init.syntax()).kind() == SyntaxKind::REF_EXPR
-                    })
-                {
-                    return Some(format!(
-                        "cannot move field out of borrowed or shared `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                return None;
-            }
-        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
-            if let Some(pl) = cl.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        if param.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty)) {
-                            return Some(format!(
-                                "cannot move field out of borrowed or shared closure parameter `{ident}`"
-                            ));
-                        }
-                        return None;
-                    }
-                }
-            }
-        } else if let Some(fn_node) = ast::Fn::cast(anc) {
-            if let Some(pl) = fn_node.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        if param.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty)) {
-                            return Some(format!(
-                                "cannot move field out of borrowed or shared parameter `{ident}`"
-                            ));
-                        }
-                        return None;
-                    }
-                }
-            }
-            break;
-        }
+    borrowed_binding_reason(&ident, site, true, 4)
+}
+
+fn expr_yields_borrowed_item_at(expr: &SyntaxNode, site: &SyntaxNode, depth: u8) -> bool {
+    if expr_yields_borrowed_item(expr) {
+        return true;
     }
-    None
+    if depth == 0 {
+        return false;
+    }
+    let e = ast_utils::peel_parens(expr);
+    if let Some(ident) = extract_binding_ident_str(&e) {
+        return borrowed_binding_reason(&ident, site, true, depth - 1).is_some();
+    }
+    false
+}
+
+fn expr_yields_borrowed_item(expr: &SyntaxNode) -> bool {
+    let e = ast_utils::peel_parens(expr);
+    if e.kind() == SyntaxKind::REF_EXPR {
+        return true;
+    }
+    if let Some((_recv, m, _args)) = ast_utils::match_method_call(&e) {
+        return matches!(
+            strip_raw_ident(m.text()),
+            "iter"
+                | "iter_mut"
+                | "as_ref"
+                | "as_mut"
+                | "as_deref"
+                | "as_deref_mut"
+                | "values"
+                | "values_mut"
+                | "keys"
+                | "get"
+                | "get_mut"
+                | "first"
+                | "last"
+        );
+    }
+    false
+}
+
+fn find_let_expr_binding_ident(cond: &SyntaxNode, ident: &str) -> Option<ast::LetExpr> {
+    cond.descendants()
+        .filter_map(ast::LetExpr::cast)
+        .find(|le| {
+            le.pat()
+                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+        })
 }
 
 fn extract_field_root_ident(owned: &SyntaxNode) -> Option<String> {
@@ -1408,74 +1617,7 @@ fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<Strin
         );
     }
     let ident = extract_binding_ident_str(owned)?;
-    let site_start = site.text_range().start();
-    for anc in site.ancestors() {
-        if anc.kind() == SyntaxKind::STMT_LIST {
-            let mut found = None;
-            for stmt in anc.children() {
-                if stmt.text_range().start() >= site_start {
-                    break;
-                }
-                if let Some(ls) = ast::LetStmt::cast(stmt)
-                    && ls
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                {
-                    found = Some(ls);
-                }
-            }
-            if let Some(ls) = found {
-                if ls.ty().is_some_and(|ty| type_is_non_vec_u8(&ty)) {
-                    return Some(format!(
-                        "`{ident}` has a non-`Vec<u8>` type annotation and cannot be passed directly to `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                if ls
-                    .initializer()
-                    .is_some_and(|init| expr_produces_non_vec_u8(init.syntax()))
-                {
-                    return Some(format!(
-                        "`{ident}` is initialized by a non-`Vec<u8>` byte container (e.g. `Bytes` / `BytesMut`)"
-                    ));
-                }
-                return None;
-            }
-        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
-            if let Some(pl) = cl.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        if param.ty().is_some_and(|ty| type_is_non_vec_u8(&ty)) {
-                            return Some(format!(
-                                "closure parameter `{ident}` has a non-`Vec<u8>` type annotation"
-                            ));
-                        }
-                        return None;
-                    }
-                }
-            }
-        } else if let Some(fn_node) = ast::Fn::cast(anc.clone()) {
-            if let Some(pl) = fn_node.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        if param.ty().is_some_and(|ty| type_is_non_vec_u8(&ty)) {
-                            return Some(format!(
-                                "parameter `{ident}` has a non-`Vec<u8>` type annotation"
-                            ));
-                        }
-                        return None;
-                    }
-                }
-            }
-            break;
-        }
-    }
-    None
+    borrowed_binding_reason(&ident, site, false, 4)
 }
 
 // ============================================================================
@@ -1526,7 +1668,18 @@ fn check_char_max_len(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     if parse_int_literal_node(&exprs[1]).and_then(|i| i.signed) == Some(expected_len) {
-        ctx.emit(exprs[1].text_range(), Some(const_name.to_string()));
+        let char_res = ctx.is_primitive_unshadowed("char", n);
+        if char_res == Tri::No {
+            ctx.reject(n, "`char` primitive is shadowed in local scope");
+            return;
+        }
+        let mut eb = ctx.emit(exprs[1].text_range(), Some(const_name.to_string()));
+        if char_res == Tri::Unknown {
+            eb = eb
+                .downgrade_to_check("opaque glob import in scope; verify `char` is not shadowed")
+                .verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
     }
 }
 
@@ -1777,8 +1930,12 @@ fn analyze_fmt_spec(
             rest = consume_fmt_count(after_dot, named_map, non_display_refs);
         }
     }
-    // Remaining `type` must be empty for pure Display (`?`, `x?`, `X?`, `x`, `X`, `o`, `b`, `p`, `e`, `E` all fail here).
-    rest.is_empty()
+    // Only accept plain `{}` (empty format spec). Width/alignment/precision (`{:>5}`, `{:10}`,
+    // `{:.2}`) still advance positional/named argument tracking above, but are rejected because
+    // on Windows `std::ffi::os_str::Display` delegates to `core::wtf8::Wtf8::fmt`, which writes
+    // directly without `pad()` or precision truncation after an unpaired UTF-16 surrogate.
+    let _ = rest;
+    false
 }
 
 fn consume_fmt_count<'a>(

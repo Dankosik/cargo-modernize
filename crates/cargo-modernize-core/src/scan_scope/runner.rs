@@ -611,9 +611,14 @@ pub(super) fn run_manifest_file_scan(
         .map_or((&[][..], &[][..]), |(lints, files)| {
             (lints.as_slice(), files.as_slice())
         });
+    let member_rel_dir = task
+        .disk_path
+        .parent()
+        .and_then(|d| d.strip_prefix(&ws.workspace_root).ok());
     let target_in = TargetManifestInput {
         is_workspace_root: task.is_workspace_root,
         is_workspace_member: task.is_workspace_member,
+        member_rel_dir,
         effective_msrv: task.effective_msrv,
         msrv_reliable: task.msrv_reliable,
         effective_edition: task.effective_edition,
@@ -676,7 +681,7 @@ pub(super) fn run_manifest_file_scan(
             semver: SemverImpact::None,
             semver_position: SemverPosition::InternalItem,
             cfg_guarded: false,
-            origin: FindingOrigin::Ast,
+            origin: FindingOrigin::Manifest,
             applicability: h.applicability,
             suggested_replacement: h.suggested_replacement,
             package_id: task.package_id.clone(),
@@ -999,7 +1004,7 @@ fn evaluate_text_rules_into_worker(
             semver: SemverImpact::None,
             semver_position: SemverPosition::InternalItem,
             cfg_guarded: false,
-            origin: FindingOrigin::Ast,
+            origin: FindingOrigin::Text,
             applicability: h.applicability,
             suggested_replacement: h.suggested_replacement,
             package_id: meta.package_id.map(str::to_string),

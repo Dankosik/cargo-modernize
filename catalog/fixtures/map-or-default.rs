@@ -23,13 +23,14 @@ impl Custom {
     }
 }
 
-pub fn negative(opt: Option<&str>) -> (usize, usize, usize, usize, Custom) {
+pub fn negative(opt: Option<&str>) -> (usize, usize, usize, usize, Custom, &str) {
     let a = opt.map(|s| s.len()).unwrap_or(1);
     let b = opt.map_or_else(|| 1, str::len);
     let c = opt.map_or_else(|| -> usize { Default::default() }, str::len);
     let d = opt.map_or(0, str::len);
     let e = opt.map_or_else(Custom::new, |_| Custom);
-    (a, b, c, d, e)
+    let f = opt.map_or(" ", |s| s);
+    (a, b, c, d, e, f)
 }
 
 pub struct AsyncMaybe<T>(pub Option<T>);

@@ -150,6 +150,9 @@ pub(crate) struct WorkspaceDepEntry {
     pub package_rename: Option<String>,
     pub default_features: bool,
     pub features: BTreeSet<String>,
+    /// True when `[workspace.dependencies.<name>]` specifies `path`, `git`, or a custom `registry`
+    /// (so inheriting it from a registry-only member dependency would silently switch sources).
+    pub has_custom_source: bool,
 }
 
 /// Workspace-wide context passed to structural `Cargo.toml` detectors.
@@ -160,6 +163,8 @@ pub(crate) struct WorkspaceManifestContext {
     pub all_msrv_reliable: bool,
     /// Normalized string representation of `[workspace.package]` keys (`edition`, `license`, `rust-version`, ...).
     pub workspace_package_values: BTreeMap<String, String>,
+    /// Raw string path values for workspace-relative `[workspace.package]` keys (`license-file`, `readme`).
+    pub workspace_package_path_values: BTreeMap<String, String>,
     /// `[workspace.dependencies]` entries keyed by dependency table key.
     pub workspace_dependencies: BTreeMap<String, WorkspaceDepEntry>,
 }
@@ -171,6 +176,8 @@ pub(crate) struct TargetManifestInput<'a> {
     /// False for standalone nested crates/sub-workspaces (`fuzz/`, excluded `examples/<app>/`)
     /// where `.workspace = true` inheritance is rejected by Cargo.
     pub is_workspace_member: bool,
+    /// Member manifest directory relative to the workspace root (used to compare `license-file` / `readme` paths).
+    pub member_rel_dir: Option<&'a std::path::Path>,
     pub effective_msrv: RustMinorVersion,
     pub msrv_reliable: bool,
     pub effective_edition: Option<RustEdition>,
@@ -495,6 +502,9 @@ fn scan_dep_table_for_ws_inheritance(
         let Some(ws_dep) = ws_ctx.workspace_dependencies.get(dep_name) else {
             continue;
         };
+        if ws_dep.has_custom_source {
+            continue;
+        }
         let Some(ref ws_ver) = ws_dep.version else {
             continue;
         };
@@ -668,7 +678,28 @@ fn detect_workspace_pkg_inheritance(
         let Some(val) = item.as_value() else {
             continue;
         };
-        if normalize_toml_value(val) != *ws_norm {
+        // `license-file` and `readme` string values resolve relative to the declaring manifest in Cargo:
+        // inheriting them via `.workspace = true` switches resolution to the workspace root!
+        // Only allow inheritance when resolved lexical paths coincide (or for `readme = false`).
+        if matches!(field, "license-file" | "readme") {
+            let paths_match = if let Some(mem_path) = val.as_str() {
+                ws_ctx
+                    .workspace_package_path_values
+                    .get(field)
+                    .zip(target.member_rel_dir)
+                    .is_some_and(|(ws_path, mem_dir)| {
+                        normalize_lexical_rel_path(&mem_dir.join(mem_path))
+                            == normalize_lexical_rel_path(std::path::Path::new(ws_path))
+                    })
+            } else if field == "readme" && val.as_bool() == Some(false) {
+                ws_norm == "false"
+            } else {
+                false
+            };
+            if !paths_match {
+                continue;
+            }
+        } else if normalize_toml_value(val) != *ws_norm {
             continue;
         }
         let (Some(k_span), Some(v_span)) = (key_mut.span(), item.span()) else {
@@ -679,9 +710,29 @@ fn detect_workspace_pkg_inheritance(
             disk_range,
             Some(format!("{field}.workspace = true")),
             format!("package.{field}"),
-            format!("{field} = {ws_norm}"),
+            format!("{field} = {}", normalize_toml_value(val)),
         );
     }
+}
+
+fn normalize_lexical_rel_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let mut stack = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => stack.push(seg.to_os_string()),
+            Component::ParentDir => {
+                stack.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    let mut out = std::path::PathBuf::new();
+    for seg in stack {
+        out.push(seg);
+    }
+    Some(out)
 }
 
 fn detect_crate_lints_table(
@@ -909,11 +960,13 @@ resolver = "2"
             min_workspace_msrv: RustMinorVersion::new(1, 85),
             all_msrv_reliable: true,
             workspace_package_values: BTreeMap::new(),
+            workspace_package_path_values: BTreeMap::new(),
             workspace_dependencies: BTreeMap::new(),
         };
         let target_virtual = TargetManifestInput {
             is_workspace_root: true,
             is_workspace_member: true,
+            member_rel_dir: None,
             effective_msrv: RustMinorVersion::new(1, 85),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2021),
@@ -936,6 +989,7 @@ resolver = "2"
         let target_2021 = TargetManifestInput {
             is_workspace_root: true,
             is_workspace_member: true,
+            member_rel_dir: None,
             effective_msrv: RustMinorVersion::new(1, 85),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2021),
@@ -962,6 +1016,7 @@ resolver = "2"
                 package_rename: None,
                 default_features: true,
                 features: BTreeSet::new(),
+                has_custom_source: false,
             },
         );
         let ws_ctx = WorkspaceManifestContext {
@@ -969,6 +1024,7 @@ resolver = "2"
             min_workspace_msrv: RustMinorVersion::new(1, 99),
             all_msrv_reliable: true,
             workspace_package_values: BTreeMap::new(),
+            workspace_package_path_values: BTreeMap::new(),
             workspace_dependencies: ws_deps,
         };
         let dep_rule = ManifestRuleSpec {
@@ -1025,6 +1081,7 @@ serde = { version = "1.0", default_features = false }
         let non_member = TargetManifestInput {
             is_workspace_root: false,
             is_workspace_member: false,
+            member_rel_dir: Some(std::path::Path::new("crates/sub")),
             effective_msrv: RustMinorVersion::new(1, 99),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2024),
@@ -1101,6 +1158,7 @@ serde = { version = "1.0", default_features = false }
             min_workspace_msrv: RustMinorVersion::new(1, 85),
             all_msrv_reliable: true,
             workspace_package_values: ws_pkg_vals,
+            workspace_package_path_values: BTreeMap::new(),
             workspace_dependencies: BTreeMap::new(),
         };
         let member_toml = r#"[package]
@@ -1115,6 +1173,7 @@ license = "MIT"
         let target = TargetManifestInput {
             is_workspace_root: false,
             is_workspace_member: true,
+            member_rel_dir: Some(std::path::Path::new("crates/member-a")),
             effective_msrv: RustMinorVersion::new(1, 85),
             msrv_reliable: true,
             effective_edition: Some(RustEdition::Edition2024),
@@ -1144,6 +1203,92 @@ license = "MIT"
         assert!(
             note.contains("src/lib.rs") && note.contains("#![deny(missing_docs)]"),
             "expected crate-root file & lint attribute in note, got: {note}"
+        );
+    }
+
+    #[test]
+    fn workspace_dep_inherit_skips_custom_source_and_pkg_inherit_checks_resolved_paths() {
+        let mf =
+            ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
+                .expect("embedded manifest rules");
+        let dep_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-dep-inherit")
+            .expect("cargo-workspace-dep-inherit");
+        let pkg_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-pkg-inherit")
+            .expect("cargo-workspace-pkg-inherit");
+
+        let mut ws_deps = BTreeMap::new();
+        ws_deps.insert(
+            "local-helper".to_string(),
+            WorkspaceDepEntry {
+                version: Some("1.0".to_string()),
+                package_rename: None,
+                default_features: true,
+                features: BTreeSet::new(),
+                has_custom_source: true,
+            },
+        );
+        let mut ws_pkg_vals = BTreeMap::new();
+        ws_pkg_vals.insert("license-file".to_string(), "\"LICENSE\"".to_string());
+        ws_pkg_vals.insert("readme".to_string(), "\"README.md\"".to_string());
+        let mut ws_pkg_paths = BTreeMap::new();
+        ws_pkg_paths.insert("license-file".to_string(), "LICENSE".to_string());
+        ws_pkg_paths.insert("readme".to_string(), "README.md".to_string());
+
+        let ws_ctx = WorkspaceManifestContext {
+            has_workspace_table: true,
+            min_workspace_msrv: RustMinorVersion::new(1, 85),
+            all_msrv_reliable: true,
+            workspace_package_values: ws_pkg_vals,
+            workspace_package_path_values: ws_pkg_paths,
+            workspace_dependencies: ws_deps,
+        };
+        let target = TargetManifestInput {
+            is_workspace_root: false,
+            is_workspace_member: true,
+            member_rel_dir: Some(std::path::Path::new("crates/member-a")),
+            effective_msrv: RustMinorVersion::new(1, 85),
+            msrv_reliable: true,
+            effective_edition: Some(RustEdition::Edition2024),
+            unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
+        };
+
+        // Member-local `LICENSE` and `README.md` resolve to `crates/member-a/LICENSE`, NOT root `LICENSE`,
+        // and `local-helper` in `[workspace.dependencies]` has a custom `path`/`git`/`registry` source.
+        let distinct_paths_toml = r#"[package]
+name = "member-a"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+readme = "README.md"
+
+[dependencies]
+local-helper = "1.0"
+"#;
+        let hits = scan_manifest_toml(distinct_paths_toml, &target, &ws_ctx, &[dep_rule, pkg_rule]);
+        assert!(
+            hits.is_empty(),
+            "must reject custom-source workspace dep and distinct member-relative license-file/readme, got: {hits:#?}"
+        );
+
+        // Member path explicitly pointing back to workspace root `../../LICENSE` DOES resolve to `LICENSE`.
+        let same_root_path_toml = r#"[package]
+name = "member-a"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE"
+"#;
+        let same_hits = scan_manifest_toml(same_root_path_toml, &target, &ws_ctx, &[pkg_rule]);
+        assert_eq!(same_hits.len(), 1);
+        assert_eq!(
+            same_hits[0].suggested_replacement.as_deref(),
+            Some("license-file.workspace = true")
         );
     }
 }

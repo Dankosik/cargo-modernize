@@ -34,12 +34,28 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
         }
     }
 
-    // Step 2: Pairwise elimination loop until fixed point (note: `unique` per file is small, typically <= 200).
+    // Step 2: Topological dominance resolution so a finding that is itself defeated never
+    // suppresses another finding compatible with the true winner(s).
     let n = unique.len();
-    let mut suppressed = vec![false; n];
+    let mut defeats: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut in_degree: Vec<usize> = vec![0; n];
+    for i in 0..n {
+        for j in (i + 1)..n {
+            match classify_pair_relation(&unique[i], &unique[j], &supersedes_closures) {
+                PairOutcome::Compatible => {}
+                PairOutcome::KeepFirst => {
+                    defeats[i].push(j);
+                    in_degree[j] += 1;
+                }
+                PairOutcome::KeepSecond => {
+                    defeats[j].push(i);
+                    in_degree[i] += 1;
+                }
+            }
+        }
+    }
 
-    // Process larger / higher-priority spans so an already-suppressed finding never suppresses another!
-    // Order indices: first resolve equal-span ties (`compare_priority`), then outer-before-inner (`span_len` desc).
+    // Deterministic tie-breaking order: larger span first, then priority (for cycle breaking if any).
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&ia, &ib| {
         let a = &unique[ia];
@@ -55,23 +71,45 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
         }
     });
 
-    for pos_i in 0..order.len() {
-        let i = order[pos_i];
-        if suppressed[i] {
-            continue;
-        }
-        for &j in &order[pos_i + 1..] {
-            if suppressed[j] {
-                continue;
-            }
-            match classify_pair_relation(&unique[i], &unique[j], &supersedes_closures) {
-                PairOutcome::Compatible => {}
-                PairOutcome::KeepFirst => {
-                    suppressed[j] = true;
-                }
-                PairOutcome::KeepSecond => {
-                    suppressed[i] = true;
-                    break;
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum NodeState {
+        Pending,
+        Accepted,
+        Suppressed,
+    }
+    let mut state = vec![NodeState::Pending; n];
+    let mut remaining = n;
+
+    while remaining > 0 {
+        // Pick an undefeated pending node (guaranteed to survive); if a dominance cycle exists,
+        // break it deterministically using `order`.
+        let winner = order
+            .iter()
+            .copied()
+            .find(|&idx| state[idx] == NodeState::Pending && in_degree[idx] == 0)
+            .or_else(|| {
+                order
+                    .iter()
+                    .copied()
+                    .find(|&idx| state[idx] == NodeState::Pending)
+            });
+        let Some(w) = winner else {
+            break;
+        };
+        state[w] = NodeState::Accepted;
+        remaining -= 1;
+
+        let victims: Vec<usize> = defeats[w]
+            .iter()
+            .copied()
+            .filter(|&v| state[v] == NodeState::Pending)
+            .collect();
+        for v in victims {
+            state[v] = NodeState::Suppressed;
+            remaining -= 1;
+            for &down in &defeats[v] {
+                if state[down] == NodeState::Pending {
+                    in_degree[down] = in_degree[down].saturating_sub(1);
                 }
             }
         }
@@ -80,7 +118,7 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
     let mut survivors: Vec<Finding> = unique
         .into_iter()
         .enumerate()
-        .filter_map(|(idx, f)| (!suppressed[idx]).then_some(f))
+        .filter_map(|(idx, f)| (state[idx] == NodeState::Accepted).then_some(f))
         .collect();
 
     survivors.sort_by(|a, b| {
@@ -239,4 +277,84 @@ fn build_supersedes_closure(findings: &[Finding]) -> BTreeMap<String, BTreeSet<S
         closures.insert(rule_id.clone(), visited);
     }
     closures
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::SemverPosition;
+    use crate::engine::FindingOrigin;
+    use crate::inventory::{CrateTier, RustMinorVersion};
+    use crate::rule::{
+        Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, SemverImpact,
+    };
+    use crate::syntax_adapter::{LineCol, SkeletonFlags};
+
+    fn dummy_finding(
+        id: &str,
+        start: usize,
+        end: usize,
+        since: (u32, u32),
+        supersedes: &[&str],
+    ) -> Finding {
+        Finding {
+            rule_id: id.to_string(),
+            rule_aliases: vec![],
+            supersedes: supersedes.iter().map(|s| (*s).to_string()).collect(),
+            message: id.to_string(),
+            byte_range: start..end,
+            start: LineCol {
+                byte_offset: start,
+                line: 1,
+                column: start + 1,
+            },
+            end: LineCol {
+                byte_offset: end,
+                line: 1,
+                column: end + 1,
+            },
+            since: RustMinorVersion::new(since.0, since.1),
+            crate_tier: CrateTier::Core,
+            confidence: Confidence::Exact,
+            status: RuleStatus::Stable,
+            default: RuleDefault::On,
+            semver: SemverImpact::None,
+            semver_position: SemverPosition::Body,
+            in_opaque_pub_body: false,
+            cfg_guarded: false,
+            under_cfg_test: false,
+            in_const: Some(false),
+            origin: FindingOrigin::Ast,
+            via_ufcs: false,
+            via_return_pair: false,
+            skeleton_flags: SkeletonFlags::default(),
+            applicability: Some(Applicability::MachineApplicable),
+            verified_by: None,
+            check_condition: None,
+            keep_when: None,
+            behavior: BehaviorSpec::Keyword("none".to_string()),
+            clippy_lints: vec![],
+            suggested_replacement: Some(format!("repl_{id}")),
+            preserved_hole_ranges: vec![],
+            specificity: 0,
+            scope_chain: String::new(),
+            structural_sketch: String::new(),
+            allowed_clippy_lints: BTreeSet::new(),
+            enclosing_anchor_lines: vec![],
+            needs_clippy: false,
+        }
+    }
+
+    #[test]
+    fn dominance_kernel_preserves_inner_when_outer_is_defeated_by_disjoint_winner() {
+        // A (0..10) overlaps and defeats B (0..6).
+        // C (8..12) overlaps and defeats A (higher `since` 1.98 > 1.80), while C is disjoint from B.
+        // Both B and C must survive!
+        let a = dummy_finding("rule-a", 0, 10, (1, 80), &[]);
+        let b = dummy_finding("rule-b", 0, 6, (1, 70), &[]);
+        let c = dummy_finding("rule-c", 8, 12, (1, 98), &[]);
+        let kept = resolve_file_conflicts(vec![a, b, c]);
+        let kept_ids: Vec<&str> = kept.iter().map(|f| f.rule_id.as_str()).collect();
+        assert_eq!(kept_ids, vec!["rule-b", "rule-c"]);
+    }
 }

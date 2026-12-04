@@ -47,3 +47,17 @@ pub fn negative(
     let j = (0..n).map(|_| -> u8 { 0 }).collect();
     (a, b, c, d, e, f, g, h, i, j)
 }
+
+pub mod shadowed_vec {
+    #[derive(Clone)]
+    pub struct Vec;
+    impl Vec {
+        pub fn new() -> Self {
+            Self
+        }
+    }
+
+    pub fn negative_shadowed_vec(n: usize) -> std::vec::Vec<Vec> {
+        (0..n).map(|_| Vec::new()).collect()
+    }
+}

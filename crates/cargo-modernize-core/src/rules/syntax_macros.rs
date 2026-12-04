@@ -444,11 +444,24 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_println && !is_writeln {
         return;
     }
+    // Reject locally shadowed `macro_rules! println` / `macro_rules! writeln` or `mod std {}`.
+    if ast_utils::path_eq_segments(&path, &["std", "println"])
+        || ast_utils::path_eq_segments(&path, &["std", "writeln"])
+    {
+        if ctx.resolves_to(&path, &["std::println", "std::writeln"]) == Tri::No {
+            return;
+        }
+    } else {
+        let leaf = if is_println { "println" } else { "writeln" };
+        if macro_ident_is_locally_shadowed(n, leaf, ctx) {
+            return;
+        }
+    }
 
     let Some(tt) = n.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE) else {
         return;
     };
-    let Some(fmt_tok) = find_format_string_token_in_tt(&tt, is_writeln) else {
+    let Some(fmt_tok) = find_format_string_token_in_tt(&tt, is_writeln, n, ctx) else {
         return;
     };
     let Some(unescaped) = parse_string_token_value(&fmt_tok) else {
@@ -482,7 +495,12 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 }
 
-fn find_format_string_token_in_tt(tt: &SyntaxNode, is_writeln: bool) -> Option<SyntaxToken> {
+fn find_format_string_token_in_tt(
+    tt: &SyntaxNode,
+    is_writeln: bool,
+    site: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
+) -> Option<SyntaxToken> {
     let all: Vec<_> = tt.children_with_tokens().collect();
     if all.len() < 2 {
         return None;
@@ -503,19 +521,111 @@ fn find_format_string_token_in_tt(tt: &SyntaxNode, is_writeln: bool) -> Option<S
     let comma_pos = interior
         .iter()
         .position(|e| e.kind() == SyntaxKind::COMMA)?;
-    let writer_mentions_stdout = interior[..comma_pos].iter().any(|el| match el {
-        NodeOrToken::Token(t) => strip_raw_ident(t.text()) == "stdout",
-        NodeOrToken::Node(sub) => {
-            non_noise_tokens(sub).any(|t| strip_raw_ident(t.text()) == "stdout")
-        }
-    });
-    if !writer_mentions_stdout {
+    let writer_src: String = interior[..comma_pos]
+        .iter()
+        .map(|el| match el {
+            NodeOrToken::Token(t) => t.text().to_string(),
+            NodeOrToken::Node(sub) => sub.text().to_string(),
+        })
+        .collect();
+    let writer_expr =
+        parse_snippet(writer_src.trim(), FragmentEntryPoint::Expr, ctx.edition()).ok()?;
+    if !writer_expr_is_std_io_stdout(&writer_expr, site, ctx) {
         return None;
     }
     match interior.get(comma_pos + 1)? {
         NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some(t.clone()),
         _ => None,
     }
+}
+
+fn macro_ident_is_locally_shadowed(site: &SyntaxNode, ident: &str, ctx: &RuleCtx<'_>) -> bool {
+    if ctx.file_scope().bindings.contains_key(ident) {
+        return true;
+    }
+    for anc in site.ancestors() {
+        if matches!(anc.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST) {
+            for child in anc.children() {
+                if matches!(
+                    child.kind(),
+                    SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF
+                ) && child
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::NAME)
+                    .and_then(|nm| nm.first_token())
+                    .is_some_and(|t| strip_raw_ident(t.text()) == ident)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` only when `writer` refers to `std::io::stdout()` (optionally `&mut`, `.lock()`,
+/// or a local variable initialized directly from `std::io::stdout()`/`.lock()`), rejecting arbitrary
+/// local buffers named `stdout` like `let mut stdout = Vec::new(); writeln!(stdout, ...)`.
+fn writer_expr_is_std_io_stdout(writer: &SyntaxNode, site: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let mut cur = ast_utils::peel_parens(writer);
+    if cur.kind() == SyntaxKind::REF_EXPR
+        && let Some(inner) = cur.last_child()
+    {
+        cur = ast_utils::peel_parens(&inner);
+    }
+    if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
+        && strip_raw_ident(m.text()) == "lock"
+        && args.is_empty()
+    {
+        cur = ast_utils::peel_parens(&recv);
+    }
+    if let Some((callee, args)) = ast_utils::match_call(&cur)
+        && args.is_empty()
+    {
+        return ctx.resolves_to(&ast_utils::peel_parens(&callee), &["std::io::stdout"]) == Tri::Yes;
+    }
+    // Allow a local variable (`stdout` / `out`) ONLY if its preceding `let` initializer is `std::io::stdout()` / `.lock()`.
+    if let Some(ident) = crate::preds::extract_binding_ident_str(&cur) {
+        let site_start = site.text_range().start();
+        for anc in site.ancestors() {
+            if anc.kind() == SyntaxKind::STMT_LIST {
+                let mut found = None;
+                for stmt in anc.children() {
+                    if stmt.text_range().start() >= site_start {
+                        break;
+                    }
+                    if let Some(ls) = ast::LetStmt::cast(stmt)
+                        && ls
+                            .pat()
+                            .is_some_and(|p| crate::rules::pat_introduces_ident(p.syntax(), &ident))
+                    {
+                        found = Some(ls);
+                    }
+                }
+                if let Some(ls) = found {
+                    return ls.initializer().is_some_and(|init| {
+                        let mut ic = ast_utils::peel_parens(init.syntax());
+                        if let Some((recv, m, args)) = ast_utils::match_method_call(&ic)
+                            && strip_raw_ident(m.text()) == "lock"
+                            && args.is_empty()
+                        {
+                            ic = ast_utils::peel_parens(&recv);
+                        }
+                        if let Some((callee, args)) = ast_utils::match_call(&ic)
+                            && args.is_empty()
+                        {
+                            return ctx.resolves_to(
+                                &ast_utils::peel_parens(&callee),
+                                &["std::io::stdout"],
+                            ) == Tri::Yes;
+                        }
+                        false
+                    });
+                }
+            }
+        }
+    }
+    false
 }
 
 fn rewrite_cargo_literal_token_text(raw_lit: &str, is_links_metadata: bool) -> Option<String> {

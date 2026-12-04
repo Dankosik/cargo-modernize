@@ -7,7 +7,7 @@ use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, apply_dep_rename, extract_path_segments,
     resolve_path_at_in_context,
 };
-use crate::syntax_adapter::ast::HasLoopBody;
+use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils, is_any_literal_node,
     is_float_literal_node, is_noise_kind, non_noise_tokens, parse_int_literal_node,
@@ -108,17 +108,23 @@ pub(crate) fn eval_resolves_to_node(
     }
 }
 
-/// Pure value expression: guaranteed side-effect-free, panic-free, and non-`Drop`-calling
-/// (literals, paths, references to pure values, tuples/arrays/struct literals of pure values,
-/// pure tuple-struct / enum-variant constructors, and zero-argument value `Type::new()` / `Type::default()`).
+/// Strictly pure value expression: guaranteed side-effect-free, panic-free, and safe to evaluate
+/// eagerly without changing `Drop` order (literals, uppercase unit/enum-variant paths, immutable
+/// references to pure values, tuples/arrays of pure values, literal prefix ops, and `Some`/`Ok`/`Err`
+/// wrappers over pure values). Never treats arbitrary local bindings, struct literals, or user
+/// `Type::new()` / `Type::default()` calls as pure.
 pub(crate) fn is_pure_value_expr(node: &SyntaxNode) -> bool {
     let n = strip_plain_parens(node);
     match n.kind() {
-        SyntaxKind::LITERAL | SyntaxKind::PATH_EXPR | SyntaxKind::PATH => true,
-        SyntaxKind::REF_EXPR => n
-            .children()
-            .filter(|c| ast::Expr::can_cast(c.kind()))
-            .all(|c| is_pure_value_expr(&c)),
+        SyntaxKind::LITERAL => true,
+        SyntaxKind::PATH_EXPR | SyntaxKind::PATH => is_pure_unit_or_variant_path(&n),
+        SyntaxKind::REF_EXPR => {
+            !n.children_with_tokens()
+                .any(|e| matches!(e.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW))
+                && n.children()
+                    .filter(|c| ast::Expr::can_cast(c.kind()))
+                    .all(|c| is_pure_value_expr(&c))
+        }
         SyntaxKind::TUPLE_EXPR | SyntaxKind::ARRAY_EXPR => n
             .children()
             .filter(|c| ast::Expr::can_cast(c.kind()))
@@ -133,51 +139,25 @@ pub(crate) fn is_pure_value_expr(node: &SyntaxNode) -> bool {
                         .filter(|c| ast::Expr::can_cast(c.kind()))
                         .all(|c| is_any_literal_node(&c)))
         }
-        SyntaxKind::RECORD_EXPR => n
-            .children()
-            .find(|c| c.kind() == SyntaxKind::RECORD_EXPR_FIELD_LIST)
-            .is_some_and(|fl| {
-                fl.children()
-                    .filter(|f| f.kind() == SyntaxKind::RECORD_EXPR_FIELD)
-                    .all(|f| {
-                        f.children()
-                            .filter(|c| ast::Expr::can_cast(c.kind()))
-                            .all(|c| is_pure_value_expr(&c))
-                    })
-            }),
         SyntaxKind::CALL_EXPR => is_pure_value_call_expr(&n),
         _ => false,
     }
 }
 
-fn is_impure_or_shared_identity_type(ty_name: &str) -> bool {
-    matches!(
-        ty_name,
-        "Box"
-            | "Rc"
-            | "Arc"
-            | "Weak"
-            | "Cell"
-            | "RefCell"
-            | "UnsafeCell"
-            | "OnceCell"
-            | "OnceLock"
-            | "LazyCell"
-            | "LazyLock"
-            | "Mutex"
-            | "RwLock"
-            | "Condvar"
-            | "Barrier"
-            | "Instant"
-            | "SystemTime"
-            | "Uuid"
-            | "ThreadRng"
-            | "RandomState"
-            | "DefaultHasher"
-    ) || ty_name.starts_with("Atomic")
-        || ty_name.ends_with("Mutex")
-        || ty_name.ends_with("RwLock")
-        || ty_name.ends_with("Cell")
+fn is_pure_unit_or_variant_path(node: &SyntaxNode) -> bool {
+    let Some((_lc, segs)) = extract_path_segments(node) else {
+        return false;
+    };
+    let Some(last) = segs.last().map(String::as_str) else {
+        return false;
+    };
+    // Only accept uppercase unit-variant / unit-struct paths (e.g. `None`, `MyError::Invalid`)
+    // — never lowercase local owned bindings (like `errors: Vec<String>`) whose move/drop order
+    // changes if lifted into an eager call argument.
+    last.starts_with(|c: char| c.is_ascii_uppercase())
+        && !last
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_pure_value_call_expr(call: &SyntaxNode) -> bool {
@@ -198,19 +178,19 @@ fn is_pure_value_call_expr(call: &SyntaxNode) -> bool {
         .filter(|c| ast::Expr::can_cast(c.kind()))
         .collect();
 
-    if last.starts_with(|c: char| c.is_ascii_uppercase())
-        && !is_impure_or_shared_identity_type(last)
+    // Only stdlib Option/Result tuple-variant wrappers over already-pure arguments;
+    // never trust arbitrary user `Type::new()`, `Type::default()`, or PascalCase functions.
+    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if matches!(last, "Some" | "Ok" | "Err")
+        && (seg_refs.len() == 1
+            || matches!(
+                seg_refs.as_slice(),
+                ["Option" | "Result", _]
+                    | ["core" | "std", "option", "Option", _]
+                    | ["core" | "std", "result", "Result", _]
+            ))
     {
         return args.iter().all(is_pure_value_expr);
-    }
-
-    if args.is_empty()
-        && segs.len() >= 2
-        && matches!(last, "new" | "default")
-        && let Some(ty_seg) = segs.get(segs.len() - 2).map(String::as_str)
-    {
-        return ty_seg.starts_with(|c: char| c.is_ascii_uppercase())
-            && !is_impure_or_shared_identity_type(ty_seg);
     }
 
     false
@@ -365,10 +345,20 @@ pub(crate) fn block_is_tail_of_callable(block: &SyntaxNode) -> bool {
 /// - repeated loop iterations (`loop` / `while` / `for` when `var_ident` is outer),
 /// - enclosing closures (moving a captured outer binding turns `Fn`/`FnMut` into `FnOnce`).
 pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+    if !is_ident_unused_after(var_ident, moved_site) {
+        return false;
+    }
+    !has_live_borrow_alias_after(var_ident, moved_site)
+}
+
+fn is_ident_unused_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
     let mut cur = moved_site.clone();
     let mut cur_shadows_in_parent_stmt_list = false;
+    let mut from_match_guard = false;
 
     while let Some(parent) = cur.parent() {
+        let was_from_guard = from_match_guard;
+        from_match_guard = false;
         match parent.kind() {
             SyntaxKind::STMT_LIST => {
                 if !cur_shadows_in_parent_stmt_list {
@@ -481,16 +471,22 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
                         {
                             return true;
                         }
-                    } else if !is_else
-                        && !cond_binds_ident(&cur, var_ident)
-                        && (ie
-                            .then_branch()
-                            .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
-                            || ie.else_branch().is_some_and(|eb| {
-                                ast_utils::mentions_ident(eb.syntax(), var_ident)
-                            }))
-                    {
-                        return false;
+                    } else if !is_else {
+                        // Moving inside the `if` condition: `cond_binds_ident` only shadows
+                        // `var_ident` inside `then_branch`, NEVER inside `else_branch`!
+                        if !cond_binds_ident(&cur, var_ident)
+                            && ie
+                                .then_branch()
+                                .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
+                        {
+                            return false;
+                        }
+                        if ie
+                            .else_branch()
+                            .is_some_and(|eb| ast_utils::mentions_ident(eb.syntax(), var_ident))
+                        {
+                            return false;
+                        }
                     }
                 }
             }
@@ -500,21 +496,41 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
                         .pat()
                         .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident));
                     if ma.guard().is_some_and(|g| g.syntax() == &cur) {
+                        // Pattern bindings are borrowed immutably for the duration of a match guard (E0507 on move).
+                        if arm_binds {
+                            return false;
+                        }
                         if ma
                             .expr()
                             .is_some_and(|e| ast_utils::mentions_ident(e.syntax(), var_ident))
                         {
                             return false;
                         }
-                        if arm_binds {
-                            return true;
-                        }
+                        from_match_guard = true;
                     } else if arm_binds {
                         return true;
                     }
                 }
             }
-            SyntaxKind::MATCH_ARM_LIST => {}
+            SyntaxKind::MATCH_ARM_LIST => {
+                if was_from_guard {
+                    // If a guard evaluates to `false`, subsequent arms still execute and can read `var_ident` (E0382).
+                    let mut next_arm = cur.next_sibling();
+                    while let Some(sib) = next_arm {
+                        if let Some(ma) = ast::MatchArm::cast(sib.clone()) {
+                            let sib_binds = ma
+                                .pat()
+                                .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident));
+                            if !sib_binds && ast_utils::mentions_ident(&sib, var_ident) {
+                                return false;
+                            }
+                        } else if ast_utils::mentions_ident(&sib, var_ident) {
+                            return false;
+                        }
+                        next_arm = sib.next_sibling();
+                    }
+                }
+            }
             SyntaxKind::MATCH_EXPR => {
                 if let Some(me) = ast::MatchExpr::cast(parent.clone())
                     && me.expr().is_some_and(|e| e.syntax() == &cur)
@@ -574,6 +590,397 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
         cur = parent;
     }
     true
+}
+
+/// Checks whether an earlier binding, assignment, closure, `async` block, or pattern in an
+/// enclosing scope created a borrow/view referencing `var_ident` (directly or transitively)
+/// that is still used after `moved_site` (`E0505`).
+fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+    let site_start = moved_site.text_range().start();
+    // Collect enclosing scopes from `moved_site` up to the defining scope of `var_ident` (inclusive),
+    // then replay them top-down so transitive aliases across nested blocks are tracked in order.
+    let mut scopes: Vec<(SyntaxNode, SyntaxNode)> = Vec::new();
+    let mut cur = moved_site.clone();
+    while let Some(parent) = cur.parent() {
+        match parent.kind() {
+            SyntaxKind::STMT_LIST => {
+                let defines_here = stmt_list_introduces_before(&parent, &cur, var_ident);
+                scopes.push((parent.clone(), cur.clone()));
+                if defines_here {
+                    break;
+                }
+            }
+            SyntaxKind::IF_EXPR => {
+                if let Some(ie) = ast::IfExpr::cast(parent.clone())
+                    && ie.then_branch().is_some_and(|b| b.syntax() == &cur)
+                {
+                    if ie
+                        .condition()
+                        .is_some_and(|c| cond_binds_ident(c.syntax(), var_ident))
+                    {
+                        break;
+                    }
+                    scopes.push((parent.clone(), cur.clone()));
+                }
+            }
+            SyntaxKind::WHILE_EXPR => {
+                if let Some(we) = ast::WhileExpr::cast(parent.clone())
+                    && we.loop_body().is_some_and(|b| b.syntax() == &cur)
+                {
+                    if we
+                        .condition()
+                        .is_some_and(|c| cond_binds_ident(c.syntax(), var_ident))
+                    {
+                        break;
+                    }
+                    scopes.push((parent.clone(), cur.clone()));
+                }
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(fe) = ast::ForExpr::cast(parent.clone())
+                    && fe.loop_body().is_some_and(|b| b.syntax() == &cur)
+                {
+                    if fe
+                        .pat()
+                        .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident))
+                    {
+                        break;
+                    }
+                    scopes.push((parent.clone(), cur.clone()));
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                if let Some(ma) = ast::MatchArm::cast(parent.clone())
+                    && ma.expr().is_some_and(|e| e.syntax() == &cur)
+                {
+                    if ma
+                        .pat()
+                        .is_some_and(|p| pat_binds_ident(p.syntax(), var_ident))
+                    {
+                        break;
+                    }
+                    scopes.push((parent.clone(), cur.clone()));
+                }
+            }
+            SyntaxKind::CLOSURE_EXPR => {
+                if let Some(cl) = ast::ClosureExpr::cast(parent.clone())
+                    && cl.param_list().is_some_and(|pl| {
+                        pl.params().any(|p| {
+                            p.pat()
+                                .is_some_and(|pat| pat_binds_ident(pat.syntax(), var_ident))
+                        })
+                    })
+                {
+                    break;
+                }
+            }
+            SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::SOURCE_FILE
+            | SyntaxKind::ITEM_LIST => break,
+            _ => {}
+        }
+        cur = parent;
+    }
+
+    let mut borrow_aliases: Vec<String> = Vec::new();
+    for (scope, child) in scopes.into_iter().rev() {
+        match scope.kind() {
+            SyntaxKind::STMT_LIST => {
+                let limit = child.text_range().start().min(site_start);
+                for stmt in scope.children() {
+                    if stmt.text_range().start() >= limit {
+                        break;
+                    }
+                    if let Some(ls) = ast::LetStmt::cast(stmt.clone()) {
+                        let Some(pat) = ls.pat() else { continue };
+                        let Some(init) = ls.initializer() else {
+                            continue;
+                        };
+                        let init_syn = init.syntax();
+                        let borrows_var = ast_utils::mentions_ident(init_syn, var_ident)
+                            && (pat_has_any_ref(pat.syntax())
+                                || expr_may_borrow_ident(init_syn, var_ident));
+                        let propagates_alias = !borrows_var
+                            && borrow_aliases
+                                .iter()
+                                .any(|a| expr_may_propagate_borrow_alias(init_syn, a));
+                        if pat_binds_ident(pat.syntax(), var_ident) {
+                            // Previous aliases borrowed an older shadowed `var_ident`, not the new binding.
+                            borrow_aliases.clear();
+                        } else {
+                            borrow_aliases.retain(|a| !pat_binds_ident(pat.syntax(), a));
+                        }
+                        if borrows_var || propagates_alias {
+                            collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
+                        }
+                    } else if let Some(es) = ast::ExprStmt::cast(stmt)
+                        && let Some(expr) = es.expr()
+                        && let Some(bin) = ast::BinExpr::cast(strip_plain_parens(expr.syntax()))
+                        && bin.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+                        && let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs())
+                        && let Some(lhs_ident) = extract_binding_ident_str(lhs.syntax())
+                        && lhs_ident != var_ident
+                    {
+                        let rhs_syn = rhs.syntax();
+                        let borrows = (ast_utils::mentions_ident(rhs_syn, var_ident)
+                            && expr_may_borrow_ident(rhs_syn, var_ident))
+                            || borrow_aliases
+                                .iter()
+                                .any(|a| expr_may_propagate_borrow_alias(rhs_syn, a));
+                        if borrows && !borrow_aliases.iter().any(|existing| existing == &lhs_ident)
+                        {
+                            borrow_aliases.push(lhs_ident);
+                        }
+                    }
+                }
+            }
+            SyntaxKind::IF_EXPR => {
+                if let Some(ie) = ast::IfExpr::cast(scope)
+                    && let Some(cond) = ie.condition()
+                {
+                    propagate_let_expr_aliases(cond.syntax(), var_ident, &mut borrow_aliases);
+                }
+            }
+            SyntaxKind::WHILE_EXPR => {
+                if let Some(we) = ast::WhileExpr::cast(scope)
+                    && let Some(cond) = we.condition()
+                {
+                    propagate_let_expr_aliases(cond.syntax(), var_ident, &mut borrow_aliases);
+                }
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(fe) = ast::ForExpr::cast(scope)
+                    && let (Some(pat), Some(iter_expr)) = (fe.pat(), fe.iterable())
+                {
+                    let iter_syn = iter_expr.syntax();
+                    let borrows = (ast_utils::mentions_ident(iter_syn, var_ident)
+                        && (pat_has_any_ref(pat.syntax())
+                            || expr_may_borrow_ident(iter_syn, var_ident)))
+                        || borrow_aliases
+                            .iter()
+                            .any(|a| expr_may_propagate_borrow_alias(iter_syn, a));
+                    if borrows {
+                        collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
+                    }
+                }
+            }
+            SyntaxKind::MATCH_ARM
+                if let Some(ma) = ast::MatchArm::cast(scope)
+                    && let Some(pat) = ma.pat()
+                    && let Some(scrut) = ma
+                        .syntax()
+                        .ancestors()
+                        .find_map(ast::MatchExpr::cast)
+                        .and_then(|me| me.expr()) =>
+            {
+                let scrut_syn = scrut.syntax();
+                let borrows = (ast_utils::mentions_ident(scrut_syn, var_ident)
+                    && (pat_has_any_ref(pat.syntax())
+                        || expr_may_borrow_ident(scrut_syn, var_ident)))
+                    || borrow_aliases
+                        .iter()
+                        .any(|a| expr_may_propagate_borrow_alias(scrut_syn, a));
+                if borrows {
+                    collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    borrow_aliases
+        .iter()
+        .any(|alias| alias != var_ident && !is_ident_unused_after(alias, moved_site))
+}
+
+fn pat_has_any_ref(pat: &SyntaxNode) -> bool {
+    pat.descendants_with_tokens()
+        .any(|el| el.kind() == SyntaxKind::REF_KW)
+}
+
+fn propagate_let_expr_aliases(
+    cond: &SyntaxNode,
+    var_ident: &str,
+    borrow_aliases: &mut Vec<String>,
+) {
+    for desc in cond.descendants() {
+        if let Some(le) = ast::LetExpr::cast(desc)
+            && let (Some(pat), Some(expr)) = (le.pat(), le.expr())
+        {
+            let expr_syn = expr.syntax();
+            let borrows = (ast_utils::mentions_ident(expr_syn, var_ident)
+                && (pat_has_any_ref(pat.syntax()) || expr_may_borrow_ident(expr_syn, var_ident)))
+                || borrow_aliases
+                    .iter()
+                    .any(|a| expr_may_propagate_borrow_alias(expr_syn, a));
+            if borrows {
+                collect_pat_bound_idents(pat.syntax(), borrow_aliases);
+            }
+        }
+    }
+}
+
+fn expr_may_borrow_ident(expr: &SyntaxNode, var_ident: &str) -> bool {
+    for desc in expr.descendants() {
+        if desc.kind() == SyntaxKind::REF_EXPR && ast_utils::mentions_ident(&desc, var_ident) {
+            return true;
+        }
+        if let Some(cl) = ast::ClosureExpr::cast(desc.clone()) {
+            let is_move = desc
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::MOVE_KW);
+            let param_shadows = cl.param_list().is_some_and(|pl| {
+                pl.params().any(|p| {
+                    p.pat()
+                        .is_some_and(|pat| pat_binds_ident(pat.syntax(), var_ident))
+                })
+            });
+            if !is_move
+                && !param_shadows
+                && cl
+                    .body()
+                    .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
+            {
+                return true;
+            }
+        }
+        if desc.kind() == SyntaxKind::BLOCK_EXPR
+            && desc
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::ASYNC_KW)
+            && !desc
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::MOVE_KW)
+            && ast_utils::mentions_ident(&desc, var_ident)
+        {
+            return true;
+        }
+        if let Some((recv, m, _args)) = ast_utils::match_method_call(&desc)
+            && ast_utils::mentions_ident(&recv, var_ident)
+        {
+            let m_name = strip_raw_ident(m.text());
+            if m_name.starts_with("as_")
+                || matches!(
+                    m_name,
+                    "iter"
+                        | "iter_mut"
+                        | "chunks"
+                        | "chunks_mut"
+                        | "chunks_exact"
+                        | "chunks_exact_mut"
+                        | "rchunks"
+                        | "rchunks_mut"
+                        | "rchunks_exact"
+                        | "rchunks_exact_mut"
+                        | "chunk_by"
+                        | "chunk_by_mut"
+                        | "windows"
+                        | "split"
+                        | "split_mut"
+                        | "split_at"
+                        | "split_at_mut"
+                        | "split_at_checked"
+                        | "split_at_mut_checked"
+                        | "split_first"
+                        | "split_first_mut"
+                        | "split_last"
+                        | "split_last_mut"
+                        | "split_inclusive"
+                        | "split_inclusive_mut"
+                        | "splitn"
+                        | "splitn_mut"
+                        | "rsplit"
+                        | "rsplit_mut"
+                        | "rsplitn"
+                        | "rsplitn_mut"
+                        | "strip_prefix"
+                        | "strip_suffix"
+                        | "strip_circumfix"
+                        | "trim_ascii"
+                        | "trim_ascii_start"
+                        | "trim_ascii_end"
+                        | "get"
+                        | "get_mut"
+                        | "get_unchecked"
+                        | "get_unchecked_mut"
+                        | "get_disjoint_mut"
+                        | "first"
+                        | "first_mut"
+                        | "first_chunk"
+                        | "first_chunk_mut"
+                        | "last"
+                        | "last_mut"
+                        | "last_chunk"
+                        | "last_chunk_mut"
+                        | "deref"
+                        | "deref_mut"
+                        | "borrow"
+                        | "borrow_mut"
+                        | "utf8_chunks"
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn expr_may_propagate_borrow_alias(expr: &SyntaxNode, alias: &str) -> bool {
+    if !ast_utils::mentions_ident(expr, alias) {
+        return false;
+    }
+    if expr_may_borrow_ident(expr, alias) {
+        return true;
+    }
+    let e = strip_plain_parens(expr);
+    if let Some((_recv, m, _args)) = ast_utils::match_method_call(&e)
+        && matches!(
+            strip_raw_ident(m.text()),
+            "len"
+                | "is_empty"
+                | "capacity"
+                | "is_ascii"
+                | "starts_with"
+                | "ends_with"
+                | "contains"
+                | "eq"
+                | "ne"
+                | "cmp"
+                | "partial_cmp"
+                | "to_vec"
+                | "to_owned"
+                | "to_string"
+                | "into_owned"
+                | "count"
+        )
+    {
+        return false;
+    }
+    if let Some(bin) = ast::BinExpr::cast(e)
+        && matches!(
+            bin.op_kind(),
+            Some(ast::BinaryOp::ArithOp(_) | ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_))
+        )
+    {
+        return false;
+    }
+    true
+}
+
+fn collect_pat_bound_idents(pat: &SyntaxNode, out: &mut Vec<String>) {
+    for desc in pat.descendants() {
+        if let Some(ip) = ast::IdentPat::cast(desc)
+            && let Some(tok) = ip.name().and_then(|n| n.ident_token())
+        {
+            let name = strip_raw_ident(tok.text());
+            if name != "_" && !out.iter().any(|existing| existing == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
 }
 
 fn stmt_list_introduces_before(
@@ -1506,5 +1913,62 @@ fn g() {
             .find(|n| n.kind() == SyntaxKind::LET_STMT)
             .unwrap();
         assert!(is_mutated_after_stmt_slice("s", &let_s2));
+    }
+
+    #[test]
+    fn is_safe_to_move_after_tracks_transitive_closure_and_assign_borrow_aliases() {
+        let find_move_call = |src: &str| {
+            let parsed = parse_source_file(src, RustEdition::Edition2024);
+            parsed
+                .root
+                .descendants()
+                .find(|n| {
+                    n.kind() == SyntaxKind::CALL_EXPR
+                        && n.text().to_string().starts_with("consume(")
+                })
+                .expect("expected consume(...) call")
+        };
+
+        let unsafe_cases = [
+            // Closure capturing `buf` by shared borrow.
+            "fn f(buf: Vec<u8>) { let g = || buf.len(); consume(&buf); let _ = g(); }",
+            // `async` block capturing `buf` by shared borrow.
+            "fn f(buf: Vec<u8>) { let fut = async { buf.len() }; consume(&buf); drop(fut); }",
+            // Transitive borrow alias across two `let` bindings.
+            "fn f(buf: Vec<u8>) { let s = &buf[..]; let sub = &s[1..]; consume(&buf); let _ = sub.len(); }",
+            // Copy of an existing reference alias (`let sub = s;`).
+            "fn f(buf: Vec<u8>) { let s = &buf[..]; let sub = s; consume(&buf); let _ = sub.len(); }",
+            // Borrowing slice method (`trim_ascii`, `split_at`).
+            "fn f(buf: Vec<u8>) { let t = buf.trim_ascii(); consume(&buf); let _ = t.len(); }",
+            // Borrow introduced via assignment (`view = &buf`).
+            "fn f(buf: Vec<u8>) { let mut v: &[u8] = &[]; v = &buf; consume(&buf); let _ = v.len(); }",
+            // Borrow propagated across nested `if let` block.
+            "fn f(buf: Vec<u8>) { let opt = Some(&buf); if let Some(v) = opt { consume(&buf); let _ = v.len(); } }",
+        ];
+        for src in unsafe_cases {
+            let site = find_move_call(src);
+            assert!(
+                !is_safe_to_move_after("buf", &site),
+                "expected unsafe move for: {src}"
+            );
+        }
+
+        let safe_cases = [
+            // Scalar query does not borrow `buf` after the statement.
+            "fn f(buf: Vec<u8>) { let n = buf.len(); consume(&buf); let _ = n; }",
+            // Alias shadowed by non-borrowing `let` before the move.
+            "fn f(buf: Vec<u8>) { let v = &buf; let v = 42usize; consume(&buf); let _ = v; }",
+            // Scalar query on an alias does not keep the borrow alive.
+            "fn f(buf: Vec<u8>) { let s = &buf[..]; let n = s.len() + 1; consume(&buf); let _ = n; }",
+            // Inner `if let` binds a fresh `buf`; outer `view` borrows only the outer `buf`.
+            "fn f(buf: Vec<u8>, other: Option<Vec<u8>>) { let v = &buf; if let Some(buf) = other { consume(&buf); let _ = v.len(); } }",
+        ];
+        for src in safe_cases {
+            let site = find_move_call(src);
+            assert!(
+                is_safe_to_move_after("buf", &site),
+                "expected safe move for: {src}"
+            );
+        }
     }
 }

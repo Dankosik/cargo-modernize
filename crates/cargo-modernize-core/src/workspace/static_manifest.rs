@@ -505,6 +505,7 @@ pub(super) fn parse_workspace_dependencies_table(
                     package_rename: None,
                     default_features: true,
                     features: BTreeSet::new(),
+                    has_custom_source: false,
                 },
             );
         } else if let Some(tl) = item.as_table_like() {
@@ -525,6 +526,8 @@ pub(super) fn parse_workspace_dependencies_table(
                         .collect()
                 })
                 .unwrap_or_default();
+            let has_custom_source =
+                tl.contains_key("path") || tl.contains_key("git") || tl.contains_key("registry");
             out.insert(
                 dep_key.to_string(),
                 WorkspaceDepEntry {
@@ -532,6 +535,7 @@ pub(super) fn parse_workspace_dependencies_table(
                     package_rename,
                     default_features,
                     features,
+                    has_custom_source,
                 },
             );
         }

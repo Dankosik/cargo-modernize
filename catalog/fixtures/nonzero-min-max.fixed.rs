@@ -47,3 +47,15 @@ pub mod generic_nonzero_cases {
         (a, b)
     }
 }
+
+pub mod shadowed_prim {
+    #[allow(non_camel_case_types)]
+    pub struct u8;
+    impl u8 {
+        pub const MAX: core::primitive::u8 = 10;
+    }
+
+    pub fn negative_shadowed_u8() -> core::num::NonZeroU8 {
+        core::num::NonZeroU8::new(u8::MAX).unwrap()
+    }
+}

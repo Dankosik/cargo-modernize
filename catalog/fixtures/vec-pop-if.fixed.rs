@@ -3,7 +3,7 @@ pub fn positive(v: &mut Vec<i32>) -> Option<i32> {
 }
 
 pub fn positive_fn_item(v: &mut Vec<String>) -> Option<String> {
-    v.pop_if(|x| String::is_empty(x))
+    v.pop_if(|x| String::is_empty(&*x))
 }
 
 pub fn negative(v: &mut Vec<i32>) -> (Option<i32>, Option<i32>) {

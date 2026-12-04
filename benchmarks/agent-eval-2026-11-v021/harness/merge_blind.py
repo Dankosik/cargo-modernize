@@ -16,7 +16,26 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+import re
 from grade_all import compute_all_summaries, format_summary_markdown
+from prepare_blind import RUBRIC_MD
+
+
+def expected_qualitative_ids_by_task() -> dict[str, set[str]]:
+    """Parse expected per-task qualitative assertion IDs from RUBRIC_MD."""
+    expected: dict[str, set[str]] = {}
+    current_task: str | None = None
+    for line in RUBRIC_MD.splitlines():
+        m_task = re.match(r"^###\s+`([^`]+)`\s*$", line.strip())
+        if m_task:
+            current_task = m_task.group(1)
+            expected.setdefault(current_task, set())
+            continue
+        if current_task is not None:
+            m_id = re.match(r"^\d+\.\s+`([a-z0-9_]+)`:", line.strip())
+            if m_id:
+                expected[current_task].add(m_id.group(1))
+    return expected
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -73,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     if not blind_runs:
         raise ValueError(f"No runs found in {args.blind_grades}")
 
+    expected_by_task = expected_qualitative_ids_by_task()
     merged_count = 0
     seen_blind_ids: set[str] = set()
     for entry in blind_runs:
@@ -103,16 +123,38 @@ def main(argv: list[str] | None = None) -> int:
                 f"Mapped run {key_full} for {blind_id} not found in {args.results}"
             )
 
-        raw_asserts = entry.get("assertions") or []
+        raw_asserts = entry.get("assertions")
+        if not isinstance(raw_asserts, list) or not raw_asserts:
+            raise ValueError(f"Missing or empty assertions list for {blind_id}")
         norm_asserts: list[dict[str, Any]] = []
+        seen_assert_ids: set[str] = set()
         for a in raw_asserts:
+            if not isinstance(a, dict) or "id" not in a or "passed" not in a:
+                raise ValueError(f"Malformed assertion object for {blind_id}: {a!r}")
+            aid = str(a["id"])
+            if aid in seen_assert_ids:
+                raise ValueError(f"Duplicate assertion id {aid!r} for {blind_id}")
+            seen_assert_ids.add(aid)
+            passed_val = a["passed"]
+            if not isinstance(passed_val, bool):
+                raise ValueError(
+                    f"Non-boolean 'passed' value {passed_val!r} for {blind_id}/{aid}; "
+                    "must be JSON true or false"
+                )
             norm_asserts.append(
                 {
-                    "id": str(a["id"]),
+                    "id": aid,
                     "category": "qualitative",
-                    "passed": bool(a["passed"]),
+                    "passed": passed_val,
                     "evidence": str(a.get("evidence", "")),
                 }
+            )
+
+        expected_ids = expected_by_task.get(info["task_id"])
+        if expected_ids is not None and seen_assert_ids != expected_ids:
+            raise ValueError(
+                f"Qualitative assertion ID mismatch for {blind_id} ({info['task_id']}): "
+                f"got {sorted(seen_assert_ids)}, expected {sorted(expected_ids)}"
             )
 
         run_rec["blind_id"] = blind_id
@@ -144,7 +186,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    results_data["blind_merged"] = True
+    results_data["blind_merged"] = len(missing_keys) == 0
+    results_data["blind_partial"] = bool(missing_keys)
+    results_data["blind_missing_ids"] = missing_keys
     results_data["blind_merged_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     results_data["blind_seed"] = key_data.get("seed")
     results_data["blind_grader"] = blind_data.get("grader", "blind-judge")

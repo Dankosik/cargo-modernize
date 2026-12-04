@@ -659,11 +659,15 @@ pub fn compute_rustfix_deferred_indices(slots: &[SpanSuggestionSlot]) -> Vec<boo
     });
 
     let mut accepted: Vec<&SpanSuggestionSlot> = Vec::new();
+    let mut current_rel_path: Option<&str> = None;
     for pos in order {
         let cand = &slots[pos];
+        if current_rel_path != Some(cand.rel_path.as_str()) {
+            accepted.clear();
+            current_rel_path = Some(cand.rel_path.as_str());
+        }
         let overlaps = accepted.iter().any(|prev| {
-            prev.rel_path == cand.rel_path
-                && prev.byte_range.start < cand.byte_range.end
+            prev.byte_range.start < cand.byte_range.end
                 && cand.byte_range.start < prev.byte_range.end
         });
         if overlaps {

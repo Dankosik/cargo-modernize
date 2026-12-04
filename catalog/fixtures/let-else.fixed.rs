@@ -51,3 +51,12 @@ pub fn negative_with_mut(opt: Option<i32>, res: Result<i32, i32>) -> i32 {
     };
     val + ok
 }
+
+pub fn negative_extra_leaked_binding(pair_opt: Option<(i32, i32)>) -> i32 {
+    let y = 10;
+    let x = match pair_opt {
+        Some((x, y)) => x,
+        None => return 0,
+    };
+    x + y
+}

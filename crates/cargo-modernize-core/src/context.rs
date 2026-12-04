@@ -364,6 +364,35 @@ impl FileContext {
     /// `#[rustversion::since(1.MM)]` and `#[clippy::msrv = "1.MM"]` attributes), so file-level rule
     /// prefiltering never drops a rule that becomes eligible on a guarded subtree.
     pub(crate) fn max_possible_msrv_in_tree(&self, root: &SyntaxNode) -> RustMinorVersion {
+        fn collect_max_msrv(compact: &str, hi: &mut RustMinorVersion) {
+            if let Some(v) = parse_rustversion_since(compact) {
+                *hi = (*hi).max(v);
+            }
+            if let Some(v) = parse_clippy_msrv_attr(compact) {
+                *hi = (*hi).max(v);
+            }
+            if let Some(inner) = compact
+                .strip_prefix("#[cfg_attr(")
+                .or_else(|| compact.strip_prefix("#![cfg_attr("))
+                .and_then(|s| s.strip_suffix(")]"))
+                && let Some((pred, rest)) = split_top_level_comma_once(inner)
+            {
+                let items = split_top_level_commas(rest);
+                if pred == "all()" {
+                    for item in items {
+                        let synth = format!("#[{item}]");
+                        collect_max_msrv(&synth, hi);
+                    }
+                } else if pred == "clippy" {
+                    for item in items {
+                        if let Some(v) = parse_clippy_msrv_meta_item(item) {
+                            *hi = (*hi).max(v);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut hi = self.msrv;
         if let Some(f) = self.inherited.rustversion_floor {
             hi = hi.max(f);
@@ -373,12 +402,7 @@ impl FileContext {
         }
         for attr in root.descendants().filter(|n| n.kind() == SyntaxKind::ATTR) {
             let compact = compact_attr_tokens(&attr);
-            if let Some(v) = parse_rustversion_since(&compact) {
-                hi = hi.max(v);
-            }
-            if let Some(v) = parse_clippy_msrv_attr(&compact) {
-                hi = hi.max(v);
-            }
+            collect_max_msrv(&compact, &mut hi);
         }
         hi
     }
@@ -680,10 +704,8 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
                         ctx.rustversion_ceiling =
                             Some(ctx.rustversion_ceiling.map_or(cap, |p| p.min(cap)));
                     }
-                    if let Some(fl) = parse_rustversion_since(&synth) {
-                        ctx.rustversion_floor =
-                            Some(ctx.rustversion_floor.map_or(fl, |p| p.max(fl)));
-                    }
+                    // Do NOT raise `rustversion_floor` from a conditional `#[cfg_attr(pred, rustversion::since(...))]`:
+                    // when `pred` is false the item still compiles without the `since` gate on the package's older MSRV.
                 }
                 if item.starts_with("expect(") {
                     let synth = format!("#[{item}]");
@@ -1457,6 +1479,46 @@ mod tests {
             test_ctx
                 .effective_env_tier
                 .supports(CrateTier::Std, TargetKind::Lib)
+        );
+    }
+
+    #[test]
+    fn conditional_cfg_attr_rustversion_since_does_not_raise_floor() {
+        let src = r#"
+#[cfg_attr(feature = "modern", rustversion::since(1.91))]
+pub fn conditional_fn() {}
+
+#[cfg_attr(all(), rustversion::since(1.91))]
+pub fn unconditional_fn() {}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2021);
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 70), RustEdition::Edition2021);
+        assert_eq!(
+            fctx.max_possible_msrv_in_tree(&parsed.root),
+            RustMinorVersion::new(1, 91),
+            "`#[cfg_attr(all(), rustversion::since(1.91))]` must raise max_possible_msrv_in_tree"
+        );
+        let fns: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::FN)
+            .collect();
+        assert_eq!(fns.len(), 2);
+
+        let cond_ctx = compute_node_effective_context(&fns[0], &fctx);
+        assert_eq!(
+            cond_ctx.effective_msrv,
+            RustMinorVersion::new(1, 70),
+            "conditional `cfg_attr(feature = ..., rustversion::since(...))` must not raise effective_msrv"
+        );
+        assert!(cond_ctx.cfg_guarded);
+
+        let uncond_ctx = compute_node_effective_context(&fns[1], &fctx);
+        assert_eq!(
+            uncond_ctx.effective_msrv,
+            RustMinorVersion::new(1, 91),
+            "unconditional `cfg_attr(all(), rustversion::since(1.91))` must raise effective_msrv"
         );
     }
 }

@@ -216,38 +216,44 @@ fn is_unwrap_or_literal_expect(method_name: &str, args: &[SyntaxNode]) -> bool {
     }
 }
 
-/// Returns `"MIN"` or `"MAX"` when `arg` is a constant boundary matching `spec`
+/// Returns `(assoc_name, bare_primitive_name)` when `arg` is a constant boundary matching `spec`
 /// (`1` for unsigned `::MIN`, `<prim>::MAX` for `::MAX`, `<signed_prim>::MIN` for signed `::MIN`).
-fn nonzero_min_max_assoc(spec: NonZeroSpec, arg: &SyntaxNode) -> Option<&'static str> {
+/// `bare_primitive_name` is `Some(prim)` when the input spelled an unqualified primitive like `u8::MAX`
+/// (which must be checked for local shadowing via `ctx.is_primitive_unshadowed`).
+fn nonzero_min_max_assoc(
+    spec: NonZeroSpec,
+    arg: &SyntaxNode,
+) -> Option<(&'static str, Option<&'static str>)> {
     let peeled = ast_utils::peel_parens(arg);
     if spec.is_unsigned
         && let Some(eval) = eval_const_int_typed(&peeled, spec.int_ty)
         && eval.portable_ptr_width
         && eval.value == ConstIntVal::Unsigned(1)
     {
-        return Some("MIN");
+        return Some(("MIN", None));
     }
     if let Some(pe) = ast::PathExpr::cast(peeled)
         && let Some(path) = pe.path()
         && let Some((lc, segs)) = extract_path_segments(path.syntax())
     {
         let prim_and_assoc = match segs.as_slice() {
-            [prim, assoc] if !lc => Some((prim.as_str(), assoc.as_str())),
+            [prim, assoc] if !lc => Some((prim.as_str(), assoc.as_str(), true)),
             [root, prim_mod, prim, assoc]
                 if matches!(root.as_str(), "core" | "std") && prim_mod == "primitive" =>
             {
-                Some((prim.as_str(), assoc.as_str()))
+                Some((prim.as_str(), assoc.as_str(), false))
             }
             _ => None,
         };
-        if let Some((prim, assoc)) = prim_and_assoc
+        if let Some((prim, assoc, is_bare)) = prim_and_assoc
             && prim == spec.int_ty.prim_name()
         {
+            let bare_prim = is_bare.then_some(spec.int_ty.prim_name());
             if assoc == "MAX" {
-                return Some("MAX");
+                return Some(("MAX", bare_prim));
             }
             if !spec.is_unsigned && assoc == "MIN" {
-                return Some("MIN");
+                return Some(("MIN", bare_prim));
             }
         }
     }
@@ -263,9 +269,15 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ctx.reject(n, "`core::num::NonZero<T>` requires Rust >= 1.79");
             return;
         }
-        let Some(assoc) = nonzero_min_max_assoc(spec, &arg) else {
+        let Some((assoc, bare_prim)) = nonzero_min_max_assoc(spec, &arg) else {
             return;
         };
+        if let Some(prim) = bare_prim
+            && ctx.is_primitive_unshadowed(prim, &arg) == Tri::No
+        {
+            ctx.reject(n, format!("primitive `{prim}` is shadowed in local scope"));
+            return;
+        }
         let res = ctx.resolves_to(qual.syntax(), nonzero_resolve_targets(is_generic));
         if res == Tri::No {
             return;
@@ -298,9 +310,14 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "`core::num::NonZero<T>` requires Rust >= 1.79");
         return;
     }
-    let Some(assoc) = nonzero_min_max_assoc(spec, &arg) else {
+    let Some((assoc, bare_prim)) = nonzero_min_max_assoc(spec, &arg) else {
         return;
     };
+    let prim_res = bare_prim.map_or(Tri::Yes, |prim| ctx.is_primitive_unshadowed(prim, &arg));
+    if prim_res == Tri::No {
+        ctx.reject(n, "primitive integer type is shadowed in local scope");
+        return;
+    }
     let res = ctx.resolves_to(qual.syntax(), nonzero_resolve_targets(is_generic));
     if res == Tri::No {
         return;
@@ -309,9 +326,11 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .const_ok(true);
-    if res != Tri::Yes {
+    if res != Tri::Yes || prim_res != Tri::Yes {
         eb = eb
-            .downgrade_to_check("verify `NonZero*` resolves to `core::num::NonZero*`")
+            .downgrade_to_check(
+                "verify `NonZero*` and primitive integer type resolve to standard library items",
+            )
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
@@ -803,7 +822,17 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
     let suf = eval.suffix.as_deref().unwrap_or("");
     let (method, rendered_arg) = if secs % 3600 == 0 {
-        ("from_hours", format!("{}{suf}", secs / 3600))
+        if let Some(preserved) = preserve_multiday_hour_factors(&arg, secs) {
+            ("from_hours", preserved)
+        } else if is_opaque_multiday_product(&arg, secs) {
+            ctx.reject(
+                n,
+                "multi-factor day/year duration expression preserves unit readability",
+            );
+            return;
+        } else {
+            ("from_hours", format!("{}{suf}", secs / 3600))
+        }
     } else if secs % 60 == 0 {
         ("from_mins", format!("{}{suf}", secs / 60))
     } else {
@@ -832,6 +861,82 @@ fn expr_has_additive_op(expr: &SyntaxNode) -> bool {
                 ))
             )
         })
+    })
+}
+
+/// For self-documenting multi-day/year products ending in `* 60 * 60` or `* 3600` (e.g.
+/// `10 * 365 * 24 * 60 * 60` or `14 * 24 * 60 * 60`), strips only the seconds-per-hour tail so
+/// `Duration::from_hours(10 * 365 * 24)` / `Duration::from_hours(14 * 24)` preserves the author's
+/// day/year factors instead of erasing them into `87600` / `336`.
+fn preserve_multiday_hour_factors(arg: &SyntaxNode, secs: u128) -> Option<String> {
+    if secs < 86_400 {
+        return None;
+    }
+    let bin = ast::BinExpr::cast(arg.clone())?;
+    if bin.op_kind() != Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul)) {
+        return None;
+    }
+    let (lhs, rhs) = (bin.lhs()?, bin.rhs()?);
+    let rhs_val = eval_const_int_typed(rhs.syntax(), ConstIntTy::U64)?
+        .value
+        .as_u128()?;
+    let prefix = if rhs_val == 3600 {
+        ast_utils::peel_parens(lhs.syntax())
+    } else if rhs_val == 60 {
+        let inner_bin = ast::BinExpr::cast(ast_utils::peel_parens(lhs.syntax()))?;
+        if inner_bin.op_kind() != Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul)) {
+            return None;
+        }
+        let (ll, lr) = (inner_bin.lhs()?, inner_bin.rhs()?);
+        let lr_val = eval_const_int_typed(lr.syntax(), ConstIntTy::U64)?
+            .value
+            .as_u128()?;
+        if lr_val != 60 {
+            return None;
+        }
+        ast_utils::peel_parens(ll.syntax())
+    } else {
+        return None;
+    };
+    // Only preserve when the remaining prefix itself has multiple factors (e.g. `14 * 24`, `10 * 365 * 24`).
+    let prefix_bin = ast::BinExpr::cast(prefix.clone())?;
+    if prefix_bin.op_kind() != Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul)) {
+        return None;
+    }
+    let prefix_val = eval_const_int_typed(&prefix, ConstIntTy::U64)?
+        .value
+        .as_u128()?;
+    (prefix_val == secs / 3600).then(|| prefix.text().to_string())
+}
+
+fn is_opaque_multiday_product(arg: &SyntaxNode, secs: u128) -> bool {
+    if secs <= 86_400 {
+        return false;
+    }
+    let mul_count = arg
+        .descendants()
+        .filter(|node| {
+            ast::BinExpr::cast(node.clone())
+                .is_some_and(|b| b.op_kind() == Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul)))
+        })
+        .count();
+    if mul_count >= 3 {
+        return true;
+    }
+    // Preserve multi-day products written with `86_400` (seconds/day) or reordered day/year
+    // chains like `3600 * 24 * 7` instead of folding them into opaque hour totals (`168`).
+    if mul_count >= 1 && expr_has_const_factor(arg, &[86_400]) {
+        return true;
+    }
+    mul_count >= 2 && expr_has_const_factor(arg, &[24, 365])
+}
+
+fn expr_has_const_factor(arg: &SyntaxNode, targets: &[u128]) -> bool {
+    arg.descendants().any(|node| {
+        node.kind() == SyntaxKind::LITERAL
+            && eval_const_int_typed(&node, ConstIntTy::U64)
+                .and_then(|e| e.value.as_u128())
+                .is_some_and(|v| targets.contains(&v))
     })
 }
 
