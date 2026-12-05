@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-06
+
+### Fixed
+
+- **Soundness fixes for `MachineApplicable` (`--fix`) rules and scope resolution**:
+  - `cargo-workspace-dep-inherit`: emits explicit `default-features = true` when inheriting a `[workspace.dependencies]` entry with `default-features = false` into a member inline table that omitted `default-features` (preventing silent feature loss).
+  - `cargo-workspace-pkg-inherit`: refuses to treat two failed lexical path normalizations (`None == None`) as matching for `readme` / `license-file`.
+  - `box-into-non-null`: downgrades to `MaybeIncorrect` before stripping an enclosing `unsafe { ... }` block unless the inner `Box` expression is provably a local binding that cannot require `unsafe` (`E0133`).
+  - `scope/resolve.rs` & `sugg.rs`: stops falling back to `file_scope` for inline `mod` declarations nested inside function bodies, tracks `#![no_implicit_prelude]` / `#[no_implicit_prelude]` across modules, checks local value bindings (`let`/params/patterns) for value-namespace prelude functions, and uses scope-accurate block-level `use` inspection in `is_root_crate_shadowed`.
+  - `str-from-utf8`, `std-hash-exports`, `core-ffi-c-types`, `size-of-prelude`, and `future-prelude`: verify the source `std`/`core` path is not locally shadowed and downgrade on `Res::Unknown` instead of emitting `MachineApplicable`.
+  - Unqualified macro calls (`vec!`, `assert_eq!`, `assert!`, etc.) no longer earn `MachineApplicable` (and cannot be upgraded by nested qualified macros), preventing silent token-matching corruption when a local `macro_rules!` shadows a stdlib macro name.
+- **Strict-build (`-D warnings` / `#![deny(...)]`), `bool-ok-or`, `from-utf8-lossy-owned`, and `--fix` robustness**:
+  - `io-error-other`, `task-ready`, `std-is-terminal`, and `c-str-literals`: check `import_may_become_unused` (ignoring non-leading path segments such as `core::task::Poll::Ready`) and remaining enclosing `unsafe` blocks so `--fix` does not break `#![deny(unused_imports, unused_unsafe)]`.
+  - `bool-ok-or`: rejects conditions containing temporary borrow/lock guard calls (`.borrow()`, `.lock()`, `.read()`, `.write()`, etc.) whose extended temporary lifetime would cause `RefCell` `BorrowMutError` or `Mutex` deadlock/panic, documents this in `[entry.behavior]`, and restricts eager `ok_or` to literals and known stdlib `Copy` unit values (never arbitrary `Drop` unit structs/variants).
+  - `from-utf8-lossy-owned` & `preds.rs`: drops `.to_owned()` (which returns `Cow<'_, str>`, not `String`), tracks container-stashed borrows (`refs.push(&buf)`), and preserves un-dropped RAII borrow guards (`let _hold = Hold(&buf);`).
+  - `--fix`: skips follow-up passes when `--clippy-messages` is supplied (avoiding stale byte-span deduplication) or after modifying `Cargo.toml`, checks on-disk contents before rolling back so concurrent external edits are not silently clobbered, and switches `conflicts.rs` pair classification to a sweep-line over sorted start offsets.
+
 ## [0.3.1] - 2026-12-04
 
 ### Fixed

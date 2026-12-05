@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-modernize"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cargo-modernize-core",
  "cargo_metadata",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-modernize-catalog"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "toml",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-modernize-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cargo-modernize-catalog",
  "cargo_metadata",
