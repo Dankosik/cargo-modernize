@@ -133,9 +133,26 @@ pub(crate) fn eval_resolves_to_node(
                     let joined = segs.join("::");
                     targets.iter().any(|t| reexports.matches_target(&joined, t))
                 };
+            let is_prelude_rooted = !leading_cc
+                && segs.len() >= 2
+                && crate::scope::lookup_prelude_item(
+                    segs[0].as_str(),
+                    ctx.file_ctx.edition,
+                    ctx.effective_env_tier,
+                    ctx.effective_msrv,
+                )
+                .is_some_and(|pre| {
+                    let mut full = String::from(pre);
+                    for s in &segs[1..] {
+                        full.push_str("::");
+                        full.push_str(s);
+                    }
+                    targets.iter().any(|t| reexports.matches_target(&full, t))
+                });
             if (matching_target && is_bare_or_local_rel)
                 || is_known_external_dep
                 || is_std_or_prim_root
+                || is_prelude_rooted
             {
                 Tri::Unknown
             } else {

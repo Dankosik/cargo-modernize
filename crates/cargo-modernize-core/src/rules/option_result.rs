@@ -575,7 +575,7 @@ fn classify_default_path(p: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<DefaultSup
         && let Some(&(_, targets)) = STD_EMPTY_NEW_TARGETS
             .iter()
             .find(|&&(name, _)| name == ty_leaf)
-        && ctx.resolves_to(qual.syntax(), targets) == Tri::Yes
+        && ctx.resolves_to(qual.syntax(), targets) != Tri::No
     {
         return Some(DefaultSupplierKind::StdEmptyNew);
     }
