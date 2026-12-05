@@ -22,6 +22,7 @@ struct StaticWorkspaceInherit<'a> {
     deps: BTreeMap<String, WorkspaceDepEntry>,
     prefer_core: bool,
     allowed_clippy: BTreeSet<String>,
+    forbids_unsafe: bool,
 }
 
 impl<'a> StaticWorkspaceInherit<'a> {
@@ -34,12 +35,14 @@ impl<'a> StaticWorkspaceInherit<'a> {
             ws.and_then(|w| w.get("dependencies"))
                 .and_then(Item::as_table_like),
         );
-        let (prefer_core, allowed_clippy) = extract_lints_summary(ws.and_then(|w| w.get("lints")));
+        let (prefer_core, allowed_clippy, forbids_unsafe) =
+            extract_lints_summary(ws.and_then(|w| w.get("lints")));
         Self {
             pkg_tbl,
             deps,
             prefer_core,
             allowed_clippy,
+            forbids_unsafe,
         }
     }
 }
@@ -427,11 +430,13 @@ fn build_static_package_model(
 
     let basis = ctx.resolve_package_basis(&name, &pkg_dir, pkg_rv, publish_is_false)?;
 
-    let (prefer_core_prefix, manifest_allowed_clippy_lints) = resolve_pkg_lints(
-        Some(doc),
-        ws_inherit.prefer_core,
-        &ws_inherit.allowed_clippy,
-    );
+    let (prefer_core_prefix, manifest_allowed_clippy_lints, manifest_forbids_unsafe_code) =
+        resolve_pkg_lints(
+            Some(doc),
+            ws_inherit.prefer_core,
+            &ws_inherit.allowed_clippy,
+            ws_inherit.forbids_unsafe,
+        );
 
     let deps = collect_static_deps_from_doc(doc, &ws_inherit.deps);
     let features = collect_static_features_from_doc(doc);
@@ -448,6 +453,7 @@ fn build_static_package_model(
         publish_is_false,
         has_links,
         prefer_core_prefix,
+        manifest_forbids_unsafe_code,
         manifest_allowed_clippy_lints,
         normal_dep_renames: Arc::new(deps.normal_renames),
         dev_dep_renames: Arc::new(deps.dev_renames),

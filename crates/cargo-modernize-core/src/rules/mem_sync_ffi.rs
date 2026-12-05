@@ -388,6 +388,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         bqual.syntax().text(),
                         box_args[0].text()
                     );
+                    let enclosing_unsafe_expect = ctx.node_ctx(emit_node).enclosing_unsafe_expect;
                     let mut eb = ctx
                         .emit(ast_utils::non_attr_range(emit_node), Some(repl))
                         .preserved_holes(vec![box_args[0].text_range()]);
@@ -412,11 +413,25 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                                 .to_string(),
                         );
                     }
-                    if let Some(lead) = non_null_import_may_become_unused(qual.syntax(), emit_node)
-                    {
-                        notes.push(format!(
-                            "removing `NonNull::new_unchecked` may leave imported `{lead}` unused under `-D warnings`"
-                        ));
+                    if enclosing_unsafe_expect {
+                        notes.push(
+                            "under enclosing #[expect(unsafe_code)] / #[expect(unused_unsafe)]: verify replacing unsafe `NonNull::new_unchecked` with `Box::into_non_null` does not leave an unfulfilled lint expectation"
+                                .to_string(),
+                        );
+                    }
+                    if let Some((lead, is_mod_qual)) = non_null_removed_import_info(qual.syntax()) {
+                        eb = eb.removes_import(lead.clone(), is_mod_qual);
+                        if import_may_become_unused(
+                            emit_node,
+                            &lead,
+                            emit_node.text_range(),
+                            is_mod_qual,
+                            |_| false,
+                        ) {
+                            notes.push(format!(
+                                "removing `NonNull::new_unchecked` may leave imported `{lead}` unused under `-D warnings`"
+                            ));
+                        }
                     }
                     if !notes.is_empty() {
                         eb = eb
@@ -497,10 +512,13 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         "verify `NonNull` and `Box` resolve to standard library types".to_string(),
                     );
                 }
-                if let Some(lead) = non_null_import_may_become_unused(qual.syntax(), n) {
-                    notes.push(format!(
-                        "removing `NonNull::new` may leave imported `{lead}` unused under `-D warnings`"
-                    ));
+                if let Some((lead, is_mod_qual)) = non_null_removed_import_info(qual.syntax()) {
+                    eb = eb.removes_import(lead.clone(), is_mod_qual);
+                    if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
+                        notes.push(format!(
+                            "removing `NonNull::new` may leave imported `{lead}` unused under `-D warnings`"
+                        ));
+                    }
                 }
                 if !notes.is_empty() {
                     eb = eb
@@ -569,7 +587,7 @@ fn sole_unsafe_block_enclosing(expr: &SyntaxNode) -> Option<SyntaxNode> {
     Some(block)
 }
 
-fn non_null_import_may_become_unused(qual: &SyntaxNode, emit_node: &SyntaxNode) -> Option<String> {
+fn non_null_removed_import_info(qual: &SyntaxNode) -> Option<(String, bool)> {
     let (lc, segs) = extract_path_segments(qual)?;
     if lc {
         return None;
@@ -578,11 +596,7 @@ fn non_null_import_may_become_unused(qual: &SyntaxNode, emit_node: &SyntaxNode) 
     if matches!(lead, "core" | "std" | "alloc") {
         return None;
     }
-    let is_mod_qual = segs.len() >= 2;
-    import_may_become_unused(emit_node, lead, emit_node.text_range(), is_mod_qual, |_| {
-        false
-    })
-    .then(|| lead.to_string())
+    Some((lead.to_string(), segs.len() >= 2))
 }
 
 // ============================================================================
@@ -937,7 +951,8 @@ fn check_size_of_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "`std::mem` / `core::mem` is shadowed in scope");
         return;
     }
-    if ctx.is_unshadowed_prelude(fn_name, n) != Tri::Yes {
+    let prelude_res = ctx.is_unshadowed_prelude(fn_name, n);
+    if prelude_res == Tri::No {
         return;
     }
     let span = ast_utils::non_attr_range(n);
@@ -950,10 +965,10 @@ fn check_size_of_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let prefix = format!("{}::", qual.syntax().text());
     if let Some(stripped) = call_text.strip_prefix(&prefix) {
         let mut eb = ctx.emit(span, Some(stripped.to_string()));
-        if source_res != Tri::Yes {
+        if source_res != Tri::Yes || prelude_res != Tri::Yes {
             eb = eb
                 .downgrade_to_check(
-                    "opaque glob import in scope; verify `std::mem`/`core::mem` is not shadowed",
+                    "opaque glob import or item macro in scope; verify `std::mem`/`core::mem` and prelude item are not shadowed",
                 )
                 .verified_by(VerifiedBy::Build);
         }
@@ -1256,21 +1271,23 @@ fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && !lc
         && let Some(lead) = segs.first().map(String::as_str)
         && !matches!(lead, "core" | "std")
-        && import_may_become_unused(n, lead, macro_expr.text_range(), segs.len() >= 2, |tok| {
+    {
+        em = em.removes_import(lead, segs.len() >= 2);
+        if import_may_become_unused(n, lead, macro_expr.text_range(), segs.len() >= 2, |tok| {
             tok.parent_ancestors()
                 .find_map(ast::MacroCall::cast)
                 .and_then(|other_mc| other_mc.path())
                 .and_then(|p| extract_path_segments(p.syntax()))
                 .and_then(|(_, s)| s.last().cloned())
                 .is_some_and(|leaf| matches!(leaf.as_str(), "addr_of" | "addr_of_mut"))
-        })
-    {
-        em = em
-            .downgrade_to_check(format!(
-                "removing `{}` may leave imported `{lead}` unused under `-D warnings`",
-                path.syntax().text()
-            ))
-            .verified_by(VerifiedBy::Build);
+        }) {
+            em = em
+                .downgrade_to_check(format!(
+                    "removing `{}` may leave imported `{lead}` unused under `-D warnings`",
+                    path.syntax().text()
+                ))
+                .verified_by(VerifiedBy::Build);
+        }
     }
     let _ = em;
 }
@@ -1737,7 +1754,8 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ctx.reject(n, format!("`std::future::{leaf}` is shadowed in scope"));
             return;
         }
-        if ctx.is_unshadowed_prelude(leaf, n) != Tri::Yes {
+        let prelude_res = ctx.is_unshadowed_prelude(leaf, n);
+        if prelude_res == Tri::No {
             ctx.reject(
                 n,
                 format!("`{leaf}` is shadowed in scope, so `use ... as _;` is required"),
@@ -1777,10 +1795,10 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let mut eb = ctx
             .emit(span, Some(String::new()))
             .replacement_kind(ReplacementKind::RawTokens);
-        if source_res != Tri::Yes {
+        if source_res != Tri::Yes || prelude_res != Tri::Yes {
             eb = eb
                 .downgrade_to_check(format!(
-                    "opaque glob import in scope; verify `std::future::{leaf}` is not shadowed"
+                    "opaque glob import or item macro in scope; verify `std::future::{leaf}` and prelude item are not shadowed"
                 ))
                 .verified_by(VerifiedBy::Build);
         }
@@ -1821,7 +1839,8 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, format!("`std::future::{leaf}` is shadowed in scope"));
         return;
     }
-    if ctx.is_unshadowed_prelude(leaf, n) != Tri::Yes {
+    let prelude_res = ctx.is_unshadowed_prelude(leaf, n);
+    if prelude_res == Tri::No {
         ctx.reject(n, format!("`{leaf}` is shadowed in scope"));
         return;
     }
@@ -1836,7 +1855,7 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(replace_span, Some(leaf.to_string()))
         .replacement_kind(ReplacementKind::Path);
-    if source_res != Tri::Yes {
+    if source_res != Tri::Yes || prelude_res != Tri::Yes {
         eb = eb
             .downgrade_to_check(format!(
                 "opaque glob import in scope; verify `std::future::{leaf}` is not shadowed"
@@ -1920,6 +1939,13 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 }
             }
             ["futures" | "futures_util", "future"] if ut.use_tree_list().is_some() => {
+                let res = ctx.resolves_to_external_dep(
+                    path.syntax(),
+                    &["futures::future", "futures_util::future"],
+                );
+                if res == Tri::No {
+                    return;
+                }
                 let list = ut.use_tree_list().unwrap();
                 let mut saw_any = false;
                 let mut has_target = false;
@@ -1942,19 +1968,29 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     }
                 }
                 if saw_any && all_targets {
-                    ctx.emit(path.syntax().text_range(), Some(future_mod))
+                    let mut em = ctx
+                        .emit(path.syntax().text_range(), Some(future_mod))
                         .replacement_kind(ReplacementKind::Path);
+                    if res == Tri::Unknown {
+                        em = em.downgrade_to_check(
+                            "opaque glob import in scope; verify import resolves to `futures` / `futures_util`",
+                        );
+                    }
+                    let _ = em;
                 } else if has_target {
                     ctx.emit(ast_utils::non_attr_range(n), None)
                         .verified_by(VerifiedBy::Build);
                 }
             }
-            ["futures" | "futures_util"]
+            [root @ ("futures" | "futures_util")]
                 if ut.use_tree_list().is_some()
                     && use_tree_contains_nested_future_primitive(&ut) =>
             {
-                ctx.emit(ast_utils::non_attr_range(n), None)
-                    .verified_by(VerifiedBy::Build);
+                let res = ctx.resolves_crate_root_to_external_dep(root, path.syntax());
+                if res != Tri::No {
+                    ctx.emit(ast_utils::non_attr_range(n), None)
+                        .verified_by(VerifiedBy::Build);
+                }
             }
             _ => {}
         }

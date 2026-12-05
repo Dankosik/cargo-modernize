@@ -169,6 +169,9 @@ pub struct InheritedModContext {
     pub allowed_clippy_lints: BTreeSet<String>,
     pub enclosing_clippy_expects: BTreeSet<String>,
     pub enclosing_rustdoc_expect: bool,
+    pub enclosing_unsafe_expect: bool,
+    pub forbids_unsafe_code: bool,
+    pub denies_unsafe_code: bool,
 }
 
 impl InheritedModContext {
@@ -210,6 +213,9 @@ impl InheritedModContext {
             enclosing_clippy_expects,
             enclosing_rustdoc_expect: self.enclosing_rustdoc_expect
                 || other.enclosing_rustdoc_expect,
+            enclosing_unsafe_expect: self.enclosing_unsafe_expect || other.enclosing_unsafe_expect,
+            forbids_unsafe_code: self.forbids_unsafe_code || other.forbids_unsafe_code,
+            denies_unsafe_code: self.denies_unsafe_code || other.denies_unsafe_code,
         }
     }
 }
@@ -431,6 +437,10 @@ pub(crate) struct NodeEffectiveContext {
     pub enclosing_clippy_expects: BTreeSet<String>,
     /// True when node is under an active `#[expect(rustdoc::...)]` / `#![expect(rustdoc::...)]`.
     pub enclosing_rustdoc_expect: bool,
+    /// True when node is under an active `#[expect(unsafe_code)]` or `#[expect(unused_unsafe)]`.
+    pub enclosing_unsafe_expect: bool,
+    /// True when `unsafe_code` is actively forbidden or denied (cannot safely add `unsafe extern` in Ed <= 2021).
+    pub forbids_or_denies_unsafe_code: bool,
     /// True when node lies inside an item carrying an external proc-macro attribute.
     pub under_proc_macro_attr: bool,
     /// True when an external proc-macro attribute is gated via `#[cfg_attr(pred, attr)]`.
@@ -651,6 +661,7 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
 ) {
     apply_lint_attr_to_allowed_clippy(compact, &mut ctx.allowed_clippy_lints);
     record_expect_tool_namespaces(compact, ctx);
+    record_unsafe_code_lint_attr(compact, ctx);
 
     if let Some(inner) = compact
         .strip_prefix("#[cfg(")
@@ -711,6 +722,10 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
                     let synth = format!("#[{item}]");
                     record_expect_tool_namespaces(&synth, ctx);
                 }
+                if item.starts_with("forbid(") || item.starts_with("deny(") {
+                    let synth = format!("#[{item}]");
+                    record_unsafe_code_lint_attr(&synth, ctx);
+                }
             }
         }
     }
@@ -741,6 +756,51 @@ fn record_expect_tool_namespaces(compact: &str, ctx: &mut InheritedModContext) {
                 .insert(normalize_clippy_lint_name(lint_tail));
         } else if item.starts_with("rustdoc::") {
             ctx.enclosing_rustdoc_expect = true;
+        } else if matches!(
+            item,
+            "unsafe_code" | "unused_unsafe" | "rust::unsafe_code" | "rust::unused_unsafe"
+        ) {
+            ctx.enclosing_unsafe_expect = true;
+        }
+    }
+}
+
+fn record_unsafe_code_lint_attr(compact: &str, ctx: &mut InheritedModContext) {
+    let body = compact
+        .strip_prefix("#![")
+        .or_else(|| compact.strip_prefix("#["))
+        .and_then(|s| s.strip_suffix(']'));
+    let Some(body) = body else {
+        return;
+    };
+    let (level, list_str) = if let Some(s) = body
+        .strip_prefix("forbid(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        ("forbid", s)
+    } else if let Some(s) = body.strip_prefix("deny(").and_then(|s| s.strip_suffix(')')) {
+        ("deny", s)
+    } else if let Some(s) = body
+        .strip_prefix("allow(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        ("allow", s)
+    } else if let Some(s) = body.strip_prefix("warn(").and_then(|s| s.strip_suffix(')')) {
+        ("warn", s)
+    } else {
+        return;
+    };
+    for item in split_top_level_commas(list_str) {
+        if item.contains('=') {
+            continue;
+        }
+        if matches!(item, "unsafe_code" | "rust::unsafe_code") {
+            match level {
+                "forbid" => ctx.forbids_unsafe_code = true,
+                "deny" => ctx.denies_unsafe_code = true,
+                "allow" | "warn" => ctx.denies_unsafe_code = false,
+                _ => {}
+            }
         }
     }
 }
@@ -859,6 +919,8 @@ pub(crate) fn compute_node_effective_context_with_extras(
         in_opaque_pub_body,
         enclosing_clippy_expects: ctx.enclosing_clippy_expects,
         enclosing_rustdoc_expect: ctx.enclosing_rustdoc_expect,
+        enclosing_unsafe_expect: ctx.enclosing_unsafe_expect,
+        forbids_or_denies_unsafe_code: ctx.forbids_unsafe_code || ctx.denies_unsafe_code,
         under_proc_macro_attr,
         under_cfg_proc_macro_attr,
     }
@@ -1203,7 +1265,7 @@ pub(crate) fn compact_attr_tokens(node: &SyntaxNode) -> String {
     out
 }
 
-fn split_top_level_comma_once(s: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_top_level_comma_once(s: &str) -> Option<(&str, &str)> {
     let mut depth = 0usize;
     for (idx, ch) in s.char_indices() {
         match ch {

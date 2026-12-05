@@ -577,6 +577,15 @@ fn resolve_diff_inner(
     match spec {
         DiffSpec::Stdin(raw_patch) => {
             let parsed_files = parse_unified_diff(raw_patch);
+            if !raw_patch.trim().is_empty()
+                && parsed_files.is_empty()
+                && !looks_like_unified_diff(raw_patch)
+            {
+                return Err(
+                    "stdin for `--diff -` did not contain a valid unified diff patch (expected `diff --git`, `---`/`+++`, or `@@` headers)"
+                        .to_string(),
+                );
+            }
             let vcs_base = ws
                 .vcs_root
                 .as_deref()
@@ -641,14 +650,30 @@ fn resolve_git_diff(
         let left_ref = if left.is_empty() { "HEAD" } else { left };
         let right_ref = if right.is_empty() { "HEAD" } else { right };
         verify_git_commit(&vcs_root_canon, git_bin, left_ref)?;
-        verify_git_commit(&vcs_root_canon, git_bin, right_ref)?;
+        let right_oid = verify_git_commit(&vcs_root_canon, git_bin, right_ref)?;
+        let head_oid = verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
+        if right_oid != head_oid {
+            return Err(format!(
+                "`--diff {rev}` right-hand revision `{right_ref}` ({}) does not match checked-out `HEAD` ({}); `--diff` scans files in the current working tree, so check out `{right_ref}` first or pass a base revision like `--diff {left_ref}`",
+                &right_oid[..right_oid.len().min(12)],
+                &head_oid[..head_oid.len().min(12)],
+            ));
+        }
         compute_git_merge_base(&vcs_root_canon, git_bin, left_ref, right_ref)?;
         (rev.to_string(), false)
     } else if let Some((left, right)) = rev.split_once("..") {
         let left_ref = if left.is_empty() { "HEAD" } else { left };
         let right_ref = if right.is_empty() { "HEAD" } else { right };
         verify_git_commit(&vcs_root_canon, git_bin, left_ref)?;
-        verify_git_commit(&vcs_root_canon, git_bin, right_ref)?;
+        let right_oid = verify_git_commit(&vcs_root_canon, git_bin, right_ref)?;
+        let head_oid = verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
+        if right_oid != head_oid {
+            return Err(format!(
+                "`--diff {rev}` right-hand revision `{right_ref}` ({}) does not match checked-out `HEAD` ({}); `--diff` scans files in the current working tree, so check out `{right_ref}` first or pass a base revision like `--diff {left_ref}`",
+                &right_oid[..right_oid.len().min(12)],
+                &head_oid[..head_oid.len().min(12)],
+            ));
+        }
         (rev.to_string(), false)
     } else if rev == "HEAD" {
         verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
@@ -724,7 +749,17 @@ fn git_no_locks(vcs_root: &Path, git_bin: &Path) -> Command {
     cmd
 }
 
-fn verify_git_commit(vcs_root: &Path, git_bin: &Path, rev: &str) -> Result<(), String> {
+fn looks_like_unified_diff(raw_patch: &str) -> bool {
+    raw_patch.lines().any(|line| {
+        line.starts_with("diff --git ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("@@ ")
+            || line.starts_with("Binary files ")
+    })
+}
+
+fn verify_git_commit(vcs_root: &Path, git_bin: &Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
     let out = git_no_locks(vcs_root, git_bin)
         .args(["rev-parse", "--verify", "--quiet", &spec])
@@ -742,7 +777,7 @@ fn verify_git_commit(vcs_root: &Path, git_bin: &Path, rev: &str) -> Result<(), S
             vcs_root.display()
         ));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn is_shallow_git_repo(vcs_root: &Path, git_bin: &Path) -> bool {

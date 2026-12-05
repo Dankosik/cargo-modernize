@@ -1043,6 +1043,10 @@ fn inspect_target_root(
         for root_attr in &disc.unconditional_root_lints {
             apply_lint_attr_to_allowed_clippy(root_attr, &mut target_allowed);
         }
+        let mut root_inner_attrs = disc.root_inner_attrs.clone();
+        if pkg.manifest_forbids_unsafe_code {
+            root_inner_attrs.push("#![forbid(unsafe_code)]".to_string());
+        }
         TargetEnvInfo {
             pkg_idx,
             target_idx,
@@ -1050,13 +1054,17 @@ fn inspect_target_root(
             has_cfg_test_extern_std,
             prefer_core_prefix: pkg.prefer_core_prefix || disc.prefer_core_from_attrs,
             unconditional_root_lints: disc.unconditional_root_lints.clone(),
-            root_inner_attrs: disc.root_inner_attrs.clone(),
+            root_inner_attrs,
             root_disp,
             crate_root_keys,
             target_allowed_clippy_lints: Arc::new(target_allowed),
             std_implying_features,
         }
     } else {
+        let mut root_inner_attrs = Vec::new();
+        if pkg.manifest_forbids_unsafe_code {
+            root_inner_attrs.push("#![forbid(unsafe_code)]".to_string());
+        }
         TargetEnvInfo {
             pkg_idx,
             target_idx,
@@ -1064,7 +1072,7 @@ fn inspect_target_root(
             has_cfg_test_extern_std: true,
             prefer_core_prefix: pkg.prefer_core_prefix,
             unconditional_root_lints: Vec::new(),
-            root_inner_attrs: Vec::new(),
+            root_inner_attrs,
             root_disp,
             crate_root_keys,
             target_allowed_clippy_lints: Arc::new(target_allowed),

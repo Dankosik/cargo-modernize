@@ -252,6 +252,21 @@ impl EmitCtx<'_> {
         {
             return;
         }
+        // Post-validate every manifest replacement by reparsing the patched TOML document so no
+        // rule can ever emit a syntactically invalid `Cargo.toml` edit (e.g. partial dotted keys).
+        let mut suggested_replacement = suggested_replacement;
+        if let Some(ref repl) = suggested_replacement {
+            let mut patched = String::with_capacity(
+                self.raw_manifest.len() - (disk_range.end - disk_range.start) + repl.len(),
+            );
+            patched.push_str(&self.raw_manifest[..disk_range.start]);
+            patched.push_str(repl);
+            patched.push_str(&self.raw_manifest[disk_range.end..]);
+            let patched_bom = Utf8BomText::new(&patched);
+            if Document::parse(patched_bom.body).is_err() {
+                suggested_replacement = None;
+            }
+        }
         let mut check_notes = Vec::new();
         if let Some(ref cm) = self.rule.check_message {
             check_notes.push(cm.clone());
@@ -300,6 +315,47 @@ impl EmitCtx<'_> {
             scope_chain,
             structural_sketch,
         });
+    }
+
+    fn emit_section_key_rename(
+        &mut self,
+        tbl: &dyn TableLike,
+        legacy: &str,
+        modern: &str,
+        scope_chain: String,
+    ) {
+        if tbl.contains_key(modern) {
+            return;
+        }
+        let Some((key, item)) = tbl.get_key_value(legacy) else {
+            return;
+        };
+        if table_has_split_headers(item) {
+            let span = key.span().or_else(|| first_descendant_table_span(item));
+            if let Some(k_span) = span {
+                let disk_range = self.bom.to_disk_range(k_span);
+                self.push_with_note(
+                    disk_range,
+                    None,
+                    scope_chain,
+                    format!("{legacy} -> {modern} (split headers)"),
+                    Some(format!(
+                        "`[{legacy}]` also has subtables or dotted headers (e.g. `[{legacy}.<name>]`); rename all matching headers together so Cargo does not ignore remaining underscore entries"
+                    )),
+                );
+            }
+            return;
+        }
+        let Some(k_span) = key.span() else {
+            return;
+        };
+        let disk_range = self.bom.to_disk_range(k_span);
+        self.push(
+            disk_range,
+            Some(modern.to_string()),
+            scope_chain,
+            format!("{legacy} -> {modern}"),
+        );
     }
 
     fn emit_key_rename(
@@ -460,9 +516,13 @@ fn detect_redundant_edition_resolver(
         if item.as_str() != Some(expected_resolver) {
             continue;
         }
-        let Some(disk_range) =
-            full_line_entry_disk_range(ctx.raw_manifest, ctx.bom, key.span(), item.span())
-        else {
+        let Some(disk_range) = full_line_entry_disk_range(
+            ctx.raw_manifest,
+            ctx.bom,
+            key.span(),
+            item.span(),
+            Some(section_name),
+        ) else {
             continue;
         };
         ctx.push(
@@ -818,7 +878,7 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
         ("dev_dependencies", "dev-dependencies"),
         ("build_dependencies", "build-dependencies"),
     ] {
-        ctx.emit_key_rename(doc.as_table(), legacy, modern, legacy.to_string());
+        ctx.emit_section_key_rename(doc.as_table(), legacy, modern, legacy.to_string());
     }
 
     // 2. `[target.'cfg(...)'.dev_dependencies]` / `build_dependencies` + `default_features` inside target deps.
@@ -829,7 +889,7 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
                     ("dev_dependencies", "dev-dependencies"),
                     ("build_dependencies", "build-dependencies"),
                 ] {
-                    ctx.emit_key_rename(
+                    ctx.emit_section_key_rename(
                         cfg_sub,
                         legacy,
                         modern,
@@ -892,33 +952,91 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
     }
 }
 
+/// Returns `true` when renaming only the primary table key span would split a TOML section across
+/// multiple headers or dotted keys (e.g. `[dev_dependencies]` + `[dev_dependencies.bar]`, or
+/// implicit/dotted `dev_dependencies.bar = ...`), causing Cargo to ignore the un-renamed entries.
+fn table_has_split_headers(item: &Item) -> bool {
+    fn contains_nested_table_or_aot(tbl: &Table) -> bool {
+        tbl.iter().any(|(_, child)| match child {
+            Item::Table(sub) => !sub.is_dotted() || contains_nested_table_or_aot(sub),
+            Item::ArrayOfTables(_) => true,
+            _ => false,
+        })
+    }
+    match item {
+        Item::Table(tbl) => {
+            tbl.is_implicit() || tbl.is_dotted() || contains_nested_table_or_aot(tbl)
+        }
+        _ => false,
+    }
+}
+
+fn first_descendant_table_span(item: &Item) -> Option<Range<usize>> {
+    if let Some(sp) = item.span() {
+        return Some(sp);
+    }
+    if let Item::Table(tbl) = item {
+        for (k, v) in tbl.iter() {
+            if let Some(sp) = tbl
+                .key(k)
+                .and_then(|key| key.span())
+                .or_else(|| first_descendant_table_span(v))
+            {
+                return Some(sp);
+            }
+        }
+    }
+    None
+}
+
 fn full_line_entry_disk_range(
     raw_manifest: &str,
     bom: &Utf8BomText<'_>,
     key_span: Option<Range<usize>>,
     val_span: Option<Range<usize>>,
+    dotted_section_prefix: Option<&str>,
 ) -> Option<Range<usize>> {
     let ks = key_span?;
     let vs = val_span?;
     let mut disk = bom.to_disk_range(ks.start..vs.end);
-    // Include trailing newline if the remainder of the line is pure whitespace (clean line deletion).
     let bytes = raw_manifest.as_bytes();
+
+    // Find start of the physical line containing `disk.start`.
     let mut line_start = disk.start;
-    while line_start > 0 && matches!(bytes[line_start - 1], b' ' | b'\t') {
+    while line_start > 0 && bytes[line_start - 1] != b'\n' {
         line_start -= 1;
     }
-    if line_start == 0 || bytes[line_start - 1] == b'\n' {
-        let mut line_end = disk.end;
-        while line_end < bytes.len() && matches!(bytes[line_end], b' ' | b'\t') {
-            line_end += 1;
+
+    let before_key = raw_manifest[line_start..disk.start].trim();
+    if !before_key.is_empty() {
+        // Handle dotted top-level keys such as `workspace.resolver = "2"` or `package.resolver = "2"`:
+        // include `<section>.` in the deleted span instead of leaving a broken `workspace.` line.
+        let matches_dotted = dotted_section_prefix.is_some_and(|sec| {
+            before_key
+                .strip_suffix('.')
+                .is_some_and(|head| head.trim() == sec)
+        });
+        if matches_dotted {
+            disk.start = line_start;
+        } else {
+            // Do not emit a corrupt partial deletion inside inline tables or compound lines.
+            return None;
         }
-        if line_end < bytes.len() && bytes[line_end] == b'\r' {
-            line_end += 1;
-        }
-        if line_end < bytes.len() && bytes[line_end] == b'\n' {
-            line_end += 1;
-            disk = line_start..line_end;
-        }
+    }
+
+    // Include trailing newline if the remainder of the line is pure whitespace (clean line deletion).
+    let mut line_end = disk.end;
+    while line_end < bytes.len() && matches!(bytes[line_end], b' ' | b'\t') {
+        line_end += 1;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\r' {
+        line_end += 1;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\n' {
+        line_end += 1;
+        disk = line_start..line_end;
+    } else if line_end == bytes.len() {
+        disk = line_start..line_end;
     }
     Some(disk)
 }
@@ -1379,6 +1497,89 @@ serde = { version = "1.0", features = ["derive"] }
                 && repl.contains("default-features = true")
                 && repl.contains("features = [\"derive\"]"),
             "replacement must preserve implicit `default-features = true`, got: {repl}"
+        );
+    }
+
+    #[test]
+    fn dotted_resolver_deletes_full_line_and_split_underscore_sections_stay_diagnostic_only() {
+        let mf =
+            ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
+                .expect("embedded manifest rules");
+        let res_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-redundant-resolver-v2")
+            .unwrap();
+        let und_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-deprecated-underscore-keys")
+            .unwrap();
+        let ws_ctx = WorkspaceManifestContext {
+            has_workspace_table: false,
+            min_workspace_msrv: RustMinorVersion::new(1, 98),
+            all_msrv_reliable: true,
+            workspace_package_values: BTreeMap::new(),
+            workspace_package_path_values: BTreeMap::new(),
+            workspace_dependencies: BTreeMap::new(),
+        };
+        let target = TargetManifestInput {
+            is_workspace_root: true,
+            is_workspace_member: true,
+            member_rel_dir: None,
+            effective_msrv: RustMinorVersion::new(1, 98),
+            msrv_reliable: true,
+            effective_edition: Some(RustEdition::Edition2021),
+            unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
+        };
+
+        // 1. `workspace.resolver = "2"` and `package.resolver = "2"` delete the full dotted line
+        //    and produce valid reparsable TOML (never leaving `workspace.` or `package.`).
+        for dotted_toml in [
+            "workspace.resolver = \"2\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "package.name = \"demo\"\npackage.version = \"0.1.0\"\npackage.edition = \"2021\"\npackage.resolver = \"2\"\n",
+        ] {
+            let hits = scan_manifest_toml(dotted_toml, &target, &ws_ctx, &[res_rule]);
+            assert_eq!(hits.len(), 1, "expected 1 resolver hit for:\n{dotted_toml}");
+            assert_eq!(
+                hits[0].applicability,
+                Some(Applicability::MachineApplicable)
+            );
+            let mut patched = dotted_toml.to_string();
+            patched.replace_range(
+                hits[0].byte_range.clone(),
+                hits[0].suggested_replacement.as_deref().unwrap(),
+            );
+            assert!(
+                Document::parse(patched.as_str()).is_ok(),
+                "patched dotted resolver manifest must be valid TOML:\n{patched}"
+            );
+            assert!(
+                !patched.contains("resolver"),
+                "patched manifest must drop full dotted resolver line:\n{patched}"
+            );
+        }
+
+        // 2. `[dev_dependencies]` + `[dev_dependencies.bar]` must NOT emit a partial single-span
+        //    rename that causes Cargo to silently drop `bar`.
+        let split_toml = r#"[package]
+name = "split"
+version = "0.1.0"
+edition = "2021"
+
+[dev_dependencies]
+foo = "1"
+
+[dev_dependencies.bar]
+version = "1"
+"#;
+        let split_hits = scan_manifest_toml(split_toml, &target, &ws_ctx, &[und_rule]);
+        assert_eq!(split_hits.len(), 1, "hits: {split_hits:#?}");
+        assert!(
+            split_hits[0].suggested_replacement.is_none() && split_hits[0].applicability.is_none(),
+            "split `[dev_dependencies]` + `[dev_dependencies.bar]` must stay diagnostic-only: {:?}",
+            split_hits[0]
         );
     }
 }

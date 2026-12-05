@@ -179,11 +179,11 @@ pub(crate) struct CliArgs {
     #[arg(long = "dry-run")]
     pub dry_run: bool,
 
-    /// With `--fix`, allow modifying files even when the Git working tree has uncommitted changes.
+    /// With `--fix`, allow modifying files even when the Git working tree has uncommitted changes (Git `.git` repositories only).
     #[arg(long = "allow-dirty")]
     pub allow_dirty: bool,
 
-    /// With `--fix`, run `cargo check --workspace --all-targets` after editing and roll back all changes on failure.
+    /// With `--fix`, run `cargo check --workspace --all-targets` after editing and roll back all changes on failure (does not compile doctests or non-default features).
     #[arg(long = "verify")]
     pub verify: bool,
 

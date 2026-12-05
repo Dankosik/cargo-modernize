@@ -59,6 +59,8 @@ pub(crate) const NONZERO_CONST_BLOCK: RuleSpec = RuleSpec {
 #[derive(Debug, Clone, Copy)]
 struct NonZeroSpec {
     nz_name: &'static str,
+    targets: [&'static str; 2],
+    prim_targets: [&'static str; 2],
     int_ty: ConstIntTy,
     is_unsigned: bool,
 }
@@ -66,61 +68,85 @@ struct NonZeroSpec {
 const NONZERO_SPECS: &[NonZeroSpec] = &[
     NonZeroSpec {
         nz_name: "NonZeroU8",
+        targets: ["core::num::NonZeroU8", "std::num::NonZeroU8"],
+        prim_targets: ["core::primitive::u8", "std::primitive::u8"],
         int_ty: ConstIntTy::U8,
         is_unsigned: true,
     },
     NonZeroSpec {
         nz_name: "NonZeroU16",
+        targets: ["core::num::NonZeroU16", "std::num::NonZeroU16"],
+        prim_targets: ["core::primitive::u16", "std::primitive::u16"],
         int_ty: ConstIntTy::U16,
         is_unsigned: true,
     },
     NonZeroSpec {
         nz_name: "NonZeroU32",
+        targets: ["core::num::NonZeroU32", "std::num::NonZeroU32"],
+        prim_targets: ["core::primitive::u32", "std::primitive::u32"],
         int_ty: ConstIntTy::U32,
         is_unsigned: true,
     },
     NonZeroSpec {
         nz_name: "NonZeroU64",
+        targets: ["core::num::NonZeroU64", "std::num::NonZeroU64"],
+        prim_targets: ["core::primitive::u64", "std::primitive::u64"],
         int_ty: ConstIntTy::U64,
         is_unsigned: true,
     },
     NonZeroSpec {
         nz_name: "NonZeroU128",
+        targets: ["core::num::NonZeroU128", "std::num::NonZeroU128"],
+        prim_targets: ["core::primitive::u128", "std::primitive::u128"],
         int_ty: ConstIntTy::U128,
         is_unsigned: true,
     },
     NonZeroSpec {
         nz_name: "NonZeroUsize",
+        targets: ["core::num::NonZeroUsize", "std::num::NonZeroUsize"],
+        prim_targets: ["core::primitive::usize", "std::primitive::usize"],
         int_ty: ConstIntTy::Usize,
         is_unsigned: true,
     },
     NonZeroSpec {
         nz_name: "NonZeroI8",
+        targets: ["core::num::NonZeroI8", "std::num::NonZeroI8"],
+        prim_targets: ["core::primitive::i8", "std::primitive::i8"],
         int_ty: ConstIntTy::I8,
         is_unsigned: false,
     },
     NonZeroSpec {
         nz_name: "NonZeroI16",
+        targets: ["core::num::NonZeroI16", "std::num::NonZeroI16"],
+        prim_targets: ["core::primitive::i16", "std::primitive::i16"],
         int_ty: ConstIntTy::I16,
         is_unsigned: false,
     },
     NonZeroSpec {
         nz_name: "NonZeroI32",
+        targets: ["core::num::NonZeroI32", "std::num::NonZeroI32"],
+        prim_targets: ["core::primitive::i32", "std::primitive::i32"],
         int_ty: ConstIntTy::I32,
         is_unsigned: false,
     },
     NonZeroSpec {
         nz_name: "NonZeroI64",
+        targets: ["core::num::NonZeroI64", "std::num::NonZeroI64"],
+        prim_targets: ["core::primitive::i64", "std::primitive::i64"],
         int_ty: ConstIntTy::I64,
         is_unsigned: false,
     },
     NonZeroSpec {
         nz_name: "NonZeroI128",
+        targets: ["core::num::NonZeroI128", "std::num::NonZeroI128"],
+        prim_targets: ["core::primitive::i128", "std::primitive::i128"],
         int_ty: ConstIntTy::I128,
         is_unsigned: false,
     },
     NonZeroSpec {
         nz_name: "NonZeroIsize",
+        targets: ["core::num::NonZeroIsize", "std::num::NonZeroIsize"],
+        prim_targets: ["core::primitive::isize", "std::primitive::isize"],
         int_ty: ConstIntTy::Isize,
         is_unsigned: false,
     },
@@ -137,16 +163,40 @@ fn lookup_nonzero_spec_by_prim(prim: &str) -> Option<NonZeroSpec> {
         .find(|s| s.int_ty.prim_name() == prim)
 }
 
-fn nonzero_resolve_targets(is_generic: bool) -> &'static [&'static str] {
+fn nonzero_resolve_targets(spec: NonZeroSpec, is_generic: bool) -> &'static [&'static str] {
     if is_generic {
         &["core::num::NonZero", "std::num::NonZero"]
     } else {
-        &["core::num::NonZero*", "std::num::NonZero*"]
+        NONZERO_SPECS
+            .iter()
+            .find(|s| s.nz_name == spec.nz_name)
+            .map_or(&[], |s| &s.targets[..])
     }
 }
 
-/// Extracts `(qualifier_path, spec, new_arg, is_generic_nonzero)` from `NonZero*::new(arg)` or `NonZero::<T>::new(arg)`.
-fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<(ast::Path, NonZeroSpec, SyntaxNode, bool)> {
+enum NonZeroPrimRef {
+    Bare(&'static str, SyntaxNode),
+    Qualified(SyntaxNode),
+}
+
+impl NonZeroPrimRef {
+    fn resolve(&self, spec: NonZeroSpec, ctx: &RuleCtx<'_>) -> Tri {
+        match self {
+            Self::Bare(prim, at) => ctx.is_primitive_unshadowed(prim, at),
+            Self::Qualified(path_node) => ctx.resolves_to(path_node, &spec.prim_targets),
+        }
+    }
+}
+
+struct NonZeroNewMatch {
+    qual: ast::Path,
+    spec: NonZeroSpec,
+    arg: SyntaxNode,
+    generic_prim: Option<NonZeroPrimRef>,
+}
+
+/// Extracts `NonZero*::new(arg)` or `NonZero::<T>::new(arg)`.
+fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<NonZeroNewMatch> {
     let (callee, c_args) = ast_utils::match_call(expr)?;
     if c_args.len() != 1 {
         return None;
@@ -164,7 +214,7 @@ fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<(ast::Path, NonZeroSpec, 
     let qual = path.qualifier()?;
     let (_lc, segs) = extract_path_segments(qual.syntax())?;
     let last = segs.last()?.as_str();
-    let (spec, is_generic) = if last == "NonZero" {
+    let (spec, generic_prim) = if last == "NonZero" {
         let gen_list = qual.segment()?.generic_arg_list()?;
         let mut g_args = gen_list.generic_args();
         let Some(ast::GenericArg::TypeArg(ta)) = g_args.next() else {
@@ -175,24 +225,35 @@ fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<(ast::Path, NonZeroSpec, 
         }
         let ty_path = ast::PathType::cast(ta.ty()?.syntax().clone())?.path()?;
         let (ty_lc, ty_segs) = extract_path_segments(ty_path.syntax())?;
-        let prim = match ty_segs.as_slice() {
-            [prim] if !ty_lc => prim.as_str(),
+        let (prim, is_bare) = match ty_segs.as_slice() {
+            [prim] if !ty_lc => (prim.as_str(), true),
             [root, prim_mod, prim]
                 if matches!(root.as_str(), "core" | "std") && prim_mod == "primitive" =>
             {
-                prim.as_str()
+                (prim.as_str(), false)
             }
             _ => return None,
         };
-        (lookup_nonzero_spec_by_prim(prim)?, true)
+        let spec = lookup_nonzero_spec_by_prim(prim)?;
+        let prim_ref = if is_bare {
+            NonZeroPrimRef::Bare(spec.int_ty.prim_name(), ty_path.syntax().clone())
+        } else {
+            NonZeroPrimRef::Qualified(ty_path.syntax().clone())
+        };
+        (spec, Some(prim_ref))
     } else {
-        (lookup_nonzero_spec(last)?, false)
+        (lookup_nonzero_spec(last)?, None)
     };
-    Some((qual, spec, c_args.into_iter().next()?, is_generic))
+    Some(NonZeroNewMatch {
+        qual,
+        spec,
+        arg: c_args.into_iter().next()?,
+        generic_prim,
+    })
 }
 
-/// Extracts `(qualifier_path, spec, new_arg, is_generic_nonzero)` from `NonZero*::new(arg).ok_or("<lit>")?`.
-fn match_nonzero_ok_or_try(n: &SyntaxNode) -> Option<(ast::Path, NonZeroSpec, SyntaxNode, bool)> {
+/// Extracts `NonZero*::new(arg).ok_or("<lit>")?`.
+fn match_nonzero_ok_or_try(n: &SyntaxNode) -> Option<NonZeroNewMatch> {
     let try_expr = ast::TryExpr::cast(n.clone())?;
     let inner = try_expr.expr()?;
     let (recv, m, args) = ast_utils::match_method_call(&ast_utils::peel_parens(inner.syntax()))?;
@@ -216,14 +277,14 @@ fn is_unwrap_or_literal_expect(method_name: &str, args: &[SyntaxNode]) -> bool {
     }
 }
 
-/// Returns `(assoc_name, bare_primitive_name)` when `arg` is a constant boundary matching `spec`
+/// Returns `(assoc_name, prim_ref)` when `arg` is a constant boundary matching `spec`
 /// (`1` for unsigned `::MIN`, `<prim>::MAX` for `::MAX`, `<signed_prim>::MIN` for signed `::MIN`).
-/// `bare_primitive_name` is `Some(prim)` when the input spelled an unqualified primitive like `u8::MAX`
-/// (which must be checked for local shadowing via `ctx.is_primitive_unshadowed`).
+/// `prim_ref` must be verified against local shadowing (both bare `u8::MAX` and qualified
+/// `core::primitive::u8::MAX`, which could resolve to a local `mod core`).
 fn nonzero_min_max_assoc(
     spec: NonZeroSpec,
     arg: &SyntaxNode,
-) -> Option<(&'static str, Option<&'static str>)> {
+) -> Option<(&'static str, Option<NonZeroPrimRef>)> {
     let peeled = ast_utils::peel_parens(arg);
     if spec.is_unsigned
         && let Some(eval) = eval_const_int_typed(&peeled, spec.int_ty)
@@ -248,12 +309,17 @@ fn nonzero_min_max_assoc(
         if let Some((prim, assoc, is_bare)) = prim_and_assoc
             && prim == spec.int_ty.prim_name()
         {
-            let bare_prim = is_bare.then_some(spec.int_ty.prim_name());
+            let prim_ref = if is_bare {
+                Some(NonZeroPrimRef::Bare(spec.int_ty.prim_name(), arg.clone()))
+            } else {
+                let qual_node = path.qualifier()?.syntax().clone();
+                Some(NonZeroPrimRef::Qualified(qual_node))
+            };
             if assoc == "MAX" {
-                return Some(("MAX", bare_prim));
+                return Some(("MAX", prim_ref));
             }
             if !spec.is_unsigned && assoc == "MIN" {
-                return Some(("MIN", bare_prim));
+                return Some(("MIN", prim_ref));
             }
         }
     }
@@ -262,31 +328,44 @@ fn nonzero_min_max_assoc(
 
 fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if n.kind() == SyntaxKind::TRY_EXPR {
-        let Some((qual, spec, arg, is_generic)) = match_nonzero_ok_or_try(n) else {
+        let Some(m) = match_nonzero_ok_or_try(n) else {
             return;
         };
+        let is_generic = m.generic_prim.is_some();
         if is_generic && ctx.node_ctx(n).effective_msrv < RustMinorVersion::new(1, 79) {
             ctx.reject(n, "`core::num::NonZero<T>` requires Rust >= 1.79");
             return;
         }
-        let Some((assoc, bare_prim)) = nonzero_min_max_assoc(spec, &arg) else {
+        let Some((assoc, arg_prim)) = nonzero_min_max_assoc(m.spec, &m.arg) else {
             return;
         };
-        if let Some(prim) = bare_prim
-            && ctx.is_primitive_unshadowed(prim, &arg) == Tri::No
+        if let Some(ref gp) = m.generic_prim
+            && gp.resolve(m.spec, ctx) == Tri::No
         {
-            ctx.reject(n, format!("primitive `{prim}` is shadowed in local scope"));
+            ctx.reject(
+                n,
+                "primitive integer type argument is shadowed in local scope",
+            );
             return;
         }
-        let res = ctx.resolves_to(qual.syntax(), nonzero_resolve_targets(is_generic));
+        if let Some(ref ap) = arg_prim
+            && ap.resolve(m.spec, ctx) == Tri::No
+        {
+            ctx.reject(
+                n,
+                "primitive integer constant path is shadowed in local scope",
+            );
+            return;
+        }
+        let res = ctx.resolves_to(m.qual.syntax(), nonzero_resolve_targets(m.spec, is_generic));
         if res == Tri::No {
             return;
         }
-        let repl = format!("{}::{assoc}", qual.syntax().text());
+        let repl = format!("{}::{assoc}", m.qual.syntax().text());
         let note = if res == Tri::Yes {
             "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
         } else {
-            "verify `NonZero*` resolves to `core::num::NonZero*` and removing `.ok_or(...)?` still compiles"
+            "verify `NonZero*` resolves to the exact standard library `core::num` type and removing `.ok_or(...)?` still compiles"
         };
         let _ = ctx
             .emit(ast_utils::non_attr_range(n), Some(repl))
@@ -303,33 +382,53 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_unwrap_or_literal_expect(m_name, &args) {
         return;
     }
-    let Some((qual, spec, arg, is_generic)) = match_nonzero_new_call(&recv) else {
+    let Some(nz) = match_nonzero_new_call(&recv) else {
         return;
     };
+    let is_generic = nz.generic_prim.is_some();
     if is_generic && ctx.node_ctx(n).effective_msrv < RustMinorVersion::new(1, 79) {
         ctx.reject(n, "`core::num::NonZero<T>` requires Rust >= 1.79");
         return;
     }
-    let Some((assoc, bare_prim)) = nonzero_min_max_assoc(spec, &arg) else {
+    let Some((assoc, arg_prim)) = nonzero_min_max_assoc(nz.spec, &nz.arg) else {
         return;
     };
-    let prim_res = bare_prim.map_or(Tri::Yes, |prim| ctx.is_primitive_unshadowed(prim, &arg));
-    if prim_res == Tri::No {
-        ctx.reject(n, "primitive integer type is shadowed in local scope");
+    let gen_prim_res = nz
+        .generic_prim
+        .as_ref()
+        .map_or(Tri::Yes, |gp| gp.resolve(nz.spec, ctx));
+    if gen_prim_res == Tri::No {
+        ctx.reject(
+            n,
+            "primitive integer type argument is shadowed in local scope",
+        );
         return;
     }
-    let res = ctx.resolves_to(qual.syntax(), nonzero_resolve_targets(is_generic));
+    let arg_prim_res = arg_prim
+        .as_ref()
+        .map_or(Tri::Yes, |ap| ap.resolve(nz.spec, ctx));
+    if arg_prim_res == Tri::No {
+        ctx.reject(
+            n,
+            "primitive integer constant path is shadowed in local scope",
+        );
+        return;
+    }
+    let res = ctx.resolves_to(
+        nz.qual.syntax(),
+        nonzero_resolve_targets(nz.spec, is_generic),
+    );
     if res == Tri::No {
         return;
     }
-    let repl = format!("{}::{assoc}", qual.syntax().text());
+    let repl = format!("{}::{assoc}", nz.qual.syntax().text());
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .const_ok(true);
-    if res != Tri::Yes || prim_res != Tri::Yes {
+    if res != Tri::Yes || gen_prim_res != Tri::Yes || arg_prim_res != Tri::Yes {
         eb = eb
             .downgrade_to_check(
-                "verify `NonZero*` and primitive integer type resolve to standard library items",
+                "verify `NonZero*` and primitive integer type resolve to exact standard library items",
             )
             .verified_by(VerifiedBy::Build);
     }
@@ -650,34 +749,51 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     // Form C: `NonZero*::new(<proven_nonzero_lit>).ok_or("<lit>")?` -> `const { NonZero*::new(<arg>).unwrap() }`
     if n.kind() == SyntaxKind::TRY_EXPR {
-        let Some((qual, spec, arg, is_generic)) = match_nonzero_ok_or_try(n) else {
+        let Some(nz) = match_nonzero_ok_or_try(n) else {
             return;
         };
+        let is_generic = nz.generic_prim.is_some();
+        if let Some(ref gp) = nz.generic_prim
+            && gp.resolve(nz.spec, ctx) == Tri::No
+        {
+            ctx.reject(
+                n,
+                "primitive integer type argument is shadowed in local scope",
+            );
+            return;
+        }
         // Defer boundary forms (`1` -> `::MIN`, `<prim>::MAX` -> `::MAX`, `<signed>::MIN` -> `::MIN`)
         // to `nonzero-min-max` (Rust 1.70).
-        if nonzero_min_max_assoc(spec, &arg).is_some() {
+        if nonzero_min_max_assoc(nz.spec, &nz.arg).is_some() {
             ctx.reject(
                 n,
                 "constant boundary is handled by `nonzero-min-max` (Rust 1.70)",
             );
             return;
         }
-        let Some(eval) = eval_const_int_typed(&arg, spec.int_ty) else {
+        let Some(eval) = eval_const_int_typed(&nz.arg, nz.spec.int_ty) else {
             return;
         };
         if eval.value.is_zero() {
             return;
         }
-        let res = ctx.resolves_to(qual.syntax(), nonzero_resolve_targets(is_generic));
+        let res = ctx.resolves_to(
+            nz.qual.syntax(),
+            nonzero_resolve_targets(nz.spec, is_generic),
+        );
         if res == Tri::No {
             return;
         }
-        let inner = format!("{}::new({}).unwrap()", qual.syntax().text(), arg.text());
+        let inner = format!(
+            "{}::new({}).unwrap()",
+            nz.qual.syntax().text(),
+            nz.arg.text()
+        );
         let repl = format_const_block(&inner, needs_parens);
         let note = if res == Tri::Yes {
             "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
         } else {
-            "verify `NonZero*` resolves to `core::num::NonZero*` and removing `.ok_or(...)?` still compiles"
+            "verify `NonZero*` resolves to the exact standard library `core::num` type and removing `.ok_or(...)?` still compiles"
         };
         let _ = ctx
             .emit(ast_utils::non_attr_range(n), Some(repl))
@@ -694,19 +810,34 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_unwrap_or_literal_expect(m_name, &args) {
         return;
     }
-    let Some((qual, spec, arg, is_generic)) = match_nonzero_new_call(&recv) else {
+    let Some(nz) = match_nonzero_new_call(&recv) else {
         return;
     };
+    let is_generic = nz.generic_prim.is_some();
+    let gen_prim_res = nz
+        .generic_prim
+        .as_ref()
+        .map_or(Tri::Yes, |gp| gp.resolve(nz.spec, ctx));
+    if gen_prim_res == Tri::No {
+        ctx.reject(
+            n,
+            "primitive integer type argument is shadowed in local scope",
+        );
+        return;
+    }
     // Defer boundary forms (`1` -> `::MIN`, `<prim>::MAX` -> `::MAX`, `<signed>::MIN` -> `::MIN`)
     // to `nonzero-min-max` (Rust 1.70), even when `nonzero-const-block` is queried on its own.
-    if nonzero_min_max_assoc(spec, &arg).is_some() {
+    if nonzero_min_max_assoc(nz.spec, &nz.arg).is_some() {
         ctx.reject(
             n,
             "constant boundary is handled by `nonzero-min-max` (Rust 1.70)",
         );
         return;
     }
-    let res = ctx.resolves_to(qual.syntax(), nonzero_resolve_targets(is_generic));
+    let res = ctx.resolves_to(
+        nz.qual.syntax(),
+        nonzero_resolve_targets(nz.spec, is_generic),
+    );
     if res == Tri::No {
         return;
     }
@@ -715,13 +846,13 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let expr_text = &ctx.tree_text[usize::from(range.start())..usize::from(range.end())];
 
     // Form A: proven non-zero integer literal / exact target-width literal arithmetic -> MachineApplicable.
-    if let Some(eval) = eval_const_int_typed(&arg, spec.int_ty) {
+    if let Some(eval) = eval_const_int_typed(&nz.arg, nz.spec.int_ty) {
         if eval.value.is_zero() {
             return;
         }
         let repl = format_const_block(expr_text, needs_parens);
         let mut eb = ctx.emit(range, Some(repl));
-        if res != Tri::Yes {
+        if res != Tri::Yes || gen_prim_res != Tri::Yes {
             eb = eb
                 .downgrade_to_check("verify `NonZero*` resolves to `core::num::NonZero*`")
                 .verified_by(VerifiedBy::Build);
@@ -736,7 +867,7 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     // Form B: pure const-path expression (e.g. `Semaphore::MAX_PERMITS + 1`) -> MaybeIncorrect (build-verified).
     let disallowed = collect_non_const_path_idents(n, ctx);
-    let (all_valid, has_const_path) = inspect_const_path_expr(&arg, &disallowed);
+    let (all_valid, has_const_path) = inspect_const_path_expr(&nz.arg, &disallowed);
     if all_valid && has_const_path {
         let repl = format_const_block(expr_text, needs_parens);
         let note = if res == Tri::Yes {

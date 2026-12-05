@@ -173,6 +173,22 @@ impl CoordMapper<'_> {
         }
     }
 
+    /// Returns `Some(node_in_tree)` when `node_in_tree` lives inside a parsed macro/attribute
+    /// fragment separate from `scope_anchor_for(node_in_tree)`, so scope resolution inspects
+    /// fragment-local blocks/items/generics before climbing the host file's AST.
+    pub(crate) fn fragment_node_for<'b>(
+        &'b self,
+        node_in_tree: &'b SyntaxNode,
+    ) -> Option<&'b SyntaxNode> {
+        match self {
+            Self::Main { .. } => None,
+            Self::Fragment { .. } => Some(node_in_tree),
+            Self::Doc {
+                extra_tree_offset, ..
+            } => (*extra_tree_offset != 0).then_some(node_in_tree),
+        }
+    }
+
     pub(crate) fn intermediate_hosts(&self) -> &[SyntaxNode] {
         match self {
             Self::Main { .. } => &[],

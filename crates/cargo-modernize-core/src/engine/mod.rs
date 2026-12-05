@@ -108,6 +108,9 @@ pub struct Finding {
     pub enclosing_anchor_lines: Vec<usize>,
     /// True when the finding sits under `#[expect(clippy::...)]`, requiring `cargo clippy` verification.
     pub needs_clippy: bool,
+    /// Leading imported identifiers removed by this replacement (used for file-level collective
+    /// `unused_imports` downgrading across multiple findings and macro fragments).
+    pub(crate) removed_import_uses: Vec<crate::rules::RemovedImportUse>,
 }
 
 /// Observability counters emitted per scanned file.
@@ -670,7 +673,8 @@ pub(crate) fn scan_file_dual(
     }
 
     stats.hidden_by_env_tier = hidden_by_env_tier.get();
-    let active_findings = resolve_file_conflicts(raw_active_findings);
+    let mut active_findings = resolve_file_conflicts(raw_active_findings);
+    downgrade_collective_unused_imports(&mut active_findings, &parsed.root, bom);
     let mut off_by_default_hits: FxHashMap<String, usize> = FxHashMap::default();
     if !raw_off_findings.is_empty() {
         for f in resolve_file_conflicts(raw_off_findings) {
@@ -685,6 +689,130 @@ pub(crate) fn scan_file_dual(
         line_index: line_index.into_inner(),
         file_scope: file_scope.into_inner(),
         string_literal_disk_ranges,
+    }
+}
+
+/// Checks whether the collective set of `MachineApplicable` replacement findings in a single file
+/// eliminates every remaining reference to a local `use` import (including across multiple matched
+/// sites and macro-argument fragments). Any `MachineApplicable` finding in such a group is
+/// downgraded to `MaybeIncorrect` so unattended `--fix` does not break `-D unused-imports`.
+fn downgrade_collective_unused_imports(
+    findings: &mut [Finding],
+    file_root: &SyntaxNode,
+    bom: Utf8BomText<'_>,
+) {
+    let any_candidates = findings.iter().any(|f| {
+        f.applicability == Some(Applicability::MachineApplicable)
+            && f.suggested_replacement.is_some()
+            && !matches!(f.origin, FindingOrigin::DocExample { .. })
+            && !f.removed_import_uses.is_empty()
+    });
+    if !any_candidates {
+        return;
+    }
+
+    struct ImportRemovalGroup {
+        scope_root: SyntaxNode,
+        entries: Vec<(usize, TextRange, bool)>,
+    }
+
+    let bom_len = bom.bom_len;
+    let root_end = usize::from(file_root.text_range().end());
+    let mut groups: std::collections::BTreeMap<(usize, usize, String), ImportRemovalGroup> =
+        std::collections::BTreeMap::new();
+
+    for (idx, f) in findings.iter().enumerate() {
+        if f.applicability != Some(Applicability::MachineApplicable)
+            || f.suggested_replacement.is_none()
+            || matches!(f.origin, FindingOrigin::DocExample { .. })
+            || f.removed_import_uses.is_empty()
+        {
+            continue;
+        }
+        let body_start = f.byte_range.start.saturating_sub(bom_len).min(root_end);
+        let body_end = f.byte_range.end.saturating_sub(bom_len).min(root_end);
+        if body_start >= body_end {
+            continue;
+        }
+        let (Ok(s32), Ok(e32)) = (u32::try_from(body_start), u32::try_from(body_end)) else {
+            continue;
+        };
+        let body_range = TextRange::new(s32.into(), e32.into());
+        let anchor = match file_root.covering_element(body_range) {
+            crate::syntax_adapter::NodeOrToken::Node(n) => n,
+            crate::syntax_adapter::NodeOrToken::Token(t) => match t.parent() {
+                Some(p) => p,
+                None => continue,
+            },
+        };
+        for rem in &f.removed_import_uses {
+            let Some(scope_root) = crate::rules::find_import_scope_root(&anchor, &rem.ident) else {
+                continue;
+            };
+            let sr = scope_root.text_range();
+            let key = (
+                usize::from(sr.start()),
+                usize::from(sr.end()),
+                rem.ident.clone(),
+            );
+            groups
+                .entry(key)
+                .or_insert_with(|| ImportRemovalGroup {
+                    scope_root,
+                    entries: Vec::new(),
+                })
+                .entries
+                .push((idx, body_range, rem.require_path_qualifier));
+        }
+    }
+
+    for (
+        (_, _, ident),
+        ImportRemovalGroup {
+            scope_root,
+            entries,
+        },
+    ) in groups
+    {
+        let excluded_ranges: Vec<TextRange> = entries.iter().map(|&(_, r, _)| r).collect();
+        let require_path_qualifier = entries.iter().all(|&(_, _, req)| req);
+        if !crate::rules::import_may_become_unused_in_scope(
+            &scope_root,
+            &ident,
+            &excluded_ranges,
+            require_path_qualifier,
+            |_| false,
+        ) {
+            continue;
+        }
+        let note = format!(
+            "applying replacements in this scope may leave imported `{ident}` unused under `-D warnings`"
+        );
+        for (f_idx, _, _) in entries {
+            let f = &mut findings[f_idx];
+            if f.applicability == Some(Applicability::MachineApplicable) {
+                f.applicability = Some(Applicability::MaybeIncorrect);
+                f.confidence = Confidence::Check;
+                if f.verified_by.is_none() {
+                    f.verified_by = Some(VerifiedBy::Build);
+                }
+            }
+            let already_noted = f
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains(&format!("imported `{ident}` unused")));
+            if !already_noted {
+                match f.check_condition {
+                    Some(ref mut existing) => {
+                        existing.push_str("; ");
+                        existing.push_str(&note);
+                    }
+                    None => {
+                        f.check_condition = Some(note.clone());
+                    }
+                }
+            }
+        }
     }
 }
 

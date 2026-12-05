@@ -257,7 +257,7 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const FS_EXISTS: RuleSpec = RuleSpec {
     id: "fs-exists",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["Path", "new", "try_exists"]),
+    filter: DetectorFilter::all_idents(&["new", "try_exists"]),
     check: check_fs_exists,
 };
 
@@ -323,11 +323,13 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && !lc
         && let Some(lead) = segs.first().map(String::as_str)
         && !matches!(lead, "std" | "core")
-        && import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
     {
-        notes.push(format!(
-            "removing `Path::new` may leave imported `{lead}` unused under `-D warnings`"
-        ));
+        eb = eb.removes_import(lead, segs.len() >= 2);
+        if import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false) {
+            notes.push(format!(
+                "removing `Path::new` may leave imported `{lead}` unused under `-D warnings`"
+            ));
+        }
     }
     if !notes.is_empty() {
         eb = eb
@@ -435,13 +437,16 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     && !lc
                     && let Some(lead) = segs.first().map(String::as_str)
                     && !matches!(lead, "std" | "core")
-                    && import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
                 {
-                    let msg = format!(
-                        "removing `atty::is` may leave imported `{lead}` unused under `-D warnings`"
-                    );
-                    if !notes.contains(&msg) {
-                        notes.push(msg);
+                    em = em.removes_import(lead, segs.len() >= 2);
+                    if import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
+                    {
+                        let msg = format!(
+                            "removing `atty::is` may leave imported `{lead}` unused under `-D warnings`"
+                        );
+                        if !notes.contains(&msg) {
+                            notes.push(msg);
+                        }
                     }
                 }
             }
@@ -562,13 +567,15 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && !lc
         && let Some(lead) = segs.first().map(String::as_str)
         && !matches!(lead, "std" | "core")
-        && import_may_become_unused(n, lead, emit_range, segs.len() >= 2, |_| false)
     {
-        eb = eb
-            .downgrade_to_check(format!(
-                "removing `ErrorKind::Other` may leave imported `{lead}` unused under `-D warnings`"
-            ))
-            .verified_by(VerifiedBy::Build);
+        eb = eb.removes_import(lead, segs.len() >= 2);
+        if import_may_become_unused(n, lead, emit_range, segs.len() >= 2, |_| false) {
+            eb = eb
+                .downgrade_to_check(format!(
+                    "removing `ErrorKind::Other` may leave imported `{lead}` unused under `-D warnings`"
+                ))
+                .verified_by(VerifiedBy::Build);
+        }
     }
     let _ = eb;
 }
@@ -670,13 +677,16 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![open_args[0].text_range()]);
-    let unused_import_ident = extract_path_segments(qual.syntax())
-        .and_then(|(lc, segs)| {
-            let is_mod_qual = segs.len() >= 2;
-            (!lc && !matches!(segs.first().map(String::as_str), Some("std" | "core")))
-                .then(|| segs.into_iter().next().map(|lead| (lead, is_mod_qual)))
-                .flatten()
-        })
+    let removed_lead = extract_path_segments(qual.syntax()).and_then(|(lc, segs)| {
+        let is_mod_qual = segs.len() >= 2;
+        (!lc && !matches!(segs.first().map(String::as_str), Some("std" | "core")))
+            .then(|| segs.into_iter().next().map(|lead| (lead, is_mod_qual)))
+            .flatten()
+    });
+    if let Some((ref lead, is_mod_qual)) = removed_lead {
+        eb = eb.removes_import(lead.clone(), is_mod_qual);
+    }
+    let unused_import_ident = removed_lead
         .filter(|(lead, is_mod_qual)| {
             import_may_become_unused(n, lead, n.text_range(), *is_mod_qual, |_| false)
         })

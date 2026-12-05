@@ -653,6 +653,22 @@ fn is_pending_return_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
         || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
 }
 
+fn record_task_ready_removed_imports<'a>(
+    mut eb: super::EmitBuilder<'a>,
+    arms: &[(SyntaxNode, SyntaxNode)],
+) -> super::EmitBuilder<'a> {
+    for (pat, _) in arms {
+        if let Some((lc, segs)) = extract_path_segments(pat)
+            && !lc
+            && let Some(lead) = segs.first().map(String::as_str)
+            && !matches!(lead, "std" | "core")
+        {
+            eb = eb.removes_import(lead, segs.len() >= 2);
+        }
+    }
+    eb
+}
+
 fn task_ready_unused_import_note(
     n: &SyntaxNode,
     emit_range: crate::syntax_adapter::TextRange,
@@ -726,6 +742,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             let mut eb = ctx
                 .emit(emit_range, Some(repl))
                 .preserved_holes(vec![scrut.syntax().text_range()]);
+            eb = record_task_ready_removed_imports(eb, &arms);
             let mut notes = Vec::new();
             if res != Tri::Yes {
                 notes.push("verify `Poll` resolves to `core::task::Poll`".to_string());
@@ -826,6 +843,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     .emit(emit_range, Some(repl))
                     .replacement_kind(repl_kind)
                     .preserved_holes(vec![scrut.syntax().text_range()]);
+                eb = record_task_ready_removed_imports(eb, &arms);
                 let mut notes = Vec::new();
                 if matches!(pat_kind, EmptyReadyPat::Wildcard) {
                     notes.push(
@@ -932,6 +950,16 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(holes);
+    for raw_arm in &raw_arms {
+        if let Some(pat) = raw_arm.pat()
+            && let Some((lc, segs)) = extract_path_segments(pat.syntax())
+            && !lc
+            && let Some(lead) = segs.first().map(String::as_str)
+            && !matches!(lead, "std" | "core")
+        {
+            eb = eb.removes_import(lead, segs.len() >= 2);
+        }
+    }
     if res != Tri::Yes {
         eb = eb.downgrade_to_check("verify `Poll` resolves to `core::task::Poll`");
     }
@@ -1016,6 +1044,13 @@ fn check_if_let_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if let Some(sib_arm) = ast::MatchArm::cast(sib.clone())
             && let Some(sib_body) = sib_arm.expr()
         {
+            if sib_arm.guard().is_some() {
+                ctx.reject(
+                    n,
+                    "subsequent match arm has a guard; lifting `if let` into a guard would evaluate that guard on fallthrough and may trigger side effects",
+                );
+                return;
+            }
             let compact: String = sib_body
                 .syntax()
                 .text()

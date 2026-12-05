@@ -1370,3 +1370,82 @@ rust-version = "1.95"
         );
     }
 }
+
+#[test]
+fn diff_rejects_unrecognized_stdin_and_mismatched_historical_range_with_exit_2() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    write_file_all(
+        &repo.join("Cargo.toml"),
+        r#"[package]
+name = "diff-guard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+"#,
+    );
+    write_file_all(&repo.join("src/lib.rs"), "pub fn a() {}\n");
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "init"]);
+
+    write_file_all(&repo.join("src/lib.rs"), "pub fn a() {}\npub fn b() {}\n");
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "second"]);
+
+    write_file_all(
+        &repo.join("src/lib.rs"),
+        "pub fn a() {}\npub fn b() {}\npub fn c() {}\n",
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "third"]);
+
+    // 1. Non-empty garbage on `--diff -` stdin must fail with exit code 2 (never silently report 0 sites).
+    let mut child = Command::new(cargo_modernize_bin())
+        .current_dir(&repo)
+        .args(["--diff", "-", "--check", "--ignore-clippy-conf-dir"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"not a unified diff at all\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("valid unified diff"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Historical `--diff HEAD~2..HEAD~1` where right revision != HEAD must exit 2 instead of
+    //    applying old line numbers to the current checkout.
+    let mismatch = Command::new(cargo_modernize_bin())
+        .current_dir(&repo)
+        .args(["--diff", "HEAD~2..HEAD~1", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert_eq!(mismatch.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("does not match checked-out `HEAD`"),
+        "stderr: {}",
+        String::from_utf8_lossy(&mismatch.stderr)
+    );
+
+    // 3. `--diff HEAD~1..HEAD` where right revision == HEAD succeeds cleanly.
+    let matched = Command::new(cargo_modernize_bin())
+        .current_dir(&repo)
+        .args(["--diff", "HEAD~1..HEAD", "--ignore-clippy-conf-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        matched.status.success(),
+        "matching range stderr: {}",
+        String::from_utf8_lossy(&matched.stderr)
+    );
+}

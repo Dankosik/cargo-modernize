@@ -3,7 +3,7 @@
 
 use super::{
     ModuleScopeSummary, ParentScopeLoader, Res, ScopeBinding, build_scope_summary_recursive,
-    item_defined_name, lookup_prelude_item,
+    classify_scope_macro_call, item_defined_name, lookup_prelude_item,
 };
 use crate::context::{EnvTier, FileContext};
 use crate::inventory::RustMinorVersion;
@@ -73,10 +73,45 @@ pub(crate) fn resolve_path_at<S: AsRef<str>>(
 /// Resolves a segmented path with explicit `under_cfg_test` so inline `#[cfg(test)]` modules
 /// in `lib`/`bin` targets observe `[dev-dependencies]` renames and `known_deps`.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn resolve_path_at_in_context<S: AsRef<str>>(
     leading_coloncolon: bool,
     segs: &[S],
     at_main_node: &SyntaxNode,
+    file_scope: &Arc<ModuleScopeSummary>,
+    effective_env_tier: &EnvTier,
+    effective_msrv: RustMinorVersion,
+    file_ctx: &FileContext,
+    under_cfg_test: bool,
+    parent_loader: &dyn ParentScopeLoader,
+) -> Res {
+    resolve_path_at_in_context_with_prefix(
+        leading_coloncolon,
+        segs,
+        at_main_node,
+        None,
+        &[],
+        file_scope,
+        effective_env_tier,
+        effective_msrv,
+        file_ctx,
+        under_cfg_test,
+        parent_loader,
+    )
+}
+
+/// Resolves a segmented path starting from optional fragment-local syntax trees
+/// (`fragment_node`, then innermost-to-outermost `intermediate_hosts`) before climbing
+/// `at_main_node` in the host file's AST. Ensures block-local `struct`/`use`/`type`/generics
+/// inside macro arguments (e.g. `std::vec![{ struct Duration; Duration::from_secs(60) }]`)
+/// shadow outer imports just as in normal code.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_path_at_in_context_with_prefix<S: AsRef<str>>(
+    leading_coloncolon: bool,
+    segs: &[S],
+    at_main_node: &SyntaxNode,
+    fragment_node: Option<&SyntaxNode>,
+    intermediate_hosts: &[SyntaxNode],
     file_scope: &Arc<ModuleScopeSummary>,
     effective_env_tier: &EnvTier,
     effective_msrv: RustMinorVersion,
@@ -97,10 +132,22 @@ pub(crate) fn resolve_path_at_in_context<S: AsRef<str>>(
         for (i, s) in segs.iter().enumerate() {
             buf[i] = s.as_ref();
         }
-        ctx.resolve_at(leading_coloncolon, &buf[..segs.len()], at_main_node)
+        ctx.resolve_at(
+            leading_coloncolon,
+            &buf[..segs.len()],
+            at_main_node,
+            fragment_node,
+            intermediate_hosts,
+        )
     } else {
         let vec: Vec<&str> = segs.iter().map(AsRef::as_ref).collect();
-        ctx.resolve_at(leading_coloncolon, &vec, at_main_node)
+        ctx.resolve_at(
+            leading_coloncolon,
+            &vec,
+            at_main_node,
+            fragment_node,
+            intermediate_hosts,
+        )
     }
 }
 
@@ -127,6 +174,8 @@ impl ResolveCtx<'_> {
         leading_coloncolon: bool,
         segs: &[&str],
         at_main_node: &SyntaxNode,
+        fragment_node: Option<&SyntaxNode>,
+        intermediate_hosts: &[SyntaxNode],
     ) -> Res {
         let Some(&first) = segs.first() else {
             return Res::Local;
@@ -144,53 +193,112 @@ impl ResolveCtx<'_> {
         let is_anchored_rel = !leading_coloncolon && matches!(first, "crate" | "self" | "super");
         let check_type_param = !is_anchored_rel && segs.len() <= 2;
 
-        // Single ancestor pass collecting enclosing `STMT_LIST` blocks, inline `MODULE` chain,
-        // and generic `TYPE_PARAM`/`CONST_PARAM` shadowing.
+        // Collect enclosing fragment-local scopes first (innermost fragment -> intermediate hosts),
+        // then climb `at_main_node` in the host file's AST.
         let mut enclosing_module_chain: Vec<String> = Vec::new();
-        let mut block_scopes: Vec<SyntaxNode> = Vec::new();
+        let mut block_scopes: Vec<(SyntaxNode, crate::syntax_adapter::TextRange)> = Vec::new();
         let mut hit_module = false;
+        let mut hit_fragment_module = false;
         let mut shadowed_by_type_param = false;
 
-        for anc in at_main_node.ancestors() {
-            let k = anc.kind();
-            match k {
-                SyntaxKind::STMT_LIST if !hit_module => {
-                    if stmt_list_has_scope_items(&anc) {
-                        block_scopes.push(anc);
+        let prefix_nodes = fragment_node
+            .into_iter()
+            .chain(intermediate_hosts.iter().rev());
+        for frag_start in prefix_nodes {
+            if hit_fragment_module {
+                break;
+            }
+            let start_range = frag_start.text_range();
+            for anc in frag_start.ancestors() {
+                match anc.kind() {
+                    SyntaxKind::STMT_LIST if !hit_fragment_module => {
+                        if stmt_list_has_scope_items(&anc, start_range) {
+                            block_scopes.push((anc, start_range));
+                        }
                     }
-                }
-                SyntaxKind::MODULE => {
-                    hit_module = true;
-                    if let Some(mod_name) = item_defined_name(&anc) {
-                        enclosing_module_chain.push(mod_name);
+                    SyntaxKind::MODULE => {
+                        // An inline `mod` inside a macro fragment starts a fresh module boundary
+                        // not indexed in `file_scope.inline_children`; never leak outer imports.
+                        hit_fragment_module = true;
+                        if let Some(il) = anc.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
+                        {
+                            block_scopes.push((il, start_range));
+                        }
+                        break;
                     }
+                    SyntaxKind::FN
+                    | SyntaxKind::STRUCT
+                    | SyntaxKind::ENUM
+                    | SyntaxKind::UNION
+                    | SyntaxKind::TRAIT
+                    | SyntaxKind::TYPE_ALIAS
+                    | SyntaxKind::IMPL
+                    | SyntaxKind::CONST
+                    | SyntaxKind::FOR_BINDER
+                        if check_type_param
+                            && !shadowed_by_type_param
+                            && node_defines_generic_param(&anc, first) =>
+                    {
+                        shadowed_by_type_param = true;
+                    }
+                    SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED
+                        if check_type_param
+                            && !shadowed_by_type_param
+                            && anc
+                                .children()
+                                .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
+                                .is_some_and(|fb| node_defines_generic_param(&fb, first)) =>
+                    {
+                        shadowed_by_type_param = true;
+                    }
+                    _ => {}
                 }
-                SyntaxKind::FN
-                | SyntaxKind::STRUCT
-                | SyntaxKind::ENUM
-                | SyntaxKind::UNION
-                | SyntaxKind::TRAIT
-                | SyntaxKind::TYPE_ALIAS
-                | SyntaxKind::IMPL
-                | SyntaxKind::CONST
-                | SyntaxKind::FOR_BINDER
-                    if check_type_param
-                        && !shadowed_by_type_param
-                        && node_defines_generic_param(&anc, first) =>
-                {
-                    shadowed_by_type_param = true;
+            }
+        }
+
+        if !hit_fragment_module {
+            let main_range = at_main_node.text_range();
+            for anc in at_main_node.ancestors() {
+                let k = anc.kind();
+                match k {
+                    SyntaxKind::STMT_LIST if !hit_module => {
+                        if stmt_list_has_scope_items(&anc, main_range) {
+                            block_scopes.push((anc, main_range));
+                        }
+                    }
+                    SyntaxKind::MODULE => {
+                        hit_module = true;
+                        if let Some(mod_name) = item_defined_name(&anc) {
+                            enclosing_module_chain.push(mod_name);
+                        }
+                    }
+                    SyntaxKind::FN
+                    | SyntaxKind::STRUCT
+                    | SyntaxKind::ENUM
+                    | SyntaxKind::UNION
+                    | SyntaxKind::TRAIT
+                    | SyntaxKind::TYPE_ALIAS
+                    | SyntaxKind::IMPL
+                    | SyntaxKind::CONST
+                    | SyntaxKind::FOR_BINDER
+                        if check_type_param
+                            && !shadowed_by_type_param
+                            && node_defines_generic_param(&anc, first) =>
+                    {
+                        shadowed_by_type_param = true;
+                    }
+                    SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED
+                        if check_type_param
+                            && !shadowed_by_type_param
+                            && anc
+                                .children()
+                                .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
+                                .is_some_and(|fb| node_defines_generic_param(&fb, first)) =>
+                    {
+                        shadowed_by_type_param = true;
+                    }
+                    _ => {}
                 }
-                SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED
-                    if check_type_param
-                        && !shadowed_by_type_param
-                        && anc
-                            .children()
-                            .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
-                            .is_some_and(|fb| node_defines_generic_param(&fb, first)) =>
-                {
-                    shadowed_by_type_param = true;
-                }
-                _ => {}
             }
         }
 
@@ -211,11 +319,14 @@ impl ResolveCtx<'_> {
         let current_mod = start_mod.as_ref().unwrap_or(self.file_scope);
 
         if is_anchored_rel {
+            if hit_fragment_module {
+                return Res::Unknown;
+            }
             return self.resolve_anchored_module_path(segs, current_mod, 0, None);
         }
 
         let mut shadowed_by_block_glob = false;
-        for (idx, block) in block_scopes.iter().enumerate() {
+        for (idx, (block, self_range)) in block_scopes.iter().enumerate() {
             let block_key = format!("{}::__block_{idx}", current_mod.scope_key);
             let block_summary = build_scope_summary_recursive(
                 block,
@@ -233,12 +344,22 @@ impl ResolveCtx<'_> {
             shadowed_by_block_glob |= block_summary.has_glob_other
                 || block_summary.has_glob_super
                 || !block_summary.local_globs.is_empty()
-                || !block_summary.bare_local_globs.is_empty();
+                || !block_summary.bare_local_globs.is_empty()
+                || stmt_list_has_opaque_sibling_macro(
+                    block,
+                    *self_range,
+                    &block_summary,
+                    current_mod,
+                );
         }
 
         // Check if `first` is shadowed by a generic type or const parameter on an enclosing item.
         if shadowed_by_type_param {
             return Res::Local;
+        }
+
+        if hit_fragment_module {
+            return Res::Unknown;
         }
 
         if let Some(found) = self.lookup_in_module(segs, current_mod, 0, None) {
@@ -248,7 +369,7 @@ impl ResolveCtx<'_> {
             return found;
         }
 
-        if shadowed_by_block_glob {
+        if shadowed_by_block_glob || current_mod.has_opaque_item_macro {
             return Res::Unknown;
         }
 
@@ -916,24 +1037,66 @@ impl ResolveCtx<'_> {
     }
 }
 
-fn stmt_list_has_scope_items(block: &SyntaxNode) -> bool {
+fn stmt_list_has_scope_items(
+    block: &SyntaxNode,
+    self_range: crate::syntax_adapter::TextRange,
+) -> bool {
+    block.children().any(|c| match c.kind() {
+        SyntaxKind::USE
+        | SyntaxKind::EXTERN_CRATE
+        | SyntaxKind::MODULE
+        | SyntaxKind::TYPE_ALIAS
+        | SyntaxKind::STRUCT
+        | SyntaxKind::ENUM
+        | SyntaxKind::UNION
+        | SyntaxKind::TRAIT
+        | SyntaxKind::CONST
+        | SyntaxKind::STATIC
+        | SyntaxKind::FN
+        | SyntaxKind::MACRO_RULES
+        | SyntaxKind::MACRO_DEF => true,
+        SyntaxKind::MACRO_CALL => {
+            !c.text_range().contains_range(self_range) && classify_scope_macro_call(&c).is_some()
+        }
+        SyntaxKind::EXPR_STMT => {
+            !c.text_range().contains_range(self_range)
+                && c.children()
+                    .find(|e| e.kind() == SyntaxKind::MACRO_EXPR)
+                    .and_then(|me| me.children().find(|mc| mc.kind() == SyntaxKind::MACRO_CALL))
+                    .is_some_and(|mc| classify_scope_macro_call(&mc).is_some())
+        }
+        _ => false,
+    })
+}
+
+fn stmt_list_has_opaque_sibling_macro(
+    block: &SyntaxNode,
+    self_range: crate::syntax_adapter::TextRange,
+    block_summary: &ModuleScopeSummary,
+    current_mod: &ModuleScopeSummary,
+) -> bool {
     block.children().any(|c| {
-        matches!(
-            c.kind(),
-            SyntaxKind::USE
-                | SyntaxKind::EXTERN_CRATE
-                | SyntaxKind::MODULE
-                | SyntaxKind::TYPE_ALIAS
-                | SyntaxKind::STRUCT
-                | SyntaxKind::ENUM
-                | SyntaxKind::UNION
-                | SyntaxKind::TRAIT
-                | SyntaxKind::CONST
-                | SyntaxKind::STATIC
-                | SyntaxKind::FN
-                | SyntaxKind::MACRO_RULES
-                | SyntaxKind::MACRO_DEF
-        )
+        if c.text_range().contains_range(self_range) {
+            return false;
+        }
+        let mc = match c.kind() {
+            SyntaxKind::MACRO_CALL => Some(c),
+            SyntaxKind::EXPR_STMT => c
+                .children()
+                .find(|e| e.kind() == SyntaxKind::MACRO_EXPR)
+                .and_then(|me| me.children().find(|m| m.kind() == SyntaxKind::MACRO_CALL)),
+            _ => None,
+        };
+        let Some(mc) = mc else {
+            return false;
+        };
+        match classify_scope_macro_call(&mc) {
+            None => false,
+            Some(None) => true,
+            Some(Some(ref bare)) => {
+                block_summary.bindings.contains_key(bare) || current_mod.bindings.contains_key(bare)
+            }
+        }
     })
 }
 

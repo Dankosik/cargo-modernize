@@ -355,6 +355,7 @@ mod tests {
             allowed_clippy_lints: BTreeSet::new(),
             enclosing_anchor_lines: vec![],
             needs_clippy: false,
+            removed_import_uses: vec![],
         }
     }
 

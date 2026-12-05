@@ -4,7 +4,7 @@ mod resolve;
 
 #[cfg(test)]
 use resolve::resolve_path_at;
-pub(crate) use resolve::{apply_dep_rename, resolve_path_at_in_context};
+pub(crate) use resolve::{apply_dep_rename, resolve_path_at_in_context_with_prefix};
 
 use crate::context::EnvTier;
 use crate::inventory::RustMinorVersion;
@@ -54,6 +54,9 @@ pub struct ModuleScopeSummary {
     pub(crate) out_of_line_mods: FxHashSet<String>,
     /// True when `#![no_implicit_prelude]` / `#[no_implicit_prelude]` is active on this scope or an inline ancestor.
     pub(crate) has_no_implicit_prelude: bool,
+    /// True when this scope directly contains an opaque macro invocation (e.g. `def_items!();`)
+    /// that could expand to item/type/module declarations shadowing outer or prelude bindings.
+    pub(crate) has_opaque_item_macro: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +209,7 @@ pub(super) fn build_scope_summary_recursive(
             inline_children: FxHashMap::default(),
             out_of_line_mods: raw.out_of_line_mods,
             has_no_implicit_prelude,
+            has_opaque_item_macro: raw.has_opaque_item_macro,
         });
     }
 
@@ -225,6 +229,7 @@ pub(super) fn build_scope_summary_recursive(
         inline_children: FxHashMap::default(),
         out_of_line_mods: raw.out_of_line_mods.clone(),
         has_no_implicit_prelude,
+        has_opaque_item_macro: raw.has_opaque_item_macro,
     });
 
     let mut inline_children = FxHashMap::default();
@@ -254,6 +259,7 @@ pub(super) fn build_scope_summary_recursive(
         inline_children,
         out_of_line_mods: raw.out_of_line_mods,
         has_no_implicit_prelude,
+        has_opaque_item_macro: raw.has_opaque_item_macro,
     })
 }
 
@@ -268,6 +274,7 @@ struct RawScannedScope {
     inline_mods: Vec<(String, SyntaxNode, bool)>,
     out_of_line_mods: FxHashSet<String>,
     has_no_implicit_prelude: bool,
+    has_opaque_item_macro: bool,
 }
 
 #[derive(Default)]
@@ -281,6 +288,8 @@ struct ScopeCollector {
     inline_mods: Vec<(String, SyntaxNode, bool)>,
     out_of_line_mods: FxHashSet<String>,
     has_no_implicit_prelude: bool,
+    has_opaque_item_macro: bool,
+    known_bare_macro_calls: Vec<String>,
 }
 
 impl ScopeCollector {
@@ -459,6 +468,16 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
             SyntaxKind::MACRO_CALL => {
                 // Detect `mod child;` inside macro invocations such as `cfg_if! { if ... { mod child; } }`.
                 collect_macro_call_mod_decls(&item, &mut col.out_of_line_mods);
+                record_scope_macro_call(&item, &mut col);
+            }
+            SyntaxKind::EXPR_STMT => {
+                if let Some(mc) = item
+                    .children()
+                    .find(|c| c.kind() == SyntaxKind::MACRO_EXPR)
+                    .and_then(|me| me.children().find(|c| c.kind() == SyntaxKind::MACRO_CALL))
+                {
+                    record_scope_macro_call(&mc, &mut col);
+                }
             }
             _ => {}
         }
@@ -471,6 +490,15 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
             cfg_guarded_bindings.insert(name.clone());
         }
         bindings.insert(name, merge_scope_candidates(candidates, reexports));
+    }
+
+    if !col.has_opaque_item_macro
+        && col
+            .known_bare_macro_calls
+            .iter()
+            .any(|name| bindings.contains_key(name))
+    {
+        col.has_opaque_item_macro = true;
     }
 
     let mut bare_local_globs = Vec::new();
@@ -498,6 +526,123 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         inline_mods: col.inline_mods,
         out_of_line_mods: col.out_of_line_mods,
         has_no_implicit_prelude: col.has_no_implicit_prelude,
+        has_opaque_item_macro: col.has_opaque_item_macro,
+    }
+}
+
+/// Classifies whether a statement/item-position `MACRO_CALL` could define shadowing types/modules/uses.
+/// Returns `None` for qualified known non-item macros (e.g. `std::assert_eq!`, `tracing::info!`),
+/// `Some(Some(bare))` for unqualified known non-item macros (opaque only if `bare` is locally shadowed),
+/// and `Some(None)` for all other (potentially item-defining) macros.
+pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> Option<Option<String>> {
+    const KNOWN_NON_ITEM_MACROS: &[&str] = &[
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "debug_assert",
+        "debug_assert_eq",
+        "debug_assert_ne",
+        "println",
+        "eprintln",
+        "print",
+        "eprint",
+        "write",
+        "writeln",
+        "format",
+        "format_args",
+        "panic",
+        "todo",
+        "unimplemented",
+        "unreachable",
+        "dbg",
+        "vec",
+        "matches",
+        "cfg",
+        "compile_error",
+        "env",
+        "option_env",
+        "concat",
+        "stringify",
+        "include_str",
+        "include_bytes",
+        "file",
+        "line",
+        "column",
+        "module_path",
+        "pin",
+        "pin_mut",
+        "thread_local",
+        "lazy_static",
+        "proptest",
+        "assert_matches",
+    ];
+    const KNOWN_LOGGING_CRATES: &[&str] = &["tracing", "log", "slog", "defmt"];
+    const KNOWN_LOGGING_MACROS: &[&str] = &[
+        "trace",
+        "debug",
+        "info",
+        "warn",
+        "error",
+        "event",
+        "span",
+        "trace_span",
+        "debug_span",
+        "info_span",
+        "warn_span",
+        "error_span",
+        "log",
+    ];
+
+    let path = mc.children().find(|c| c.kind() == SyntaxKind::PATH)?;
+    let (lc, segs) = extract_path_segments(&path)?;
+    match segs.as_slice() {
+        [bare] if !lc => {
+            if KNOWN_NON_ITEM_MACROS.contains(&bare.as_str())
+                || KNOWN_LOGGING_MACROS.contains(&bare.as_str())
+            {
+                Some(Some(bare.clone()))
+            } else {
+                Some(None)
+            }
+        }
+        [root, leaf]
+            if matches!(root.as_str(), "std" | "core" | "alloc")
+                && KNOWN_NON_ITEM_MACROS.contains(&leaf.as_str()) =>
+        {
+            None
+        }
+        [root, leaf]
+            if matches!(
+                (root.as_str(), leaf.as_str()),
+                ("lazy_static", "lazy_static")
+                    | ("proptest", "proptest")
+                    | ("assert_matches", "assert_matches")
+                    | ("tokio", "pin")
+                    | ("futures", "pin_mut")
+                    | ("pin_utils", "pin_mut")
+                    | (
+                        "scopeguard",
+                        "defer" | "defer_on_success" | "defer_on_unwind"
+                    )
+            ) =>
+        {
+            None
+        }
+        [root, leaf]
+            if KNOWN_LOGGING_CRATES.contains(&root.as_str())
+                && KNOWN_LOGGING_MACROS.contains(&leaf.as_str()) =>
+        {
+            None
+        }
+        _ => Some(None),
+    }
+}
+
+fn record_scope_macro_call(mc: &SyntaxNode, col: &mut ScopeCollector) {
+    match classify_scope_macro_call(mc) {
+        None => {}
+        Some(None) => col.has_opaque_item_macro = true,
+        Some(Some(bare)) => col.known_bare_macro_calls.push(bare),
     }
 }
 
@@ -823,6 +968,7 @@ fn test_fn() {
             inline_children: FxHashMap::default(),
             out_of_line_mods: FxHashSet::default(),
             has_no_implicit_prelude: false,
+            has_opaque_item_macro: false,
         });
         map.insert("cycle_a".to_string(), cyclic);
 

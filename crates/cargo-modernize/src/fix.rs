@@ -244,6 +244,16 @@ fn apply_pass(
                 e,
             )
         })?;
+        // In multi-pass `--fix`, verify a file modified in an earlier pass has not been altered
+        // externally before applying another pass (otherwise rollback could clobber external edits).
+        if let Some((_, prev_written)) = originals.get(&canon_target)
+            && raw_bytes != *prev_written
+        {
+            return Err(ModernizeError::Workspace(format!(
+                "refusing to modify `{}` in follow-up `--fix` pass because its contents changed externally since the previous pass",
+                canon_target.display()
+            )));
+        }
         let text = String::from_utf8(raw_bytes.clone()).map_err(|_| {
             ModernizeError::Usage(format!(
                 "refusing to modify non-UTF-8 file `{}`",

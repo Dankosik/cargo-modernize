@@ -5,7 +5,7 @@ use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
 use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, apply_dep_rename, extract_path_segments,
-    resolve_path_at_in_context,
+    resolve_path_at_in_context_with_prefix,
 };
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
@@ -39,6 +39,8 @@ pub(crate) struct PredEvalContext<'a> {
     pub under_cfg_test: bool,
     pub parent_loader: &'a dyn ParentScopeLoader,
     pub to_main_node: &'a dyn Fn(&SyntaxNode) -> SyntaxNode,
+    pub to_fragment_node: &'a dyn Fn(&SyntaxNode) -> Option<SyntaxNode>,
+    pub intermediate_hosts: &'a [SyntaxNode],
 }
 
 /// Resolves `node` against canonical target paths (`&["core::time::Duration", "std::time::Duration"]`).
@@ -52,12 +54,15 @@ pub(crate) fn eval_resolves_to_node(
         return Tri::No;
     };
     let main_at = (ctx.to_main_node)(&stripped);
+    let frag_at = (ctx.to_fragment_node)(&stripped);
     let reexports = ReexportsTable::builtin();
 
-    match resolve_path_at_in_context(
+    match resolve_path_at_in_context_with_prefix(
         leading_cc,
         &segs,
         &main_at,
+        frag_at.as_ref(),
+        ctx.intermediate_hosts,
         ctx.file_scope,
         ctx.effective_env_tier,
         ctx.effective_msrv,
@@ -99,7 +104,39 @@ pub(crate) fn eval_resolves_to_node(
                             .file_ctx
                             .has_dependency_in_context(first, ctx.under_cfg_test)
                 };
-            if (matching_target && is_bare_or_local_rel) || is_known_external_dep {
+            let is_std_or_prim_root = !leading_cc
+                && segs.len() >= 2
+                && matches!(
+                    segs[0].as_str(),
+                    "std"
+                        | "core"
+                        | "alloc"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "u128"
+                        | "usize"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                        | "i128"
+                        | "isize"
+                        | "f32"
+                        | "f64"
+                        | "bool"
+                        | "char"
+                        | "str"
+                )
+                && {
+                    let joined = segs.join("::");
+                    targets.iter().any(|t| reexports.matches_target(&joined, t))
+                };
+            if (matching_target && is_bare_or_local_rel)
+                || is_known_external_dep
+                || is_std_or_prim_root
+            {
                 Tri::Unknown
             } else {
                 Tri::No
@@ -732,43 +769,11 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
                     } else if let Some(es) = ast::ExprStmt::cast(stmt)
                         && let Some(expr) = es.expr()
                     {
-                        let expr_syn = strip_plain_parens(expr.syntax());
-                        if let Some(bin) = ast::BinExpr::cast(expr_syn.clone())
-                            && bin.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
-                            && let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs())
-                            && let Some(lhs_ident) = extract_binding_ident_str(lhs.syntax())
-                            && lhs_ident != var_ident
-                        {
-                            let rhs_syn = rhs.syntax();
-                            let borrows = (ast_utils::mentions_ident(rhs_syn, var_ident)
-                                && expr_may_borrow_ident(rhs_syn, var_ident))
-                                || borrow_aliases
-                                    .iter()
-                                    .any(|a| expr_may_propagate_borrow_alias(rhs_syn, a));
-                            if borrows
-                                && !borrow_aliases.iter().any(|existing| existing == &lhs_ident)
-                            {
-                                borrow_aliases.push(lhs_ident);
-                            }
-                        } else if let Some((recv, _m, args)) =
-                            ast_utils::match_method_call(&expr_syn)
-                            && let Some(recv_root) = extract_place_root_ident(&recv)
-                            && recv_root != var_ident
-                        {
-                            // Track container-stashed borrows such as `refs.push(&buf)` or `opt.replace(&buf)`.
-                            let stashes_borrow = args.iter().any(|arg| {
-                                (ast_utils::mentions_ident(arg, var_ident)
-                                    && expr_may_borrow_ident(arg, var_ident))
-                                    || borrow_aliases
-                                        .iter()
-                                        .any(|a| expr_may_propagate_borrow_alias(arg, a))
-                            });
-                            if stashes_borrow
-                                && !borrow_aliases.iter().any(|existing| existing == &recv_root)
-                            {
-                                borrow_aliases.push(recv_root);
-                            }
-                        }
+                        collect_borrow_aliases_from_expr(
+                            expr.syntax(),
+                            var_ident,
+                            &mut borrow_aliases,
+                        );
                     }
                 }
             }
@@ -841,6 +846,130 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
     borrow_aliases
         .iter()
         .any(|alias| alias != var_ident && !is_ident_unused_after(alias, moved_site))
+}
+
+fn collect_borrow_aliases_from_expr(
+    expr: &SyntaxNode,
+    var_ident: &str,
+    borrow_aliases: &mut Vec<String>,
+) {
+    let expr_syn = strip_plain_parens(expr);
+    let expr_borrows = |arg: &SyntaxNode, aliases: &[String]| {
+        (ast_utils::mentions_ident(arg, var_ident) && expr_may_borrow_ident(arg, var_ident))
+            || aliases
+                .iter()
+                .any(|a| expr_may_propagate_borrow_alias(arg, a))
+    };
+
+    if let Some(bin) = ast::BinExpr::cast(expr_syn.clone())
+        && bin.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+        && let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs())
+        && let Some(lhs_root) = extract_place_root_ident(lhs.syntax())
+        && lhs_root != var_ident
+    {
+        if expr_borrows(rhs.syntax(), borrow_aliases)
+            && !borrow_aliases.iter().any(|existing| existing == &lhs_root)
+        {
+            borrow_aliases.push(lhs_root);
+        }
+        return;
+    }
+
+    if let Some((recv, _m, args)) = ast_utils::match_method_call(&expr_syn)
+        && let Some(recv_root) = extract_place_root_ident(&recv)
+        && recv_root != var_ident
+    {
+        // Track container-stashed borrows such as `refs.push(&buf)` or `opt.replace(&buf)`.
+        if args.iter().any(|arg| expr_borrows(arg, borrow_aliases))
+            && !borrow_aliases.iter().any(|existing| existing == &recv_root)
+        {
+            borrow_aliases.push(recv_root);
+        }
+        return;
+    }
+
+    if let Some((_callee, args)) = ast_utils::match_call(&expr_syn)
+        && args.len() >= 2
+    {
+        // Track free-function stashes such as `stash(&mut refs, &buf)` where one argument is
+        // `&mut <place>` and another borrows `var_ident` (or an existing borrow alias).
+        let mut mut_targets = Vec::new();
+        let mut has_borrowed_arg = false;
+        for arg in &args {
+            let peeled = strip_plain_parens(arg);
+            if let Some(re) = ast::RefExpr::cast(peeled.clone())
+                && re.mut_token().is_some()
+                && let Some(inner) = re.expr()
+                && let Some(root) = extract_place_root_ident(inner.syntax())
+                && root != var_ident
+            {
+                mut_targets.push(root);
+            } else if expr_borrows(arg, borrow_aliases) {
+                has_borrowed_arg = true;
+            }
+        }
+        if has_borrowed_arg {
+            for root in mut_targets {
+                if !borrow_aliases.iter().any(|existing| existing == &root) {
+                    borrow_aliases.push(root);
+                }
+            }
+        }
+        return;
+    }
+
+    // Track conditional/block branch stashes such as `if cond { slot = Some(&buf); }`.
+    match expr_syn.kind() {
+        SyntaxKind::BLOCK_EXPR => {
+            if let Some(be) = ast::BlockExpr::cast(expr_syn)
+                && let Some(sl) = be.stmt_list()
+            {
+                for stmt in sl.statements() {
+                    if let ast::Stmt::ExprStmt(es) = stmt
+                        && let Some(sub) = es.expr()
+                    {
+                        collect_borrow_aliases_from_expr(sub.syntax(), var_ident, borrow_aliases);
+                    }
+                }
+                if let Some(tail) = sl.tail_expr() {
+                    collect_borrow_aliases_from_expr(tail.syntax(), var_ident, borrow_aliases);
+                }
+            }
+        }
+        SyntaxKind::IF_EXPR => {
+            if let Some(ie) = ast::IfExpr::cast(expr_syn) {
+                if let Some(tb) = ie.then_branch() {
+                    collect_borrow_aliases_from_expr(tb.syntax(), var_ident, borrow_aliases);
+                }
+                if let Some(eb) = ie.else_branch() {
+                    match eb {
+                        ast::ElseBranch::Block(b) => {
+                            collect_borrow_aliases_from_expr(b.syntax(), var_ident, borrow_aliases);
+                        }
+                        ast::ElseBranch::IfExpr(nested) => {
+                            collect_borrow_aliases_from_expr(
+                                nested.syntax(),
+                                var_ident,
+                                borrow_aliases,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        SyntaxKind::MATCH_EXPR => {
+            if let Some(me) = ast::MatchExpr::cast(expr_syn)
+                && let Some(arm_list) = me.match_arm_list()
+            {
+                for arm in arm_list.arms() {
+                    if let Some(body) = arm.expr() {
+                        collect_borrow_aliases_from_expr(body.syntax(), var_ident, borrow_aliases);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn expr_may_construct_raii_guard(expr: &SyntaxNode) -> bool {

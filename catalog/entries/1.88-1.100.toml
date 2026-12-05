@@ -213,11 +213,11 @@ const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify lifting `if let` into a guard does not move out of a borrowed match binding (`E0507`) or mutably borrow a pattern binding (`E0596`)"
+check = "verify lifting `if let` into a guard does not move out of a borrowed match binding (`E0507`), mutably borrow a pattern binding (`E0596`), or fall through to a subsequent guarded arm with side effects"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "the `else` branch has different side effects or bindings from the following wildcard arm"
+keep-when = "the `else` branch has different side effects or bindings from the following wildcard arm, or an intermediate match arm carries a guard that may have side effects on fallthrough"
 before-example = """
 match item {
     Some(x) => {
@@ -394,7 +394,11 @@ earned = "MachineApplicable"
 behavior = "none"
 semver = "none"
 keep-when = "a custom allocator or raw `*mut T` pointer is needed directly"
-clippy-lint = { name = "clippy::nonnull_unchecked_on_box_ptr", relation = "same-fix" }
+clippy-lint = [
+  { name = "clippy::nonnull_unchecked_on_box_ptr", relation = "same-fix" },
+  { name = "clippy::unwrap_used", relation = "risk" },
+  { name = "clippy::expect_used", relation = "risk" },
+]
 before-example = """
 let ptr = unsafe { core::ptr::NonNull::new_unchecked(Box::into_raw(b)) };
 """

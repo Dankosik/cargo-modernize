@@ -1186,6 +1186,9 @@ fn collect_mod_and_include_from_tree(
                 }
                 let explicit_paths = extract_path_attrs_on_module(&node);
                 if !explicit_paths.is_empty() {
+                    let has_unconditional_path = explicit_paths
+                        .iter()
+                        .any(|(pred, _)| pred.is_none() || pred.as_deref() == Some("all()"));
                     // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
                     // platform `cfg_attr` attributes attach every target file with its `cfg` guard.
                     for (opt_cfg_pred, rel) in explicit_paths {
@@ -1204,6 +1207,22 @@ fn collect_mod_and_include_from_tree(
                             child_candidates: cands,
                             inline_chain: full_chain.clone(),
                             attr_compacts: edge_attrs,
+                        });
+                    }
+                    // When every `#[path]` attribute is conditional (`#[cfg_attr(pred, path = ...)]`),
+                    // Rust falls back to the default module filename (`<name>.rs` / `<name>/mod.rs`)
+                    // whenever all predicates are false — keep that fallback edge reachable too.
+                    if !has_unconditional_path {
+                        mod_edges.push(ModEdge {
+                            mod_name: mod_name.clone(),
+                            child_candidates: default_mod_child_candidates(
+                                &curr_dir,
+                                file_dir,
+                                base_mod_dir,
+                                &mod_name,
+                            ),
+                            inline_chain: full_chain,
+                            attr_compacts: acc_attrs,
                         });
                     }
                 } else {
@@ -1363,7 +1382,7 @@ fn extract_path_attrs_on_module(mod_node: &SyntaxNode) -> Vec<(Option<String>, S
         let opt_cfg_pred = compact
             .strip_prefix("#[cfg_attr(")
             .and_then(|s| s.strip_suffix(")]"))
-            .and_then(|inner| inner.split_once(','))
+            .and_then(crate::context::split_top_level_comma_once)
             .map(|(pred, _)| pred.trim().to_string());
 
         let toks: Vec<_> = attr
@@ -1539,5 +1558,46 @@ pub mod r#type;
                 "expected AST fallback for `{fallback_case}`"
             );
         }
+
+        // Conditional `#[cfg_attr(pred, path = "...")]` must preserve BOTH the conditional target
+        // (with full balanced predicate, never truncated at inner commas) AND the default fallback file.
+        let cfg_attr_src = r#"
+#[cfg_attr(any(windows, miri), path = "windows_syscalls.rs")]
+pub(crate) mod syscalls;
+"#;
+        let (disc, did_ast) = parse_discovery_file_inner(
+            Path::new("/ws/src/io/mod.rs"),
+            "src/io/mod.rs",
+            cfg_attr_src,
+            false,
+            RustEdition::Edition2024,
+            false,
+        );
+        assert!(did_ast);
+        assert_eq!(
+            disc.mod_edges.len(),
+            2,
+            "expected conditional path edge + default fallback edge: {:?}",
+            disc.mod_edges
+        );
+        assert_eq!(
+            disc.mod_edges[0].child_candidates,
+            vec![std::path::PathBuf::from("/ws/src/io/windows_syscalls.rs")]
+        );
+        assert!(
+            disc.mod_edges[0]
+                .attr_compacts
+                .iter()
+                .any(|a| a == "#[cfg(any(windows,miri))]"),
+            "compound predicate must not truncate at inner comma: {:?}",
+            disc.mod_edges[0].attr_compacts
+        );
+        assert!(
+            disc.mod_edges[1]
+                .child_candidates
+                .contains(&std::path::PathBuf::from("/ws/src/io/syscalls.rs")),
+            "default fallback `syscalls.rs` must remain reachable: {:?}",
+            disc.mod_edges[1].child_candidates
+        );
     }
 }

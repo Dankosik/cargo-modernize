@@ -75,6 +75,7 @@ pub struct PackageModel {
     pub(crate) publish_is_false: bool,
     pub(crate) has_links: bool,
     pub(crate) prefer_core_prefix: bool,
+    pub(crate) manifest_forbids_unsafe_code: bool,
     pub(crate) manifest_allowed_clippy_lints: BTreeSet<String>,
     pub(crate) normal_dep_renames: Arc<BTreeMap<String, String>>,
     pub(crate) dev_dep_renames: Arc<BTreeMap<String, String>>,
@@ -561,7 +562,7 @@ fn build_from_cargo_metadata(
     let ceiling = search_ceiling(&workspace_root, vcs_root.as_deref());
 
     let root_doc = read_toml_doc(&root_manifest_path).ok();
-    let (ws_prefer_core, ws_allowed_clippy) = extract_lints_summary(
+    let (ws_prefer_core, ws_allowed_clippy, ws_forbids_unsafe) = extract_lints_summary(
         root_doc
             .as_ref()
             .and_then(|d| d.get("workspace"))
@@ -605,8 +606,13 @@ fn build_from_cargo_metadata(
         let basis = ctx.resolve_package_basis(&pkg.name, &pkg_dir, pkg_rv, publish_is_false)?;
 
         let pkg_doc = read_toml_doc(&manifest_path).ok();
-        let (prefer_core_prefix, manifest_allowed_clippy_lints) =
-            resolve_pkg_lints(pkg_doc.as_ref(), ws_prefer_core, &ws_allowed_clippy);
+        let (prefer_core_prefix, manifest_allowed_clippy_lints, manifest_forbids_unsafe_code) =
+            resolve_pkg_lints(
+                pkg_doc.as_ref(),
+                ws_prefer_core,
+                &ws_allowed_clippy,
+                ws_forbids_unsafe,
+            );
 
         let mut deps = DepBuckets::default();
         for dep in &pkg.dependencies {
@@ -648,6 +654,7 @@ fn build_from_cargo_metadata(
             publish_is_false,
             has_links,
             prefer_core_prefix,
+            manifest_forbids_unsafe_code,
             manifest_allowed_clippy_lints,
             normal_dep_renames: Arc::new(deps.normal_renames),
             dev_dep_renames: Arc::new(deps.dev_renames),
@@ -799,25 +806,41 @@ pub(super) fn resolve_pkg_lints(
     pkg_doc: Option<&DocumentMut>,
     ws_prefer_core: bool,
     ws_allowed_clippy: &BTreeSet<String>,
-) -> (bool, BTreeSet<String>) {
+    ws_forbids_unsafe: bool,
+) -> (bool, BTreeSet<String>, bool) {
     let Some(lints_item) = pkg_doc.and_then(|d| d.get("lints")) else {
-        return (false, BTreeSet::new());
+        return (false, BTreeSet::new(), false);
     };
     if item_requests_workspace_inheritance(lints_item) {
-        return (ws_prefer_core, ws_allowed_clippy.clone());
+        return (ws_prefer_core, ws_allowed_clippy.clone(), ws_forbids_unsafe);
     }
     extract_lints_summary(Some(lints_item))
 }
 
-pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSet<String>) {
+pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSet<String>, bool) {
     let mut prefer_core = false;
     let mut allowed_clippy = BTreeSet::new();
-    let Some(clippy_tbl) = lints_item
-        .and_then(Item::as_table_like)
-        .and_then(|t| t.get("clippy"))
-        .and_then(Item::as_table_like)
-    else {
-        return (false, allowed_clippy);
+    let mut forbids_unsafe = false;
+    let Some(lints_tbl) = lints_item.and_then(Item::as_table_like) else {
+        return (false, allowed_clippy, false);
+    };
+    if let Some(rust_tbl) = lints_tbl.get("rust").and_then(Item::as_table_like)
+        && let Some(uc_val) = rust_tbl
+            .get("unsafe_code")
+            .or_else(|| rust_tbl.get("unsafe-code"))
+    {
+        let level = uc_val.as_str().or_else(|| {
+            uc_val
+                .as_table_like()
+                .and_then(|t| t.get("level"))
+                .and_then(Item::as_str)
+        });
+        if matches!(level, Some("forbid" | "deny")) {
+            forbids_unsafe = true;
+        }
+    }
+    let Some(clippy_tbl) = lints_tbl.get("clippy").and_then(Item::as_table_like) else {
+        return (false, allowed_clippy, forbids_unsafe);
     };
     for (lint_name, val) in clippy_tbl.iter() {
         let level = val.as_str().or_else(|| {
@@ -839,7 +862,7 @@ pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSe
             _ => {}
         }
     }
-    (prefer_core, allowed_clippy)
+    (prefer_core, allowed_clippy, forbids_unsafe)
 }
 
 fn build_workspace_manifest_ctx(

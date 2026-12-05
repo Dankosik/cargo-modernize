@@ -795,26 +795,34 @@ fn emit_cstr_from_bytes_call(
     };
     let repl = format!("c\"{body}\"");
     let emit_range = ast_utils::non_attr_range(emit_node);
+    let enclosing_unsafe_expect = ctx.node_ctx(emit_node).enclosing_unsafe_expect;
     let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
     let mut notes = Vec::new();
     if res != Tri::Yes {
         notes.push("verify `CStr` resolves to `core::ffi::CStr`".to_string());
     }
-    if expected_fn == "from_bytes_with_nul_unchecked" && emit_node.kind() != SyntaxKind::BLOCK_EXPR
-    {
-        let inside_unsafe = emit_node.ancestors().any(|anc| {
-            (anc.kind() == SyntaxKind::BLOCK_EXPR
-                && anc
-                    .children_with_tokens()
-                    .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
-                || (anc.kind() == SyntaxKind::FN
+    if expected_fn == "from_bytes_with_nul_unchecked" {
+        if emit_node.kind() != SyntaxKind::BLOCK_EXPR {
+            let inside_unsafe = emit_node.ancestors().any(|anc| {
+                (anc.kind() == SyntaxKind::BLOCK_EXPR
                     && anc
                         .children_with_tokens()
                         .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
-        });
-        if inside_unsafe {
+                    || (anc.kind() == SyntaxKind::FN
+                        && anc
+                            .children_with_tokens()
+                            .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+            });
+            if inside_unsafe {
+                notes.push(
+                    "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`"
+                        .to_string(),
+                );
+            }
+        }
+        if enclosing_unsafe_expect {
             notes.push(
-                "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`"
+                "under enclosing #[expect(unsafe_code)] / #[expect(unused_unsafe)]: verify replacing unsafe `CStr::from_bytes_with_nul_unchecked` with `c\"...\"` does not leave an unfulfilled lint expectation"
                     .to_string(),
             );
         }
@@ -823,11 +831,14 @@ fn emit_cstr_from_bytes_call(
         && !lc
         && let Some(lead) = segs.first().map(String::as_str)
         && !matches!(lead, "std" | "core")
-        && super::import_may_become_unused(emit_node, lead, emit_range, segs.len() >= 2, |_| false)
     {
-        notes.push(format!(
-            "replacing `CStr::{expected_fn}` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
-        ));
+        eb = eb.removes_import(lead, segs.len() >= 2);
+        if super::import_may_become_unused(emit_node, lead, emit_range, segs.len() >= 2, |_| false)
+        {
+            notes.push(format!(
+                "replacing `CStr::{expected_fn}` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
+            ));
+        }
     }
     if !notes.is_empty() {
         eb = eb

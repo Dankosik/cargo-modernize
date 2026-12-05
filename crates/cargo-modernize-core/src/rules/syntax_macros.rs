@@ -539,23 +539,59 @@ fn find_format_string_token_in_tt(
     }
 }
 
+fn scope_binding_shadows_std_macro(binding: &crate::scope::ScopeBinding, ident: &str) -> bool {
+    !matches!(
+        binding,
+        crate::scope::ScopeBinding::Use(p)
+            if p == &format!("std::{ident}") || p == &format!("core::{ident}")
+    )
+}
+
 fn macro_ident_is_locally_shadowed(site: &SyntaxNode, ident: &str, ctx: &RuleCtx<'_>) -> bool {
-    if ctx.file_scope().bindings.contains_key(ident) {
+    if ctx
+        .file_scope()
+        .bindings
+        .get(ident)
+        .is_some_and(|b| scope_binding_shadows_std_macro(b, ident))
+    {
         return true;
     }
-    for anc in site.ancestors() {
-        if matches!(anc.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST) {
-            for child in anc.children() {
-                if matches!(
-                    child.kind(),
-                    SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF
-                ) && child
-                    .children()
-                    .find(|c| c.kind() == SyntaxKind::NAME)
-                    .and_then(|nm| nm.first_token())
-                    .is_some_and(|t| strip_raw_ident(t.text()) == ident)
-                {
-                    return true;
+    let anchor = ctx.scope_anchor_for(site);
+    let nodes = ctx
+        .coord
+        .fragment_node_for(site)
+        .into_iter()
+        .chain(ctx.coord.intermediate_hosts().iter().rev())
+        .chain(std::iter::once(anchor));
+    for start in nodes {
+        for anc in start.ancestors() {
+            if matches!(anc.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST) {
+                let has_shadow_decls = anc.children().any(|c| {
+                    matches!(
+                        c.kind(),
+                        SyntaxKind::USE
+                            | SyntaxKind::EXTERN_CRATE
+                            | SyntaxKind::MACRO_RULES
+                            | SyntaxKind::MACRO_DEF
+                    )
+                });
+                if has_shadow_decls {
+                    let scope =
+                        crate::scope::summarize_source_file_scopes(&anc, "__macro_blk", None);
+                    if scope
+                        .bindings
+                        .get(ident)
+                        .is_some_and(|b| scope_binding_shadows_std_macro(b, ident))
+                    {
+                        return true;
+                    }
+                    if scope.has_glob_other
+                        || scope.has_glob_super
+                        || !scope.local_globs.is_empty()
+                        || !scope.bare_local_globs.is_empty()
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -931,8 +967,19 @@ fn check_unsafe_extern(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(extern_tok) = eb.abi().and_then(|a| a.extern_token()) else {
         return;
     };
-    ctx.emit(extern_tok.text_range(), Some("unsafe extern".to_string()))
+    let forbids_unsafe =
+        ctx.edition() < RustEdition::Edition2024 && ctx.node_ctx(n).forbids_or_denies_unsafe_code;
+    let mut eb = ctx
+        .emit(extern_tok.text_range(), Some("unsafe extern".to_string()))
         .replacement_kind(ReplacementKind::RawTokens);
+    if forbids_unsafe {
+        eb = eb
+            .downgrade_to_check(
+                "adding `unsafe` to `extern` block triggers `unsafe_code` lint (forbidden/denied in this crate)",
+            )
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================
@@ -995,7 +1042,15 @@ fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
             .is_some_and(|&i| lexed.kind(i) == SyntaxKind::EQ)
         && non_noise.len() >= 3
     {
-        return Some(format!("unsafe({trimmed})"));
+        let ends_with_line_comment = !lexed.is_empty()
+            && lexed.kind(lexed.len() - 1) == SyntaxKind::COMMENT
+            && lexed.text(lexed.len() - 1).starts_with("//")
+            && !lexed.text(lexed.len() - 1).ends_with('\n');
+        return Some(if ends_with_line_comment {
+            format!("unsafe({trimmed}\n)")
+        } else {
+            format!("unsafe({trimmed})")
+        });
     }
 
     if first_kind == SyntaxKind::IDENT

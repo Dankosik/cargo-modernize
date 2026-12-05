@@ -22,7 +22,7 @@ use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, lookup_prelude_item,
-    resolve_path_at_in_context, summarize_source_file_scopes,
+    summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
 use crate::syntax_adapter::ast::HasLoopBody;
@@ -726,6 +726,14 @@ pub struct RuleSpec {
     pub(crate) check: fn(&SyntaxNode, &mut RuleCtx<'_>),
 }
 
+/// Imported identifier whose usage is removed by a replacement (for file-level collective
+/// `unused_imports` analysis across multiple findings and macro fragments).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemovedImportUse {
+    pub(crate) ident: String,
+    pub(crate) require_path_qualifier: bool,
+}
+
 /// Raw finding emitted by a Rust rule function before engine-level validation & conflict resolution.
 #[derive(Debug, Clone)]
 pub(crate) struct RawEmission {
@@ -749,6 +757,8 @@ pub(crate) struct RawEmission {
     pub via_return_pair: bool,
     /// Optional diagnostic message override (defaults to `RuleMeta::message`).
     pub message_override: Option<String>,
+    /// Leading imported identifier(s) removed by this replacement (checked collectively per file).
+    pub removed_import_uses: Vec<RemovedImportUse>,
 }
 
 /// Rejection diagnostic captured only when `cargo modernize why` is actively tracing a target site.
@@ -808,6 +818,26 @@ impl<'a> EmitBuilder<'a> {
         self.emission.message_override = Some(msg.into());
         self
     }
+
+    pub(crate) fn removes_import(
+        self,
+        ident: impl Into<String>,
+        require_path_qualifier: bool,
+    ) -> Self {
+        let ident = ident.into();
+        if !self
+            .emission
+            .removed_import_uses
+            .iter()
+            .any(|r| r.ident == ident && r.require_path_qualifier == require_path_qualifier)
+        {
+            self.emission.removed_import_uses.push(RemovedImportUse {
+                ident,
+                require_path_qualifier,
+            });
+        }
+        self
+    }
 }
 
 /// Semantic, scope, and emission context passed to every Rust CST rule function.
@@ -848,6 +878,7 @@ impl<'a> RuleCtx<'a> {
             via_ufcs: false,
             via_return_pair: false,
             message_override: None,
+            removed_import_uses: Vec::new(),
         });
         EmitBuilder {
             emission: self.emissions.last_mut().expect("just pushed"),
@@ -944,6 +975,7 @@ impl<'a> RuleCtx<'a> {
         );
         let under_cfg_test = self.effective_under_cfg_test(path_or_expr);
         let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
+        let to_frag = |n: &SyntaxNode| self.coord.fragment_node_for(n).cloned();
         let pred_ctx = PredEvalContext {
             file_scope: self.file_scope.get(),
             effective_env_tier: &effective_env_tier,
@@ -952,6 +984,8 @@ impl<'a> RuleCtx<'a> {
             under_cfg_test,
             parent_loader: self.parent_loader,
             to_main_node: &to_main,
+            to_fragment_node: &to_frag,
+            intermediate_hosts: self.coord.intermediate_hosts(),
         };
         let res = eval_resolves_to_node(path_or_expr, targets, &pred_ctx);
         if res != Tri::Yes
@@ -968,10 +1002,12 @@ impl<'a> RuleCtx<'a> {
                 });
                 if leaf_matches_target {
                     let anchor = self.scope_anchor_for(&stripped);
-                    let resolved = resolve_path_at_in_context(
+                    let resolved = crate::scope::resolve_path_at_in_context_with_prefix(
                         leading_cc,
                         &segs,
                         anchor,
+                        self.coord.fragment_node_for(&stripped),
+                        self.coord.intermediate_hosts(),
                         self.file_scope.get(),
                         &effective_env_tier,
                         effective_msrv,
@@ -1027,6 +1063,40 @@ impl<'a> RuleCtx<'a> {
         }
     }
 
+    /// Resolves a single-segment external crate root (e.g. `futures` in `use futures::{future::ready};`)
+    /// without treating it as a bare local item, returning `Tri::No` when locally shadowed (`mod futures {}`).
+    pub(crate) fn resolves_crate_root_to_external_dep(
+        &self,
+        crate_name: &str,
+        at_node: &SyntaxNode,
+    ) -> Tri {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        match crate::scope::resolve_path_at_in_context_with_prefix(
+            false,
+            &[crate_name, "__crate_root_probe"],
+            anchor,
+            self.coord.fragment_node_for(at_node),
+            self.coord.intermediate_hosts(),
+            self.file_scope.get(),
+            &effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        ) {
+            Res::Path(actual) => {
+                let expected = format!("{crate_name}::__crate_root_probe");
+                Tri::from_bool(actual == expected)
+            }
+            Res::Local => Tri::No,
+            Res::Unknown => Tri::Unknown,
+        }
+    }
+
     /// Resolves bare `ident` in lexical scope against canonical `targets` (e.g. `use std::assert_matches;`
     /// or `use core::pin::pin;`). Returns `true` when `ident` already resolves cleanly to one of `targets`.
     pub(crate) fn is_imported_item(
@@ -1040,10 +1110,12 @@ impl<'a> RuleCtx<'a> {
                 .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
         let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
-        match resolve_path_at_in_context(
+        match crate::scope::resolve_path_at_in_context_with_prefix(
             false,
             &[ident],
             anchor,
+            self.coord.fragment_node_for(at_node),
+            self.coord.intermediate_hosts(),
             self.file_scope.get(),
             &effective_env_tier,
             effective_msrv,
@@ -1068,10 +1140,12 @@ impl<'a> RuleCtx<'a> {
                 .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
         let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
-        match resolve_path_at_in_context(
+        match crate::scope::resolve_path_at_in_context_with_prefix(
             false,
             &[prim, "__primitive_probe"],
             anchor,
+            self.coord.fragment_node_for(at_node),
+            self.coord.intermediate_hosts(),
             self.file_scope.get(),
             &effective_env_tier,
             effective_msrv,
@@ -1103,10 +1177,12 @@ impl<'a> RuleCtx<'a> {
                 .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
         let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
-        match resolve_path_at_in_context(
+        match crate::scope::resolve_path_at_in_context_with_prefix(
             false,
             &["str", fn_name],
             anchor,
+            self.coord.fragment_node_for(at_node),
+            self.coord.intermediate_hosts(),
             self.file_scope.get(),
             &effective_env_tier,
             effective_msrv,
@@ -1150,10 +1226,12 @@ impl<'a> RuleCtx<'a> {
         {
             return Tri::No;
         }
-        match resolve_path_at_in_context(
+        match crate::scope::resolve_path_at_in_context_with_prefix(
             false,
             &[ident],
             anchor,
+            self.coord.fragment_node_for(at_node),
+            self.coord.intermediate_hosts(),
             self.file_scope.get(),
             &effective_env_tier,
             effective_msrv,
@@ -1329,14 +1407,8 @@ pub(crate) fn is_bound_as_local_value(ident: &str, at_node: &SyntaxNode) -> bool
 /// When `require_path_qualifier` is `true` (for module imports like `use core::ptr;`), only
 /// qualified `ident::...` path uses count, ignoring unrelated local variables or functions
 /// sharing the same name (e.g. `let ptr = ...;`).
-pub(crate) fn import_may_become_unused(
-    site: &SyntaxNode,
-    ident: &str,
-    excluded_range: TextRange,
-    require_path_qualifier: bool,
-    ignore_token: impl Fn(&crate::syntax_adapter::SyntaxToken) -> bool,
-) -> bool {
-    let scope_root = site.ancestors().find(|anc| {
+pub(crate) fn find_import_scope_root(site: &SyntaxNode, ident: &str) -> Option<SyntaxNode> {
+    site.ancestors().find(|anc| {
         matches!(
             anc.kind(),
             SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE
@@ -1345,10 +1417,35 @@ pub(crate) fn import_may_become_unused(
                 .and_then(|u| u.use_tree())
                 .is_some_and(|ut| use_tree_binds_ident(&ut, None, ident))
         })
-    });
-    let Some(scope_root) = scope_root else {
+    })
+}
+
+pub(crate) fn import_may_become_unused(
+    site: &SyntaxNode,
+    ident: &str,
+    excluded_range: TextRange,
+    require_path_qualifier: bool,
+    ignore_token: impl Fn(&crate::syntax_adapter::SyntaxToken) -> bool,
+) -> bool {
+    let Some(scope_root) = find_import_scope_root(site, ident) else {
         return false;
     };
+    import_may_become_unused_in_scope(
+        &scope_root,
+        ident,
+        &[excluded_range],
+        require_path_qualifier,
+        ignore_token,
+    )
+}
+
+pub(crate) fn import_may_become_unused_in_scope(
+    scope_root: &SyntaxNode,
+    ident: &str,
+    excluded_ranges: &[TextRange],
+    require_path_qualifier: bool,
+    ignore_token: impl Fn(&crate::syntax_adapter::SyntaxToken) -> bool,
+) -> bool {
     for el in scope_root.descendants_with_tokens() {
         let Some(tok) = el.into_token() else {
             continue;
@@ -1357,7 +1454,10 @@ pub(crate) fn import_may_become_unused(
             continue;
         }
         let tr = tok.text_range();
-        if tr.start() >= excluded_range.start() && tr.end() <= excluded_range.end() {
+        if excluded_ranges
+            .iter()
+            .any(|ex| tr.start() >= ex.start() && tr.end() <= ex.end())
+        {
             continue;
         }
         if tok.parent_ancestors().any(|a| a.kind() == SyntaxKind::USE) {
@@ -2775,6 +2875,280 @@ pub fn w() -> Waker { futures::task::noop_waker() }
                 Some("core::task::Waker::noop().clone()"),
             ],
             "expected const `noop_waker_ref()` and runtime `noop_waker()` only (skipping const `noop_waker()`)"
+        );
+    }
+
+    #[test]
+    fn v033_audit_soundness_and_precision_regressions() {
+        use crate::rule::Applicability;
+
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        // 1. `nonzero-min-max`: renamed signed type (`NonZeroI8 as NonZeroU8`) and local `mod core`
+        //    must NEVER trigger silent value corruption (`1 -> -128`, `7 -> 255`).
+        let nz_src = r#"
+mod case_a {
+    use std::num::NonZeroI8 as NonZeroU8;
+    pub const V: i8 = NonZeroU8::new(1).unwrap().get();
+}
+mod case_b {
+    use std::num::NonZeroU8;
+    mod core { pub mod primitive { pub mod u8 { pub const MAX: u8 = 7; } } }
+    pub const N: u8 = NonZeroU8::new(core::primitive::u8::MAX).unwrap().get();
+}
+"#;
+        let nz_out = scan_file_default(nz_src, &fc, &cat.ast_rules);
+        assert!(
+            !nz_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "nonzero-min-max"),
+            "nonzero-min-max must reject aliased signed NonZero and shadowed core::primitive: {:?}",
+            nz_out.findings
+        );
+
+        // 2. Collective multi-site unused-import downgrading (main AST + macro fragments).
+        let multi_unused_src = r#"
+use std::ffi::CStr;
+use std::fs::OpenOptions;
+use std::io::{Error, ErrorKind};
+use std::path::Path;
+
+pub fn f(p1: &Path, p2: &Path) -> std::io::Result<()> {
+    let _ = OpenOptions::new().read(true).write(true).create_new(true).open(p1)?;
+    let _ = OpenOptions::new().read(true).write(true).create_new(true).open(p2)?;
+    let _ = (Error::new(ErrorKind::Other, "a"), Error::new(ErrorKind::Other, "b"));
+    let _ = std::vec![
+        CStr::from_bytes_with_nul(b"a\0").unwrap(),
+        CStr::from_bytes_with_nul(b"b\0").unwrap(),
+    ];
+    Ok(())
+}
+"#;
+        let mu_out = scan_file_default(multi_unused_src, &fc, &cat.ast_rules);
+        assert_eq!(mu_out.findings.len(), 6, "findings: {:?}", mu_out.findings);
+        assert!(
+            mu_out
+                .findings
+                .iter()
+                .all(|f| f.applicability == Some(Applicability::MaybeIncorrect)),
+            "all 6 collective unused-import findings must downgrade to MaybeIncorrect: {:?}",
+            mu_out.findings
+        );
+
+        // 3. Macro-fragment local shadowing (`std::vec![{ struct Duration; ... }]`) and
+        //    opaque statement macro (`def_dur!();`) in block scope.
+        let frag_shadow_src = r#"
+use std::time::Duration;
+macro_rules! def_dur {
+    () => {
+        pub struct Duration;
+        impl Duration { pub fn from_secs(_: u64) {} }
+    };
+}
+pub fn frag_local() {
+    let _ = std::vec![{
+        struct Duration;
+        impl Duration { fn from_secs(_: u64) {} }
+        Duration::from_secs(60)
+    }];
+}
+pub fn macro_decl() {
+    def_dur!();
+    Duration::from_secs(60);
+}
+"#;
+        let fs_out = scan_file_default(frag_shadow_src, &fc, &cat.ast_rules);
+        let dur_hits: Vec<_> = fs_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "duration-units")
+            .collect();
+        assert_eq!(
+            dur_hits.len(),
+            1,
+            "fragment-local `struct Duration` must be rejected; only `def_dur!()` site should remain: {dur_hits:?}"
+        );
+        assert_eq!(
+            dur_hits[0].applicability,
+            Some(Applicability::MaybeIncorrect),
+            "opaque block macro `def_dur!()` must downgrade `duration-units` to MaybeIncorrect"
+        );
+
+        // 4. `unsafe-extern` under `#![forbid(unsafe_code)]` in Edition 2021 downgrades to MaybeIncorrect.
+        let fc_ed2021 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 85), RustEdition::Edition2021);
+        let ue_src = "#![forbid(unsafe_code)]\nextern \"C\" { pub fn abs(x: i32) -> i32; }\n";
+        let ue_out = scan_file_default(ue_src, &fc_ed2021, &cat.ast_rules);
+        assert_eq!(ue_out.findings.len(), 1);
+        assert_eq!(
+            ue_out.findings[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // 5. `build-script-cargo-directives` respects block-local `use my_log::println;`.
+        let mut fc_build = fc.clone();
+        fc_build.target_kind = TargetKind::CustomBuild;
+        let build_src = r#"
+mod my_log {
+    #[macro_export]
+    macro_rules! my_println { ($($t:tt)*) => {}; }
+    pub use crate::my_println as println;
+}
+fn main() {
+    use my_log::println;
+    println!("cargo:rerun-if-changed=foo");
+}
+"#;
+        let build_out = scan_file_default(build_src, &fc_build, &cat.ast_rules);
+        assert!(
+            !build_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "build-script-cargo-directives"),
+            "block-local `use my_log::println` must suppress build-script-cargo-directives: {:?}",
+            build_out.findings
+        );
+
+        // 6. `#[expect(unsafe_code)]` on `c-str-literals` and `#[expect(clippy::unwrap_used)]` on `box-into-non-null`.
+        let expect_src = r#"
+#[expect(unsafe_code)]
+pub fn c() -> &'static std::ffi::CStr {
+    unsafe { std::ffi::CStr::from_bytes_with_nul_unchecked(b"ok\0") }
+}
+#[expect(clippy::unwrap_used)]
+pub fn b(v: Box<i32>) -> core::ptr::NonNull<i32> {
+    core::ptr::NonNull::new(Box::into_raw(v)).unwrap()
+}
+"#;
+        let exp_out = scan_file_default(expect_src, &fc, &cat.ast_rules);
+        assert_eq!(
+            exp_out.findings.len(),
+            2,
+            "findings: {:?}",
+            exp_out.findings
+        );
+        assert!(
+            exp_out
+                .findings
+                .iter()
+                .all(|f| f.applicability == Some(Applicability::MaybeIncorrect)),
+            "both #[expect] sites must downgrade to MaybeIncorrect: {:?}",
+            exp_out.findings
+        );
+
+        // 7. `FOR_EXPR` iterable `break` escapes outer `loop` (not `for`), `if-let-guard` rejects
+        //    subsequent guarded arms, and `is_safe_to_move_after` catches 3 live-borrow patterns.
+        let cf_and_move_src = r#"
+pub fn for_iter_break(cond: bool, stop: bool) -> Result<(), ()> {
+    loop {
+        let _r: Result<(), ()> = if cond {
+            Ok(())
+        } else {
+            Err(for _ in (if stop { break Ok(()) } else { 0..1 }) {})
+        };
+    }
+}
+pub fn guarded_fallthrough(v: Option<Option<u32>>, n: &mut u32) {
+    match v {
+        Some(s) => {
+            if let Some(_) = s {}
+        }
+        _ if { *n += 1; false } => {}
+        _ => {}
+    }
+}
+fn stash<'a>(v: &mut Vec<&'a [u8]>, b: &'a [u8]) { v.push(b); }
+struct Holder<'a> { s: &'a [u8] }
+pub fn live_borrows(buf: Vec<u8>, cond: bool) -> (String, String, String) {
+    let mut refs = Vec::new();
+    stash(&mut refs, &buf);
+    let s1 = String::from_utf8_lossy(&buf).into_owned();
+    let _ = refs.len();
+    let mut h = Holder { s: &[] };
+    h.s = &buf;
+    let s2 = String::from_utf8_lossy(&buf).into_owned();
+    let _ = h.s.len();
+    let mut slot = None;
+    if cond { slot = Some(buf.as_slice()); }
+    let s3 = String::from_utf8_lossy(&buf).into_owned();
+    let _ = slot;
+    (s1, s2, s3)
+}
+"#;
+        let cm_out = scan_file_default(cf_and_move_src, &fc, &cat.ast_rules);
+        assert!(
+            !cm_out.findings.iter().any(|f| matches!(
+                f.rule_id.as_str(),
+                "bool-ok-or" | "if-let-guard" | "from-utf8-lossy-owned"
+            )),
+            "escaping FOR_EXPR iterable break, guarded fallthrough, and 3 live-borrow patterns must stay silent: {:?}",
+            cm_out.findings
+        );
+
+        // 8. `std-future-primitives` rejects local `mod futures` even on grouped imports when `futures` dep exists.
+        let mut fc_fut = fc.clone();
+        fc_fut.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+            "futures".to_string(),
+        ])));
+        let local_fut_src = r#"
+mod futures {
+    pub mod future {
+        pub fn ready() -> u8 { 1 }
+        pub fn pending() -> u8 { 2 }
+    }
+}
+use futures::future::{ready, pending};
+use futures::{future::ready as r2};
+pub fn sum() -> u8 { ready() + pending() + r2() }
+"#;
+        let fut_out = scan_file_default(local_fut_src, &fc_fut, &cat.ast_rules);
+        assert!(
+            !fut_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "std-future-primitives"),
+            "grouped import from local `mod futures` must not fire std-future-primitives: {:?}",
+            fut_out.findings
+        );
+
+        // 9. Edition 2015 `#![no_std]` allows implicit `core::` in `qualify_root_mod`, and
+        //    `unsafe-attributes` preserves trailing `//` comment before `)`.
+        let mut fc_ed2015_nostd =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 85), RustEdition::Edition2015);
+        fc_ed2015_nostd.env_tier = crate::context::EnvTier::NoStd { alloc: false };
+        let ed2015_src = r#"#![no_std]
+pub fn to_ptr(val: &i32) -> *const i32 {
+    &*val as *const _
+}
+#[export_name = "my_sym" // comment
+]
+pub extern "C" fn sym() {}
+"#;
+        let ed2015_out = scan_file_default(ed2015_src, &fc_ed2015_nostd, &cat.ast_rules);
+        assert!(
+            ed2015_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "ptr-from-ref"
+                    && f.suggested_replacement
+                        .as_deref()
+                        .is_some_and(|r| r.contains("core::ptr::from_ref"))),
+            "Edition 2015 #![no_std] must emit core::ptr::from_ref without explicit extern crate core: {:?}",
+            ed2015_out.findings
+        );
+        assert!(
+            ed2015_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "unsafe-attributes"
+                    && f.suggested_replacement.as_deref().is_some_and(
+                        |r| r.contains("unsafe(export_name = \"my_sym\" // comment\n)")
+                    )),
+            "unsafe-attributes with trailing line comment must emit valid newline before `)`: {:?}",
+            ed2015_out.findings
         );
     }
 }

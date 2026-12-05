@@ -13,10 +13,12 @@ use crate::rule::{
 use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::sugg::validate_replacement;
+use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
-    GreenDecision, LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode,
-    call_expr_qualified_leaf_name_fast, macro_call_leaf_name_fast, method_call_name_fast,
-    non_noise_tokens, scan_skeleton_flags, strip_raw_ident, walk_green_matching,
+    AstNode, GreenDecision, LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind,
+    SyntaxNode, call_expr_qualified_leaf_name_fast, macro_call_leaf_name_fast,
+    method_call_name_fast, non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
+    walk_green_matching,
 };
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -585,6 +587,7 @@ fn evaluate_emission(
         allowed_clippy_lints,
         enclosing_anchor_lines,
         needs_clippy: has_related_clippy_expect,
+        removed_import_uses: em.removed_import_uses,
     })
 }
 
@@ -641,11 +644,37 @@ fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
         _ => {}
     }
 
-    let next_in_loop = inside_loop
-        || matches!(
-            node.kind(),
-            SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR
-        );
+    match node.kind() {
+        SyntaxKind::FOR_EXPR => {
+            if let Some(fe) = crate::syntax_adapter::ast::ForExpr::cast(node.clone()) {
+                let body = fe.loop_body();
+                for child in node.children() {
+                    let child_in_loop =
+                        inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
+                    if check_control_flow_rec(&child, child_in_loop) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        SyntaxKind::WHILE_EXPR => {
+            if let Some(we) = crate::syntax_adapter::ast::WhileExpr::cast(node.clone()) {
+                let body = we.loop_body();
+                for child in node.children() {
+                    let child_in_loop =
+                        inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
+                    if check_control_flow_rec(&child, child_in_loop) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        _ => {}
+    }
+
+    let next_in_loop = inside_loop || node.kind() == SyntaxKind::LOOP_EXPR;
     for child in node.children() {
         if check_control_flow_rec(&child, next_in_loop) {
             return true;

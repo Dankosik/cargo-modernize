@@ -408,6 +408,8 @@ pub(crate) fn qualify_root_mod(
 ) -> Option<String> {
     let nctx = ctx.node_ctx(at);
     let anchor = ctx.scope_anchor_for(at);
+    let frag_node = ctx.coord.fragment_node_for(at);
+    let inter_hosts = ctx.coord.intermediate_hosts();
     let preferred = match nctx.effective_env_tier {
         EnvTier::Std => std_mod,
         EnvTier::NoStd { .. } | EnvTier::ConditionalNoStd { .. } => core_mod,
@@ -416,16 +418,37 @@ pub(crate) fn qualify_root_mod(
 
     let file_scope = ctx.file_scope();
     if ctx.edition() == RustEdition::Edition2015 && root_crate == "core" {
-        let has_extern_core = matches!(
-            file_scope.bindings.get("core"),
-            Some(ScopeBinding::Use(p)) if p == "core"
-        );
-        if has_extern_core && !is_root_crate_shadowed(anchor, file_scope, "core") {
-            return Some(preferred.to_string());
+        // In Edition 2015, `#![no_std]` crates (`EnvTier::NoStd`) inject `core` implicitly (and
+        // `extern crate core;` is actually rejected as a duplicate `E0259`), whereas `Std` /
+        // `ConditionalNoStd` crates require an explicit `extern crate core;`.
+        let core_available = matches!(nctx.effective_env_tier, EnvTier::NoStd { .. })
+            || matches!(
+                file_scope.bindings.get("core"),
+                Some(ScopeBinding::Use(p)) if p == "core"
+            );
+        if core_available {
+            let shadowed = is_root_crate_shadowed_with_prefix(
+                anchor,
+                frag_node,
+                inter_hosts,
+                file_scope,
+                "core",
+            );
+            return Some(if shadowed {
+                format!("::{preferred}")
+            } else {
+                preferred.to_string()
+            });
         }
         return (nctx.effective_env_tier == EnvTier::Std && std_mod.starts_with("std")).then(
             || {
-                if is_root_crate_shadowed(anchor, file_scope, "std") {
+                if is_root_crate_shadowed_with_prefix(
+                    anchor,
+                    frag_node,
+                    inter_hosts,
+                    file_scope,
+                    "std",
+                ) {
                     format!("::{std_mod}")
                 } else {
                     std_mod.to_string()
@@ -434,7 +457,8 @@ pub(crate) fn qualify_root_mod(
         );
     }
 
-    let shadowed = is_root_crate_shadowed(anchor, file_scope, root_crate);
+    let shadowed =
+        is_root_crate_shadowed_with_prefix(anchor, frag_node, inter_hosts, file_scope, root_crate);
     if shadowed {
         Some(format!("::{preferred}"))
     } else {
@@ -444,6 +468,38 @@ pub(crate) fn qualify_root_mod(
 
 fn binding_shadows_root_crate(binding: &ScopeBinding, root_crate: &str) -> bool {
     !matches!(binding, ScopeBinding::Use(p) if p == root_crate)
+}
+
+fn is_root_crate_shadowed_with_prefix(
+    anchor: &SyntaxNode,
+    fragment_node: Option<&SyntaxNode>,
+    intermediate_hosts: &[SyntaxNode],
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    root_crate: &str,
+) -> bool {
+    let prefix_nodes = fragment_node
+        .into_iter()
+        .chain(intermediate_hosts.iter().rev());
+    for frag_start in prefix_nodes {
+        for anc in frag_start.ancestors() {
+            match anc.kind() {
+                SyntaxKind::STMT_LIST => {
+                    let block_scope =
+                        crate::scope::summarize_source_file_scopes(&anc, "__frag_block", None);
+                    if block_scope
+                        .bindings
+                        .get(root_crate)
+                        .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+                    {
+                        return true;
+                    }
+                }
+                SyntaxKind::MODULE => return true,
+                _ => {}
+            }
+        }
+    }
+    is_root_crate_shadowed(anchor, file_scope, root_crate)
 }
 
 fn is_root_crate_shadowed(

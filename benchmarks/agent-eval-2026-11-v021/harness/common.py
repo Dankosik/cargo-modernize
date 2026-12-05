@@ -73,7 +73,7 @@ CARGO_MODERNIZE_SUFFIX = (
 )
 
 _CARGO_MODERNIZE_CMD_RE = re.compile(
-    r"(?:^|[;&|(\s`'\"])(?:/[^\s'\"]*/)?cargo(?:-|\s+)modernize\b([^\n;&|]*)"
+    r"(?:^|[;&|(\s`'\"])(?:/[^\s'\"]*/)?cargo(?:-|\s+)modernize(?=$|[\s;&|)'\"`])([^\n;&|]*)"
 )
 
 
