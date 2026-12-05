@@ -794,12 +794,44 @@ fn emit_cstr_from_bytes_call(
         return;
     };
     let repl = format!("c\"{body}\"");
-    let mut eb = ctx
-        .emit(ast_utils::non_attr_range(emit_node), Some(repl))
-        .const_ok(true);
+    let emit_range = ast_utils::non_attr_range(emit_node);
+    let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
+    let mut notes = Vec::new();
     if res != Tri::Yes {
+        notes.push("verify `CStr` resolves to `core::ffi::CStr`".to_string());
+    }
+    if expected_fn == "from_bytes_with_nul_unchecked" && emit_node.kind() != SyntaxKind::BLOCK_EXPR
+    {
+        let inside_unsafe = emit_node.ancestors().any(|anc| {
+            (anc.kind() == SyntaxKind::BLOCK_EXPR
+                && anc
+                    .children_with_tokens()
+                    .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+                || (anc.kind() == SyntaxKind::FN
+                    && anc
+                        .children_with_tokens()
+                        .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+        });
+        if inside_unsafe {
+            notes.push(
+                "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`"
+                    .to_string(),
+            );
+        }
+    }
+    if let Some((lc, segs)) = extract_path_segments(qual.syntax())
+        && !lc
+        && let Some(lead) = segs.first().map(String::as_str)
+        && !matches!(lead, "std" | "core")
+        && super::import_may_become_unused(emit_node, lead, emit_range, segs.len() >= 2, |_| false)
+    {
+        notes.push(format!(
+            "replacing `CStr::{expected_fn}` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
+        ));
+    }
+    if !notes.is_empty() {
         eb = eb
-            .downgrade_to_check("verify `CStr` resolves to `core::ffi::CStr`")
+            .downgrade_to_check(notes.join("; "))
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
@@ -1051,12 +1083,7 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if !args.is_empty()
-        || !matches!(
-            strip_raw_ident(m.text()),
-            "into_owned" | "to_owned" | "to_string"
-        )
-    {
+    if !args.is_empty() || !matches!(strip_raw_ident(m.text()), "into_owned" | "to_string") {
         return;
     }
     let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
@@ -1783,12 +1810,27 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ) {
         return;
     }
-    if !ctx.is_str_primitive_unshadowed(fn_name, n) {
+    let source_res = ctx.resolves_to(qual.syntax(), &["core::str", "std::str"]);
+    if source_res == Tri::No {
+        ctx.reject(n, "`std::str` / `core::str` is shadowed in scope");
+        return;
+    }
+    let target_res = ctx.is_str_primitive_unshadowed(fn_name, n);
+    if target_res == Tri::No {
         ctx.reject(n, "`str` is shadowed by a local or foreign item in scope");
         return;
     }
-    ctx.emit(qual.syntax().text_range(), Some("str".to_string()))
+    let mut eb = ctx
+        .emit(qual.syntax().text_range(), Some("str".to_string()))
         .replacement_kind(ReplacementKind::Path);
+    if source_res != Tri::Yes || target_res != Tri::Yes {
+        eb = eb
+            .downgrade_to_check(
+                "opaque glob import in scope; verify `std::str`/`core::str` and primitive `str` are not shadowed",
+            )
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================

@@ -69,7 +69,9 @@ pub(crate) fn run_fix_mode(
     })?;
 
     let mut summary = FixSummary::default();
-    let mut originals: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+    // Maps each modified canonical path to `(original_bytes, last_written_bytes)` so rollback
+    // restores the original contents without silently clobbering concurrent external edits.
+    let mut originals: BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)> = BTreeMap::new();
     let mut deferred_files: BTreeSet<PathBuf> = BTreeSet::new();
 
     // Pass 1 operates directly on the already-filtered `initial_findings`.
@@ -89,9 +91,18 @@ pub(crate) fn run_fix_mode(
     summary.remaining_deferred = pass1.deferred_count;
 
     // Follow-up passes (2..=MAX_FIX_PASSES) resolve leaf-first deferred nested edits on only the
-    // files that had deferred edits (skipped in `--dry-run`, `--limit`, or `--diff` mode so
-    // diff line coordinates are never exceeded).
-    if !opts.dry_run && !opts.has_limit && !opts.has_diff {
+    // files that had deferred edits. Skipped in `--dry-run`, `--limit`, `--diff`, when
+    // `--clippy-messages` was supplied (Pass 1 shifts byte ranges, making the pre-fix Clippy JSON
+    // index stale), or when Pass 1 modified a `Cargo.toml` (which would leave `WorkspaceModel` stale).
+    let touched_manifest = originals
+        .keys()
+        .any(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"));
+    if !opts.dry_run
+        && !opts.has_limit
+        && !opts.has_diff
+        && clippy_index.is_none()
+        && !touched_manifest
+    {
         for pass_num in 2..=MAX_FIX_PASSES {
             if deferred_files.is_empty() {
                 break;
@@ -169,7 +180,7 @@ fn apply_pass(
     opts: FixOptions,
     count_skipped: bool,
     summary: &mut FixSummary,
-    originals: &mut BTreeMap<PathBuf, Vec<u8>>,
+    originals: &mut BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<PassOutcome, ModernizeError> {
     let mut eligible: Vec<&WorkspaceFinding> = Vec::new();
     for f in findings {
@@ -286,8 +297,12 @@ fn apply_pass(
         if file_applied > 0 {
             applied_in_pass += file_applied;
             if !opts.dry_run {
-                originals.entry(canon_target.clone()).or_insert(raw_bytes);
-                write_file_atomically(&canon_target, updated.as_bytes())?;
+                let updated_bytes = updated.into_bytes();
+                write_file_atomically(&canon_target, &updated_bytes)?;
+                originals
+                    .entry(canon_target)
+                    .and_modify(|(_, last_written)| *last_written = updated_bytes.clone())
+                    .or_insert((raw_bytes, updated_bytes));
             }
         }
     }
@@ -406,10 +421,31 @@ fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), ModernizeError
     Ok(())
 }
 
-fn rollback_files(originals: &BTreeMap<PathBuf, Vec<u8>>) -> Result<(), ModernizeError> {
+fn rollback_files(originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>) -> Result<(), ModernizeError> {
     let mut first_err: Option<ModernizeError> = None;
-    for (path, bytes) in originals {
-        if let Err(err) = write_file_atomically(path, bytes)
+    for (path, (orig_bytes, expected_written)) in originals {
+        match fs::read(path) {
+            Ok(current) if current != *expected_written => {
+                if first_err.is_none() {
+                    first_err = Some(ModernizeError::Workspace(format!(
+                        "refusing to roll back `{}` because its contents changed externally after `--fix` wrote it",
+                        path.display()
+                    )));
+                }
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(ModernizeError::io(
+                        format!("failed to verify `{}` before rollback", path.display()),
+                        e,
+                    ));
+                }
+                continue;
+            }
+        }
+        if let Err(err) = write_file_atomically(path, orig_bytes)
             && first_err.is_none()
         {
             first_err = Some(err);
@@ -422,7 +458,7 @@ fn rollback_files(originals: &BTreeMap<PathBuf, Vec<u8>>) -> Result<(), Moderniz
 }
 
 fn rollback_on_fix_error(
-    originals: &BTreeMap<PathBuf, Vec<u8>>,
+    originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
     primary: ModernizeError,
 ) -> ModernizeError {
     if originals.is_empty() {
@@ -442,7 +478,7 @@ fn rollback_on_fix_error(
 
 fn verify_or_rollback(
     ws: &WorkspaceModel,
-    originals: &BTreeMap<PathBuf, Vec<u8>>,
+    originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<(), ModernizeError> {
     let output = Command::new("cargo")
         .args(["check", "--manifest-path"])

@@ -453,11 +453,50 @@ fn is_root_crate_shadowed(
 ) -> bool {
     use crate::syntax_adapter::ast::HasName;
     let mut chain = Vec::new();
+    let mut hit_module = false;
     for anc in anchor.ancestors() {
-        if let Some(m) = ast::Module::cast(anc)
-            && let Some(nm) = m.name().and_then(|n| n.ident_token())
-        {
-            chain.push(crate::syntax_adapter::strip_raw_ident(nm.text()).to_string());
+        match anc.kind() {
+            SyntaxKind::STMT_LIST if !hit_module => {
+                // Check block-local items/renames (`mod std {}`, `use foo as std;`, `struct std;`, etc.)
+                // using the same scope collector as `scope/resolve.rs` so `use std::iter::repeat;` does
+                // not falsely appear to shadow `std`.
+                let has_scope_items = anc.children().any(|c| {
+                    matches!(
+                        c.kind(),
+                        SyntaxKind::USE
+                            | SyntaxKind::EXTERN_CRATE
+                            | SyntaxKind::MODULE
+                            | SyntaxKind::STRUCT
+                            | SyntaxKind::ENUM
+                            | SyntaxKind::UNION
+                            | SyntaxKind::TRAIT
+                            | SyntaxKind::TYPE_ALIAS
+                            | SyntaxKind::FN
+                            | SyntaxKind::CONST
+                            | SyntaxKind::STATIC
+                    )
+                });
+                if has_scope_items {
+                    let block_scope =
+                        crate::scope::summarize_source_file_scopes(&anc, "__block", None);
+                    if block_scope
+                        .bindings
+                        .get(root_crate)
+                        .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+                    {
+                        return true;
+                    }
+                }
+            }
+            SyntaxKind::MODULE => {
+                hit_module = true;
+                if let Some(m) = ast::Module::cast(anc)
+                    && let Some(nm) = m.name().and_then(|n| n.ident_token())
+                {
+                    chain.push(crate::syntax_adapter::strip_raw_ident(nm.text()).to_string());
+                }
+            }
+            _ => {}
         }
     }
     chain.reverse();
@@ -480,10 +519,33 @@ fn is_root_crate_shadowed(
                 return true;
             }
         } else {
-            break;
+            // Inline `mod` inside a function body is not indexed in `inline_children`:
+            // conservatively treat the root crate as potentially shadowed so callers use `::root`.
+            return true;
         }
     }
     false
+}
+
+/// Returns `true` when a qualified stdlib macro path (`std::vec`, `::core::assert_eq`, `alloc::vec`)
+/// cannot have its root crate shadowed at `anchor`.
+pub(crate) fn is_macro_root_unshadowed(
+    macro_path: &str,
+    anchor: &SyntaxNode,
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+) -> bool {
+    let trimmed = macro_path.trim();
+    if trimmed.starts_with("::") {
+        return true;
+    }
+    let Some(root) = trimmed.split("::").next().map(str::trim) else {
+        return false;
+    };
+    let root = crate::syntax_adapter::strip_raw_ident(root);
+    if !matches!(root, "std" | "core" | "alloc") {
+        return false;
+    }
+    !is_root_crate_shadowed(anchor, file_scope, root)
 }
 
 /// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:

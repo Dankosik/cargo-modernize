@@ -38,3 +38,20 @@ pub mod shadowed_str {
         std::str::from_utf8(bytes)
     }
 }
+
+pub mod shadowed_core {
+    mod core {
+        pub mod str {
+            pub const fn from_utf8(_b: &[u8]) -> Result<&'static ::core::primitive::str, ()> {
+                Ok("fixture")
+            }
+        }
+    }
+
+    pub const fn negative_shadowed_core() -> usize {
+        match core::str::from_utf8(b"x") {
+            Ok(s) => s.len(),
+            Err(()) => 0,
+        }
+    }
+}

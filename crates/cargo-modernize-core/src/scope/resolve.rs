@@ -201,6 +201,11 @@ impl ResolveCtx<'_> {
             for mod_name in enclosing_module_chain.iter().rev() {
                 cur = cur.and_then(|m| m.inline_children.get(mod_name).cloned());
             }
+            if cur.is_none() {
+                // Inline `mod` declared inside a function/block body is not part of `file_scope.inline_children`;
+                // never fall back to `file_scope` (which would leak outer imports and ignore inner shadowing).
+                return Res::Unknown;
+            }
             cur
         };
         let current_mod = start_mod.as_ref().unwrap_or(self.file_scope);
@@ -217,6 +222,7 @@ impl ResolveCtx<'_> {
                 block_key,
                 Some(Arc::clone(current_mod)),
                 None,
+                false,
             );
             if let Some(binding) = block_summary.bindings.get(first) {
                 if shadowed_by_block_glob {
@@ -246,16 +252,23 @@ impl ResolveCtx<'_> {
             return Res::Unknown;
         }
 
-        self.resolve_prelude_or_external(first, rest)
+        self.resolve_prelude_or_external(first, rest, current_mod.has_no_implicit_prelude)
     }
 
-    fn resolve_prelude_or_external(&self, first: &str, rest: &[&str]) -> Res {
-        if let Some(prelude_path) = lookup_prelude_item(
-            first,
-            self.file_ctx.edition,
-            self.effective_env_tier,
-            self.effective_msrv,
-        ) {
+    fn resolve_prelude_or_external(
+        &self,
+        first: &str,
+        rest: &[&str],
+        no_implicit_prelude: bool,
+    ) -> Res {
+        if !no_implicit_prelude
+            && let Some(prelude_path) = lookup_prelude_item(
+                first,
+                self.file_ctx.edition,
+                self.effective_env_tier,
+                self.effective_msrv,
+            )
+        {
             let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
             let mut full = String::with_capacity(prelude_path.len() + tail_len);
             full.push_str(prelude_path);
@@ -899,7 +912,7 @@ impl ResolveCtx<'_> {
         if let Some(found) = self.lookup_in_module(segs, defining_mod, depth, visited) {
             return found;
         }
-        self.resolve_prelude_or_external(first, rest)
+        self.resolve_prelude_or_external(first, rest, defining_mod.has_no_implicit_prelude)
     }
 }
 

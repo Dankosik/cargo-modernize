@@ -25,6 +25,7 @@ use crate::scope::{
     resolve_path_at_in_context, summarize_source_file_scopes,
 };
 use crate::sugg::ReplacementKind;
+use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
     AstNode, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, strip_raw_ident,
@@ -1093,9 +1094,10 @@ impl<'a> RuleCtx<'a> {
         }
     }
 
-    /// Returns `true` when bare `str::<fn_name>` resolves cleanly to the primitive `str` or
-    /// `core::str` / `std::str` (i.e. `str` is not shadowed by a local module/type or foreign import).
-    pub(crate) fn is_str_primitive_unshadowed(&self, fn_name: &str, at_node: &SyntaxNode) -> bool {
+    /// Returns `Tri::Yes` when bare `str::<fn_name>` resolves cleanly to the primitive `str` or
+    /// `core::str` / `std::str`, `Tri::No` when `str` is shadowed by a local module/type or foreign
+    /// import, and `Tri::Unknown` when an opaque glob import in scope may shadow it.
+    pub(crate) fn is_str_primitive_unshadowed(&self, fn_name: &str, at_node: &SyntaxNode) -> Tri {
         let (effective_env_tier, effective_msrv) =
             self.coord
                 .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
@@ -1116,10 +1118,14 @@ impl<'a> RuleCtx<'a> {
                 let bare = format!("str::{fn_name}");
                 let core_p = format!("core::str::{fn_name}");
                 let std_p = format!("std::str::{fn_name}");
-                actual == bare || actual == core_p || actual == std_p
+                if actual == bare || actual == core_p || actual == std_p {
+                    Tri::Yes
+                } else {
+                    Tri::No
+                }
             }
-            Res::Unknown => true,
-            Res::Local => false,
+            Res::Unknown => Tri::Unknown,
+            Res::Local => Tri::No,
         }
     }
 
@@ -1136,6 +1142,14 @@ impl<'a> RuleCtx<'a> {
         };
         let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
+        if matches!(
+            ident,
+            "size_of" | "size_of_val" | "align_of" | "align_of_val" | "drop"
+        ) && (is_bound_as_local_value(ident, at_node)
+            || (anchor != at_node && is_bound_as_local_value(ident, anchor)))
+        {
+            return Tri::No;
+        }
         match resolve_path_at_in_context(
             false,
             &[ident],
@@ -1210,6 +1224,105 @@ pub(crate) fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
     crate::syntax_adapter::pat_green_introduces_ident(pat, ident)
 }
 
+/// Returns `true` when `ident` is introduced as a local value binding (`let`, function/closure
+/// parameter, `for`, `match` arm, or `if let`/`while let` pattern) enclosing `at_node`.
+pub(crate) fn is_bound_as_local_value(ident: &str, at_node: &SyntaxNode) -> bool {
+    let site_start = at_node.text_range().start();
+    let mut cur = at_node.clone();
+    while let Some(parent) = cur.parent() {
+        match parent.kind() {
+            SyntaxKind::STMT_LIST => {
+                let limit = cur.text_range().start().min(site_start);
+                for stmt in parent.children() {
+                    if stmt.text_range().start() >= limit {
+                        break;
+                    }
+                    if let Some(ls) = ast::LetStmt::cast(stmt)
+                        && ls
+                            .pat()
+                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    {
+                        return true;
+                    }
+                }
+            }
+            SyntaxKind::FN => {
+                if let Some(func) = ast::Fn::cast(parent.clone())
+                    && let Some(pl) = func.param_list()
+                    && pl.params().any(|p| {
+                        p.pat()
+                            .is_some_and(|pat| pat_introduces_ident(pat.syntax(), ident))
+                    })
+                {
+                    return true;
+                }
+                break;
+            }
+            SyntaxKind::CLOSURE_EXPR => {
+                if let Some(cl) = ast::ClosureExpr::cast(parent.clone())
+                    && let Some(pl) = cl.param_list()
+                    && pl.params().any(|p| {
+                        p.pat()
+                            .is_some_and(|pat| pat_introduces_ident(pat.syntax(), ident))
+                    })
+                {
+                    return true;
+                }
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(fe) = ast::ForExpr::cast(parent.clone())
+                    && fe.loop_body().is_some_and(|b| b.syntax() == &cur)
+                    && fe
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                {
+                    return true;
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                if let Some(ma) = ast::MatchArm::cast(parent.clone())
+                    && ma
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    && ma.pat().is_none_or(|p| p.syntax() != &cur)
+                {
+                    return true;
+                }
+            }
+            SyntaxKind::IF_EXPR => {
+                if let Some(ie) = ast::IfExpr::cast(parent.clone())
+                    && ie.then_branch().is_some_and(|b| b.syntax() == &cur)
+                    && let Some(cond) = ie.condition()
+                    && cond.syntax().descendants().any(|d| {
+                        ast::LetExpr::cast(d)
+                            .and_then(|le| le.pat())
+                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    })
+                {
+                    return true;
+                }
+            }
+            SyntaxKind::WHILE_EXPR => {
+                if let Some(we) = ast::WhileExpr::cast(parent.clone())
+                    && we.loop_body().is_some_and(|b| b.syntax() == &cur)
+                    && let Some(cond) = we.condition()
+                    && cond.syntax().descendants().any(|d| {
+                        ast::LetExpr::cast(d)
+                            .and_then(|le| le.pat())
+                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    })
+                {
+                    return true;
+                }
+            }
+            SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST => break,
+            _ => {}
+        }
+        cur = parent;
+    }
+    false
+}
+
 /// Checks whether eliminating the reference to `ident` at `site` (covering `excluded_range`,
 /// plus any sibling references ignored by `ignore_token`) may leave a `use` import of `ident`
 /// unused in its declaring block/module (which breaks `-D warnings` CI under `--fix`).
@@ -1258,6 +1371,12 @@ pub(crate) fn import_may_become_unused(
             {
                 continue;
             }
+            if tok
+                .prev_token()
+                .is_some_and(|pt| pt.kind() == SyntaxKind::COLON2)
+            {
+                continue;
+            }
             if require_path_qualifier {
                 // Inside a macro token tree, only treat `ident::` as a module path use.
                 let followed_by_cc = tok
@@ -1277,6 +1396,16 @@ pub(crate) fn import_may_become_unused(
                 gp.kind(),
                 SyntaxKind::FIELD_EXPR | SyntaxKind::METHOD_CALL_EXPR
             ) {
+                continue;
+            }
+            if gp.kind() == SyntaxKind::PATH_SEGMENT
+                && gp
+                    .parent()
+                    .and_then(ast::Path::cast)
+                    .is_some_and(|p| p.qualifier().is_some())
+            {
+                // A non-leading path segment (e.g. `Poll` in `core::task::Poll::Ready`) does not
+                // keep a local `use core::task::Poll;` import alive.
                 continue;
             }
             if require_path_qualifier {

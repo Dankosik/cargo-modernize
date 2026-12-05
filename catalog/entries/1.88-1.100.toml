@@ -73,10 +73,10 @@ requires = ["1.98::lib::bool_to_result"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify condition is `bool` (not a custom `Not<Output = bool>` on negated `if !x`), eager `ok_or` has no side effects, and moving/dropping any captured local error inside `ok_or_else(|| e)` at call time is acceptable"
+check = "verify condition is `bool` (not a custom `Not<Output = bool>` on negated `if !x`), temporaries in `cond` (e.g. `RefCell::borrow()` / `Mutex::lock()` guards) are not extended across `ok_or_else`, eager `ok_or` has no side effects, and moving/dropping any captured local error inside `ok_or_else(|| e)` at call time is acceptable"
 verified-by = "build"
 semver = "none"
-keep-when = "early return (`if !cond { return Err(e); }`) or multi-statement error handling is clearer, `!cond` uses a custom `Not<Output = bool>`, or a local `Drop` error value must stay alive past the `if` on the `Ok(())` branch"
+keep-when = "early return (`if !cond { return Err(e); }`) or multi-statement error handling is clearer, `!cond` uses a custom `Not<Output = bool>`, `cond` holds a temporary borrow/lock guard (`RefCell`/`Mutex`) that must drop before evaluating the error branch, or a local `Drop` error value must stay alive past the `if` on the `Ok(())` branch"
 before-example = """
 let res = if is_valid { Ok(()) } else { Err("invalid") };
 let res2 = if is_valid { Ok(()) } else { Err(make_err()) };
@@ -87,8 +87,8 @@ let res2 = is_valid.ok_or_else(|| make_err());
 """
 [entry.behavior]
 evaluation = "`ok_or(err)` evaluates `err` eagerly even when `cond` is `true`; `ok_or_else(|| err)` keeps evaluation lazy"
-drop-order = "both `ok_or(e)` and `ok_or_else(|| e)` move an owned local `e` into the call/closure and drop it immediately on `Ok(())` rather than at enclosing block exit"
-panic-overflow = "eager `ok_or(err)` would panic even when `cond` is `true`; the detector restricts `ok_or` to pure literals/unit variants and emits `ok_or_else` otherwise"
+drop-order = "temporaries created in `cond` (such as `RefCell::borrow()` or `Mutex::lock()` guards) stay alive across the entire `ok_or`/`ok_or_else` call instead of dropping before `else` (risking `BorrowMutError` panic or `Mutex` deadlock/panic); additionally, both `ok_or(e)` and `ok_or_else(|| e)` move an owned local `e` into the call/closure and drop it immediately on `Ok(())` rather than at enclosing block exit"
+panic-overflow = "eager `ok_or(err)` would panic even when `cond` is `true` (and user unit structs/variants may implement `Drop`), so the detector restricts `ok_or` to pure literals and known stdlib `Copy` unit values, emitting `ok_or_else` otherwise"
 evaluation-count = "same when using `ok_or_else`; eager `ok_or` evaluates `err` unconditionally"
 type-inference = "may require type annotation if error type was inferred from surrounding context, and negated `if !x` requires `x: bool` rather than custom `Not<Output = bool>`"
 const-eval = "not const-fn; skipped in const contexts"

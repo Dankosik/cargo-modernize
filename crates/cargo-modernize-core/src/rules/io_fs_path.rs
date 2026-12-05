@@ -434,7 +434,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 if let Some((lc, segs)) = extract_path_segments(imported_node)
                     && !lc
                     && let Some(lead) = segs.first().map(String::as_str)
-                    && !matches!(lead, "std" | "core" | "atty")
+                    && !matches!(lead, "std" | "core")
                     && import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
                 {
                     let msg = format!(
@@ -554,8 +554,23 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let target_indent = ctx.line_indent(n);
     let err_txt = sugg::reindent_node(&args[1], target_indent, ctx);
     let repl = format!("{}::other({err_txt})", qual.syntax().text());
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+    let emit_range = ast_utils::non_attr_range(n);
+    let mut eb = ctx
+        .emit(emit_range, Some(repl))
         .preserved_holes(vec![args[1].text_range()]);
+    if let Some((lc, segs)) = extract_path_segments(&kind_arg)
+        && !lc
+        && let Some(lead) = segs.first().map(String::as_str)
+        && !matches!(lead, "std" | "core")
+        && import_may_become_unused(n, lead, emit_range, segs.len() >= 2, |_| false)
+    {
+        eb = eb
+            .downgrade_to_check(format!(
+                "removing `ErrorKind::Other` may leave imported `{lead}` unused under `-D warnings`"
+            ))
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================

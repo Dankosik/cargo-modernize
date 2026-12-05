@@ -129,3 +129,23 @@ pub fn negative_reversed_method_if_else(s: &str) -> Result<(), &'static str> {
         Ok(())
     }
 }
+
+pub struct DropUnitErr;
+impl Drop for DropUnitErr {
+    fn drop(&mut self) {}
+}
+
+pub fn positive_drop_unit_struct_is_lazy(ok: bool) -> Result<(), DropUnitErr> {
+    if ok { Ok(()) } else { Err(DropUnitErr) } //~ bool-ok-or
+}
+
+pub fn negative_temp_guard_refcell(c: &core::cell::RefCell<bool>) -> Result<(), bool> {
+    if *c.borrow() {
+        Ok(())
+    } else {
+        Err({
+            *c.borrow_mut() = true;
+            false
+        })
+    }
+}

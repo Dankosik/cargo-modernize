@@ -404,6 +404,14 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                                 .to_string(),
                         );
                     }
+                    if solo_unsafe_block.is_some()
+                        && !box_arg_provably_safe_outside_unsafe(&box_args[0], n)
+                    {
+                        notes.push(
+                            "verify the inner `Box` expression does not itself require `unsafe` before removing the enclosing `unsafe` block"
+                                .to_string(),
+                        );
+                    }
                     if let Some(lead) = non_null_import_may_become_unused(qual.syntax(), emit_node)
                     {
                         notes.push(format!(
@@ -503,6 +511,17 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             }
         }
     }
+}
+
+fn box_arg_provably_safe_outside_unsafe(arg: &SyntaxNode, at_node: &SyntaxNode) -> bool {
+    let peeled = ast_utils::peel_parens(arg);
+    if peeled.kind() == SyntaxKind::PATH_EXPR
+        && let Some((false, segs)) = extract_path_segments(&peeled)
+        && segs.len() == 1
+    {
+        return super::is_bound_as_local_value(&segs[0], at_node);
+    }
+    false
 }
 
 fn sole_unsafe_block_enclosing(expr: &SyntaxNode) -> Option<SyntaxNode> {
@@ -913,6 +932,11 @@ fn check_size_of_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         return;
     }
+    let source_res = ctx.resolves_to(qual.syntax(), &["core::mem", "std::mem"]);
+    if source_res == Tri::No {
+        ctx.reject(n, "`std::mem` / `core::mem` is shadowed in scope");
+        return;
+    }
     if ctx.is_unshadowed_prelude(fn_name, n) != Tri::Yes {
         return;
     }
@@ -925,7 +949,15 @@ fn check_size_of_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let prefix = format!("{}::", qual.syntax().text());
     if let Some(stripped) = call_text.strip_prefix(&prefix) {
-        ctx.emit(span, Some(stripped.to_string()));
+        let mut eb = ctx.emit(span, Some(stripped.to_string()));
+        if source_res != Tri::Yes {
+            eb = eb
+                .downgrade_to_check(
+                    "opaque glob import in scope; verify `std::mem`/`core::mem` is not shadowed",
+                )
+                .verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
     }
 }
 
@@ -966,14 +998,20 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(ffi_prefix) = sugg::qualify_root_mod(ctx, n, "core::ffi", std_fallback) else {
         return;
     };
-    let match_prefix = |p: &ast::Path| -> Option<(TextRange, Option<String>)> {
-        let (_leading, segs) = extract_path_segments(p.syntax())?;
+    let match_prefix = |p: &ast::Path| -> Option<(bool, SyntaxNode, TextRange, Option<String>)> {
+        let (leading, segs) = extract_path_segments(p.syntax())?;
         match segs.as_slice() {
             [a, b, c] if a == "std" && b == "os" && c == "raw" => {
-                Some((p.syntax().text_range(), None))
+                Some((leading, p.syntax().clone(), p.syntax().text_range(), None))
             }
             [a, b, c, item] if a == "std" && b == "os" && c == "raw" => {
-                Some((p.qualifier()?.syntax().text_range(), Some(item.clone())))
+                let q = p.qualifier()?;
+                Some((
+                    leading,
+                    q.syntax().clone(),
+                    q.syntax().text_range(),
+                    Some(item.clone()),
+                ))
             }
             _ => None,
         }
@@ -983,11 +1021,29 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
             return;
         }
-        if let Some((qual_range, Some(item))) = match_prefix(&path)
+        if let Some((leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
             && C_FFI_TYPE_NAMES.contains(&item.as_str())
         {
-            ctx.emit(qual_range, Some(ffi_prefix))
+            let source_res = if leading {
+                Tri::Yes
+            } else {
+                ctx.resolves_to(&prefix_node, &["std::os::raw"])
+            };
+            if source_res == Tri::No {
+                ctx.reject(n, "`std::os::raw` is shadowed in scope");
+                return;
+            }
+            let mut eb = ctx
+                .emit(qual_range, Some(ffi_prefix))
                 .replacement_kind(ReplacementKind::Path);
+            if source_res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check(
+                        "opaque glob import in scope; verify `std::os::raw` is not shadowed",
+                    )
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
         return;
     }
@@ -996,17 +1052,35 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = ut.path() else { return };
-    let Some((prefix_range, leaf_opt)) = match_prefix(&path) else {
+    let Some((leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
         return;
     };
+    let source_res = if leading {
+        Tri::Yes
+    } else {
+        ctx.resolves_to(&prefix_node, &["std::os::raw"])
+    };
+    if source_res == Tri::No {
+        ctx.reject(n, "`std::os::raw` is shadowed in scope");
+        return;
+    }
 
     if let Some(leaf) = leaf_opt {
         if ut.use_tree_list().is_none()
             && ut.star_token().is_none()
             && C_FFI_TYPE_NAMES.contains(&leaf.as_str())
         {
-            ctx.emit(prefix_range, Some(ffi_prefix))
+            let mut eb = ctx
+                .emit(prefix_range, Some(ffi_prefix))
                 .replacement_kind(ReplacementKind::Path);
+            if source_res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check(
+                        "opaque glob import in scope; verify `std::os::raw` is not shadowed",
+                    )
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
     } else if let Some(list) = ut.use_tree_list() {
         let mut saw_any = false;
@@ -1022,8 +1096,17 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     })
         });
         if saw_any && all_valid {
-            ctx.emit(prefix_range, Some(ffi_prefix))
+            let mut eb = ctx
+                .emit(prefix_range, Some(ffi_prefix))
                 .replacement_kind(ReplacementKind::Path);
+            if source_res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check(
+                        "opaque glob import in scope; verify `std::os::raw` is not shadowed",
+                    )
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
     } else if ut.star_token().is_some() {
         ctx.emit(prefix_range, Some(ffi_prefix))
@@ -1628,7 +1711,7 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let Some(path) = ut.path() else { return };
-        let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+        let Some((lc, segs)) = extract_path_segments(path.syntax()) else {
             return;
         };
         let leaf = match segs
@@ -1640,6 +1723,20 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ["std" | "core", "future", item @ ("Future" | "IntoFuture")] => *item,
             _ => return,
         };
+        let targets: &[&str] = if leaf == "Future" {
+            &["core::future::Future", "std::future::Future"]
+        } else {
+            &["core::future::IntoFuture", "std::future::IntoFuture"]
+        };
+        let source_res = if lc {
+            Tri::Yes
+        } else {
+            ctx.resolves_to(path.syntax(), targets)
+        };
+        if source_res == Tri::No {
+            ctx.reject(n, format!("`std::future::{leaf}` is shadowed in scope"));
+            return;
+        }
         if ctx.is_unshadowed_prelude(leaf, n) != Tri::Yes {
             ctx.reject(
                 n,
@@ -1677,8 +1774,17 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             node_range
         };
-        ctx.emit(span, Some(String::new()))
+        let mut eb = ctx
+            .emit(span, Some(String::new()))
             .replacement_kind(ReplacementKind::RawTokens);
+        if source_res != Tri::Yes {
+            eb = eb
+                .downgrade_to_check(format!(
+                    "opaque glob import in scope; verify `std::future::{leaf}` is not shadowed"
+                ))
+                .verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
         return;
     }
 
@@ -1689,7 +1795,7 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
         return;
     }
-    let Some((_lc, segs)) = extract_path_segments(n) else {
+    let Some((lc, segs)) = extract_path_segments(n) else {
         return;
     };
     let leaf = match segs
@@ -1701,6 +1807,20 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ["std" | "core", "future", item @ ("Future" | "IntoFuture")] => *item,
         _ => return,
     };
+    let targets: &[&str] = if leaf == "Future" {
+        &["core::future::Future", "std::future::Future"]
+    } else {
+        &["core::future::IntoFuture", "std::future::IntoFuture"]
+    };
+    let source_res = if lc {
+        Tri::Yes
+    } else {
+        ctx.resolves_to(n, targets)
+    };
+    if source_res == Tri::No {
+        ctx.reject(n, format!("`std::future::{leaf}` is shadowed in scope"));
+        return;
+    }
     if ctx.is_unshadowed_prelude(leaf, n) != Tri::Yes {
         ctx.reject(n, format!("`{leaf}` is shadowed in scope"));
         return;
@@ -1713,8 +1833,17 @@ fn check_future_prelude(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         path.syntax().text_range().start(),
         leaf_name_ref.syntax().text_range().end(),
     );
-    ctx.emit(replace_span, Some(leaf.to_string()))
+    let mut eb = ctx
+        .emit(replace_span, Some(leaf.to_string()))
         .replacement_kind(ReplacementKind::Path);
+    if source_res != Tri::Yes {
+        eb = eb
+            .downgrade_to_check(format!(
+                "opaque glob import in scope; verify `std::future::{leaf}` is not shadowed"
+            ))
+            .verified_by(VerifiedBy::Build);
+    }
+    let _ = eb;
 }
 
 // ============================================================================

@@ -52,6 +52,8 @@ pub struct ModuleScopeSummary {
     pub(crate) inline_children: FxHashMap<String, Arc<ModuleScopeSummary>>,
     /// Out-of-line `mod child;` module names declared inside this scope (including inside macros like `cfg_if!`).
     pub(crate) out_of_line_mods: FxHashSet<String>,
+    /// True when `#![no_implicit_prelude]` / `#[no_implicit_prelude]` is active on this scope or an inline ancestor.
+    pub(crate) has_no_implicit_prelude: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +169,13 @@ pub(crate) fn summarize_source_file_scopes(
     file_scope_key: &str,
     external_parent_key: Option<String>,
 ) -> Arc<ModuleScopeSummary> {
-    build_scope_summary_recursive(root, file_scope_key.to_string(), None, external_parent_key)
+    build_scope_summary_recursive(
+        root,
+        file_scope_key.to_string(),
+        None,
+        external_parent_key,
+        false,
+    )
 }
 
 pub(super) fn build_scope_summary_recursive(
@@ -175,8 +183,14 @@ pub(super) fn build_scope_summary_recursive(
     scope_key: String,
     inline_parent: Option<Arc<ModuleScopeSummary>>,
     external_parent_key: Option<String>,
+    forced_no_implicit_prelude: bool,
 ) -> Arc<ModuleScopeSummary> {
     let raw = scan_scope_node(container);
+    let has_no_implicit_prelude = forced_no_implicit_prelude
+        || raw.has_no_implicit_prelude
+        || inline_parent
+            .as_ref()
+            .is_some_and(|p| p.has_no_implicit_prelude);
     if raw.inline_mods.is_empty() {
         return Arc::new(ModuleScopeSummary {
             scope_key,
@@ -191,6 +205,7 @@ pub(super) fn build_scope_summary_recursive(
             external_parent_key,
             inline_children: FxHashMap::default(),
             out_of_line_mods: raw.out_of_line_mods,
+            has_no_implicit_prelude,
         });
     }
 
@@ -209,16 +224,18 @@ pub(super) fn build_scope_summary_recursive(
         external_parent_key: external_parent_key.clone(),
         inline_children: FxHashMap::default(),
         out_of_line_mods: raw.out_of_line_mods.clone(),
+        has_no_implicit_prelude,
     });
 
     let mut inline_children = FxHashMap::default();
-    for (mod_name, item_list_node) in raw.inline_mods {
+    for (mod_name, item_list_node, mod_no_implicit_prelude) in raw.inline_mods {
         let child_key = format!("{scope_key}::{mod_name}");
         let child_summary = build_scope_summary_recursive(
             &item_list_node,
             child_key,
             Some(Arc::clone(&base_arc)),
             None,
+            mod_no_implicit_prelude,
         );
         inline_children.insert(mod_name, child_summary);
     }
@@ -236,6 +253,7 @@ pub(super) fn build_scope_summary_recursive(
         external_parent_key,
         inline_children,
         out_of_line_mods: raw.out_of_line_mods,
+        has_no_implicit_prelude,
     })
 }
 
@@ -247,8 +265,9 @@ struct RawScannedScope {
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
-    inline_mods: Vec<(String, SyntaxNode)>,
+    inline_mods: Vec<(String, SyntaxNode, bool)>,
     out_of_line_mods: FxHashSet<String>,
+    has_no_implicit_prelude: bool,
 }
 
 #[derive(Default)]
@@ -259,8 +278,9 @@ struct ScopeCollector {
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
-    inline_mods: Vec<(String, SyntaxNode)>,
+    inline_mods: Vec<(String, SyntaxNode, bool)>,
     out_of_line_mods: FxHashSet<String>,
+    has_no_implicit_prelude: bool,
 }
 
 impl ScopeCollector {
@@ -380,16 +400,26 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                     }
                 }
             }
+            SyntaxKind::ATTR => {
+                if attr_is_no_implicit_prelude(&item) {
+                    col.has_no_implicit_prelude = true;
+                }
+            }
             SyntaxKind::MODULE => {
                 if let Some(mod_name) = item_defined_name(&item) {
                     col.per_name
                         .entry(mod_name.clone())
                         .or_default()
                         .push((is_cfg, ScopeBinding::Module));
+                    let mod_no_implicit_prelude = item
+                        .children()
+                        .filter(|c| c.kind() == SyntaxKind::ATTR)
+                        .any(|a| attr_is_no_implicit_prelude(&a));
                     if let Some(item_list) =
                         item.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
                     {
-                        col.inline_mods.push((mod_name, item_list));
+                        col.inline_mods
+                            .push((mod_name, item_list, mod_no_implicit_prelude));
                     } else {
                         col.out_of_line_mods.insert(mod_name);
                     }
@@ -467,7 +497,33 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         has_glob_other: col.has_glob_other,
         inline_mods: col.inline_mods,
         out_of_line_mods: col.out_of_line_mods,
+        has_no_implicit_prelude: col.has_no_implicit_prelude,
     }
+}
+
+fn attr_is_no_implicit_prelude(attr: &SyntaxNode) -> bool {
+    let mut toks = non_noise_tokens(attr);
+    if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::POUND) {
+        return false;
+    }
+    let Some(t1) = toks.next() else {
+        return false;
+    };
+    let after_lbrack = if t1.kind() == SyntaxKind::BANG {
+        if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_BRACK) {
+            return false;
+        }
+        toks.next()
+    } else if t1.kind() == SyntaxKind::L_BRACK {
+        toks.next()
+    } else {
+        return false;
+    };
+    let Some(name_tok) = after_lbrack else {
+        return false;
+    };
+    strip_raw_ident(name_tok.text()) == "no_implicit_prelude"
+        && toks.next().is_some_and(|t| t.kind() == SyntaxKind::R_BRACK)
 }
 
 fn merge_scope_candidates(
@@ -766,6 +822,7 @@ fn test_fn() {
             external_parent_key: Some("cycle_a".to_string()),
             inline_children: FxHashMap::default(),
             out_of_line_mods: FxHashSet::default(),
+            has_no_implicit_prelude: false,
         });
         map.insert("cycle_a".to_string(), cyclic);
 

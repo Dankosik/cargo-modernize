@@ -1196,14 +1196,20 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(std_hash) = sugg::qualify_root_mod(ctx, n, "std::hash", "std::hash") else {
         return;
     };
-    let match_prefix = |p: &ast::Path| -> Option<(TextRange, Option<String>)> {
-        let (_leading, segs) = extract_path_segments(p.syntax())?;
+    let match_prefix = |p: &ast::Path| -> Option<(bool, SyntaxNode, TextRange, Option<String>)> {
+        let (leading, segs) = extract_path_segments(p.syntax())?;
         match segs.as_slice() {
             [a, b, c] if a == "std" && b == "collections" && c == "hash_map" => {
-                Some((p.syntax().text_range(), None))
+                Some((leading, p.syntax().clone(), p.syntax().text_range(), None))
             }
             [a, b, c, item] if a == "std" && b == "collections" && c == "hash_map" => {
-                Some((p.qualifier()?.syntax().text_range(), Some(item.clone())))
+                let q = p.qualifier()?;
+                Some((
+                    leading,
+                    q.syntax().clone(),
+                    q.syntax().text_range(),
+                    Some(item.clone()),
+                ))
             }
             _ => None,
         }
@@ -1213,11 +1219,29 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
             return;
         }
-        if let Some((qual_range, Some(item))) = match_prefix(&path)
+        if let Some((leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
             && STD_HASH_REEXPORT_NAMES.contains(&item.as_str())
         {
-            ctx.emit(qual_range, Some(std_hash))
+            let source_res = if leading {
+                Tri::Yes
+            } else {
+                ctx.resolves_to(&prefix_node, &["std::collections::hash_map"])
+            };
+            if source_res == Tri::No {
+                ctx.reject(n, "`std::collections::hash_map` is shadowed in scope");
+                return;
+            }
+            let mut eb = ctx
+                .emit(qual_range, Some(std_hash))
                 .replacement_kind(ReplacementKind::Path);
+            if source_res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check(
+                        "opaque glob import in scope; verify `std::collections::hash_map` is not shadowed",
+                    )
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
         return;
     }
@@ -1226,17 +1250,35 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = ut.path() else { return };
-    let Some((prefix_range, leaf_opt)) = match_prefix(&path) else {
+    let Some((leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
         return;
     };
+    let source_res = if leading {
+        Tri::Yes
+    } else {
+        ctx.resolves_to(&prefix_node, &["std::collections::hash_map"])
+    };
+    if source_res == Tri::No {
+        ctx.reject(n, "`std::collections::hash_map` is shadowed in scope");
+        return;
+    }
 
     if let Some(leaf) = leaf_opt {
         if ut.use_tree_list().is_none()
             && ut.star_token().is_none()
             && STD_HASH_REEXPORT_NAMES.contains(&leaf.as_str())
         {
-            ctx.emit(prefix_range, Some(std_hash))
+            let mut eb = ctx
+                .emit(prefix_range, Some(std_hash))
                 .replacement_kind(ReplacementKind::Path);
+            if source_res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check(
+                        "opaque glob import in scope; verify `std::collections::hash_map` is not shadowed",
+                    )
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
     } else if let Some(list) = ut.use_tree_list() {
         let mut saw_any = false;
@@ -1252,8 +1294,17 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     })
         });
         if saw_any && all_valid {
-            ctx.emit(prefix_range, Some(std_hash))
+            let mut eb = ctx
+                .emit(prefix_range, Some(std_hash))
                 .replacement_kind(ReplacementKind::Path);
+            if source_res != Tri::Yes {
+                eb = eb
+                    .downgrade_to_check(
+                        "opaque glob import in scope; verify `std::collections::hash_map` is not shadowed",
+                    )
+                    .verified_by(VerifiedBy::Build);
+            }
+            let _ = eb;
         }
     }
 }

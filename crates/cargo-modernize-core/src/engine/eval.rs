@@ -466,6 +466,21 @@ fn evaluate_emission(
         }
     }
 
+    let macro_origin_allows_machine = match &origin {
+        FindingOrigin::MacroArg {
+            macro_name,
+            allowlisted_pure_macro: true,
+        } => {
+            crate::fragments::is_qualified_machine_applicable_macro(macro_name)
+                && crate::sugg::is_macro_root_unshadowed(
+                    macro_name,
+                    env.coord.scope_anchor_for(node),
+                    env.file_scope.get(),
+                )
+        }
+        _ => false,
+    };
+
     // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
     // rule with a replacement is downgraded by macro/attr/doc origins or `&`/UFCS.
     if suggested_replacement.is_some()
@@ -473,12 +488,11 @@ fn evaluate_emission(
         && meta.behavior.is_none()
     {
         match &origin {
-            FindingOrigin::MacroArg {
-                macro_name,
-                allowlisted_pure_macro: false,
-            } if !in_dbg_macro => {
+            FindingOrigin::MacroArg { macro_name, .. }
+                if !macro_origin_allows_machine && !in_dbg_macro =>
+            {
                 notes.push(format!(
-                    "inside `{macro_name}!` macro argument: verify macro accepts the rewritten expression"
+                    "inside `{macro_name}!` macro argument: verify macro is not shadowed and accepts the rewritten expression"
                 ));
             }
             FindingOrigin::AttrArg { attr_name } => {
@@ -517,6 +531,7 @@ fn evaluate_emission(
             &nctx,
             env.file_ctx,
             &origin,
+            macro_origin_allows_machine,
             em.via_ufcs,
             &skeleton_flags,
             proc_macro_syn_risk || in_dbg_macro || has_related_clippy_expect,
@@ -702,6 +717,7 @@ fn compute_applicability(
     node_ctx: &NodeEffectiveContext,
     file_ctx: &FileContext,
     origin: &FindingOrigin,
+    macro_origin_allows_machine: bool,
     via_ufcs: bool,
     flags: &SkeletonFlags,
     force_maybe_incorrect: bool,
@@ -725,10 +741,7 @@ fn compute_applicability(
 
     let origin_allows_machine = match origin {
         FindingOrigin::Ast => true,
-        FindingOrigin::MacroArg {
-            allowlisted_pure_macro,
-            ..
-        } => *allowlisted_pure_macro,
+        FindingOrigin::MacroArg { .. } => macro_origin_allows_machine,
         FindingOrigin::AttrArg { .. }
         | FindingOrigin::DocExample { .. }
         | FindingOrigin::Manifest

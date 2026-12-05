@@ -145,6 +145,16 @@ pub(crate) fn is_allowlisted_pure_macro(macro_path: &str) -> bool {
     false
 }
 
+/// Returns `true` only when `macro_path` is an **explicitly qualified** pure stdlib macro
+/// (`std::vec`, `alloc::vec`, `core::assert_eq`, `::std::pin::pin`, etc.).
+/// Unqualified bare macro calls (`vec!`, `assert_eq!`, `assert!`) can be shadowed by a local
+/// `macro_rules!`, `use`, or cross-file `#[macro_use]` that matches literal tokens, so they
+/// must never earn `MachineApplicable`.
+pub(crate) fn is_qualified_machine_applicable_macro(macro_path: &str) -> bool {
+    let (_, len) = split_macro_path_4(macro_path);
+    len >= 2 && is_allowlisted_pure_macro(macro_path)
+}
+
 /// Allowlist of pure-expression and logging macros guaranteed not to hide escaping control flow
 /// (`return`, `break`, `continue`, `?`, `.await`).
 pub(crate) fn is_allowlisted_control_flow_macro(macro_path: &str) -> bool {

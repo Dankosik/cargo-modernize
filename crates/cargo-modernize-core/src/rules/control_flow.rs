@@ -6,7 +6,10 @@ use crate::preds::{
     is_pure_value_expr, is_unused_after_stmt_slice,
 };
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, pat_introduces_ident};
+use crate::rules::{
+    DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused, pat_introduces_ident,
+};
+use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
@@ -417,6 +420,27 @@ fn format_bool_ok_or_call(
     }
 }
 
+fn cond_contains_temp_guard_call(cond: &SyntaxNode) -> bool {
+    cond.descendants().any(|d| {
+        ast_utils::match_method_call(&d).is_some_and(|(_, m, args)| {
+            args.is_empty()
+                && matches!(
+                    strip_raw_ident(m.text()),
+                    "borrow"
+                        | "borrow_mut"
+                        | "try_borrow"
+                        | "try_borrow_mut"
+                        | "lock"
+                        | "try_lock"
+                        | "read"
+                        | "write"
+                        | "try_read"
+                        | "try_write"
+                )
+        })
+    })
+}
+
 fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let in_fragment = matches!(ctx.coord, crate::engine::CoordMapper::Fragment { .. });
     // Form A: `cond.then_some(()).ok_or(e)` / `cond.then_some(()).ok_or_else(f)`
@@ -462,6 +486,13 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         };
         if is_let_condition(cond.syntax()) {
             ctx.reject(n, "`if let` condition cannot use `bool::ok_or`");
+            return;
+        }
+        if cond_contains_temp_guard_call(cond.syntax()) {
+            ctx.reject(
+                n,
+                "condition creates a temporary borrow/lock guard whose lifetime would extend across `ok_or`/`ok_or_else` (risking `RefCell` `BorrowMutError` or `Mutex` deadlock/panic)",
+            );
             return;
         }
         let (negate, err_expr) = if is_ok_unit(then_b.syntax())
@@ -549,6 +580,13 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         }
+        if cond_contains_temp_guard_call(&cond) {
+            ctx.reject(
+                n,
+                "condition creates a temporary borrow/lock guard whose lifetime would extend across `ok_or`/`ok_or_else` (risking `RefCell` `BorrowMutError` or `Mutex` deadlock/panic)",
+            );
+            return;
+        }
         if has_preceding_err_return_guard(n) {
             ctx.reject(
                 n,
@@ -615,6 +653,26 @@ fn is_pending_return_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
         || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
 }
 
+fn task_ready_unused_import_note(
+    n: &SyntaxNode,
+    emit_range: crate::syntax_adapter::TextRange,
+    arms: &[(SyntaxNode, SyntaxNode)],
+) -> Option<String> {
+    for (pat, _) in arms {
+        if let Some((lc, segs)) = extract_path_segments(pat)
+            && !lc
+            && let Some(lead) = segs.first().map(String::as_str)
+            && !matches!(lead, "std" | "core")
+            && import_may_become_unused(n, lead, emit_range, segs.len() >= 2, |_| false)
+        {
+            return Some(format!(
+                "replacing `match` with `ready!` may leave imported `{lead}` unused under `-D warnings`"
+            ));
+        }
+    }
+    None
+}
+
 fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(me) = ast::MatchExpr::cast(n.clone()) else {
         return;
@@ -664,12 +722,20 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             };
             let repl = format!("{qual}!({})", scrut.syntax().text());
+            let emit_range = ast_utils::non_attr_range(n);
             let mut eb = ctx
-                .emit(ast_utils::non_attr_range(n), Some(repl))
+                .emit(emit_range, Some(repl))
                 .preserved_holes(vec![scrut.syntax().text_range()]);
+            let mut notes = Vec::new();
             if res != Tri::Yes {
+                notes.push("verify `Poll` resolves to `core::task::Poll`".to_string());
+            }
+            if let Some(unused_note) = task_ready_unused_import_note(n, emit_range, &arms) {
+                notes.push(unused_note);
+            }
+            if !notes.is_empty() {
                 eb = eb
-                    .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
+                    .downgrade_to_check(notes.join("; "))
                     .verified_by(VerifiedBy::Build);
             }
             let _ = eb;
@@ -755,19 +821,26 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         ReplacementKind::Stmts,
                     )
                 };
+                let emit_range = ast_utils::non_attr_range(n);
                 let mut eb = ctx
-                    .emit(ast_utils::non_attr_range(n), Some(repl))
+                    .emit(emit_range, Some(repl))
                     .replacement_kind(repl_kind)
                     .preserved_holes(vec![scrut.syntax().text_range()]);
+                let mut notes = Vec::new();
                 if matches!(pat_kind, EmptyReadyPat::Wildcard) {
-                    eb = eb
-                        .downgrade_to_check(
-                            "if the `Poll` output is `#[must_use]` (e.g. `Result`), bind with `let _ = ...` or handle the value",
-                        )
-                        .verified_by(VerifiedBy::Build);
+                    notes.push(
+                        "if the `Poll` output is `#[must_use]` (e.g. `Result`), bind with `let _ = ...` or handle the value"
+                            .to_string(),
+                    );
                 } else if res != Tri::Yes {
+                    notes.push("verify `Poll` resolves to `core::task::Poll`".to_string());
+                }
+                if let Some(unused_note) = task_ready_unused_import_note(n, emit_range, &arms) {
+                    notes.push(unused_note);
+                }
+                if !notes.is_empty() {
                     eb = eb
-                        .downgrade_to_check("verify `Poll` resolves to `core::task::Poll`")
+                        .downgrade_to_check(notes.join("; "))
                         .verified_by(VerifiedBy::Build);
                 }
                 let _ = eb;

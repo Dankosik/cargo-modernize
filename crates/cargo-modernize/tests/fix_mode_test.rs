@@ -369,3 +369,231 @@ rust-version = "1.98"
         "external file outside workspace root must remain untouched"
     );
 }
+
+#[test]
+fn fix_audit_soundness_regressions_preserve_compilation_and_semantics() {
+    let td = TempDir::new().expect("tempdir");
+    write_file_all(
+        &td.path().join("Cargo.toml"),
+        r#"[package]
+name = "audit-soundness"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+"#,
+    );
+    // Combines all audit MachineApplicable soundness regressions into one crate with
+    // `#![deny(unused_imports, unused_unsafe)]`:
+    // - inline `mod` inside `fn` shadowing `Error` (`scope/resolve.rs`)
+    // - shadowed `mod core` (`str-from-utf8`) and `mod std` (`std-hash-exports`, `core-ffi-c-types`)
+    // - shadowed `macro_rules! vec` (`vec!(Duration::from_secs(60))`)
+    // - strict-build unused import / unused unsafe (`io-error-other`, `task-ready`, `c-str-literals`)
+    // - `box-into-non-null` with unsafe inner expr (`make_box()`)
+    let lib_rs = td.path().join("src/lib.rs");
+    let orig = r#"#![deny(unused_imports, unused_unsafe)]
+
+use core::ffi::CStr;
+use std::io::{Error, ErrorKind};
+use std::ptr::NonNull;
+
+pub fn io_other_unused_import() -> Error {
+    Error::new(ErrorKind::Other, "boom")
+}
+
+pub fn task_ready_unused_import(x: core::task::Poll<i32>) -> core::task::Poll<i32> {
+    use core::task::Poll;
+    let v = match x {
+        Poll::Ready(t) => t,
+        Poll::Pending => return Poll::Pending,
+    };
+    core::task::Poll::Ready(v + 1)
+}
+
+pub fn cstr_multi_stmt_unsafe() -> &'static CStr {
+    unsafe {
+        let x = 1;
+        let _ = x;
+        CStr::from_bytes_with_nul_unchecked(b"abc\0")
+    }
+}
+
+pub fn inline_mod_inside_fn() -> Error {
+    mod inner {
+        pub struct Error;
+        impl Error {
+            pub fn new(_: std::io::ErrorKind, _: &str) -> Self {
+                Self
+            }
+        }
+        pub fn g() -> Error {
+            Error::new(std::io::ErrorKind::Other, "x")
+        }
+    }
+    let _ = inner::g();
+    Error::other("ok")
+}
+
+pub mod shadowed_sources {
+    mod core {
+        pub mod str {
+            pub const fn from_utf8(_: &[u8]) -> Result<&'static ::core::primitive::str, ()> {
+                Ok("fixture")
+            }
+        }
+    }
+    mod std {
+        pub mod collections {
+            pub mod hash_map {
+                pub struct DefaultHasher;
+            }
+        }
+        pub mod os {
+            pub mod raw {
+                pub struct c_int;
+            }
+        }
+    }
+
+    pub const fn check_str() -> usize {
+        match core::str::from_utf8(b"x") {
+            Ok(s) => s.len(),
+            Err(()) => 0,
+        }
+    }
+
+    pub fn check_hash() -> std::collections::hash_map::DefaultHasher {
+        std::collections::hash_map::DefaultHasher
+    }
+
+    pub fn check_ffi() -> std::os::raw::c_int {
+        std::os::raw::c_int
+    }
+}
+const _: () = assert!(shadowed_sources::check_str() == 7);
+
+macro_rules! vec {
+    (std::time::Duration::from_secs(60)) => {
+        1
+    };
+    ($e:expr) => {
+        2
+    };
+}
+pub const fn check_shadowed_vec() -> usize {
+    vec!(std::time::Duration::from_secs(60))
+}
+const _: () = assert!(check_shadowed_vec() == 1);
+
+unsafe fn make_box() -> Box<i32> {
+    Box::new(1)
+}
+pub fn check_box_unsafe_inner() -> NonNull<i32> {
+    unsafe { NonNull::new_unchecked(Box::into_raw(make_box())) }
+}
+"#;
+    write_file_all(&lib_rs, orig);
+
+    // Run `--fix --verify` with `--assume-rust-version 1.100`: NONE of the unsafe/shadowed/strict
+    // cases may be applied as `MachineApplicable`, and `cargo check` must stay green.
+    let (code, stdout, stderr) = run_cmd(
+        td.path(),
+        &["--fix", "--verify", "--assume-rust-version", "1.100"],
+    );
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stdout.contains("no applicable fixes"),
+        "all soundness regressions must either be rejected or downgraded to MaybeIncorrect, got:\n{stdout}"
+    );
+    assert_eq!(fs::read_to_string(&lib_rs).unwrap(), orig);
+}
+
+#[test]
+fn fix_skips_second_pass_when_clippy_messages_is_supplied() {
+    let td = TempDir::new().expect("tempdir");
+    write_file_all(
+        &td.path().join("Cargo.toml"),
+        r#"[package]
+name = "clippy-pass2-guard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+"#,
+    );
+    let lib_rs = td.path().join("src/lib.rs");
+    let src = r#"use std::time::Duration;
+
+pub fn get_or_default(opt: Option<Duration>) -> (Duration, Duration) {
+    let v = match opt {
+        Some(v) => v,
+        None => return (Duration::from_secs(300), Duration::ZERO),
+    };
+    (v, Duration::from_secs(1200))
+}
+"#;
+    write_file_all(&lib_rs, src);
+    let dur_1200_start = src.find("Duration::from_secs(1200)").unwrap();
+    let dur_1200_end = dur_1200_start + "Duration::from_secs(1200)".len();
+    let clippy_json = td.path().join("clippy.json");
+    let manifest_str = td.path().join("Cargo.toml").display().to_string();
+    let src_str = lib_rs.display().to_string();
+    let env = serde_json::json!({
+        "reason": "compiler-message",
+        "package_id": "path+file:///tmp/clippy-pass2-guard#clippy-pass2-guard@0.1.0",
+        "manifest_path": manifest_str,
+        "target": {
+            "kind": ["lib"],
+            "crate_types": ["lib"],
+            "name": "clippy_pass2_guard",
+            "src_path": src_str,
+            "edition": "2024",
+            "doc": true,
+            "doctest": true,
+            "test": true
+        },
+        "message": {
+            "message": "suboptimal duration units",
+            "code": {
+                "code": "clippy::duration_suboptimal_units",
+                "explanation": null
+            },
+            "level": "warning",
+            "spans": [{
+                "file_name": "src/lib.rs",
+                "byte_start": dur_1200_start,
+                "byte_end": dur_1200_end,
+                "line_start": 8,
+                "line_end": 8,
+                "column_start": 9,
+                "column_end": 34,
+                "is_primary": true,
+                "text": [],
+                "label": null,
+                "suggested_replacement": null,
+                "suggestion_applicability": null,
+                "expansion": null
+            }],
+            "children": [],
+            "rendered": null
+        }
+    });
+    write_file_all(&clippy_json, &serde_json::to_string(&env).unwrap());
+
+    let (code, stdout, stderr) = run_cmd(
+        td.path(),
+        &[
+            "--fix",
+            "--allow-maybe-incorrect",
+            "--clippy-messages",
+            clippy_json.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    // Pass 1 applies `Duration::from_mins(5)` and leaves the Clippy-suppressed `from_secs(1200)`
+    // untouched; Pass 2 MUST NOT run with stale byte spans and un-suppress `from_secs(1200)`.
+    let after = fs::read_to_string(&lib_rs).unwrap();
+    assert!(after.contains("Duration::from_mins(5)"), "{after}");
+    assert!(
+        after.contains("Duration::from_secs(1200)"),
+        "Clippy-suppressed site must not be rewritten by a stale Pass 2:\n{after}"
+    );
+}

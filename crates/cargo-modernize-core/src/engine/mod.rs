@@ -820,9 +820,24 @@ fn propagate_nested_source_kind(
             }
         }
         FragmentSourceKind::MacroArg {
+            macro_name,
             allowlisted_pure_macro: true,
-            ..
-        } => inner.clone(),
+        } => {
+            // An unqualified outer macro (e.g. `assert_eq!(std::vec![...])`) can be shadowed by a
+            // local `macro_rules!`, so never let a qualified inner macro upgrade its provenance.
+            if !crate::fragments::is_qualified_machine_applicable_macro(macro_name)
+                && matches!(
+                    inner,
+                    FragmentSourceKind::MacroArg {
+                        macro_name: inner_name,
+                        allowlisted_pure_macro: true,
+                    } if crate::fragments::is_qualified_machine_applicable_macro(inner_name)
+                )
+            {
+                return parent.clone();
+            }
+            inner.clone()
+        }
     }
 }
 
@@ -1564,7 +1579,7 @@ pub fn expect_related_site() -> Duration {
 
 #[expect(clippy::too_many_lines, clippy::disallowed_methods)]
 pub fn expect_unrelated_site() -> Duration {
-    assert_eq!(Duration::from_secs(60), Duration::ZERO);
+    core::assert_eq!(Duration::from_secs(60), Duration::ZERO);
     Duration::from_secs(120)
 }
 
@@ -1606,11 +1621,11 @@ pub fn custom_macro_site() {
                 .as_deref()
                 .is_some_and(|c| c.contains("clippy::duration_suboptimal_units"))
         );
-        // `expect_unrelated_site`: both `assert_eq!` arg and body call stay `MachineApplicable`!
+        // `expect_unrelated_site`: both qualified `core::assert_eq!` arg and body call stay `MachineApplicable`!
         assert_eq!(
             out.findings[3].applicability,
             Some(Applicability::MachineApplicable),
-            "assert_eq! arg under unrelated #[expect(clippy::too_many_lines)] must stay MachineApplicable: {:?}",
+            "qualified core::assert_eq! arg under unrelated #[expect(clippy::too_many_lines)] must stay MachineApplicable: {:?}",
             out.findings[3]
         );
         assert!(!out.findings[3].needs_clippy);
@@ -2088,9 +2103,11 @@ pub fn demo(v: Vec<Duration>, x: NonZeroU32) -> Result<NonZeroU32, &'static str>
     let _a = dbg!(vec![Duration::from_secs(60)]);
     let _b = my_macro!(vec![Duration::from_secs(60)]);
     tracing::info!(timeout = ?Duration::from_secs(60));
-    assert_eq!(vec![Duration::from_secs(60)], v);
-    let _c = vec![NonZeroU32::new(16).unwrap()];
-    assert_eq!(x, NonZeroU32::new(16).unwrap());
+    std::assert_eq!(std::vec![Duration::from_secs(60)], v);
+    let _c = std::vec![NonZeroU32::new(16).unwrap()];
+    core::assert_eq!(x, NonZeroU32::new(16).unwrap());
+    let _d = vec![Duration::from_secs(60)];
+    let _e = assert_eq!(std::vec![Duration::from_secs(60)], v);
     let one = NonZeroU32::new(1).ok_or("bad")?;
     Ok(one)
 }
@@ -2149,13 +2166,13 @@ proptest! {
             Some(Applicability::MaybeIncorrect)
         );
 
-        // Line 9: nested std pure macros `assert_eq!(vec![...], v)` remain MachineApplicable.
+        // Line 9: nested qualified std pure macros `std::assert_eq!(std::vec![...], v)` remain MachineApplicable.
         assert_eq!(
             by_line(9).applicability,
             Some(Applicability::MachineApplicable)
         );
 
-        // Lines 10 & 11: `vec![NonZeroU32::new(16).unwrap()]` and `assert_eq!(x, NonZeroU32::new(16).unwrap())`
+        // Lines 10 & 11: qualified `std::vec![...]` and `core::assert_eq!(...)`
         // in runtime `fn` match `nonzero-const-block` as MachineApplicable.
         assert_eq!(by_line(10).rule_id, "nonzero-const-block");
         assert_eq!(
@@ -2168,10 +2185,21 @@ proptest! {
             Some(Applicability::MachineApplicable)
         );
 
-        // Line 12: `NonZeroU32::new(1).ok_or("bad")?` belongs to `nonzero-min-max` (Rust 1.70).
-        assert_eq!(by_line(12).rule_id, "nonzero-min-max");
+        // Lines 12 & 13: unqualified `vec![...]` and `assert_eq!(std::vec![...])` downgrade to
+        // MaybeIncorrect because bare macro names can be shadowed by local `macro_rules!`.
         assert_eq!(
-            by_line(12).suggested_replacement.as_deref(),
+            by_line(12).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert_eq!(
+            by_line(13).applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+
+        // Line 14: `NonZeroU32::new(1).ok_or("bad")?` belongs to `nonzero-min-max` (Rust 1.70).
+        assert_eq!(by_line(14).rule_id, "nonzero-min-max");
+        assert_eq!(
+            by_line(14).suggested_replacement.as_deref(),
             Some("NonZeroU32::MIN")
         );
 

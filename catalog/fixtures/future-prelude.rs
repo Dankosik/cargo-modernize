@@ -28,3 +28,29 @@ pub mod negative_shadowed {
 
     pub fn needs_qualified<F: std::future::Future<Output = ()>>(_f: F) {}
 }
+
+pub mod negative_shadowed_std {
+    mod std {
+        pub mod future {
+            pub trait Future {}
+            pub trait IntoFuture {
+                fn marker(&self) {}
+            }
+            impl IntoFuture for () {}
+        }
+    }
+
+    use std::future::IntoFuture as _;
+
+    pub struct Local;
+    impl std::future::Future for Local {}
+
+    pub fn use_marker() {
+        ().marker();
+    }
+}
+
+#[no_implicit_prelude]
+pub mod negative_no_implicit_prelude {
+    pub fn accept<F: ::std::future::Future>(_f: F) {}
+}

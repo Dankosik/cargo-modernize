@@ -604,6 +604,7 @@ fn scan_dep_table_for_ws_inheritance(
         };
         let mut rebuilt = InlineTable::new();
         rebuilt.insert("workspace", Value::from(true));
+        let mut emitted_default_features = false;
         for (k, v) in inline.iter() {
             if matches!(
                 k,
@@ -613,6 +614,7 @@ fn scan_dep_table_for_ws_inheritance(
                     && ws_dep.default_features != mem_df
                 {
                     rebuilt.insert("default-features", Value::from(mem_df));
+                    emitted_default_features = true;
                 }
                 continue;
             }
@@ -629,6 +631,9 @@ fn scan_dep_table_for_ws_inheritance(
                 continue;
             }
             rebuilt.insert(k, v.clone());
+        }
+        if !emitted_default_features && ws_dep.default_features != mem_df {
+            rebuilt.insert("default-features", Value::from(mem_df));
         }
         rebuilt.fmt();
         let disk_range = ctx.bom.to_disk_range(val_span);
@@ -689,7 +694,8 @@ fn detect_workspace_pkg_inheritance(
                     .zip(target.member_rel_dir)
                     .is_some_and(|(ws_path, mem_dir)| {
                         normalize_lexical_rel_path(&mem_dir.join(mem_path))
-                            == normalize_lexical_rel_path(std::path::Path::new(ws_path))
+                            .zip(normalize_lexical_rel_path(std::path::Path::new(ws_path)))
+                            .is_some_and(|(a, b)| a == b)
                     })
             } else if field == "readme" && val.as_bool() == Some(false) {
                 ws_norm == "false"
@@ -1289,6 +1295,90 @@ license-file = "../../LICENSE"
         assert_eq!(
             same_hits[0].suggested_replacement.as_deref(),
             Some("license-file.workspace = true")
+        );
+    }
+
+    #[test]
+    fn workspace_dep_inherit_preserves_implicit_default_features_and_rejects_escaped_readme_none_eq_none()
+     {
+        let mf =
+            ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
+                .expect("embedded manifest rules");
+        let dep_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-dep-inherit")
+            .expect("cargo-workspace-dep-inherit");
+        let pkg_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-pkg-inherit")
+            .expect("cargo-workspace-pkg-inherit");
+
+        let mut ws_deps = BTreeMap::new();
+        ws_deps.insert(
+            "serde".to_string(),
+            WorkspaceDepEntry {
+                version: Some("1.0".to_string()),
+                package_rename: None,
+                default_features: false,
+                features: BTreeSet::new(),
+                has_custom_source: false,
+            },
+        );
+        let mut ws_pkg_vals = BTreeMap::new();
+        ws_pkg_vals.insert("readme".to_string(), "\"../ROOT.md\"".to_string());
+        let mut ws_pkg_paths = BTreeMap::new();
+        ws_pkg_paths.insert("readme".to_string(), "../ROOT.md".to_string());
+
+        let ws_ctx = WorkspaceManifestContext {
+            has_workspace_table: true,
+            min_workspace_msrv: RustMinorVersion::new(1, 85),
+            all_msrv_reliable: true,
+            workspace_package_values: ws_pkg_vals,
+            workspace_package_path_values: ws_pkg_paths,
+            workspace_dependencies: ws_deps,
+        };
+        let target = TargetManifestInput {
+            is_workspace_root: false,
+            is_workspace_member: true,
+            member_rel_dir: Some(std::path::Path::new("crates/a")),
+            effective_msrv: RustMinorVersion::new(1, 85),
+            msrv_reliable: true,
+            effective_edition: Some(RustEdition::Edition2024),
+            unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
+        };
+
+        // 1. Member inline table omits `default-features` (implicitly `true`) while workspace sets
+        //    `default-features = false` -> replacement MUST emit `default-features = true`.
+        // 2. Both `../../../MEMBER.md` and `../ROOT.md` escape above workspace root (`None`);
+        //    `None == None` must NOT match!
+        let member_toml = r#"[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+readme = "../../../MEMBER.md"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+"#;
+        let hits = scan_manifest_toml(member_toml, &target, &ws_ctx, &[dep_rule, pkg_rule]);
+        assert_eq!(
+            hits.len(),
+            1,
+            "escaped `readme` must not match, and `serde` must emit override: {hits:#?}"
+        );
+        assert_eq!(hits[0].rule_id, "cargo-workspace-dep-inherit");
+        let repl = hits[0]
+            .suggested_replacement
+            .as_deref()
+            .expect("replacement");
+        assert!(
+            repl.contains("workspace = true")
+                && repl.contains("default-features = true")
+                && repl.contains("features = [\"derive\"]"),
+            "replacement must preserve implicit `default-features = true`, got: {repl}"
         );
     }
 }

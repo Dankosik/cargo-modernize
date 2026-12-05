@@ -36,11 +36,24 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
 
     // Step 2: Topological dominance resolution so a finding that is itself defeated never
     // suppresses another finding compatible with the true winner(s).
+    // Sweep-line by `byte_range.start` avoids O(N^2) comparisons across disjoint spans.
     let n = unique.len();
     let mut defeats: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut in_degree: Vec<usize> = vec![0; n];
-    for i in 0..n {
-        for j in (i + 1)..n {
+    let mut by_start: Vec<usize> = (0..n).collect();
+    by_start.sort_by_key(|&idx| (unique[idx].byte_range.start, unique[idx].byte_range.end));
+    for pos_a in 0..n {
+        let idx_a = by_start[pos_a];
+        let a_end = unique[idx_a].byte_range.end;
+        for &idx_b in &by_start[(pos_a + 1)..] {
+            if unique[idx_b].byte_range.start >= a_end {
+                break;
+            }
+            let (i, j) = if idx_a < idx_b {
+                (idx_a, idx_b)
+            } else {
+                (idx_b, idx_a)
+            };
             match classify_pair_relation(&unique[i], &unique[j], &supersedes_closures) {
                 PairOutcome::Compatible => {}
                 PairOutcome::KeepFirst => {

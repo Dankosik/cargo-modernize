@@ -239,3 +239,30 @@ pub fn negative_borrow_aliases_and_borrowed_patterns(
 
     total
 }
+
+pub struct RaiiHold<'a>(pub &'a Vec<u8>);
+impl Drop for RaiiHold<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.len();
+    }
+}
+
+pub fn negative_cow_to_owned_container_and_raii_drop(
+    buf_cow: Vec<u8>,
+    buf_vec: Vec<u8>,
+    buf_raii: Vec<u8>,
+) -> (usize, String) {
+    let cow: std::borrow::Cow<'_, str> = String::from_utf8_lossy(&buf_cow).to_owned();
+    let cow_len = cow.len();
+    drop(cow);
+
+    let mut refs: Vec<&[u8]> = Vec::new();
+    refs.push(&buf_vec);
+    let s1 = String::from_utf8_lossy(&buf_vec).into_owned();
+    let n1 = s1.len() + refs[0].len();
+
+    let _hold = RaiiHold(&buf_raii);
+    let s2 = String::from_utf8_lossy(&buf_raii).into_owned();
+
+    (cow_len + n1, s2)
+}
