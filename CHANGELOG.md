@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-06
+
+### Fixed
+
+- **Soundness fixes for `MachineApplicable` (`--fix`) rules, scope resolution, and manifest editing**:
+  - `nonzero-min-max` & `nonzero-const-block`: resolve exact `NonZero*` types (instead of `NonZero*` family wildcards) and verify both generic `NonZero<T>` type arguments and qualified `core::primitive::<prim>::MAX`/`MIN` paths, preventing silent value corruption on renamed signed aliases (`use std::num::NonZeroI8 as NonZeroU8`) or local `mod core` shadowing.
+  - Collective file-level `unused_imports` check (`engine/mod.rs` + 8 rules): detects when multiple `MachineApplicable` replacements in the same scope (including inside macro-argument fragments) jointly eliminate every remaining reference to a local `use` import (`CStr`, `OpenOptions`, `ErrorKind`, `Path`, `NonNull`, `Poll`, `IsTerminal`, `addr_of`), downgrading them to `MaybeIncorrect` so unattended `--fix` does not break `#![deny(unused_imports)]`.
+  - Macro-fragment local shadowing & opaque block/module macros (`engine/coord.rs`, `scope/resolve.rs`, `sugg.rs`): inspects local blocks, items, inline modules, and generics inside macro arguments before climbing to the host `MACRO_CALL`, and treats opaque sibling statement/item macros (e.g. `def_dur!();`) as potentially shadowing outer bindings.
+  - `cargo-redundant-resolver-v2` / `v3` & `cargo-deprecated-underscore-keys` (`manifest_rules.rs`): deletes complete dotted-key lines (`workspace.resolver = "2"`, `package.resolver = "2"`), post-validates every manifest edit by reparsing TOML before emission, and keeps split underscore sections (`[dev_dependencies]` + `[dev_dependencies.bar]`, `[build_dependencies]` + subtables, `[project]` + subtables, `[target.*]`) diagnostic-only so Cargo never silently ignores un-renamed subtables.
+  - `unsafe-extern` & `#[expect(unsafe_code)]` (`context.rs`, `workspace/`, `syntax_macros.rs`, `str_bytes.rs`, `mem_sync_ffi.rs`): tracks `forbid`/`deny(unsafe_code)` (attributes and `[lints.rust]`) to downgrade `unsafe-extern` in Edition <= 2021, and tracks `#[expect(unsafe_code)]` / `#[expect(unused_unsafe)]` so `c-str-literals` and `box-into-non-null` do not leave unfulfilled lint expectations.
+  - `build-script-cargo-directives`: checks block-local and inline-module `use` / glob shadowing in addition to top-level `file_scope` so custom `println!` imports are never rewritten.
+- **Precision, module discovery, `--diff`, move liveness, and `--fix` robustness**:
+  - `box-into-non-null`: adds `clippy::unwrap_used` and `clippy::expect_used` (`risk`) to its catalog passport so `#[expect(clippy::unwrap_used)]` downgrades Pattern C cleanly.
+  - `engine/eval.rs` (`subtree_has_escaping_control_flow`): keeps enclosing loop context on `FOR_EXPR` iterables and `WHILE_EXPR` conditions so `break` targeting an outer `loop` is never moved into a closure (`E0267`).
+  - `if-let-guard`: rejects lifting when any subsequent match arm before the unguarded catch-all carries a guard (preventing fallthrough side effects).
+  - `std-future-primitives`: checks external dependency resolution on grouped `use futures::future::{...};` and `use futures::{future::...};` imports.
+  - `scan_scope/mod_tree.rs`: preserves default fallback module edges when all `#[path]` attributes are conditional `#[cfg_attr(pred, path = "...")]` and parses compound predicates (`any(windows, miri)`) with balanced parentheses.
+  - `vcs.rs`: rejects non-empty unrecognized `--diff -` stdin and historical `--diff A..B` / `A...B` ranges whose right-hand revision does not match checked-out `HEAD` (exit code `2`).
+  - `preds.rs` (`is_safe_to_move_after`): tracks field/index place assignments (`h.s = &buf`), free-function `&mut` stashes (`stash(&mut refs, &buf)`), and conditional/block branch stashes (`if cond { slot = Some(&buf); }`).
+  - `sugg.rs` (`qualify_root_mod`), `io_fs_path.rs` (`fs-exists`), `syntax_macros.rs` (`unsafe-attributes`), `fix.rs`, and `cli.rs`: recognizes implicit `core` in Edition 2015 `#![no_std]` crates, relaxes `fs-exists` prefilter for cross-file `Path` aliases, preserves trailing `//` comments in `unsafe(...)` attributes, verifies `last_written` before follow-up `--fix` passes, and clarifies `--allow-dirty` / `--verify` scope.
+  - `benchmarks/agent-eval-2026-11-v021`: fixes `_CARGO_MODERNIZE_CMD_RE` path-string false matching in `harness/common.py` and documents the telemetry audit erratum (`75` CLI calls, `54/75` `--format compact`, `17/18` `scan`/`diff` runs, and `179/198` vs `193/198` excluding scanner-cleanliness assertions) in `README.md`.
+
 ## [0.3.2] - 2026-12-06
 
 ### Fixed

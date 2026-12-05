@@ -1,6 +1,6 @@
 {
   "name": "cargo-modernize",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Consult the version-accurate Rust 1.64–1.100 & Edition 2024 modernization catalog (145 curated entries across C1, C3, and C4 guidelines) via progressive disclosure and verify changed lines in milliseconds with cargo modernize --diff.",
   "license": "MIT OR Apache-2.0",
   "author": {
