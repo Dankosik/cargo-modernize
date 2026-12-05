@@ -654,6 +654,7 @@ pub(crate) fn rule_kind_eligible_for_file(
             file_ctx.has_dependency_anywhere("futures")
                 || file_ctx.has_dependency_anywhere("futures-util")
         }
+        ("cfg-select", _) => file_ctx.has_dependency_anywhere("cfg-if"),
         ("c-str-literals", SyntaxKind::MACRO_CALL) => file_ctx.has_dependency_anywhere("cstr"),
         ("assert-matches", SyntaxKind::MACRO_CALL) => {
             file_ctx.has_dependency_anywhere("assert_matches") || has_matches_ident

@@ -304,6 +304,7 @@ fn discover_static_member_manifests(
                 &matcher,
                 &exclude_matcher,
                 &mut found,
+                0,
             );
         }
     }
@@ -315,21 +316,29 @@ fn discover_static_member_manifests(
     found.into_iter().collect()
 }
 
+const MAX_GLOB_WALK_DEPTH: usize = 64;
+
 fn expand_member_globs_walk(
     ws_root: &Path,
     dir: &Path,
     member_globs: &GlobSet,
     exclude_matcher: &WorkspaceExcludeMatcher,
     out: &mut BTreeSet<PathBuf>,
+    depth: usize,
 ) {
+    if depth >= MAX_GLOB_WALK_DEPTH {
+        return;
+    }
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {
-        let p = entry.path();
-        if !p.is_dir() {
+        // Use `entry.file_type()` (`lstat`) so symlinked directories cannot trigger
+        // exponential/infinite traversal cycles.
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             continue;
         }
+        let p = entry.path();
         let dname = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
         if matches!(dname, "target" | ".git" | ".jj" | "node_modules") {
             continue;
@@ -347,7 +356,7 @@ fn expand_member_globs_walk(
                 out.insert(cand.canonicalize().unwrap_or(cand));
             }
         }
-        expand_member_globs_walk(ws_root, &p, member_globs, exclude_matcher, out);
+        expand_member_globs_walk(ws_root, &p, member_globs, exclude_matcher, out, depth + 1);
     }
 }
 

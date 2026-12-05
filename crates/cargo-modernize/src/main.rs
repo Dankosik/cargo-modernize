@@ -69,7 +69,7 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
                     let need_msrv = msrv.is_none() && args.assume_rust_version.is_none();
                     let need_edition = edition.is_none();
                     let member_bounds = if need_msrv || need_edition {
-                        detect_workspace_guidelines_member_bounds(&args, need_msrv, need_edition)
+                        detect_workspace_guidelines_member_bounds(&args, need_msrv, need_edition)?
                     } else {
                         Vec::new()
                     };
@@ -311,6 +311,9 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
         },
     };
     let mut scan_report = scan_workspace(&ws, catalog, &config, &scope)?;
+    if let Some(ref diff) = resolved_diff {
+        scan_report.warnings.extend(diff.warnings.iter().cloned());
+    }
 
     // 8. Apply Clippy deduplication, `keep` suppressions, `stale-fingerprint`, and `--since`/`--diff` filters.
     apply_post_scan_filters(
@@ -362,6 +365,9 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
 
     // 9c. Handle opt-in `--fix` mode (transactional with `--verify`, read-only with `--dry-run`).
     if args.fix {
+        for warn in &scan_report.warnings {
+            eprintln!("warning: {warn}");
+        }
         let mut stdout = io::stdout().lock();
         run_fix_mode(
             &ws,
@@ -429,14 +435,16 @@ fn detect_workspace_guidelines_member_bounds(
     args: &CliArgs,
     need_msrv: bool,
     need_edition: bool,
-) -> Vec<(
-    Option<cargo_modernize_core::inventory::RustMinorVersion>,
-    Option<cargo_modernize_core::RustEdition>,
-)> {
+) -> Result<Vec<cargo_modernize_core::GuidelineMemberBound>, ModernizeError> {
     let Ok(cwd) = std::env::current_dir() else {
-        return args
+        if args.manifest_path.is_some() || !args.packages.is_empty() {
+            return Err(ModernizeError::Usage(
+                "failed to determine current working directory".to_string(),
+            ));
+        }
+        return Ok(args
             .assume_rust_version
-            .map_or_default(|v| vec![(Some(v), None)]);
+            .map_or_default(|v| vec![(Some(v), None)]));
     };
     let disc = DiscoveryOptions {
         manifest_path: args.manifest_path.clone(),
@@ -447,7 +455,12 @@ fn detect_workspace_guidelines_member_bounds(
         cargo_bin: None,
         rustc_bin: None,
     };
-    WorkspaceModel::detect_guidelines_member_bounds(&disc, &args.packages, need_msrv, need_edition)
+    WorkspaceModel::try_detect_guidelines_member_bounds(
+        &disc,
+        &args.packages,
+        need_msrv,
+        need_edition,
+    )
 }
 
 fn validate_known_rules(
@@ -469,25 +482,40 @@ fn resolve_cli_scope_path(
     cwd: &Path,
     workspace_root: &Path,
 ) -> Result<PathBuf, ModernizeError> {
-    if raw.is_absolute() {
+    let canon_ws = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let resolved = if raw.is_absolute() {
         if raw.exists() {
-            return Ok(raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf()));
+            raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf())
+        } else {
+            return Err(ModernizeError::Usage(format!(
+                "path `{}` does not exist",
+                raw.display()
+            )));
         }
+    } else {
+        let from_cwd = cwd.join(raw);
+        if from_cwd.exists() {
+            from_cwd.canonicalize().unwrap_or(from_cwd)
+        } else {
+            let from_ws = workspace_root.join(raw);
+            if from_ws.exists() {
+                from_ws.canonicalize().unwrap_or(from_ws)
+            } else {
+                return Err(ModernizeError::Usage(format!(
+                    "path `{}` does not exist",
+                    raw.display()
+                )));
+            }
+        }
+    };
+    if !resolved.starts_with(&canon_ws) {
         return Err(ModernizeError::Usage(format!(
-            "path `{}` does not exist",
-            raw.display()
+            "path `{}` is outside workspace root `{}` (pass `--manifest-path` to scan another workspace)",
+            raw.display(),
+            canon_ws.display()
         )));
     }
-    let from_cwd = cwd.join(raw);
-    if from_cwd.exists() {
-        return Ok(from_cwd.canonicalize().unwrap_or(from_cwd));
-    }
-    let from_ws = workspace_root.join(raw);
-    if from_ws.exists() {
-        return Ok(from_ws.canonicalize().unwrap_or(from_ws));
-    }
-    Err(ModernizeError::Usage(format!(
-        "path `{}` does not exist",
-        raw.display()
-    )))
+    Ok(resolved)
 }

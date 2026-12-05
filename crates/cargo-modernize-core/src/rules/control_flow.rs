@@ -633,24 +633,23 @@ pub(crate) const TASK_READY: RuleSpec = RuleSpec {
     check: check_task_ready,
 };
 
-fn is_pending_return_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
+fn pending_return_expr(pat: &SyntaxNode, val: &SyntaxNode) -> Option<SyntaxNode> {
     let pat_ok = ast_utils::path_eq_segments(pat, &["Poll", "Pending"])
         || ast_utils::path_eq_segments(pat, &["Pending"])
         || ast_utils::path_eq_segments(pat, &["core", "task", "Poll", "Pending"])
         || ast_utils::path_eq_segments(pat, &["std", "task", "Poll", "Pending"]);
     if !pat_ok {
-        return false;
+        return None;
     }
     let v = ast_utils::peel_blocks_and_parens(val);
-    let Some(ret) = ast::ReturnExpr::cast(v) else {
-        return false;
-    };
-    let Some(re) = ret.expr() else { return false };
+    let ret = ast::ReturnExpr::cast(v)?;
+    let re = ret.expr()?;
     let rs = re.syntax();
-    ast_utils::path_eq_segments(rs, &["Poll", "Pending"])
+    let ret_ok = ast_utils::path_eq_segments(rs, &["Poll", "Pending"])
         || ast_utils::path_eq_segments(rs, &["Pending"])
         || ast_utils::path_eq_segments(rs, &["core", "task", "Poll", "Pending"])
-        || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"])
+        || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"]);
+    ret_ok.then(|| rs.clone())
 }
 
 fn record_task_ready_removed_imports<'a>(
@@ -712,23 +711,30 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             };
             ast_utils::path_eq_segments(&ast_utils::peel_blocks_and_parens(val), &[&p_id])
         };
-        let pending_arm = if is_ready_id(&arms[0]) && is_pending_return_arm(&arms[1].0, &arms[1].1)
+        let pending_arm = if is_ready_id(&arms[0])
+            && let Some(ret_expr) = pending_return_expr(&arms[1].0, &arms[1].1)
         {
-            Some(&arms[1].0)
-        } else if is_ready_id(&arms[1]) && is_pending_return_arm(&arms[0].0, &arms[0].1) {
-            Some(&arms[0].0)
+            Some((&arms[1].0, ret_expr))
+        } else if is_ready_id(&arms[1])
+            && let Some(ret_expr) = pending_return_expr(&arms[0].0, &arms[0].1)
+        {
+            Some((&arms[0].0, ret_expr))
         } else {
             None
         };
-        if let Some(pending_pat) = pending_arm {
-            let res = ctx.resolves_to(
+        if let Some((pending_pat, pending_ret)) = pending_arm {
+            let pat_res = ctx.resolves_to(
                 pending_pat,
                 &["core::task::Poll::Pending", "std::task::Poll::Pending"],
             );
-            if res == Tri::No {
+            let ret_res = ctx.resolves_to(
+                &pending_ret,
+                &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+            );
+            if pat_res == Tri::No || ret_res == Tri::No {
                 ctx.reject(
                     n,
-                    "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+                    "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
                 );
                 return;
             }
@@ -744,8 +750,10 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 .preserved_holes(vec![scrut.syntax().text_range()]);
             eb = record_task_ready_removed_imports(eb, &arms);
             let mut notes = Vec::new();
-            if res != Tri::Yes {
-                notes.push("verify `Poll` resolves to `core::task::Poll`".to_string());
+            if pat_res != Tri::Yes || ret_res != Tri::Yes {
+                notes.push(
+                    "verify `Poll::Pending` resolves to `core::task::Poll::Pending`".to_string(),
+                );
             }
             if let Some(unused_note) = task_ready_unused_import_note(n, emit_range, &arms) {
                 notes.push(unused_note);
@@ -791,33 +799,42 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             is_empty_block.then_some(pat_kind)
         };
         let stmt_ready_match = if let Some(kind) = empty_ready_kind(&arms[0])
-            && is_pending_return_arm(&arms[1].0, &arms[1].1)
+            && let Some(ret_expr) = pending_return_expr(&arms[1].0, &arms[1].1)
         {
-            Some((kind, &arms[1].0))
+            Some((kind, &arms[1].0, ret_expr))
         } else if let Some(kind) = empty_ready_kind(&arms[1])
-            && is_pending_return_arm(&arms[0].0, &arms[0].1)
+            && let Some(ret_expr) = pending_return_expr(&arms[0].0, &arms[0].1)
         {
-            Some((kind, &arms[0].0))
+            Some((kind, &arms[0].0, ret_expr))
         } else {
             None
         };
-        if let Some((pat_kind, pending_pat)) = stmt_ready_match {
+        if let Some((pat_kind, pending_pat, pending_ret)) = stmt_ready_match {
             let parent = n.parent();
             let in_stmt_pos = parent.as_ref().is_some_and(|p| {
                 p.kind() == SyntaxKind::EXPR_STMT || p.kind() == SyntaxKind::STMT_LIST
             });
             if in_stmt_pos {
-                let res = ctx.resolves_to(
+                let pat_res = ctx.resolves_to(
                     pending_pat,
                     &["core::task::Poll::Pending", "std::task::Poll::Pending"],
                 );
-                if res == Tri::No {
+                let ret_res = ctx.resolves_to(
+                    &pending_ret,
+                    &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+                );
+                if pat_res == Tri::No || ret_res == Tri::No {
                     ctx.reject(
                         n,
-                        "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+                        "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
                     );
                     return;
                 }
+                let res = if pat_res == Tri::Yes && ret_res == Tri::Yes {
+                    Tri::Yes
+                } else {
+                    Tri::Unknown
+                };
                 let Some(qual) =
                     sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")
                 else {
@@ -876,7 +893,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if raw_arms.len() < 3 {
         return;
     }
-    let mut pending_pat: Option<SyntaxNode> = None;
+    let mut pending_pair: Option<(SyntaxNode, SyntaxNode)> = None;
     let mut ready_arms: Vec<(SyntaxNode, Option<SyntaxNode>, SyntaxNode)> = Vec::new();
     for arm in &raw_arms {
         if arm
@@ -889,11 +906,13 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let (Some(pat), Some(expr)) = (arm.pat(), arm.expr()) else {
             return;
         };
-        if arm.guard().is_none() && is_pending_return_arm(pat.syntax(), expr.syntax()) {
-            if pending_pat.is_some() {
+        if arm.guard().is_none()
+            && let Some(ret_expr) = pending_return_expr(pat.syntax(), expr.syntax())
+        {
+            if pending_pair.is_some() {
                 return;
             }
-            pending_pat = Some(pat.syntax().clone());
+            pending_pair = Some((pat.syntax().clone(), ret_expr));
         } else if let Some(inner_p) = ast_utils::extract_tuple_pat_1(pat.syntax(), "Ready") {
             let guard = arm.guard().map(|g| g.syntax().clone());
             ready_arms.push((inner_p, guard, expr.syntax().clone()));
@@ -901,23 +920,32 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
     }
-    let Some(pending_pat) = pending_pat else {
+    let Some((pending_pat, pending_ret)) = pending_pair else {
         return;
     };
     if ready_arms.len() < 2 {
         return;
     }
-    let res = ctx.resolves_to(
+    let pat_res = ctx.resolves_to(
         &pending_pat,
         &["core::task::Poll::Pending", "std::task::Poll::Pending"],
     );
-    if res == Tri::No {
+    let ret_res = ctx.resolves_to(
+        &pending_ret,
+        &["core::task::Poll::Pending", "std::task::Poll::Pending"],
+    );
+    if pat_res == Tri::No || ret_res == Tri::No {
         ctx.reject(
             n,
-            "`Poll::Pending` does not resolve to `core::task::Poll::Pending`",
+            "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
         );
         return;
     }
+    let res = if pat_res == Tri::Yes && ret_res == Tri::Yes {
+        Tri::Yes
+    } else {
+        Tri::Unknown
+    };
     let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready") else {
         return;
     };

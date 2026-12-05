@@ -346,6 +346,7 @@ pub fn scan_workspace(
         &mut stats,
         (!is_restricted && !active_packages.is_empty()).then_some(&mut shared_pool),
     );
+    warnings.extend(plan.warnings);
 
     // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`),
     // pre-seeded with crate-root & parent module scopes built during discovery.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cargo-modernize",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Consult the version-accurate Rust 1.64–1.100 & Edition 2024 modernization catalog (145 curated entries across C1, C3, and C4 guidelines) via progressive disclosure and verify changed lines in milliseconds with cargo modernize --diff.",
   "author": {
     "name": "Daniil Koryto",
@@ -26,13 +26,13 @@
       "interface": {
         "displayName": "cargo-modernize",
         "shortDescription": "Modernize Rust 1.64–1.100 workspaces",
-        "longDescription": "Progressive-disclosure Rust modernization skill backed by the cargo-modernize CLI and embedded catalog (145 curated entries derived from 1,837 upstream rust-lang/rust stabilizations across Rust 1.64–1.100 and Edition 2021/2024).\n\nStep 1 loads the compact workspace-scoped index (`cargo modernize guidelines list --impact high --format compact`) respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries.\n\nStep 2 pulls full before/after examples, behavioral edge cases, and rustdoc links only for relevant rule IDs in one batched call (`cargo modernize explain <id>...`), covering both CST-detectable rules (`C1`/`C3`) and 59 type-wall idioms (`C4`).\n\nStep 3 verifies changed lines after editing with the fast lossless CST scanner (`cargo modernize --diff --format compact`, read-only by default with opt-in transactional `--fix --verify`).",
+        "longDescription": "Progressive-disclosure Rust modernization skill backed by the cargo-modernize CLI and embedded catalog (145 curated entries derived from 1,837 upstream rust-lang/rust stabilizations across Rust 1.64–1.100 and Edition 2021/2024).\n\nStep 1 loads the compact workspace-scoped index (`cargo modernize guidelines list --impact high --format compact`) scoped to each crate's MSRV and edition.\n\nStep 2 pulls full before/after examples, behavioral edge cases, `#![no_std]` / `const` / SemVer notes, and rustdoc links only for relevant rule IDs in one batched call (`cargo modernize explain <id>...`), covering both CST-detectable rules (`C1`/`C3`) and 59 type-wall idioms (`C4`).\n\nStep 3 verifies changed lines after editing with the fast lossless CST scanner (`cargo modernize --diff --format compact`, read-only by default with opt-in transactional `--fix --verify`), enforcing `#![no_std]` tier, `const` context, and SemVer boundaries during scans.",
         "developerName": "Daniil Koryto",
         "category": "Developer Tools",
         "capabilities": [
           "Load MSRV-accurate Rust 1.64–1.100 modernization guidelines",
           "Explain Rust stdlib and Edition 2024 idioms with edge cases",
-          "Verify Rust diffs in ~250ms without compilation",
+          "Verify Rust diffs in sub-second batch scans without compilation",
           "Deduplicate modernization findings against Clippy"
         ],
         "websiteURL": "https://github.com/Dankosik/cargo-modernize",

@@ -529,7 +529,7 @@ mod tests {
             "expected explicit behavioral differences, got:\n{out}"
         );
         assert!(out.contains("avoids intermediate `a + b - 1` overflow"));
-        assert!(out.contains("rounds toward `a`"));
+        assert!(out.contains("rounds toward zero"));
         assert!(out.contains("eliminates TOCTOU"));
         assert!(out.contains("avoid staging `[0; N]` on the stack"));
     }

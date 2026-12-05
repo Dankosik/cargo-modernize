@@ -28,9 +28,9 @@
 
 `cargo-modernize` combines three tools in one fast, read-only Cargo subcommand:
 
-1. An **embedded Open Knowledge Catalog** (`145` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.100`, `1,837` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with compilable positive and negative fixtures for every executable rule).
+1. An **embedded Open Knowledge Catalog** (`145` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.100`, `1,837` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with paired positive and negative fixtures for every executable AST rule: `127` compiled in CI via `rustc --emit=metadata` plus `20` `//@ no-compile` files covering external crates or special syntax).
 2. A **progressive-disclosure AI coding-agent skill & plugin** (`guidelines list` → `explain` → `--diff`) for Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI, and Antigravity — so agents write modern Rust without bloating context windows.
-3. A **sub-second, read-only-by-default workspace scanner** (47 ms on this workspace; 143 ms on a 477k-LOC workspace, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
+3. A **sub-second, read-only-by-default workspace scanner** (47 ms on this workspace; 143 ms on 458 scanned module-tree `.rs` files / ~203k non-vendor LOC in a 477k-LOC repo with `vendor/` skipped, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
 
 ---
 
@@ -162,7 +162,7 @@ In our [November 2026 `v0.2.1` single-pass evaluation](benchmarks/agent-eval-202
 | GPT-6.2-Astra (Codex) | 83/90 (`92.2%`) | 86/90 (`95.6%`) | **89/90 (`98.9%`)** | **`+6.7` / `+3.3 pp`** | 3 / 0 / **0** | 64.0 s / 75.9 s / 69.1 s |
 | **Pooled (`270` / cond)** | **236/270 (`87.4%`)** | **239/270 (`88.5%`)** | **259/270 (`95.9%`)** | **`+8.5` / `+7.4 pp`** | **29 / 23 / 6** | **53.3 s / 44.4 s / 46.7 s** |
 
-- **Context & scanner speed (zero-LLM, `v0.2.1`, `141` entries):** `guidelines list --msrv 1.98 --edition 2024 --format compact` shrinks the catalog by **94.0%** (`73.4k → 4.4k` est. tokens; `--impact high --format compact` + 5 batched `explain` IDs saves **93.7%**). The release binary scans this workspace in **46.6 ms** median (vs **95.5 ms** warm no-op `cargo clippy` — **2.05× faster**) and a **477k-LOC** external Rust workspace in **143.1 ms** median (`3,200` `.rs` files/s, 0 panics).
+- **Context & scanner speed (zero-LLM, `v0.2.1`, `141` entries):** `guidelines list --msrv 1.98 --edition 2024 --format compact` shrinks the catalog by **94.0%** (`73.4k → 4.4k` est. tokens; `--impact high --format compact` + 5 batched `explain` IDs saves **93.7%**). The release binary scans this workspace in **46.6 ms** median (vs **95.5 ms** warm no-op `cargo clippy` — **2.05× faster**) and the **458** scanned module-tree `.rs` files of an external Rust workspace (**465** non-vendor `.rs` files / **203,487** LOC, plus **837** skipped `vendor/` files / **273,518** LOC; **477,005** LOC total) in **143.1 ms** median (`3,200` scanned `.rs` files/s, 0 panics).
 - **Transactional `--fix --verify` rollback:** Applied `MachineApplicable` fixes cleanly in **65–83 ms** (post-fix `cargo test` green) and restored all files **100% byte-for-byte** (`exit=2`) when a compile error was injected.
 - **Honest caveats:** All 3 models already hit `100%` on `1.81–1.96` `C4` idioms (Task 03 ceiling), Sonnet paid higher latency/cache overhead (`34.3 s` vs `18.1 s`) and missed medium-impact `C4` rules when filtered by `--impact high`, Task 05 saw a 1-point pooled regression on `int-div-ceil` overflow semantics, and agents edited files directly (`0/18` autonomous `--fix` invocations). See the [full `v0.2.1` report & `v0.1.0 → v0.2.1` deltas](benchmarks/agent-eval-2026-11-v021/README.md) (and the [earlier `v0.1.0` baseline](benchmarks/agent-eval-2026-11/README.md)).
 
@@ -182,7 +182,7 @@ cargo binstall cargo-modernize
 
 #### Prebuilt binary via shell installer (macOS / Linux)
 
-Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.3.3`):
+Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.3.4`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/install.sh | sh
@@ -282,7 +282,7 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 
 | Capability | `cargo clippy` | `cargo-modernize` |
 |---|---|---|
-| Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan: ~47 ms on this repo, ~143 ms on 477k LOC) |
+| Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan: ~47 ms on this repo, ~143 ms on 458 scanned files / ~203k non-vendor LOC) |
 | MSRV-aware (`rust-version`, `clippy.toml`, `rust-toolchain.toml`, `#[rustversion::since]`) | Partial (opt-in `msrv`) | **Always on**, per package & per `#[rustversion]` item |
 | `#![no_std]` (`core` / `alloc` / `std`) & `const` context gating | Type-checked | **Built-in** crate-tier & `const_since` gating |
 | Type-dependent modernization handbook for AI agents (`C4` guidelines) | No | **Yes** (`59` curated `C4` entries via `guidelines list` + `explain`) |

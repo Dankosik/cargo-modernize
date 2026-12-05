@@ -2089,7 +2089,8 @@ pub fn demo() -> Result<(), &'static str> {
     let _a = NonZeroUsize::new(1).unwrap();
     let _b = NonZeroU32::new(u32::MAX).expect("max");
     let _c = NonZeroU32::new(16).expect("nz");
-    let _d = NonZeroUsize::new(64 * 1024).unwrap();
+    let _d = NonZeroUsize::new(32 * 1024).unwrap();
+    let _d16 = NonZeroUsize::new(64 * 1024).unwrap();
     let _e = NonZeroUsize::new(Limits::MAX_PERMITS + 1).unwrap();
     let _f = NonZeroU32::new(8).ok_or("bad")?;
     let _g = NonZeroI32::new(i32::MIN).unwrap();
@@ -2169,34 +2170,39 @@ pub fn related_expect() -> NonZeroU32 {
             by_line(15).applicability,
             Some(Applicability::MaybeIncorrect)
         );
+        assert_eq!(by_line(16).rule_id, "nonzero-const-block");
         assert_eq!(
-            by_line(15).suggested_replacement.as_deref(),
-            Some("const { NonZeroU32::new(8).unwrap() }")
+            by_line(16).applicability,
+            Some(Applicability::MaybeIncorrect)
         );
-        assert_eq!(by_line(16).rule_id, "nonzero-min-max");
         assert_eq!(
             by_line(16).suggested_replacement.as_deref(),
+            Some("const { NonZeroU32::new(8).unwrap() }")
+        );
+        assert_eq!(by_line(17).rule_id, "nonzero-min-max");
+        assert_eq!(
+            by_line(17).suggested_replacement.as_deref(),
             Some("NonZeroI32::MIN")
         );
-        assert_eq!(by_line(22).rule_id, "nonzero-const-block");
+        assert_eq!(by_line(23).rule_id, "nonzero-const-block");
         assert_eq!(
-            by_line(22).applicability,
+            by_line(23).applicability,
             Some(Applicability::MachineApplicable),
             "unrelated #[expect(clippy::too_many_lines)] must not downgrade nonzero-const-block"
         );
-        assert_eq!(by_line(27).rule_id, "nonzero-const-block");
+        assert_eq!(by_line(28).rule_id, "nonzero-const-block");
         assert_eq!(
-            by_line(27).applicability,
+            by_line(28).applicability,
             Some(Applicability::MaybeIncorrect),
             "related #[expect(clippy::unwrap_used)] must downgrade nonzero-const-block"
         );
         assert!(
-            by_line(27)
+            by_line(28)
                 .check_condition
                 .as_deref()
                 .is_some_and(|n| n.contains("clippy::unwrap_used")),
             "check_condition: {:?}",
-            by_line(27).check_condition
+            by_line(28).check_condition
         );
     }
 

@@ -994,6 +994,9 @@ pub(crate) const CFG_SELECT: RuleSpec = RuleSpec {
 };
 
 fn check_cfg_select(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.has_dependency("cfg-if", n) {
+        return;
+    }
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
         return;
     };
@@ -1001,8 +1004,14 @@ fn check_cfg_select(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ast_utils::path_eq_segments(path.syntax(), &["cfg_if"])
         || ast_utils::path_eq_segments(path.syntax(), &["cfg_if", "cfg_if"])
     {
-        ctx.emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Reading);
+        let resolved = ctx.resolves_to_external_dep(path.syntax(), &["cfg_if::cfg_if"]);
+        if resolved != Tri::No
+            || (ast_utils::path_eq_segments(path.syntax(), &["cfg_if"])
+                && ctx.resolves_to(path.syntax(), &["cfg_if::cfg_if"]) == Tri::Unknown)
+        {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading);
+        }
     }
 }
 

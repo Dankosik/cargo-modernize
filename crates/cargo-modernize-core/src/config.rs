@@ -8,7 +8,11 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static KEEP_CONFIG_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const CONFIG_FILE_NAME: &str = ".cargo-modernize.toml";
 
@@ -527,11 +531,58 @@ pub fn write_keep_entries_to_config(
         ));
     }
 
-    let existing_raw = if config_path.is_file() {
-        fs::read_to_string(config_path).map_err(|e| {
+    let parent = config_path.parent().ok_or_else(|| {
+        crate::error::ModernizeError::Usage(format!(
+            "cannot determine parent directory for `{}`",
+            config_path.display()
+        ))
+    })?;
+    let canon_parent = fs::canonicalize(parent).map_err(|e| {
+        crate::error::ModernizeError::io(
+            format!("failed to canonicalize `{}`", parent.display()),
+            e,
+        )
+    })?;
+    let target_path = match fs::symlink_metadata(config_path) {
+        Ok(_) => {
+            let canon_target = fs::canonicalize(config_path).map_err(|e| {
+                crate::error::ModernizeError::Usage(format!(
+                    "refusing to write `{}` because target cannot be resolved safely: {e}",
+                    config_path.display()
+                ))
+            })?;
+            if !canon_target.starts_with(&canon_parent) {
+                return Err(crate::error::ModernizeError::Usage(format!(
+                    "refusing to write `{}` because canonical path `{}` escapes workspace root `{}`",
+                    config_path.display(),
+                    canon_target.display(),
+                    canon_parent.display()
+                )));
+            }
+            canon_target
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let file_name = config_path.file_name().ok_or_else(|| {
+                crate::error::ModernizeError::Usage(format!(
+                    "invalid config path `{}`",
+                    config_path.display()
+                ))
+            })?;
+            canon_parent.join(file_name)
+        }
+        Err(e) => {
+            return Err(crate::error::ModernizeError::Config(format!(
+                "failed to inspect {}: {e}",
+                config_path.display()
+            )));
+        }
+    };
+
+    let existing_raw = if target_path.is_file() {
+        fs::read_to_string(&target_path).map_err(|e| {
             crate::error::ModernizeError::Config(format!(
                 "failed to read {}: {e}",
-                config_path.display()
+                target_path.display()
             ))
         })?
     } else {
@@ -608,13 +659,56 @@ pub fn write_keep_entries_to_config(
     }
 
     let rendered = doc.to_string();
-    fs::write(config_path, rendered).map_err(|e| {
+    write_config_atomically(&target_path, rendered.as_bytes())?;
+    Ok(added)
+}
+
+fn write_config_atomically(path: &Path, bytes: &[u8]) -> Result<(), crate::error::ModernizeError> {
+    let parent = path.parent().ok_or_else(|| {
         crate::error::ModernizeError::Config(format!(
-            "failed to write {}: {e}",
-            config_path.display()
+            "cannot determine parent directory for `{}`",
+            path.display()
         ))
     })?;
-    Ok(added)
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(CONFIG_FILE_NAME);
+    let pid = std::process::id();
+    let seq = KEEP_CONFIG_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.cargo-modernize.{pid}.{seq}.tmp"));
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| {
+            crate::error::ModernizeError::Config(format!(
+                "failed to create temporary config `{}`: {e}",
+                tmp_path.display()
+            ))
+        })?;
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = file.set_permissions(meta.permissions());
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(crate::error::ModernizeError::Config(format!(
+            "failed to write temporary config `{}`: {e}",
+            tmp_path.display()
+        )));
+    }
+    drop(file);
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(crate::error::ModernizeError::Config(format!(
+            "failed to replace `{}` atomically: {e}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

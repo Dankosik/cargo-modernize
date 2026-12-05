@@ -1352,16 +1352,16 @@ default = "on"
 check = "requires `TyCtxt` to confirm numeric types (signed integers require Rust 1.87)"
 verified-by = "build"
 semver = "none"
-keep-when = "rounding upward instead of toward `a` is required, or intermediate `a + b` overflow behavior is intentionally relied upon"
+keep-when = "rounding upward or toward `a` instead of toward zero is required, or intermediate `a + b` overflow behavior is intentionally relied upon"
 clippy-lint = { name = "clippy::manual_midpoint", relation = "same-fix" }
 before-example = """
-let mid = lo + (hi - lo) / 2;
+let mid = (lo + hi) / 2;
 """
 after-example = """
 let mid = lo.midpoint(hi);
 """
 [entry.behavior]
-evaluation = "rounds toward `a` (not always toward zero or `+inf`, unlike `(a + b) / 2` for asymmetric or signed operands)"
+evaluation = "rounds toward zero (like `(a + b) / 2` in infinite precision; differs from `lo + (hi - lo) / 2` when `lo > hi` or signs differ, e.g. `4i8.midpoint(1) == 2` vs `4 + (1 - 4) / 2 == 3`)"
 drop-order = "same"
 panic-overflow = "`a.midpoint(b)` avoids intermediate `a + b` overflow on integers and floats"
 evaluation-count = "same"
@@ -2128,10 +2128,12 @@ before-example = """
 let buf = vec![0u8; n].into_boxed_slice();
 """
 after-example = """
-// Rust 1.82+: zero-initialize or write fields in place through `slot.as_mut_ptr()`
-let mut slot = Box::<[u8; 65536]>::new_zeroed();
+// Rust 1.82+: allocate uninitialized slot and initialize fields in place via `slot.as_mut_ptr()`
+let mut slot = Box::<[u8; 65536]>::new_uninit();
+unsafe { slot.as_mut_ptr().write_bytes(0, 1); }
 let boxed: Box<[u8; 65536]> = unsafe { slot.assume_init() };
 // Rust 1.87+ (small/moderate values): let boxed: Box<Header> = Box::write(Box::new_uninit(), Header::new());
+// Rust 1.92+: let boxed: Box<[u8; 65536]> = unsafe { Box::<[u8; 65536]>::new_zeroed().assume_init() };
 // Rust 1.92+: let buf: Box<[u8]> = unsafe { Box::<[u8]>::new_zeroed_slice(n).assume_init() };
 """
 [entry.behavior]

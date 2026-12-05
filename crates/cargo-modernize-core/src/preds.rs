@@ -403,7 +403,65 @@ pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) ->
     if !is_ident_unused_after(var_ident, moved_site) {
         return false;
     }
+    if has_prior_local_macro_capture_used_after(var_ident, moved_site) {
+        return false;
+    }
     !has_live_borrow_alias_after(var_ident, moved_site)
+}
+
+/// Checks whether an enclosing block defines a local `macro_rules! name { ... }` before
+/// `moved_site` whose body mentions `var_ident` and any statement/expression after `moved_site`
+/// invokes `name!(...)` (a local macro can expand to a use of `var_ident` without naming it at
+/// the call site).
+fn has_prior_local_macro_capture_used_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+    let mut cur = moved_site.clone();
+    while let Some(parent) = cur.parent() {
+        if parent.kind() == SyntaxKind::STMT_LIST {
+            let mut captured_macros: Vec<String> = Vec::new();
+            let mut saw_cur = false;
+            for child in parent.children() {
+                if child == cur {
+                    saw_cur = true;
+                    continue;
+                }
+                if !saw_cur {
+                    if let Some(mr) = ast::MacroRules::cast(child)
+                        && let Some(name) = mr.name()
+                        && ast_utils::mentions_ident(mr.syntax(), var_ident)
+                    {
+                        let name_txt = name.text();
+                        captured_macros.push(strip_raw_ident(name_txt).to_string());
+                    }
+                } else if !captured_macros.is_empty()
+                    && subtree_invokes_any_macro(&child, &captured_macros)
+                {
+                    return true;
+                }
+            }
+        }
+        if matches!(
+            parent.kind(),
+            SyntaxKind::FN | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE
+        ) {
+            break;
+        }
+        cur = parent;
+    }
+    false
+}
+
+fn subtree_invokes_any_macro(node: &SyntaxNode, names: &[String]) -> bool {
+    for desc in node.descendants() {
+        if let Some(mc) = ast::MacroCall::cast(desc)
+            && let Some(path) = mc.path()
+            && let Some((false, segs)) = extract_path_segments(path.syntax())
+            && segs.len() == 1
+            && names.iter().any(|n| n == &segs[0])
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_ident_unused_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
@@ -783,6 +841,9 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
                                 }
                             }
                         }
+                        // Also record container-stashed borrows inside `let` initializers
+                        // (e.g. `let _ = refs.push(&buf);` or `let prev = slot.replace(&buf);`).
+                        collect_borrow_aliases_from_expr(init_syn, var_ident, &mut borrow_aliases);
                     } else if let Some(es) = ast::ExprStmt::cast(stmt)
                         && let Some(expr) = es.expr()
                     {
@@ -990,11 +1051,33 @@ fn collect_borrow_aliases_from_expr(
 }
 
 fn expr_may_construct_raii_guard(expr: &SyntaxNode) -> bool {
-    let peeled = strip_plain_parens(expr);
-    matches!(
-        peeled.kind(),
-        SyntaxKind::CALL_EXPR | SyntaxKind::RECORD_EXPR | SyntaxKind::MACRO_EXPR
-    )
+    let mut cur = strip_plain_parens(expr);
+    loop {
+        match cur.kind() {
+            SyntaxKind::TRY_EXPR => {
+                let Some(inner) = ast::TryExpr::cast(cur).and_then(|e| e.expr()) else {
+                    return true;
+                };
+                cur = strip_plain_parens(inner.syntax());
+            }
+            SyntaxKind::AWAIT_EXPR => {
+                let Some(inner) = ast::AwaitExpr::cast(cur).and_then(|e| e.expr()) else {
+                    return true;
+                };
+                cur = strip_plain_parens(inner.syntax());
+            }
+            SyntaxKind::CALL_EXPR
+            | SyntaxKind::METHOD_CALL_EXPR
+            | SyntaxKind::RECORD_EXPR
+            | SyntaxKind::MACRO_EXPR
+            | SyntaxKind::TUPLE_EXPR
+            | SyntaxKind::ARRAY_EXPR
+            | SyntaxKind::BLOCK_EXPR
+            | SyntaxKind::IF_EXPR
+            | SyntaxKind::MATCH_EXPR => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn raii_guard_explicitly_dropped_before(
@@ -1869,7 +1952,9 @@ pub(crate) fn eval_const_int_typed(node: &SyntaxNode, ty: ConstIntTy) -> Option<
         ConstIntTy::Usize => {
             let (v64, suffix) = eval_fixed_width(node, FixedIntWidth::U64, expected_suffix)?;
             let portable = eval_fixed_width(node, FixedIntWidth::U32, expected_suffix)
-                .is_some_and(|(v32, _)| v32 == v64);
+                .is_some_and(|(v32, _)| v32 == v64)
+                && eval_fixed_width(node, FixedIntWidth::U16, expected_suffix)
+                    .is_some_and(|(v16, _)| v16 == v64);
             Some(TypedConstInt {
                 value: v64,
                 suffix,
@@ -1879,7 +1964,9 @@ pub(crate) fn eval_const_int_typed(node: &SyntaxNode, ty: ConstIntTy) -> Option<
         ConstIntTy::Isize => {
             let (v64, suffix) = eval_fixed_width(node, FixedIntWidth::I64, expected_suffix)?;
             let portable = eval_fixed_width(node, FixedIntWidth::I32, expected_suffix)
-                .is_some_and(|(v32, _)| v32 == v64);
+                .is_some_and(|(v32, _)| v32 == v64)
+                && eval_fixed_width(node, FixedIntWidth::I16, expected_suffix)
+                    .is_some_and(|(v16, _)| v16 == v64);
             Some(TypedConstInt {
                 value: v64,
                 suffix,

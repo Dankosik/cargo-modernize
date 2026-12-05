@@ -587,7 +587,7 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 pub(crate) const FILE_CREATE_NEW: RuleSpec = RuleSpec {
     id: "file-create-new",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-    filter: DetectorFilter::all_idents(&["OpenOptions", "create_new", "open"]),
+    filter: DetectorFilter::all_idents(&["create_new", "open"]),
     check: check_file_create_new,
 };
 
@@ -944,6 +944,10 @@ fn check_std_env_home_dir(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 }
             }
             ["home"] if ut.use_tree_list().is_some() => {
+                let res = ctx.resolves_crate_root_to_external_dep("home", n);
+                if res == Tri::No {
+                    return;
+                }
                 let list = ut.use_tree_list().unwrap();
                 let mut saw_any = false;
                 let mut has_home_dir = false;
@@ -963,9 +967,16 @@ fn check_std_env_home_dir(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     }
                 }
                 if saw_any && all_home_dir {
-                    ctx.emit(path.syntax().text_range(), Some(std_env))
+                    let mut em = ctx
+                        .emit(path.syntax().text_range(), Some(std_env))
                         .replacement_kind(ReplacementKind::Path)
                         .verified_by(VerifiedBy::Build);
+                    if res == Tri::Unknown {
+                        em = em.downgrade_to_check(
+                            "opaque glob import in scope; verify `home` resolves to external `home` crate",
+                        );
+                    }
+                    let _ = em;
                 } else if has_home_dir {
                     ctx.emit(ast_utils::non_attr_range(n), None)
                         .verified_by(VerifiedBy::Reading);

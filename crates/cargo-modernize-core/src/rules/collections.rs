@@ -4,7 +4,8 @@ use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, pat_introduces_ident,
+    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, import_may_become_unused,
+    pat_introduces_ident,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
@@ -277,8 +278,28 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![c_args[0].text_range(), args[0].text_range()]);
+        let mut notes = Vec::new();
         if res != Tri::Yes {
-            eb = eb.downgrade_to_check("verify `repeat` resolves to `core::iter::repeat`");
+            notes.push("verify `repeat` resolves to `core::iter::repeat`".to_string());
+        }
+        if let Some((lc, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
+            && !lc
+            && let Some(lead) = segs.first().map(String::as_str)
+            && !matches!(lead, "std" | "core")
+            && import_may_become_unused(
+                n,
+                lead,
+                ast_utils::non_attr_range(n),
+                segs.len() >= 2,
+                |_| false,
+            )
+        {
+            notes.push(format!(
+                "replacing `repeat` with `repeat_n` may leave imported `{lead}` unused under `-D warnings`"
+            ));
+        }
+        if !notes.is_empty() {
+            eb = eb.downgrade_to_check(notes.join("; "));
         }
         let _ = eb;
         return;

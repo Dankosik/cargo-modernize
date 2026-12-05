@@ -412,12 +412,23 @@ impl ClippyMessagesIndex {
         };
 
         let mut spans_by_rel_path: BTreeMap<String, Vec<ClippySpanEntry>> = BTreeMap::new();
+        let has_primary = diag.spans.iter().any(|sp| sp.is_primary);
         for sp in &diag.spans {
-            collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
-        }
-        for child in &diag.children {
-            for sp in &child.spans {
+            if !has_primary || sp.is_primary {
                 collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
+            }
+        }
+        // Only ingest actionable suggestion spans from `Help` children — skip auxiliary `Note`
+        // spans (such as `note: the lint level is defined here`) so non-primary notes never
+        // falsely suppress an unrelated finding elsewhere in the file.
+        for child in &diag.children {
+            if child.level != DiagnosticLevel::Help {
+                continue;
+            }
+            for sp in &child.spans {
+                if sp.suggested_replacement.is_some() || sp.suggestion_applicability.is_some() {
+                    collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
+                }
             }
         }
 

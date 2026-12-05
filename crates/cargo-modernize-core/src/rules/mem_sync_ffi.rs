@@ -649,11 +649,10 @@ fn check_non_null_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let repl = format!("{}::{method}({})", qual.syntax().text(), args[0].text());
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![args[0].text_range()]);
     if res != Tri::Yes {
-        eb = eb
-            .downgrade_to_check("verify `NonNull` resolves to `core::ptr::NonNull`")
-            .verified_by(VerifiedBy::Build);
+        eb = eb.downgrade_to_check("verify `NonNull` resolves to `core::ptr::NonNull`");
     }
     let _ = eb;
 }
@@ -1253,11 +1252,19 @@ fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     let needs_outer_parens = macro_expr.parent().is_some_and(|p| match p.kind() {
-        SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR => {
-            p.first_child().as_ref() == Some(&macro_expr)
-        }
+        SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(p)
+            .and_then(|m| m.receiver())
+            .is_some_and(|r| r.syntax() == &macro_expr),
+        SyntaxKind::FIELD_EXPR => ast::FieldExpr::cast(p)
+            .and_then(|f| f.expr())
+            .is_some_and(|e| e.syntax() == &macro_expr),
+        SyntaxKind::INDEX_EXPR => ast::IndexExpr::cast(p)
+            .and_then(|idx| idx.base())
+            .is_some_and(|b| b.syntax() == &macro_expr),
+        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(p)
+            .and_then(|c| c.expr())
+            .is_some_and(|e| e.syntax() == &macro_expr),
         SyntaxKind::TRY_EXPR | SyntaxKind::AWAIT_EXPR => true,
-        SyntaxKind::CALL_EXPR => p.first_child().as_ref() == Some(&macro_expr),
         _ => false,
     });
 

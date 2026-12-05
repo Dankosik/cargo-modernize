@@ -422,9 +422,9 @@ fn is_known_std_option_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
         if let Some((recv, m, args)) = ast_utils::match_method_call(&cur) {
             match strip_raw_ident(m.text()) {
                 "ok" | "err" | "first" | "last" | "pop" | "next" | "find" | "position"
-                | "strip_prefix" | "strip_suffix" | "strip_circumfix" | "split_once"
-                | "rsplit_once" | "filter" | "get" | "get_mut" | "file_name" | "file_stem"
-                | "extension" | "parent" | "to_str" | "as_str" => return true,
+                | "strip_suffix" | "strip_circumfix" | "split_once" | "rsplit_once" | "filter"
+                | "get" | "get_mut" | "file_name" | "file_stem" | "extension" | "parent"
+                | "to_str" | "as_str" => return true,
                 "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "cloned" | "copied"
                     if args.is_empty() =>
                 {

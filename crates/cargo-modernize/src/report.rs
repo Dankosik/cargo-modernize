@@ -157,6 +157,7 @@ pub(crate) fn write_text_report(
     write_summary_line(
         w,
         displayed_findings.len(),
+        report.findings.len(),
         ordered_groups.len(),
         &report.stats,
         opts.clippy_messages_supplied,
@@ -215,6 +216,7 @@ pub(crate) fn write_compact_report(
     write_summary_line(
         w,
         displayed_findings.len(),
+        report.findings.len(),
         distinct_rules.len(),
         &report.stats,
         opts.clippy_messages_supplied,
@@ -599,14 +601,20 @@ fn write_plural(w: &mut impl Write, n: usize, singular: &str, plural: &str) -> i
 
 fn write_summary_line(
     w: &mut impl Write,
-    total_sites: usize,
+    reported_sites: usize,
+    total_found_sites: usize,
     distinct_rules: usize,
     stats: &WorkspaceScanStats,
     clippy_messages_supplied: bool,
 ) -> io::Result<()> {
     w.write_all(b"summary: ")?;
-    write_plural(w, total_sites, "site", "sites")?;
-    w.write_all(b" in ")?;
+    if reported_sites < total_found_sites {
+        write_plural(w, reported_sites, "site", "sites")?;
+        write!(w, " shown of {total_found_sites} found in ")?;
+    } else {
+        write_plural(w, reported_sites, "site", "sites")?;
+        w.write_all(b" in ")?;
+    }
     write_plural(w, distinct_rules, "rule", "rules")?;
 
     if stats.suppressed_by_keep > 0 {
@@ -891,6 +899,7 @@ struct ModernizeSummaryEnvelope<'a> {
     covers: [String; 2],
     basis: Vec<JsonBasisEntry<'a>>,
     warnings: &'a [String],
+    sites_found: usize,
     sites_reported: usize,
     rules_matched: usize,
     clippy_messages_supplied: bool,
@@ -990,6 +999,7 @@ pub(crate) fn write_json_report(
         covers: [report.covers[0].to_string(), report.covers[1].to_string()],
         basis: basis_entries,
         warnings: &report.warnings,
+        sites_found: report.findings.len(),
         sites_reported: displayed_findings.len(),
         rules_matched: distinct_rules.len(),
         clippy_messages_supplied: opts.clippy_messages_supplied,

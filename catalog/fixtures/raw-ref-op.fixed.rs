@@ -12,6 +12,13 @@ pub const fn const_ptr(x: &u32) -> *const u32 {
     &raw const *x
 }
 
+pub const fn attributed_method_receiver(x: &*const u32) -> *const u8 {
+    #[allow(unused)]
+    (&raw const *x).cast::<u8>()
+}
+
+const _: () = assert!(!attributed_method_receiver(&core::ptr::null()).is_null());
+
 pub fn demo(p: &mut Packed, val: &mut i32) {
     let _p1 = &raw const p.b;
     let _p2 = (&raw const p.a).cast::<i8>();

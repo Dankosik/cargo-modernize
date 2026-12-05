@@ -105,6 +105,8 @@ pub struct ResolvedDiff {
     pub(crate) changed_lines_by_rel_path: BTreeMap<String, ChangedLines>,
     /// Canonical disk paths of existing workspace files with non-empty `ChangedLines`.
     pub(crate) changed_disk_paths: Vec<PathBuf>,
+    /// Non-fatal VCS warnings (e.g. Jujutsu `--ignore-working-copy` fallback).
+    pub warnings: Vec<String>,
 }
 
 impl ResolvedDiff {
@@ -866,6 +868,7 @@ fn resolve_jj_diff(
     };
 
     let mut out = run_diff_cmd(force_ignore_wc)?;
+    let mut jj_warnings = Vec::new();
     if !out.status.success() && !force_ignore_wc {
         let stderr_lc = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
         if stderr_lc.contains("read-only")
@@ -875,6 +878,10 @@ fn resolve_jj_diff(
         {
             let retry = run_diff_cmd(true)?;
             if retry.status.success() {
+                jj_warnings.push(
+                    "`jj diff` could not snapshot the working copy and fell back to `--ignore-working-copy`; uncommitted working-copy edits may be missing from `--diff`"
+                        .to_string(),
+                );
                 out = retry;
             }
         }
@@ -888,12 +895,11 @@ fn resolve_jj_diff(
     let diff_str = String::from_utf8_lossy(&out.stdout);
     let parsed_files = parse_unified_diff(&diff_str);
 
-    Ok(assemble_resolved_diff(
-        ws_root_canon,
-        &parsed_files,
-        &[],
-        |rel| vcs_root_canon.join(rel),
-    ))
+    let mut resolved = assemble_resolved_diff(ws_root_canon, &parsed_files, &[], |rel| {
+        vcs_root_canon.join(rel)
+    });
+    resolved.warnings = jj_warnings;
+    Ok(resolved)
 }
 
 fn assemble_resolved_diff(
@@ -950,6 +956,7 @@ fn assemble_resolved_diff(
     ResolvedDiff {
         changed_lines_by_rel_path,
         changed_disk_paths: changed_disk_set.into_iter().collect(),
+        warnings: Vec::new(),
     }
 }
 

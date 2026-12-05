@@ -189,17 +189,23 @@ requires = ["1.88::lib::cell_update"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `core::cell::Cell<T>` with `T: Copy` and that reading once via `update` preserves semantics"
+check = "verify receiver is `core::cell::Cell<T>` with `T: Copy`, reading once via `update` preserves semantics, and passing a non-`Copy` closure by value (`FnOnce`) does not conflict with later uses of that closure"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "receiver is not `Cell<T>` (e.g. a custom setter with side effects or locking)"
+keep-when = "receiver is not `Cell<T>` (e.g. a custom setter with side effects or locking) or the callable is a non-`Copy` closure reused after the call"
 before-example = """
 counter.set(counter.get() + 1);
 """
 after-example = """
 counter.update(|v| v + 1);
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "passes the closure/callable by value (`FnOnce(T) -> T`) instead of calling it by reference, moving non-`Copy` closures"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "if-let-guard"
@@ -467,13 +473,14 @@ track = "rust-ast"
 summary = "Use `NonNull::from_ref(&x)` / `NonNull::from_mut(&mut x)` instead of `NonNull::from(&x)`"
 message = "use explicit `NonNull::from_ref` or `NonNull::from_mut` instead of `NonNull::from`"
 requires = ["1.89::lib::non_null_from_ref"]
-confidence = "exact"
+confidence = "check"
 status = "stable"
 default = "on"
-earned = "MachineApplicable"
+check = "verify `NonNull::from(&x)` invokes the standard `impl From<&T> for NonNull<T>` rather than a custom `impl From<&Local> for NonNull<Other>`"
+verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "generic code relies on `Into<NonNull<T>>` / `From`"
+keep-when = "generic code relies on `Into<NonNull<T>>` / `From` or a custom `From<&Local> for NonNull<U>` impl is selected"
 before-example = """
 let p = core::ptr::NonNull::from(&value);
 """
@@ -612,17 +619,23 @@ supersedes = ["cell-update", "local-key-cell-methods"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify `KEY` is a `thread_local!` `LocalKey<Cell<T>>`"
+check = "verify `KEY` is a `thread_local!` `LocalKey<Cell<T>>` and that moving a non-`Copy` closure into `update` (`FnOnce`) does not conflict with later uses"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "receiver is not a `LocalKey<Cell<T>>`"
+keep-when = "receiver is not a `LocalKey<Cell<T>>` or the callable is a non-`Copy` closure reused afterward"
 before-example = """
 COUNTER.with(|c| c.set(next_id(c.get())));
 """
 after-example = """
 COUNTER.update(next_id);
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "passes the closure/callable by value (`FnOnce(T) -> T`) instead of borrowing it across `with`, moving non-`Copy` closures"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const-fn; skipped in const contexts"
 
 [[entry]]
 id = "std-fs-file-lock"
@@ -893,19 +906,19 @@ requires = ["1.91::lib::eq_str_for_path"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm one operand is `Path`/`PathBuf` and the other is `str`/`String`; only replace `Path::new(s)` when raw-byte `OsStr` equality (no component normalization) is intended"
+check = "requires `TyCtxt` to confirm one operand is `Path`/`PathBuf` and the other is `str`/`String`; note `Path::eq(&str)` compares normalized `Path::components()`, NOT raw `OsStr` bytes"
 verified-by = "build"
 semver = "none"
-keep-when = "comparing normalized paths where `Path::new` intentionally collapses trailing slashes or `./` components"
-clippy-candidate-note = "Detect `path.as_os_str() == s` (and `== Path::new(s)` only when normalization differences are absent) when `s: &str | String`."
+keep-when = "exact raw-byte `OsStr` equality is required (e.g. `Path::new(\"a/\").as_os_str() == \"a\"` is `false`, whereas `Path::new(\"a/\") == \"a\"` is `true`)"
+clippy-candidate-note = "Detect `path == Path::new(s)` (exact component-wise match) or `path.as_os_str() == s` only when path component normalization is acceptable."
 before-example = """
-if path.as_os_str() == "Cargo.toml" {}
+if path == Path::new("Cargo.toml") {}
 """
 after-example = """
 if path == "Cargo.toml" {}
 """
 [entry.behavior]
-evaluation = "same for `path.as_os_str() == s`; differs from `path == Path::new(s)` because `Path::eq` compares normalized components while `PartialEq<str>` compares raw `OsStr` bytes"
+evaluation = "same for `path == Path::new(s)`; differs from `path.as_os_str() == s` because `PartialEq<str>` for `Path` delegates to `Path::eq` (normalized `components()`), so `Path::new(\"a/\") == \"a\"` is `true` while `Path::new(\"a/\").as_os_str() == \"a\"` is `false`"
 drop-order = "same"
 panic-overflow = "same"
 evaluation-count = "same"
@@ -923,11 +936,10 @@ requires = ["1.91::lib::unsigned_signed_diff"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm operand integer widths and signedness"
+check = "requires `TyCtxt` to confirm operand integer widths and signedness; note `checked_signed_diff` succeeds whenever the *difference* fits in `iN`, even if individual operands exceed `iN::MAX`"
 verified-by = "reading"
-behavior = "none"
 semver = "none"
-keep-when = "wrapping subtraction is explicitly desired"
+keep-when = "wrapping subtraction is desired, or callers rely on returning `None` whenever either individual operand exceeds `iN::MAX` (e.g. `u64::MAX` vs `u64::MAX`)"
 clippy-candidate-note = "Detect `(a as i64).checked_sub(b as i64)` or `i64::try_from(a).ok()?.checked_sub(...)` patterns on unsigned integers."
 before-example = """
 let delta = i64::try_from(a).ok().and_then(|x| i64::try_from(b).ok().and_then(|y| x.checked_sub(y)));
@@ -935,6 +947,13 @@ let delta = i64::try_from(a).ok().and_then(|x| i64::try_from(b).ok().and_then(|y
 after-example = """
 let delta = a.checked_signed_diff(b);
 """
+[entry.behavior]
+evaluation = "broader valid domain than `iN::try_from(a)...checked_sub(...)`: for `a = b = u64::MAX`, `i64::try_from` yields `None`, whereas `a.checked_signed_diff(b)` returns `Some(0)`"
+drop-order = "same"
+panic-overflow = "same (returns `None` if the signed difference overflows `iN`)"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same (`const fn`)"
 
 [[entry]]
 id = "duration-from-nanos-u128"
@@ -947,11 +966,10 @@ requires = ["1.93::lib::duration_from_nanos_u128"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to verify operand has type `u128`"
+check = "requires `TyCtxt` to verify operand has type `u128` and that values exceeding `u64::MAX` seconds should panic instead of silently truncating"
 verified-by = "build"
-behavior = "none"
 semver = "none"
-keep-when = "the value is already `u64` (`Duration::from_nanos` is cheaper and infallible)"
+keep-when = "the value is already `u64` (`Duration::from_nanos` is cheaper and infallible) or wrapping truncation on `u64` second overflow is intentionally relied upon"
 clippy-candidate-note = "Detect `Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32)` when `ns: u128`."
 before-example = """
 let d = Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32);
@@ -959,6 +977,13 @@ let d = Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32);
 after-example = """
 let d = Duration::from_nanos_u128(ns);
 """
+[entry.behavior]
+evaluation = "same for `ns / 1_000_000_000 <= u64::MAX`; differs when seconds exceed `u64::MAX`"
+drop-order = "same"
+panic-overflow = "`Duration::from_nanos_u128(ns)` panics when `ns / 1_000_000_000 > u64::MAX`, whereas `(ns / 1_000_000_000) as u64` silently truncates modulo `2^64`"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same (`const fn`; overflows fail const-eval)"
 
 [[entry]]
 id = "element-offset"
@@ -1020,22 +1045,22 @@ requires = ["1.98::lib::substr_range"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "requires `TyCtxt` to confirm both operands are slices or `&str`; note these methods return `Option<core::range::Range<usize>>` (not `core::ops::Range<usize>`)"
+check = "requires `TyCtxt` to confirm both operands are slices or `&str` (and for `slice::subslice_range`, that `T` is non-zero-sized); note these methods return `Option<core::range::Range<usize>>` (not `core::ops::Range<usize>`)"
 verified-by = "build"
 semver = "none"
-keep-when = "the subslice is guaranteed to be within bounds and zero-branch pointer math is profiled hot"
-clippy-candidate-note = "Detect `let start = sub.as_ptr() as usize - whole.as_ptr() as usize; start..start + sub.len()`."
+keep-when = "the slice holds zero-sized types (`subslice_range` panics on ZSTs) or zero-branch pointer math is profiled hot"
+clippy-candidate-note = "Detect `let start = (sub.as_ptr() as usize - whole.as_ptr() as usize) / size_of::<T>(); start..start + sub.len()` (or byte diff for `&[u8]` / `&str`)."
 before-example = """
-let start = sub.as_ptr() as usize - whole.as_ptr() as usize;
+let start = (sub.as_ptr() as usize - whole.as_ptr() as usize) / core::mem::size_of_val(&whole[0]);
 let range = start..start + sub.len();
 """
 after-example = """
 let range: core::range::Range<usize> = whole.subslice_range(sub).expect("subslice within whole");
 """
 [entry.behavior]
-evaluation = "same"
+evaluation = "same for non-ZST slices when `sub` is within `whole` (`subslice_range` returns element indices, `substr_range` returns byte indices)"
 drop-order = "same"
-panic-overflow = "returns `None` when `sub` is outside `whole` instead of wrapping/UB pointer subtraction"
+panic-overflow = "returns `None` when `sub` is outside `whole` instead of wrapping/underflowing integer address subtraction; **panics** on zero-sized element types (`size_of::<T>() == 0`)"
 evaluation-count = "same"
 type-inference = "returns `Option<core::range::Range<usize>>` (Rust 1.96 `Copy` range), not `core::ops::Range<usize>` (use `.into()` if legacy `ops::Range` is needed)"
 const-eval = "not const-fn; skipped in const contexts"

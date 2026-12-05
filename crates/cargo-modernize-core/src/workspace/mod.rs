@@ -69,7 +69,7 @@ pub struct PackageModel {
     pub manifest_path: PathBuf,
     pub pkg_dir: PathBuf,
     /// True when part of the enclosing `[workspace].members`; false for standalone nested crates/sub-workspaces.
-    pub(crate) is_workspace_member: bool,
+    pub is_workspace_member: bool,
     pub edition: RustEdition,
     pub basis: VersionBasis,
     pub(crate) publish_is_false: bool,
@@ -217,6 +217,9 @@ pub struct WorkspaceModel {
     pub warnings: Vec<String>,
 }
 
+/// Deduplicated `(msrv, edition)` target bound for a single workspace member in `guidelines list`.
+pub type GuidelineMemberBound = (Option<RustMinorVersion>, Option<RustEdition>);
+
 impl WorkspaceModel {
     /// Checks whether `abs_path` falls under a `[workspace].exclude` prefix or glob.
     pub(crate) fn is_excluded_path(&self, abs_path: &Path) -> bool {
@@ -230,24 +233,44 @@ impl WorkspaceModel {
     /// Fast member-aware `(msrv, edition)` pair discovery for `guidelines list` without spawning
     /// `cargo metadata`: returns deduplicated per-member pairs so heterogeneous workspaces
     /// (`1.98/ed2021` + `1.85/ed2024`) never synthesize an unattainable `(1.98, 2024)` combination.
-    pub fn detect_guidelines_member_bounds(
+    ///
+    /// Returns an error when the caller explicitly supplied `--manifest-path` or `-p <pkg>` that
+    /// cannot be resolved, instead of silently widening the catalog to all rules.
+    pub fn try_detect_guidelines_member_bounds(
         opts: &DiscoveryOptions,
         selected_packages: &[String],
         need_msrv: bool,
         need_edition: bool,
-    ) -> Vec<(Option<RustMinorVersion>, Option<RustEdition>)> {
+    ) -> Result<Vec<GuidelineMemberBound>, crate::error::ModernizeError> {
         if !need_msrv && !need_edition {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok((start_dir, nearest_manifest)) = resolve_start_and_manifest(opts) else {
-            return Vec::new();
+        let (start_dir, nearest_manifest) = match resolve_start_and_manifest(opts) {
+            Ok(pair) => pair,
+            Err(err) => {
+                if opts.manifest_path.is_some() || !selected_packages.is_empty() {
+                    return Err(crate::error::ModernizeError::Workspace(err));
+                }
+                return Ok(Vec::new());
+            }
         };
-        let Ok((workspace_root, packages)) = load_static_guideline_packages(&nearest_manifest)
-        else {
-            return Vec::new();
+        let (workspace_root, packages) = match load_static_guideline_packages(&nearest_manifest) {
+            Ok(pair) => pair,
+            Err(err) => {
+                if opts.manifest_path.is_some() || !selected_packages.is_empty() {
+                    return Err(crate::error::ModernizeError::Workspace(err));
+                }
+                return Ok(Vec::new());
+            }
         };
         if packages.is_empty() {
-            return Vec::new();
+            if !selected_packages.is_empty() {
+                return Err(crate::error::ModernizeError::Usage(format!(
+                    "package `{}` not found in workspace",
+                    selected_packages[0]
+                )));
+            }
+            return Ok(Vec::new());
         }
 
         let canon_cwd = opts
@@ -280,26 +303,39 @@ impl WorkspaceModel {
             packages.iter().collect()
         };
 
-        let pkgs: Vec<&static_manifest::StaticGuidelinePkg> = if selected.is_empty() {
-            if !selected_packages.is_empty()
-                && let Ok(ws) = Self::discover(opts)
-            {
-                let matched: Vec<&PackageModel> = ws
+        let pkgs: Vec<&static_manifest::StaticGuidelinePkg> = if !selected_packages.is_empty() {
+            let missing: Vec<&str> = selected_packages
+                .iter()
+                .filter(|req| !selected.iter().any(|p| &p.name == *req))
+                .map(String::as_str)
+                .collect();
+            if !missing.is_empty() {
+                let ws = Self::discover(opts)?;
+                for req in selected_packages {
+                    if !ws.packages.iter().any(|p| &p.name == req) {
+                        let available: Vec<&str> =
+                            ws.packages.iter().map(|p| p.name.as_str()).collect();
+                        return Err(crate::error::ModernizeError::Usage(format!(
+                            "package `{req}` not found in workspace (available: {})",
+                            available.join(", ")
+                        )));
+                    }
+                }
+                let mut pairs = BTreeSet::new();
+                for p in ws
                     .packages
                     .iter()
                     .filter(|p| selected_packages.iter().any(|req| req == &p.name))
-                    .collect();
-                if !matched.is_empty() {
-                    let mut pairs = BTreeSet::new();
-                    for p in matched {
-                        pairs.insert((
-                            need_msrv.then_some(p.basis.version),
-                            need_edition.then_some(p.edition),
-                        ));
-                    }
-                    return pairs.into_iter().collect();
+                {
+                    pairs.insert((
+                        need_msrv.then_some(p.basis.version),
+                        need_edition.then_some(p.edition),
+                    ));
                 }
+                return Ok(pairs.into_iter().collect());
             }
+            selected
+        } else if selected.is_empty() {
             packages.iter().collect()
         } else {
             selected
@@ -310,7 +346,7 @@ impl WorkspaceModel {
             for p in &pkgs {
                 pairs.insert((None, need_edition.then_some(p.edition)));
             }
-            return pairs.into_iter().collect();
+            return Ok(pairs.into_iter().collect());
         }
 
         let vcs_root = find_vcs_root(&workspace_root);
@@ -333,7 +369,18 @@ impl WorkspaceModel {
                 .or(opts.assume_rust_version);
             pairs.insert((msrv, need_edition.then_some(pkg.edition)));
         }
-        pairs.into_iter().collect()
+        Ok(pairs.into_iter().collect())
+    }
+
+    /// Best-effort wrapper around `try_detect_guidelines_member_bounds` returning an empty list on error.
+    pub fn detect_guidelines_member_bounds(
+        opts: &DiscoveryOptions,
+        selected_packages: &[String],
+        need_msrv: bool,
+        need_edition: bool,
+    ) -> Vec<(Option<RustMinorVersion>, Option<RustEdition>)> {
+        Self::try_detect_guidelines_member_bounds(opts, selected_packages, need_msrv, need_edition)
+            .unwrap_or_default()
     }
 
     /// Fast static-manifest MSRV & edition detection for `guidelines list` without spawning

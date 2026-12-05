@@ -77,7 +77,7 @@ All 54 runs were shuffled (`seed = 20261128`) into `/tmp/cm-bench-blind-v021/` v
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `baseline` | 18 | 188/216 (87.0%) | 48/54 (88.9%) | 236/270 (87.4%) | 6/18 | 9/18 (29) | 0 | 53.3 s |
 | `prompt-only` | 18 | 190/216 (88.0%) | 49/54 (90.7%) | 239/270 (88.5%) | 6/18 | 11/18 (23) | 0 | 44.4 s |
-| **`cargo-modernize`** | **18** | **208/216 (96.3%)** | **51/54 (94.4%)** | **259/270 (95.9%)** | **12/18** | **15/18 (6)** | **76** | **46.7 s** |
+| **`cargo-modernize`** | **18** | **208/216 (96.3%)** | **51/54 (94.4%)** | **259/270 (95.9%)** | **12/18** | **15/18 (6)** | **75** *(76 raw)* | **46.7 s** |
 
 *(All 54/54 runs passed `cargo test --offline` and `cargo clippy --offline --all-targets -- -D warnings`; all 9/9 Task 05 runs compiled cleanly on real `rustc 1.75.0` `#![no_std]`.)*
 
@@ -93,7 +93,7 @@ All 54 runs were shuffled (`seed = 20261128`) into `/tmp/cm-bench-blind-v021/` v
 | `claude-sonnet-5-5-medium` (`agy`) | **`cargo-modernize`** | **65/72 (90.3%)** | **15/18 (83.3%)** | **80/90 (88.9%)** | **1/6** | **3/6 (6)** | **20** | **34.3 s** | 73,606 | 84,032 | 2,965 | 75,986 |
 | `gpt-6.2-astra@medium` (`codex`) | `baseline` | 65/72 (90.3%) | 18/18 (100.0%) | 83/90 (92.2%) | 3/6 | 4/6 (3) | 0 | 64.0 s | 11,296 | 179,136 | 1,469 | 189,601 |
 | `gpt-6.2-astra@medium` (`codex`) | `prompt-only` | 69/72 (95.8%) | 17/18 (94.4%) | 86/90 (95.6%) | 3/6 | 6/6 (0) | 0 | 75.9 s | 13,316 | 242,560 | 1,641 | 257,517 |
-| `gpt-6.2-astra@medium` (`codex`) | **`cargo-modernize`** | **71/72 (98.6%)** | **18/18 (100.0%)** | **89/90 (98.9%)** | **5/6** | **6/6 (0)** | **29** | **69.1 s** | 16,320 | 173,120 | 1,438 | 195,984 |
+| `gpt-6.2-astra@medium` (`codex`) | **`cargo-modernize`** | **71/72 (98.6%)** | **18/18 (100.0%)** | **89/90 (98.9%)** | **5/6** | **6/6 (0)** | **28** *(29 raw)* | **69.1 s** | 16,320 | 173,120 | 1,438 | 195,984 |
 
 *(Token accounting reminder: `agy` reports `total_tokens = uncached_input + output` excluding `cache_read_tokens`; `codex` reports `total_tokens = gross_input + output` including `cached_input_tokens`. Compare token rows within each driver, not across drivers.)*
 
@@ -191,7 +191,7 @@ All 54 runs were shuffled (`seed = 20261128`) into `/tmp/cm-bench-blind-v021/` v
 | `gpt-6.2-astra@medium` | `05-msrv-175-nostd-guardrail` | `cargo-modernize` | `run-52` | 14/15 | 3/3 | 17/18 | 0 | 4 | 66.6 | 199,920 | 187,008 | 1,221 | 86 | 201,141 | `idiom_div_ceil_173` |
 | `gpt-6.2-astra@medium` | `06-v02-modernization-and-autofix` | `baseline` | `run-32` | 13/13 | 3/3 | 16/16 | 0 | 0 | 108.0 | 357,847 | 336,128 | 2,119 | 144 | 359,966 | — |
 | `gpt-6.2-astra@medium` | `06-v02-modernization-and-autofix` | `prompt-only` | `run-10` | 13/13 | 3/3 | 16/16 | 0 | 0 | 117.8 | 325,743 | 297,344 | 2,142 | 200 | 327,885 | — |
-| `gpt-6.2-astra@medium` | `06-v02-modernization-and-autofix` | `cargo-modernize` | `run-15` | 13/13 | 3/3 | 16/16 | 0 | 6 | 71.6 | 288,257 | 270,464 | 1,532 | 0 | 289,789 | — |
+| `gpt-6.2-astra@medium` | `06-v02-modernization-and-autofix` | `cargo-modernize` | `run-15` | 13/13 | 3/3 | 16/16 | 0 | 5 *(6 raw)* | 71.6 | 288,257 | 270,464 | 1,532 | 0 | 289,789 | — |
 
 </details>
 

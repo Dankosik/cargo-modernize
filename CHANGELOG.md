@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-06
+
+### Fixed
+
+- **Soundness fixes for `MachineApplicable` (`--fix`) rules**:
+  - `raw-ref-op` (`mem_sync_ffi.rs`): checks typed receiver/callee expressions (`MethodCallExpr::receiver`, `FieldExpr::expr`, `IndexExpr::base`, `CallExpr::expr`) instead of `first_child()`, preventing dropped parentheses when an outer expression carries an attribute (e.g. `#[allow(unused)] core::ptr::addr_of!(*x).cast::<u8>()` -> `E0599` or silent null-pointer miscompilation on `x: &*const u32`).
+  - `task-ready` (`control_flow.rs`): resolves both the `Poll::Pending` pattern and the `return` value path to `core::task::Poll::Pending` across all 3 forms, preventing silent runtime corruption when a local `const Pending` shadows the returned value.
+  - `non-null-from-ref` (`mem_sync_ffi.rs`, `catalog/entries/1.88-1.100.toml`): downgraded from `MachineApplicable` to `MaybeIncorrect` (`confidence = "check"`, `verified-by = "build"`) because safe user crates may implement `From<&Local> for NonNull<Other>` under orphan rules.
+  - `nonzero-min-max` & `nonzero-const-block` (`preds.rs`): checks 16-bit (`u16`/`i16`) portability in `portable_ptr_width` in addition to 32/64-bit widths so non-portable `usize`/`isize` expressions never corrupt values on 16-bit targets (e.g. `msp430-none-elf`).
+- **Security hardening, module discovery termination, and filesystem boundaries**:
+  - `scan_scope/discovery.rs`: tracks ancestor chains, deduplicates inherited attributes, and bounds discovery depth/variants in both full-scan BFS and upward `attach_file_bottom_up` so self-looping `#[cfg(...)] #[path = "..."]` modules terminate cleanly instead of hanging indefinitely.
+  - `scan_scope/discovery.rs`: enforces canonical `workspace_root` containment during module discovery and target-root planning, preventing read-only scans from leaking source lines of external files referenced via `#[path = "/outside/..."]` or symlinks (emitting a clear warning instead).
+  - `workspace/static_manifest.rs`: switches `expand_member_globs_walk` to `entry.file_type().is_dir()` (`lstat`) with a depth cap so symlinked directory cycles under `members = ["crates/*"]` cannot trigger exponential traversal.
+  - `config.rs` (`--write-keep`): validates canonical containment under the workspace root before writing `.cargo-modernize.toml` and writes atomically via `create_new` temp file + rename.
+- **CLI correctness, rule precision, and move liveness**:
+  - `scan_scope/runner.rs`: ignores backtick-quoted/string-quoted mentions of `@generated` / `DO NOT EDIT` and non-comment code lines so hand-written files documenting generated-file detection are no longer skipped.
+  - `crates/cargo-modernize/src/main.rs`: rejects positional `[PATH]` arguments outside the discovered `workspace_root` (`exit 2` with `--manifest-path` hint), surfaces `scan_report.warnings` on stderr during `--fix`, and reports `sites_found` alongside `sites_reported` in JSON / truncated summary lines under `--limit`.
+  - `crates/cargo-modernize/src/fix.rs`: `--fix --verify` checks every modified standalone nested crate manifest (`is_workspace_member == false`) in addition to the root workspace so `--verify` never reports green without compiling every edited crate.
+  - `workspace/mod.rs`: `guidelines list` returns an error (`exit 2`) when an explicitly passed `--manifest-path` or `-p <pkg>` cannot be resolved instead of silently widening to all 145 rules.
+  - `vcs.rs`: emits a non-fatal warning when `jj diff` falls back to `--ignore-working-copy`.
+  - `preds.rs` (`is_safe_to_move_after`): extends `expr_may_construct_raii_guard` across method calls, `?`, `.await`, tuples, arrays, blocks, `if`, and `match`; tracks container-stashed borrows inside `let` initializers (`let _ = refs.push(&buf);`); and rejects moves across prior local `macro_rules!` capturing the moved identifier.
+  - `io_fs_path.rs` (`std-env-home-dir`, `file-create-new`), `syntax_macros.rs` (`cfg-select`), `option_result.rs`, `collections.rs` (`iter-repeat-n`), `filters.rs` (`--clippy-messages`), and `conflicts.rs`: checks `resolves_crate_root_to_external_dep` on braced `use home::{home_dir};`, relaxes `file-create-new` prefilter for aliased `OpenOptions`, gates `cfg-select` on the `cfg-if` dependency and local shadowing, removes `Path::strip_prefix` ambiguity from `is_known_std_option_expr`, adds unused-import notice to `iter-repeat-n`, skips auxiliary `DiagnosticLevel::Note` spans in `--clippy-messages`, and switches `conflicts.rs` winner selection to `O((n + E) log n)` with a `BinaryHeap`.
+- **Catalog, documentation, and benchmark accuracy**:
+  - Corrected 6 `C4` catalog passports (`eq-str-for-path`, `num-midpoint`, `duration-from-nanos-u128`, `unsigned-signed-diff`, `substr-range`, `new-zeroed-uninit-alloc`) and both `cell-update` / `local-key-cell-update` passports against upstream `std`/`core`/`alloc` semantics.
+  - Clarified non-vendor LOC breakdown (`458` scanned files / `203,487` non-vendor LOC + `837` skipped `vendor/` files) and `//@ no-compile` fixture count in `README.md`, aligned `plugin.json` description with `GuidelinesFilter`, and synced Tables 3a/3b/`run-15` in `benchmarks/agent-eval-2026-11-v021/README.md` with the `75`/`28`/`5` CLI-call audit erratum.
+
 ## [0.3.3] - 2026-12-06
 
 ### Fixed

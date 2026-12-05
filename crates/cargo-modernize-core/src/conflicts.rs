@@ -9,7 +9,7 @@
 use crate::engine::Finding;
 use crate::rule::Confidence;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Resolves conflicts across all candidate `findings` in a single file and sorts survivors
 /// deterministically by `(byte_range.start, Reverse(byte_range.end), rule_id)`.
@@ -84,6 +84,11 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
         }
     });
 
+    let mut rank_of = vec![0usize; n];
+    for (rank, &idx) in order.iter().enumerate() {
+        rank_of[idx] = rank;
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum NodeState {
         Pending,
@@ -91,21 +96,36 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
         Suppressed,
     }
     let mut state = vec![NodeState::Pending; n];
+    let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
+    for (rank, &idx) in order.iter().enumerate() {
+        if in_degree[idx] == 0 {
+            ready.push(Reverse(rank));
+        }
+    }
+    let mut fallback_rank = 0usize;
     let mut remaining = n;
 
     while remaining > 0 {
-        // Pick an undefeated pending node (guaranteed to survive); if a dominance cycle exists,
-        // break it deterministically using `order`.
-        let winner = order
-            .iter()
-            .copied()
-            .find(|&idx| state[idx] == NodeState::Pending && in_degree[idx] == 0)
-            .or_else(|| {
-                order
-                    .iter()
-                    .copied()
-                    .find(|&idx| state[idx] == NodeState::Pending)
-            });
+        // Pick the highest-priority undefeated pending node in O(log n); if a dominance cycle
+        // exists, advance the monotone fallback cursor over `order`.
+        let mut winner = None;
+        while let Some(Reverse(rank)) = ready.pop() {
+            let idx = order[rank];
+            if state[idx] == NodeState::Pending && in_degree[idx] == 0 {
+                winner = Some(idx);
+                break;
+            }
+        }
+        if winner.is_none() {
+            while fallback_rank < n {
+                let idx = order[fallback_rank];
+                fallback_rank += 1;
+                if state[idx] == NodeState::Pending {
+                    winner = Some(idx);
+                    break;
+                }
+            }
+        }
         let Some(w) = winner else {
             break;
         };
@@ -123,6 +143,9 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
             for &down in &defeats[v] {
                 if state[down] == NodeState::Pending {
                     in_degree[down] = in_degree[down].saturating_sub(1);
+                    if in_degree[down] == 0 {
+                        ready.push(Reverse(rank_of[down]));
+                    }
                 }
             }
         }

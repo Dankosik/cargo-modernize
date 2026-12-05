@@ -95,6 +95,17 @@ pub(super) struct PlannedTextFile {
     pub(super) effective_edition: Option<RustEdition>,
 }
 
+const MAX_MOD_DISCOVERY_DEPTH: usize = 64;
+const MAX_MOD_ATTR_VARIANTS_PER_FILE: usize = 16;
+
+fn push_unique_attrs(dst: &mut Vec<String>, extra: &[String]) {
+    for attr in extra {
+        if !dst.iter().any(|existing| existing == attr) {
+            dst.push(attr.clone());
+        }
+    }
+}
+
 pub(super) struct ScanPlan {
     pub(super) rust_files: Vec<PlannedRustFile>,
     pub(super) manifest_files: Vec<PlannedManifestFile>,
@@ -102,6 +113,7 @@ pub(super) struct ScanPlan {
     pub(super) all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
     pub(super) parent_attachments: HashMap<String, Vec<ParentAttachment>>,
     pub(super) precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>>,
+    pub(super) warnings: Vec<String>,
 }
 
 fn push_parent_attachment(
@@ -227,6 +239,12 @@ pub(super) fn plan_workspace_files(
     let mut target_info_map: HashMap<(usize, usize), usize> = HashMap::new();
     let mut file_targets: BTreeMap<PathBuf, Vec<FileAttachmentInstance>> = BTreeMap::new();
     let mut included_files: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut plan_warnings: Vec<String> = Vec::new();
+    let mut warned_external_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let canon_ws_root = ws
+        .workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| ws.workspace_root.clone());
 
     // Always register target crate roots in `all_known_mod_files` so `crate::...` resolution
     // works even in restricted (`--diff` / single-file) mode.
@@ -260,11 +278,27 @@ pub(super) fn plan_workspace_files(
 
         // Full mode: unified workspace-wide wave-parallel BFS across ALL targets simultaneously
         // (collapses per-target serial loops into a single workspace-wide wave frontier).
-        let mut wave: Vec<(usize, PathBuf, Vec<String>)> = Vec::new();
+        let mut wave: Vec<(usize, PathBuf, Vec<String>, Vec<PathBuf>)> = Vec::new();
         let mut visited: FxHashSet<(usize, PathBuf, Vec<String>)> = FxHashSet::default();
+        let mut variant_counts: HashMap<(usize, PathBuf), usize> = HashMap::new();
         for (pkg_idx, pkg) in active_packages.iter().enumerate() {
             for (target_idx, target) in pkg.targets.iter().enumerate() {
                 if !target.src_path.is_file() {
+                    continue;
+                }
+                let root_can = target
+                    .src_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| target.src_path.clone());
+                if !root_can.starts_with(&canon_ws_root) {
+                    if warned_external_paths.insert(root_can.clone()) {
+                        plan_warnings.push(format!(
+                            "skipped target `{}` because canonical path `{}` escapes workspace root `{}`",
+                            target.src_path.display(),
+                            root_can.display(),
+                            canon_ws_root.display()
+                        ));
+                    }
                     continue;
                 }
                 let ti_idx = get_or_inspect_target_root(
@@ -278,9 +312,11 @@ pub(super) fn plan_workspace_files(
                     &mut parse_cache,
                     stats,
                 );
-                let root_can = target.src_path.clone();
                 if visited.insert((ti_idx, root_can.clone(), Vec::new())) {
-                    wave.push((ti_idx, root_can, Vec::new()));
+                    *variant_counts
+                        .entry((ti_idx, root_can.clone()))
+                        .or_insert(0) += 1;
+                    wave.push((ti_idx, root_can.clone(), Vec::new(), vec![root_can]));
                 }
             }
         }
@@ -288,7 +324,7 @@ pub(super) fn plan_workspace_files(
         while !wave.is_empty() {
             let wave_reqs: Vec<(PathBuf, RustEdition, bool)> = wave
                 .iter()
-                .filter_map(|&(ti_idx, ref p, _)| {
+                .filter_map(|&(ti_idx, ref p, _, _)| {
                     let ti = &target_infos[ti_idx];
                     let target = &active_packages[ti.pkg_idx].targets[ti.target_idx];
                     let is_root = p == &target.src_path;
@@ -311,8 +347,8 @@ pub(super) fn plan_workspace_files(
                 );
             }
 
-            let mut next_wave: Vec<(usize, PathBuf, Vec<String>)> = Vec::new();
-            for (ti_idx, curr_path, edge_attrs) in wave {
+            let mut next_wave: Vec<(usize, PathBuf, Vec<String>, Vec<PathBuf>)> = Vec::new();
+            for (ti_idx, curr_path, edge_attrs, ancestors) in wave {
                 let (pkg_idx, target_idx) = {
                     let ti = &target_infos[ti_idx];
                     (ti.pkg_idx, ti.target_idx)
@@ -372,6 +408,22 @@ pub(super) fn plan_workspace_files(
                     for cand in &edge.child_candidates {
                         if cand.is_file() {
                             let child_can = cand.canonicalize().unwrap_or_else(|_| cand.clone());
+                            if !child_can.starts_with(&canon_ws_root) {
+                                if warned_external_paths.insert(child_can.clone()) {
+                                    plan_warnings.push(format!(
+                                        "skipped module `{}` referenced from `{curr_disp}` because canonical path `{}` escapes workspace root `{}`",
+                                        cand.display(),
+                                        child_can.display(),
+                                        canon_ws_root.display()
+                                    ));
+                                }
+                                break;
+                            }
+                            if ancestors.contains(&child_can)
+                                || ancestors.len() >= MAX_MOD_DISCOVERY_DEPTH
+                            {
+                                break;
+                            }
                             let child_disp = to_ws_rel_unix(&ws.workspace_root, &child_can);
                             push_parent_attachment(
                                 &mut parent_attachments,
@@ -383,9 +435,17 @@ pub(super) fn plan_workspace_files(
                                 },
                             );
                             let mut next_attrs = edge_attrs.clone();
-                            next_attrs.extend(edge.attr_compacts.iter().cloned());
-                            if visited.insert((ti_idx, child_can.clone(), next_attrs.clone())) {
-                                next_wave.push((ti_idx, child_can, next_attrs));
+                            push_unique_attrs(&mut next_attrs, &edge.attr_compacts);
+                            let vcount = variant_counts
+                                .entry((ti_idx, child_can.clone()))
+                                .or_insert(0);
+                            if *vcount < MAX_MOD_ATTR_VARIANTS_PER_FILE
+                                && visited.insert((ti_idx, child_can.clone(), next_attrs.clone()))
+                            {
+                                *vcount += 1;
+                                let mut next_ancestors = ancestors.clone();
+                                next_ancestors.push(child_can.clone());
+                                next_wave.push((ti_idx, child_can, next_attrs, next_ancestors));
                             }
                             break;
                         }
@@ -666,6 +726,7 @@ pub(super) fn plan_workspace_files(
         all_known_mod_files,
         parent_attachments,
         precomputed_scopes,
+        warnings: plan_warnings,
     }
 }
 
@@ -1100,12 +1161,18 @@ fn attach_file_bottom_up(
 ) -> Vec<FileAttachmentInstance> {
     let mut matched_targets: Vec<FileAttachmentInstance> = Vec::new();
     let mut visited_upward: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
-    // Queue carries `(curr_path, suffix_edge_attrs_top_down_from_curr_to_cand)`.
-    let mut queue: VecDeque<(PathBuf, Vec<String>)> = VecDeque::new();
-    queue.push_back((cand_file.to_path_buf(), Vec::new()));
+    let mut variant_counts: HashMap<PathBuf, usize> = HashMap::new();
+    // Queue carries `(curr_path, suffix_edge_attrs_top_down_from_curr_to_cand, upward_chain)`.
+    let mut queue: VecDeque<(PathBuf, Vec<String>, Vec<PathBuf>)> = VecDeque::new();
+    queue.push_back((
+        cand_file.to_path_buf(),
+        Vec::new(),
+        vec![cand_file.to_path_buf()],
+    ));
     visited_upward.insert((cand_file.to_path_buf(), Vec::new()));
+    *variant_counts.entry(cand_file.to_path_buf()).or_insert(0) += 1;
 
-    while let Some((curr, suffix_attrs)) = queue.pop_front() {
+    while let Some((curr, suffix_attrs, upward_chain)) = queue.pop_front() {
         let curr_disp = to_ws_rel_unix(&ws.workspace_root, &curr);
         all_known_mod_files
             .entry(curr_disp.clone())
@@ -1186,10 +1253,22 @@ fn attach_file_bottom_up(
                         child_mod_name: matched_edge.mod_name.clone(),
                     },
                 );
-                let mut combined = matched_edge.attr_compacts.clone();
-                combined.extend(suffix_attrs.iter().cloned());
-                if visited_upward.insert((par_can.to_path_buf(), combined.clone())) {
-                    queue.push_back((par_can.to_path_buf(), combined));
+                if upward_chain.iter().any(|p| p == par_can)
+                    || upward_chain.len() >= MAX_MOD_DISCOVERY_DEPTH
+                {
+                    continue;
+                }
+                let mut combined = Vec::new();
+                push_unique_attrs(&mut combined, &matched_edge.attr_compacts);
+                push_unique_attrs(&mut combined, &suffix_attrs);
+                let vcount = variant_counts.entry(par_can.to_path_buf()).or_insert(0);
+                if *vcount < MAX_MOD_ATTR_VARIANTS_PER_FILE
+                    && visited_upward.insert((par_can.to_path_buf(), combined.clone()))
+                {
+                    *vcount += 1;
+                    let mut next_chain = upward_chain.clone();
+                    next_chain.push(par_can.to_path_buf());
+                    queue.push_back((par_can.to_path_buf(), combined, next_chain));
                 }
             }
             attached

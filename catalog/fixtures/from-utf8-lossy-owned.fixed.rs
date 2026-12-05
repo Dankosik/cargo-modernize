@@ -266,3 +266,39 @@ pub fn negative_cow_to_owned_container_and_raii_drop(
 
     (cow_len + n1, s2)
 }
+
+pub struct GuardFactory;
+impl GuardFactory {
+    pub fn hold<'a>(&self, b: &'a Vec<u8>) -> RaiiHold<'a> {
+        RaiiHold(b)
+    }
+}
+
+pub fn negative_raii_method_try_let_stash_and_macro(
+    fac: &GuardFactory,
+    buf_method: Vec<u8>,
+    buf_try: Vec<u8>,
+    buf_let_push: Vec<u8>,
+    buf_macro: Vec<u8>,
+) -> Result<(String, String, String, String, usize), ()> {
+    let _g1 = fac.hold(&buf_method);
+    let s1 = String::from_utf8_lossy(&buf_method).into_owned();
+
+    let _g2 = Ok::<_, ()>(RaiiHold(&buf_try))?;
+    let s2 = String::from_utf8_lossy(&buf_try).into_owned();
+
+    let mut refs: Vec<&[u8]> = Vec::new();
+    let _ = refs.push(&buf_let_push);
+    let s3 = String::from_utf8_lossy(&buf_let_push).into_owned();
+    let pushed_len = refs[0].len();
+
+    macro_rules! later_len {
+        () => {
+            buf_macro.len()
+        };
+    }
+    let s4 = String::from_utf8_lossy(&buf_macro).into_owned();
+    let m_len = later_len!();
+
+    Ok((s1, s2, s3, s4, pushed_len + m_len))
+}

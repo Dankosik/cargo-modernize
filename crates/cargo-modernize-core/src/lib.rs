@@ -59,7 +59,7 @@ pub use sugg::{SpanSuggestionSlot, compute_rustfix_deferred_indices};
 pub use syntax_adapter::RustEdition;
 pub use text_rules::{CompiledTextRule, TextRuleSpec, TextRulesFile};
 pub use vcs::{DiffSpec, VcsOptions, resolve_diff};
-pub use workspace::{DiscoveryOptions, PackageModel, WorkspaceModel};
+pub use workspace::{DiscoveryOptions, GuidelineMemberBound, PackageModel, WorkspaceModel};
 
 // Compile-time guarantee that compiled rules, scope summaries, findings, and scan outputs are `Send + Sync`.
 const _: fn() = || {

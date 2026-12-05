@@ -47,3 +47,18 @@ pub mod custom_poll {
         Poll::Ready(v + 1)
     }
 }
+
+pub mod shadowed_pending_value {
+    use core::task::Poll;
+
+    #[allow(non_upper_case_globals)]
+    const Pending: Poll<u8> = Poll::Ready(7);
+
+    pub fn negative_shadowed_return_const(p: Poll<u8>) -> Poll<u8> {
+        let x = match p {
+            Poll::Ready(x) => x,
+            Poll::Pending => return Pending,
+        };
+        Poll::Ready(x)
+    }
+}

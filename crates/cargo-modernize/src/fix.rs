@@ -490,56 +490,103 @@ fn verify_or_rollback(
     ws: &WorkspaceModel,
     originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<(), ModernizeError> {
-    let output = Command::new("cargo")
-        .args(["check", "--manifest-path"])
-        .arg(&ws.root_manifest_path)
-        .args(["--workspace", "--all-targets"])
-        .current_dir(&ws.workspace_root)
-        .output();
+    // Verify the root workspace when any workspace-member or root file was touched, AND verify
+    // each distinct modified standalone nested crate (`is_workspace_member == false`) separately
+    // so `--verify` never reports green without compiling every edited crate.
+    let mut check_root_ws = false;
+    let mut standalone_manifests: BTreeSet<PathBuf> = BTreeSet::new();
+    for modified_path in originals.keys() {
+        let mut best_pkg: Option<(usize, &cargo_modernize_core::PackageModel)> = None;
+        for pkg in &ws.packages {
+            let pkg_can = pkg
+                .pkg_dir
+                .canonicalize()
+                .unwrap_or_else(|_| pkg.pkg_dir.clone());
+            if modified_path.starts_with(&pkg_can) {
+                let depth = pkg_can.components().count();
+                if best_pkg.is_none_or(|(d, _)| depth > d) {
+                    best_pkg = Some((depth, pkg));
+                }
+            }
+        }
+        match best_pkg {
+            Some((_, pkg)) if !pkg.is_workspace_member => {
+                standalone_manifests.insert(pkg.manifest_path.clone());
+            }
+            _ => check_root_ws = true,
+        }
+    }
 
-    let output = match output {
-        Ok(out) => out,
-        Err(err) => {
-            return match rollback_files(originals) {
-                Ok(()) => Err(ModernizeError::io(
-                    format!(
-                        "failed to run `cargo check` for `--verify` (rolled back {} file(s))",
+    let mut targets: Vec<(PathBuf, bool)> = Vec::new();
+    if check_root_ws || standalone_manifests.is_empty() {
+        targets.push((ws.root_manifest_path.clone(), true));
+    }
+    for manifest in standalone_manifests {
+        targets.push((manifest, false));
+    }
+
+    for (manifest_path, is_workspace) in targets {
+        let mut cmd = Command::new("cargo");
+        cmd.args(["check", "--manifest-path"]).arg(&manifest_path);
+        if is_workspace {
+            cmd.arg("--workspace");
+        }
+        cmd.arg("--all-targets");
+        let work_dir = manifest_path.parent().unwrap_or(&ws.workspace_root);
+        let output = cmd.current_dir(work_dir).output();
+
+        let output = match output {
+            Ok(out) => out,
+            Err(err) => {
+                return match rollback_files(originals) {
+                    Ok(()) => Err(ModernizeError::io(
+                        format!(
+                            "failed to run `cargo check` for `--verify` (rolled back {} file(s))",
+                            originals.len()
+                        ),
+                        err,
+                    )),
+                    Err(rb_err) => Err(ModernizeError::Workspace(format!(
+                        "failed to run `cargo check` for `--verify` ({err}); FAILED to roll back {} modified file(s): {rb_err}",
                         originals.len()
-                    ),
-                    err,
-                )),
+                    ))),
+                };
+            }
+        };
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: Vec<&str> = stderr
+                .lines()
+                .rev()
+                .take(25)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let scope_desc = if is_workspace {
+                "cargo check --workspace --all-targets".to_string()
+            } else {
+                format!(
+                    "cargo check --manifest-path {} --all-targets",
+                    manifest_path.display()
+                )
+            };
+            return match rollback_files(originals) {
+                Ok(()) => Err(ModernizeError::Workspace(format!(
+                    "`--verify` failed (`{scope_desc}` exited with {}); rolled back {} modified file(s):\n{}",
+                    output.status,
+                    originals.len(),
+                    tail.join("\n")
+                ))),
                 Err(rb_err) => Err(ModernizeError::Workspace(format!(
-                    "failed to run `cargo check` for `--verify` ({err}); FAILED to roll back {} modified file(s): {rb_err}",
-                    originals.len()
+                    "`--verify` failed (`{scope_desc}` exited with {}); FAILED to roll back {} modified file(s) ({rb_err}):\n{}",
+                    output.status,
+                    originals.len(),
+                    tail.join("\n")
                 ))),
             };
         }
-    };
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = stderr
-            .lines()
-            .rev()
-            .take(25)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return match rollback_files(originals) {
-            Ok(()) => Err(ModernizeError::Workspace(format!(
-                "`--verify` failed (`cargo check --workspace --all-targets` exited with {}); rolled back {} modified file(s):\n{}",
-                output.status,
-                originals.len(),
-                tail.join("\n")
-            ))),
-            Err(rb_err) => Err(ModernizeError::Workspace(format!(
-                "`--verify` failed (`cargo check --workspace --all-targets` exited with {}); FAILED to roll back {} modified file(s) ({rb_err}):\n{}",
-                output.status,
-                originals.len(),
-                tail.join("\n")
-            ))),
-        };
     }
     Ok(())
 }
@@ -631,4 +678,31 @@ fn write_fix_summary(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_contained_target_rejects_escaping_symlink() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("cm_fix_contain_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let outside = base.join("outside.rs");
+        fs::write(&outside, "fn x() {}\n").unwrap();
+        let link = ws.join("escaped.rs");
+        symlink(&outside, &link).unwrap();
+
+        let canon_ws = fs::canonicalize(&ws).unwrap();
+        let err = resolve_contained_target(&link, &canon_ws).unwrap_err();
+        assert!(
+            err.to_string().contains("escapes workspace root"),
+            "unexpected error: {err}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
 }

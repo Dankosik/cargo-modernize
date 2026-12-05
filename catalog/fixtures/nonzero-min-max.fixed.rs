@@ -59,3 +59,8 @@ pub mod shadowed_prim {
         core::num::NonZeroU8::new(u8::MAX).unwrap()
     }
 }
+
+pub fn negative_non_portable_16bit_usize() -> NonZeroUsize {
+    // Evaluates to 1 on 32/64-bit targets, but 3 on 16-bit targets (e.g. msp430).
+    NonZeroUsize::new(((0x8000usize << 1) >> 15) ^ 3).unwrap()
+}
