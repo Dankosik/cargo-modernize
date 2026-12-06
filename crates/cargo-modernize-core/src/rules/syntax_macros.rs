@@ -603,13 +603,15 @@ fn attr_is_macro_use(attr: &SyntaxNode) -> bool {
         .strip_prefix("#[cfg_attr(")
         .or_else(|| compact.strip_prefix("#![cfg_attr("))
         .and_then(|s| s.strip_suffix(")]"))
-        && let Some((pred, rest)) = inner.split_once(',')
+        && let Some((pred, rest)) = crate::context::split_top_level_comma_once(inner)
         && !matches!(pred.trim(), "false" | "any()")
     {
-        return rest.split(',').any(|it| {
-            let t = it.trim();
-            t == "macro_use" || t.starts_with("macro_use(")
-        });
+        return crate::context::split_top_level_commas(rest)
+            .into_iter()
+            .any(|it| {
+                let t = it.trim();
+                t == "macro_use" || t.starts_with("macro_use(")
+            });
     }
     false
 }

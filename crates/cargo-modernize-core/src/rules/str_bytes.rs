@@ -1879,9 +1879,10 @@ fn analyze_fmt_spec(
     if let Some(r) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
         rest = r;
     }
-    // `#` is never valid for Display-only formatting
-    if rest.starts_with('#') {
-        return false;
+    // Optional `#`: continue parsing width/precision so dynamic positional/named refs
+    // (such as `{:#.*}`) still advance argument tracking before returning `false` below.
+    if let Some(r) = rest.strip_prefix('#') {
+        rest = r;
     }
     // Optional `0`
     if let Some(r) = rest.strip_prefix('0') {

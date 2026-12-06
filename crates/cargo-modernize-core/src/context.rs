@@ -576,7 +576,7 @@ fn analyze_no_std_cfg_condition(cond: &str) -> (Option<String>, bool) {
     (std_pred, has_not_test)
 }
 
-fn split_top_level_commas(s: &str) -> Vec<&str> {
+pub(crate) fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rem = s.trim();
     while !rem.is_empty() {

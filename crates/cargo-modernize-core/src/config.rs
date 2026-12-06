@@ -540,11 +540,7 @@ impl EffectiveConfig {
                 .as_ref()
                 .is_some_and(|l| matches_name(&l.enable));
 
-        let preview_enabled = self.cli_preview
-            || pkg_layer
-                .and_then(|l| l.preview)
-                .or_else(|| self.workspace_layer.as_ref().and_then(|l| l.preview))
-                .unwrap_or(false);
+        let preview_enabled = self.is_preview_enabled(pkg_dir);
 
         if status == crate::rule::RuleStatus::Preview && !preview_enabled && !explicitly_enabled {
             return (false, false);
@@ -555,6 +551,15 @@ impl EffectiveConfig {
         }
 
         (true, false)
+    }
+
+    pub(crate) fn is_preview_enabled(&self, pkg_dir: Option<&Path>) -> bool {
+        let pkg_layer = pkg_dir.and_then(|d| self.package_layers.get(d));
+        self.cli_preview
+            || pkg_layer
+                .and_then(|l| l.preview)
+                .or_else(|| self.workspace_layer.as_ref().and_then(|l| l.preview))
+                .unwrap_or(false)
     }
 
     pub(crate) fn has_keep_rules(&self) -> bool {

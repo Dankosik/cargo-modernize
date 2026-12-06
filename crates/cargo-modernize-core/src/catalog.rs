@@ -4,7 +4,7 @@
 use crate::error::ModernizeError;
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::ManifestRuleSpec;
-use crate::rule::{CompiledRule, InventoryIndex, RuleMeta, RuleTrackKind};
+use crate::rule::{CompiledRule, RuleMeta, RuleTrackKind};
 use crate::rules::{TEST_PANIC_RULE_ID, TEST_PANIC_RULE_SPEC, find_rule_spec};
 use crate::text_rules::CompiledTextRule;
 use cargo_modernize_catalog as embedded;
@@ -28,7 +28,6 @@ pub(crate) struct ResolvedCatalogRule<'a> {
 }
 
 /// Complete compiled catalog bundle (`entries` [100% C1+C3+C4] + executable `AST` / `Cargo.toml` / `text` + `covers` + `fixtures`).
-/// Full `InventoryIndex` is loaded lazily on demand via `inventory()` so startup avoids multi-megabyte heap materialization.
 #[derive(Debug, Clone)]
 pub struct CatalogBundle {
     pub covers: [RustMinorVersion; 2],
@@ -53,11 +52,6 @@ impl CatalogBundle {
     #[inline]
     pub const fn max_covered(&self) -> RustMinorVersion {
         self.covers[1]
-    }
-
-    /// Lazily initializes and returns the full built-in `InventoryIndex` when needed.
-    pub fn inventory(&self) -> &'static InventoryIndex {
-        InventoryIndex::builtin()
     }
 
     /// Loads the built-in embedded catalog once (`&'static`, zero startup TOML parsing and lazy text regex/glob compilation).

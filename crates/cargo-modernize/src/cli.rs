@@ -31,10 +31,10 @@ pub(crate) enum GuidelinesSubcommand {
     /// Print a compact, version-filtered index of modern Rust guidelines (`100% C1 + C3 + C4`).
     List {
         /// Maximum Rust version (`1.NN`) to include (defaults to detected workspace MSRV when omitted inside a workspace, or all releases).
-        #[arg(long = "msrv", value_name = "1.NN", value_parser = parse_rust_minor)]
+        #[arg(long = "msrv", value_name = "1.NN")]
         msrv: Option<RustMinorVersion>,
         /// Minimum Rust version (`1.NN`) to include (inclusive).
-        #[arg(long = "since", value_name = "1.NN", value_parser = parse_rust_minor)]
+        #[arg(long = "since", value_name = "1.NN")]
         since: Option<RustMinorVersion>,
         /// Maximum Rust edition (`2015`..=`2024`) to include.
         #[arg(long = "edition", value_name = "EDITION")]
@@ -113,7 +113,7 @@ pub(crate) struct CliArgs {
     pub summary: bool,
 
     /// Report only modernizations unlocked in Rust `<1.NN>` or later (inclusive post-conflict slice).
-    #[arg(long = "since", value_name = "1.NN", value_parser = parse_rust_minor)]
+    #[arg(long = "since", value_name = "1.NN")]
     pub since: Option<RustMinorVersion>,
 
     /// Run and report only specific rule IDs or aliases (repeatable or comma-separated).
@@ -188,7 +188,7 @@ pub(crate) struct CliArgs {
     pub verify: bool,
 
     /// Override the assumed Rust version (`1.NN`) for all packages.
-    #[arg(long = "assume-rust-version", value_name = "1.NN", value_parser = parse_rust_minor, global = true)]
+    #[arg(long = "assume-rust-version", value_name = "1.NN", global = true)]
     pub assume_rust_version: Option<RustMinorVersion>,
 
     /// Ignore external `CLIPPY_CONF_DIR` environment variable when locating `clippy.toml`.
@@ -225,18 +225,6 @@ impl CliArgs {
             || !self.rules_only.is_empty()
             || self.limit.is_some()
     }
-}
-
-fn parse_rust_minor(raw: &str) -> Result<RustMinorVersion, String> {
-    let trimmed = raw.trim();
-    let parts: Vec<&str> = trimmed.split('.').collect();
-    if parts.len() == 3 {
-        let _patch: u32 = parts[2]
-            .parse()
-            .map_err(|_| format!("invalid Rust version `{raw}`"))?;
-        return format!("{}.{}", parts[0], parts[1]).parse();
-    }
-    trimmed.parse()
 }
 
 #[cfg(test)]
@@ -395,5 +383,18 @@ mod tests {
         assert!(fix_cli.allow_dirty);
         assert!(fix_cli.verify);
         assert!(!fix_cli.dry_run);
+
+        let pre_rel = CliArgs::parse_from_iter([
+            "cargo-modernize",
+            "--assume-rust-version",
+            "1.88.0-nightly",
+            "--since",
+            "1.85.1-beta.1",
+        ]);
+        assert_eq!(
+            pre_rel.assume_rust_version,
+            Some(RustMinorVersion::new(1, 88))
+        );
+        assert_eq!(pre_rel.since, Some(RustMinorVersion::new(1, 85)));
     }
 }

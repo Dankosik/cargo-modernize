@@ -376,32 +376,6 @@ impl WorkspaceModel {
         Ok(pairs.into_iter().collect())
     }
 
-    /// Best-effort wrapper around `try_detect_guidelines_member_bounds` returning an empty list on error.
-    pub fn detect_guidelines_member_bounds(
-        opts: &DiscoveryOptions,
-        selected_packages: &[String],
-        need_msrv: bool,
-        need_edition: bool,
-    ) -> Vec<(Option<RustMinorVersion>, Option<RustEdition>)> {
-        Self::try_detect_guidelines_member_bounds(opts, selected_packages, need_msrv, need_edition)
-            .unwrap_or_default()
-    }
-
-    /// Fast static-manifest MSRV & edition detection for `guidelines list` without spawning
-    /// `cargo metadata` or scanning dependencies, targets, or standalone nested crates.
-    pub fn detect_guidelines_bounds(
-        opts: &DiscoveryOptions,
-        selected_packages: &[String],
-        need_msrv: bool,
-        need_edition: bool,
-    ) -> (Option<RustMinorVersion>, Option<RustEdition>) {
-        let pairs =
-            Self::detect_guidelines_member_bounds(opts, selected_packages, need_msrv, need_edition);
-        let max_msrv = pairs.iter().filter_map(|p| p.0).max();
-        let max_ed = pairs.iter().filter_map(|p| p.1).max();
-        (max_msrv, max_ed)
-    }
-
     /// Discovers the workspace, resolving MSRV, edition, dependencies, and targets safely.
     pub fn discover(opts: &DiscoveryOptions) -> Result<Self, crate::error::ModernizeError> {
         Self::discover_inner(opts).map_err(crate::error::ModernizeError::Workspace)

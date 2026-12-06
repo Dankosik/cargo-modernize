@@ -2,6 +2,7 @@ use super::*;
 use crate::catalog::CatalogBundle;
 use crate::engine::scan_file_default;
 use crate::inventory::RustMinorVersion;
+use crate::rule::Applicability;
 
 #[test]
 fn cfg_boolean_literals_matches_all_and_any() {
@@ -2048,5 +2049,103 @@ fn cfg_select_dispatch_gate_requires_cfg_if_dependency() {
     assert!(
         spec.dispatch
             .eligible_for_file(SyntaxKind::MACRO_CALL, &fc, false)
+    );
+}
+
+#[test]
+fn bonus_hardening_repeat_n_import_fmt_hash_star_and_cfg_attr_macro_use() {
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let fc = FileContext::default_for_tests(RustMinorVersion::new(1, 98), RustEdition::Edition2024);
+
+    // 1. `repeat(v).take(n)` sites must record `removed_import_uses` for cross-site
+    //    unused-import tracking (both bare `use std::iter::repeat` and module `use std::iter`).
+    let repeat_src = r#"
+use std::iter::{self, repeat};
+pub fn both(x: u32, n: usize) -> (Vec<u32>, Vec<u32>) {
+    (repeat(x).take(n).collect(), iter::repeat(x).take(n).collect())
+}
+"#;
+    let rep_out = scan_file_default(repeat_src, &fc, &cat.ast_rules);
+    let rep_hits: Vec<_> = rep_out
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "iter-repeat-n")
+        .collect();
+    assert_eq!(rep_hits.len(), 2, "expected 2 iter-repeat-n findings");
+    assert_eq!(
+        rep_hits[0].removed_import_uses.len(),
+        1,
+        "bare repeat(x).take(n) must record removed import use: {rep_hits:#?}"
+    );
+    assert_eq!(rep_hits[0].removed_import_uses[0].ident, "repeat");
+    assert!(!rep_hits[0].removed_import_uses[0].require_path_qualifier);
+    assert_eq!(
+        rep_hits[1].removed_import_uses.len(),
+        1,
+        "iter::repeat(x).take(n) must record removed module import use: {rep_hits:#?}"
+    );
+    assert_eq!(rep_hits[1].removed_import_uses[0].ident, "iter");
+    assert!(rep_hits[1].removed_import_uses[0].require_path_qualifier);
+
+    // 2. `{:#.*}` must still advance positional argument tracking for `*` so the second arg
+    //    (`os.to_string_lossy()`) is not misclassified as the plain `{}` Display target.
+    let fmt_src = r#"
+use std::ffi::OsStr;
+pub fn fmt_hash_star(p: usize, os: &OsStr, z: &str) -> String {
+    format!("{:#.*} {}", p, os.to_string_lossy(), z)
+}
+"#;
+    let fmt_out = scan_file_default(fmt_src, &fc, &cat.ast_rules);
+    assert!(
+        !fmt_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "os-str-display"),
+        "`{{:#.*}}` precision `*` consumes arg 0 and formats arg 1 with `#`, so arg 1 must not trigger os-str-display: {:?}",
+        fmt_out.findings
+    );
+
+    // 3. `#[cfg_attr(all(unix, feature = "x"), macro_use)]` must recognize `macro_use` on a
+    //    shadowing module, while `allow(a, macro_use)` inside `cfg_attr` must not false-match.
+    let mut build_fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 98), RustEdition::Edition2024);
+    build_fc.target_kind = TargetKind::CustomBuild;
+    let shadowed_build = r#"
+#[cfg_attr(all(unix, feature = "x"), macro_use)]
+mod local_macros {
+    macro_rules! println { ($($t:tt)*) => {}; }
+}
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+}
+"#;
+    let sh_out = scan_file_default(shadowed_build, &build_fc, &cat.ast_rules);
+    assert!(
+        !sh_out
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "build-script-cargo-directives"),
+        "compound cfg_attr macro_use shadowing println! must suppress build-script-cargo-directives: {:?}",
+        sh_out.findings
+    );
+    let benign_build = r#"
+#[cfg_attr(all(unix, feature = "x"), allow(dead_code, macro_use))]
+mod benign {
+    macro_rules! println { ($($t:tt)*) => {}; }
+}
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+}
+"#;
+    let bn_out = scan_file_default(benign_build, &build_fc, &cat.ast_rules);
+    let bn_hit = bn_out
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "build-script-cargo-directives")
+        .expect("allow(dead_code, macro_use) must not trigger attr_is_macro_use");
+    assert_eq!(
+        bn_hit.applicability,
+        Some(Applicability::MachineApplicable),
+        "allow(..., macro_use) must not downgrade build-script-cargo-directives: {bn_hit:#?}"
     );
 }

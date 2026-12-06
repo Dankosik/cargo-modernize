@@ -183,7 +183,9 @@ pub(crate) fn trace_rule_rejects_on_line(
             match ev {
                 WalkEvent::Enter(node) => {
                     depth += 1;
-                    if depth > MAX_AST_DEPTH {
+                    if depth > MAX_AST_DEPTH
+                        || matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF)
+                    {
                         preorder.skip_subtree();
                         depth -= 1;
                         continue;

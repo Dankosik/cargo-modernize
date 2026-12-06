@@ -557,7 +557,7 @@ fn trace_text_rule_why(
     if is_hard_excluded_from_text_rules(fname) {
         let _ = writeln!(
             out,
-            "Result: rejected by file safety gate — `{rel_path}` is hard-excluded from text rules (`Cargo.toml`, `Cargo.lock`, and `.stderr`/`.snap` snapshots are never rewritten by regex).",
+            "Result: rejected by file safety gate — `{rel_path}` is hard-excluded from text rules (`Cargo.toml`, `Cargo.lock`, `CHANGELOG*`/`RELEASES*`, and `.stderr`/`.stdout`/`.snap`/`.snap.new`/`.expect` snapshots are never rewritten by regex).",
         );
         return;
     }
@@ -746,7 +746,9 @@ fn trace_ast_rule_why(
             pkg_dir_opt.as_deref(),
         );
         if !enabled {
-            let why_disabled = if meta.status == RuleStatus::Preview && !opts.preview {
+            let why_disabled = if meta.status == RuleStatus::Preview
+                && !cfg.is_preview_enabled(pkg_dir_opt.as_deref())
+            {
                 "rule has `status = \"preview\"` (pass `--preview` to enable)"
             } else if only_off {
                 "rule has `default = \"off\"` (pass `--enable <id>` to enable)"
@@ -1190,6 +1192,97 @@ fn demo<R: Read>(mut r1: R, h: &mut Holder<R>) -> std::io::Result<(String, Strin
         assert!(
             huge_err.to_string().contains("size limit"),
             "expected size limit error, got: {huge_err}"
+        );
+    }
+
+    #[test]
+    fn why_reports_changelog_exclusion_skips_macro_defs_and_checks_config_preview() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let opts = WhyOptions {
+            assume_rust_version: Some(RustMinorVersion::new(1, 100)),
+            ..Default::default()
+        };
+
+        // 1. CHANGELOG.md file safety gate lists CHANGELOG*/RELEASES* and snapshot suffixes.
+        let changelog = dir.path().join("CHANGELOG.md");
+        fs::write(&changelog, "- switched to `cargo test -- --nocapture`\n").unwrap();
+        let ch_rep = explain_why_not_matched(
+            cat,
+            "libtest-no-capture",
+            &format!("{}:1", changelog.display()),
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            ch_rep.contains("CHANGELOG*")
+                && ch_rep.contains(".stdout")
+                && ch_rep.contains(".expect"),
+            "expected updated file safety gate message, got:\n{ch_rep}"
+        );
+
+        // 2. `why` skips `MACRO_RULES` bodies (matching the real scanner).
+        let mac_path = dir.path().join("mac.rs");
+        fs::write(
+            &mac_path,
+            "use std::time::Duration;\nmacro_rules! m { () => { Duration::from_secs(60) }; }\n",
+        )
+        .unwrap();
+        let mac_rep = explain_why_not_matched(
+            cat,
+            "duration-units",
+            &format!("{}:2", mac_path.display()),
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            mac_rep.contains("AST root-kind gate"),
+            "macro_rules! body should be skipped with 0 candidate nodes, got:\n{mac_rep}"
+        );
+
+        // 3. Preview rule disabled in `.cargo-modernize.toml` when `preview = true` is set in
+        //    config (without CLI `--preview`) must report disabled, not missing `--preview`.
+        let ws_dir = dir.path().join("ws_prev");
+        fs::create_dir_all(ws_dir.join("src")).unwrap();
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"prev_ws\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        )
+        .unwrap();
+        fs::write(
+            ws_dir.join(".cargo-modernize.toml"),
+            "preview = true\ndisable = [\"duration-units\"]\n",
+        )
+        .unwrap();
+        let lib_rs = ws_dir.join("src/lib.rs");
+        fs::write(
+            &lib_rs,
+            "use std::time::Duration;\npub fn d() -> Duration { Duration::from_secs(60) }\n",
+        )
+        .unwrap();
+        let mut preview_cat = cat.clone();
+        for r in &mut preview_cat.ast_rules {
+            if r.meta.id == "duration-units" {
+                std::sync::Arc::make_mut(&mut r.meta).status = RuleStatus::Preview;
+            }
+        }
+        let ws_opts = WhyOptions {
+            manifest_path: Some(ws_dir.join("Cargo.toml")),
+            cwd: Some(ws_dir.clone()),
+            preview: false,
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        };
+        let prev_rep = explain_why_not_matched(
+            &preview_cat,
+            "duration-units",
+            &format!("{}:2", lib_rs.display()),
+            &ws_opts,
+        )
+        .unwrap();
+        assert!(
+            prev_rep.contains("disabled by `.cargo-modernize.toml` or `--disable`"),
+            "expected config-disabled message when preview = true in config, got:\n{prev_rep}"
         );
     }
 }

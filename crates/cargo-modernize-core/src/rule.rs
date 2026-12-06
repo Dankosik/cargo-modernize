@@ -4,8 +4,10 @@
 use crate::context::TargetKind;
 use crate::inventory::{
     CrateTier, EditionChangeEntry, EditionInventoryFile, EntryKind, InventoryEntry, InventoryFile,
-    InventoryItem, ItemKind, RustMinorVersion, TriageHint,
+    ItemKind, RustMinorVersion,
 };
+#[cfg(test)]
+use crate::inventory::{InventoryItem, TriageHint};
 use crate::rules::RuleSpec;
 use crate::syntax_adapter::{RustEdition, strip_raw_ident};
 use serde::{Deserialize, Serialize};
@@ -14,7 +16,9 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::OnceLock;
 
 /// Standard check note attached to findings whenever a crate's MSRV is unpinned/inferred.
 pub(crate) const UNPINNED_MSRV_NOTE: &str = "raises minimum supported Rust version (unpinned MSRV)";
@@ -881,6 +885,7 @@ pub struct InventoryIndex {
 }
 
 impl InventoryIndex {
+    #[cfg(test)]
     pub(crate) fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<InventoryIndex> = OnceLock::new();
         INSTANCE.get_or_init(|| {
@@ -1035,6 +1040,7 @@ impl InventoryIndex {
     }
 }
 
+#[cfg(test)]
 fn convert_precomputed_entry(
     pe: &cargo_modernize_catalog::PrecomputedInventoryEntry,
 ) -> InventoryEntry {
@@ -1115,6 +1121,7 @@ fn parse_precomputed_clippy_and_targets(
     Ok((clippy_lints, targets))
 }
 
+#[cfg(test)]
 fn parse_triage_hint_str(s: &str) -> Option<TriageHint> {
     match s {
         "has_trivial_body" => Some(TriageHint::HasTrivialBody),
@@ -1126,6 +1133,7 @@ fn parse_triage_hint_str(s: &str) -> Option<TriageHint> {
     }
 }
 
+#[cfg(test)]
 fn parse_item_kind_str(s: &str) -> ItemKind {
     match s {
         "fn" => ItemKind::Fn,

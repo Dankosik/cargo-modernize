@@ -269,7 +269,7 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let val_txt = c_args[0].text().to_string();
         let count_txt = args[0].text().to_string();
         let repl = format_repeat_n_call(&qual, &val_txt, &count_txt);
-        let eb = ctx
+        let mut eb = ctx
             .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![c_args[0].text_range(), args[0].text_range()]);
@@ -279,13 +279,15 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         }
         if let Some((lead, is_mod_qual)) =
             removed_import_from_path(&ast_utils::peel_parens(&callee))
-            && import_may_become_unused(n, &lead, ast_utils::non_attr_range(n), is_mod_qual, |_| {
-                false
-            })
         {
-            notes.push(format!(
-                "replacing `repeat` with `repeat_n` may leave imported `{lead}` unused under `-D warnings`"
-            ));
+            eb = eb.removes_import(lead.clone(), is_mod_qual);
+            if import_may_become_unused(n, &lead, ast_utils::non_attr_range(n), is_mod_qual, |_| {
+                false
+            }) {
+                notes.push(format!(
+                    "replacing `repeat` with `repeat_n` may leave imported `{lead}` unused under `-D warnings`"
+                ));
+            }
         }
         let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
         return;
