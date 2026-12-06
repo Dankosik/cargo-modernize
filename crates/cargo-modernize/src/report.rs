@@ -28,32 +28,21 @@ pub(crate) struct ReportRenderOptions {
 // Text Formatter (`format 1`)
 // ============================================================================
 
+/// Ordering invariant: `DiagnosticOnly` MUST sort strictly AFTER every `Applicability` variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ApplicabilityBucket {
-    MachineApplicable,
-    MaybeIncorrect,
-    HasPlaceholders,
-    Unspecified,
+    With(Applicability),
     DiagnosticOnly,
 }
 
 impl ApplicabilityBucket {
     fn from_opt(app: Option<Applicability>) -> Self {
-        match app {
-            Some(Applicability::MachineApplicable) => Self::MachineApplicable,
-            Some(Applicability::MaybeIncorrect) => Self::MaybeIncorrect,
-            Some(Applicability::HasPlaceholders) => Self::HasPlaceholders,
-            Some(Applicability::Unspecified) => Self::Unspecified,
-            None => Self::DiagnosticOnly,
-        }
+        app.map_or(Self::DiagnosticOnly, Self::With)
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::MachineApplicable => "MachineApplicable",
-            Self::MaybeIncorrect => "MaybeIncorrect",
-            Self::HasPlaceholders => "HasPlaceholders",
-            Self::Unspecified => "Unspecified",
+            Self::With(app) => app.as_str(),
             Self::DiagnosticOnly => "DiagnosticOnly",
         }
     }
@@ -233,13 +222,13 @@ pub(crate) fn write_github_report(
 ) -> io::Result<()> {
     for warn in &report.warnings {
         w.write_all(b"::warning title=cargo-modernize::")?;
-        write_escaped_github_data(w, warn)?;
+        write_escaped_github(w, warn, GithubEscapeMode::Data)?;
         w.write_all(b"\n")?;
     }
 
     for loc in &report.stats.panicked_locations {
         w.write_all(b"::error title=cargo-modernize::internal panic while scanning ")?;
-        write_escaped_github_data(w, loc)?;
+        write_escaped_github(w, loc, GithubEscapeMode::Data)?;
         w.write_all(b" (please file a bug report)\n")?;
     }
 
@@ -250,15 +239,15 @@ pub(crate) fn write_github_report(
             let base_msg = first_line_trimmed(&f.message);
 
             w.write_all(b"::warning file=")?;
-            write_escaped_github_property(w, &f.rel_path)?;
+            write_escaped_github(w, &f.rel_path, GithubEscapeMode::Property)?;
             write!(
                 w,
                 ",line={},col={},endLine={},endColumn={},title=",
                 f.start.line, f.start.column, f.end.line, f.end.column
             )?;
-            write_escaped_github_property(w, &f.rule_id)?;
+            write_escaped_github(w, &f.rule_id, GithubEscapeMode::Property)?;
             w.write_all(b"::")?;
-            write_escaped_github_data(w, base_msg)?;
+            write_escaped_github(w, base_msg, GithubEscapeMode::Data)?;
             write!(w, " [since {}, {app_label}, {fp8}]", f.since)?;
             if let Some(ref repl) = f.suggested_replacement
                 && !repl.trim().is_empty()
@@ -267,13 +256,13 @@ pub(crate) fn write_github_report(
                 let new_one = collapse_inline_snippet(repl, 80);
                 if !old_one.is_empty() {
                     w.write_all(b" (`")?;
-                    write_escaped_github_data(w, &old_one)?;
+                    write_escaped_github(w, &old_one, GithubEscapeMode::Data)?;
                     w.write_all(b"` -> `")?;
-                    write_escaped_github_data(w, &new_one)?;
+                    write_escaped_github(w, &new_one, GithubEscapeMode::Data)?;
                     w.write_all(b"`)")?;
                 } else {
                     w.write_all(b" (-> `")?;
-                    write_escaped_github_data(w, &new_one)?;
+                    write_escaped_github(w, &new_one, GithubEscapeMode::Data)?;
                     w.write_all(b"`)")?;
                 }
             }
@@ -284,7 +273,13 @@ pub(crate) fn write_github_report(
     Ok(())
 }
 
-fn write_escaped_github_data(w: &mut impl Write, s: &str) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GithubEscapeMode {
+    Data,
+    Property,
+}
+
+fn write_escaped_github(w: &mut impl Write, s: &str, mode: GithubEscapeMode) -> io::Result<()> {
     let bytes = s.as_bytes();
     let mut last = 0usize;
     for (i, &b) in bytes.iter().enumerate() {
@@ -292,6 +287,8 @@ fn write_escaped_github_data(w: &mut impl Write, s: &str) -> io::Result<()> {
             b'%' => Some(b"%25"),
             b'\r' => Some(b"%0D"),
             b'\n' => Some(b"%0A"),
+            b':' if mode == GithubEscapeMode::Property => Some(b"%3A"),
+            b',' if mode == GithubEscapeMode::Property => Some(b"%2C"),
             _ => None,
         };
         if let Some(rep) = esc {
@@ -308,28 +305,23 @@ fn write_escaped_github_data(w: &mut impl Write, s: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn write_escaped_github_property(w: &mut impl Write, s: &str) -> io::Result<()> {
-    let bytes = s.as_bytes();
-    let mut last = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc: Option<&[u8]> = match b {
-            b'%' => Some(b"%25"),
-            b'\r' => Some(b"%0D"),
-            b'\n' => Some(b"%0A"),
-            b':' => Some(b"%3A"),
-            b',' => Some(b"%2C"),
-            _ => None,
-        };
-        if let Some(rep) = esc {
-            if i > last {
-                w.write_all(&bytes[last..i])?;
-            }
-            w.write_all(rep)?;
-            last = i + 1;
+fn write_joined_list<W: Write, T>(
+    w: &mut W,
+    items: impl IntoIterator<Item = T>,
+    sep: &[u8],
+    limit: Option<usize>,
+    mut write_item: impl FnMut(&mut W, T) -> io::Result<()>,
+) -> io::Result<()> {
+    for (idx, item) in items.into_iter().enumerate() {
+        if limit == Some(idx) {
+            w.write_all(sep)?;
+            w.write_all(b"...")?;
+            break;
         }
-    }
-    if last < bytes.len() {
-        w.write_all(&bytes[last..])?;
+        if idx > 0 {
+            w.write_all(sep)?;
+        }
+        write_item(w, item)?;
     }
     Ok(())
 }
@@ -399,12 +391,9 @@ fn write_basis_line(
     };
     if multi_group {
         w.write_all(b"basis: [")?;
-        for (idx, p) in bg.packages.iter().enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            w.write_all(p.as_bytes())?;
-        }
+        write_joined_list(w, &bg.packages, b", ", None, |w, p| {
+            w.write_all(p.as_bytes())
+        })?;
         write!(
             w,
             "] Rust {} ({prov}{extra_static}), edition {}; catalog covers Rust {min_cov}-{max_cov}",
@@ -492,12 +481,9 @@ fn write_detailed_rule_block(sites: &[&WorkspaceFinding], w: &mut impl Write) ->
             b"  check by reading: "
         };
         w.write_all(check_prefix)?;
-        for (idx, hc) in header_checks.iter().enumerate() {
-            if idx > 0 {
-                w.write_all(b"; ")?;
-            }
-            w.write_all(hc.as_bytes())?;
-        }
+        write_joined_list(w, &header_checks, b"; ", None, |w, hc| {
+            w.write_all(hc.as_bytes())
+        })?;
         w.write_all(b"\n")?;
     }
 
@@ -575,7 +561,7 @@ fn write_detailed_rule_block(sites: &[&WorkspaceFinding], w: &mut impl Write) ->
                 }
             }
 
-            if bucket != ApplicabilityBucket::MachineApplicable {
+            if bucket != ApplicabilityBucket::With(Applicability::MachineApplicable) {
                 let mut wrote_note = false;
                 for c in collect_distinct_check_clauses(s.check_condition.as_deref()) {
                     if !header_checks.contains(&c) {
@@ -647,30 +633,22 @@ fn write_summary_line(
             .map(|(id, &count)| (id.as_str(), count))
             .collect();
         sorted_off.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        for (idx, (id, count)) in sorted_off.iter().take(5).enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            write!(w, "{id}: {count}")?;
-        }
-        if sorted_off.len() > 5 {
-            w.write_all(b", ...")?;
-        }
+        write_joined_list(w, sorted_off, b", ", Some(5), |w, (id, count)| {
+            write!(w, "{id}: {count}")
+        })?;
         w.write_all(b"; pass --enable <id>]")?;
     }
 
     if !stats.excluded_subworkspaces.is_empty() {
         w.write_all(b"; excluded sub-workspaces: ")?;
         write!(w, "{} (", stats.excluded_subworkspaces.len())?;
-        for (idx, dir) in stats.excluded_subworkspaces.iter().take(5).enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            w.write_all(dir.as_bytes())?;
-        }
-        if stats.excluded_subworkspaces.len() > 5 {
-            w.write_all(b", ...")?;
-        }
+        write_joined_list(
+            w,
+            &stats.excluded_subworkspaces,
+            b", ",
+            Some(5),
+            |w, dir| w.write_all(dir.as_bytes()),
+        )?;
         w.write_all(b")")?;
     }
 
@@ -684,29 +662,17 @@ fn write_summary_line(
             "; stale-fingerprint: {} (",
             stats.stale_fingerprint_count
         )?;
-        for (idx, sf) in stats.stale_fingerprints.iter().take(5).enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            write!(w, "{}:{} {}", sf.rel_path, sf.line, sf.rule_id)?;
-        }
-        if stats.stale_fingerprints.len() > 5 {
-            w.write_all(b", ...")?;
-        }
+        write_joined_list(w, &stats.stale_fingerprints, b", ", Some(5), |w, sf| {
+            write!(w, "{}:{} {}", sf.rel_path, sf.line, sf.rule_id)
+        })?;
         w.write_all(b")")?;
     }
 
     if stats.unused_keep_count > 0 {
         write!(w, "; unused keep: {} (", stats.unused_keep_count)?;
-        for (idx, uk) in stats.unused_keeps.iter().take(5).enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            w.write_all(uk.as_bytes())?;
-        }
-        if stats.unused_keeps.len() > 5 {
-            w.write_all(b", ...")?;
-        }
+        write_joined_list(w, &stats.unused_keeps, b", ", Some(5), |w, uk| {
+            w.write_all(uk.as_bytes())
+        })?;
         w.write_all(b")")?;
     }
 
@@ -714,15 +680,13 @@ fn write_summary_line(
         w.write_all(b"; outside module tree: ")?;
         write_plural(w, stats.outside_module_tree_files, "file", "files")?;
         w.write_all(b" (")?;
-        for (idx, (d, c)) in stats.outside_module_tree_dirs.iter().take(5).enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            write!(w, "{d}: {c}")?;
-        }
-        if stats.outside_module_tree_dirs.len() > 5 {
-            w.write_all(b", ...")?;
-        }
+        write_joined_list(
+            w,
+            &stats.outside_module_tree_dirs,
+            b", ",
+            Some(5),
+            |w, (d, c)| write!(w, "{d}: {c}"),
+        )?;
         w.write_all(b")")?;
     }
     if stats.included_via_include_files > 0 {
@@ -745,12 +709,9 @@ fn write_summary_line(
         w.write_all(b"; skipped >2 MiB: ")?;
         write_plural(w, stats.skipped_large_files.len(), "file", "files")?;
         w.write_all(b" (")?;
-        for (idx, f) in stats.skipped_large_files.iter().enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            w.write_all(f.as_bytes())?;
-        }
+        write_joined_list(w, &stats.skipped_large_files, b", ", None, |w, f| {
+            w.write_all(f.as_bytes())
+        })?;
         w.write_all(b")")?;
     }
     if stats.skipped_deep_subtrees > 0 {
@@ -787,12 +748,9 @@ fn write_summary_line(
             "; panics caught (please report): {} [",
             stats.panicked_locations.len()
         )?;
-        for (idx, loc) in stats.panicked_locations.iter().enumerate() {
-            if idx > 0 {
-                w.write_all(b", ")?;
-            }
-            w.write_all(loc.as_bytes())?;
-        }
+        write_joined_list(w, &stats.panicked_locations, b", ", None, |w, loc| {
+            w.write_all(loc.as_bytes())
+        })?;
         w.write_all(b"]")?;
     }
     Ok(())
@@ -842,13 +800,26 @@ struct RustcDiagnostic<'a> {
     rendered: Option<String>,
 }
 
+impl<'a> RustcDiagnostic<'a> {
+    fn note(message: String) -> Self {
+        Self {
+            message: Cow::Owned(message),
+            code: None,
+            level: "note",
+            spans: Vec::new(),
+            children: Vec::new(),
+            rendered: None,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct RustcDiagnosticCode {
     code: String,
     explanation: Option<&'static str>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct RustcDiagnosticSpan<'a> {
     file_name: &'a str,
     byte_start: usize,
@@ -1107,22 +1078,12 @@ fn write_compiler_message_envelope(
     };
 
     let mut children = Vec::new();
-    let app_str = f.applicability.map(applicability_rustc_str);
+    let app_str = f.applicability.map(Applicability::as_str);
     if !rustfix_deferred && let Some(ref repl) = f.suggested_replacement {
         let help_span = RustcDiagnosticSpan {
-            file_name: &f.rel_path,
-            byte_start: f.byte_range.start,
-            byte_end: f.byte_range.end,
-            line_start: f.start.line,
-            line_end: f.end.line,
-            column_start: f.start.column,
-            column_end: f.end.column,
-            is_primary: true,
-            text: &span_lines,
-            label: None,
             suggested_replacement: Some(repl.as_str()),
             suggestion_applicability: Some(app_str.unwrap_or("MaybeIncorrect")),
-            expansion: None,
+            ..primary_span.clone()
         };
         children.push(RustcDiagnostic {
             message: Cow::Borrowed("replace with the modernized form"),
@@ -1134,24 +1095,10 @@ fn write_compiler_message_envelope(
         });
     }
     if let Some(ref kw) = f.keep_when {
-        children.push(RustcDiagnostic {
-            message: Cow::Owned(format!("keep when: {kw}")),
-            code: None,
-            level: "note",
-            spans: Vec::new(),
-            children: Vec::new(),
-            rendered: None,
-        });
+        children.push(RustcDiagnostic::note(format!("keep when: {kw}")));
     }
     if let Some(ref cc) = f.check_condition {
-        children.push(RustcDiagnostic {
-            message: Cow::Owned(format!("check: {cc}")),
-            code: None,
-            level: "note",
-            spans: Vec::new(),
-            children: Vec::new(),
-            rendered: None,
-        });
+        children.push(RustcDiagnostic::note(format!("check: {cc}")));
     }
 
     let rendered = format!(
@@ -1206,15 +1153,6 @@ fn write_compiler_message_envelope(
     };
     serde_json::to_writer(&mut *w, &env).map_err(io::Error::other)?;
     w.write_all(b"\n")
-}
-
-fn applicability_rustc_str(app: Applicability) -> &'static str {
-    match app {
-        Applicability::MachineApplicable => "MachineApplicable",
-        Applicability::MaybeIncorrect => "MaybeIncorrect",
-        Applicability::HasPlaceholders => "HasPlaceholders",
-        Applicability::Unspecified => "Unspecified",
-    }
 }
 
 fn compute_shared_header_check_clauses<'a>(sites: &[&'a WorkspaceFinding]) -> Vec<&'a str> {

@@ -33,7 +33,8 @@ pub(crate) mod workspace;
 
 pub use catalog::CatalogBundle;
 pub use config::{
-    BaselineKeepEntry, CONFIG_FILE_NAME, EffectiveConfig, write_keep_entries_to_config,
+    BaselineKeepEntry, CONFIG_FILE_NAME, EffectiveConfig, write_file_atomically,
+    write_keep_entries_to_config,
 };
 pub use context::{EnvTier, FileContext, InheritedModContext, SemverPosition, TargetKind};
 pub use engine::{
@@ -58,7 +59,7 @@ pub use scan_scope::{
 pub use sugg::{SpanSuggestionSlot, compute_rustfix_deferred_indices};
 pub use syntax_adapter::RustEdition;
 pub use text_rules::{CompiledTextRule, TextRuleSpec, TextRulesFile};
-pub use vcs::{DiffSpec, VcsOptions, resolve_diff};
+pub use vcs::{DiffSpec, ResolvedDiff, VcsOptions, resolve_diff};
 pub use workspace::{DiscoveryOptions, GuidelineMemberBound, PackageModel, WorkspaceModel};
 
 // Compile-time guarantee that compiled rules, scope summaries, findings, and scan outputs are `Send + Sync`.

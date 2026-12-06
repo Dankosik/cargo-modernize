@@ -15,7 +15,7 @@ use crate::report::{
 use cargo_modernize_core::{
     BaselineKeepEntry, CONFIG_FILE_NAME, CatalogBundle, ClippyMessagesIndex, DiffSpec,
     DiscoveryOptions, EffectiveConfig, GuidelinesFilter, ModernizeError, PostScanFilterOptions,
-    ScanScope, VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters,
+    ResolvedDiff, ScanScope, VcsOptions, WhyOptions, WorkspaceModel, apply_post_scan_filters,
     explain_builtin_rules, explain_why_not_matched, install_cli_silent_panic_hook,
     list_builtin_guidelines, render_guidelines_compact, render_guidelines_json,
     render_guidelines_text, resolve_diff, scan_workspace, write_keep_entries_to_config,
@@ -42,143 +42,14 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     // 1. Handle `guidelines`, `explain`, and `why` subcommands (`guidelines` and `explain` read
     //    precompiled `&'static` tables directly without materializing `CatalogBundle::builtin()`).
     if let Some(ref subcmd) = args.command {
-        if args.write_keep
-            || args.reason.is_some()
-            || args.check
-            || args.fix
-            || args.allow_maybe_incorrect
-            || args.dry_run
-            || args.allow_dirty
-            || args.verify
-        {
-            return Err(ModernizeError::Usage(
-                "`--write-keep`, `--reason`, `--check`, and `--fix` options cannot be combined with subcommands"
-                    .to_string(),
-            ));
-        }
-        let output = match subcmd {
-            ModernizeSubcommand::Guidelines { action } => match action {
-                GuidelinesSubcommand::List {
-                    msrv,
-                    since,
-                    edition,
-                    impact,
-                    class,
-                    format,
-                } => {
-                    let need_msrv = msrv.is_none() && args.assume_rust_version.is_none();
-                    let need_edition = edition.is_none();
-                    let member_bounds = if need_msrv || need_edition {
-                        detect_workspace_guidelines_member_bounds(&args, need_msrv, need_edition)?
-                    } else {
-                        Vec::new()
-                    };
-                    let (ws_msrv, ws_ed) = if member_bounds.len() == 1 {
-                        member_bounds[0]
-                    } else {
-                        (None, None)
-                    };
-                    let filter = GuidelinesFilter {
-                        msrv: (*msrv).or(args.assume_rust_version).or(ws_msrv),
-                        since: *since,
-                        edition: (*edition).or(ws_ed),
-                        impact: *impact,
-                        class: *class,
-                        member_bounds: if member_bounds.len() > 1 {
-                            member_bounds
-                        } else {
-                            Vec::new()
-                        },
-                        include_preview: true,
-                    };
-                    let rows = list_builtin_guidelines(&filter);
-                    match format {
-                        GuidelinesFormat::Text => render_guidelines_text(&rows, &filter),
-                        GuidelinesFormat::Compact => render_guidelines_compact(&rows, &filter),
-                        GuidelinesFormat::Json => render_guidelines_json(&rows)?,
-                    }
-                }
-            },
-            ModernizeSubcommand::Explain { ids } => explain_builtin_rules(ids)?,
-            ModernizeSubcommand::Why { id, location } => {
-                let catalog: &CatalogBundle = CatalogBundle::builtin()?;
-                let cwd = std::env::current_dir().map_err(|e| {
-                    ModernizeError::io("failed to determine current working directory", e)
-                })?;
-                let why_opts = WhyOptions {
-                    manifest_path: args.manifest_path.clone(),
-                    cwd: Some(cwd),
-                    assume_rust_version: args.assume_rust_version,
-                    packages: args.packages.clone(),
-                    enable: args.enable.clone(),
-                    disable: args.disable.clone(),
-                    preview: args.preview,
-                    ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
-                };
-                explain_why_not_matched(catalog, id, location, &why_opts)?
-            }
-        };
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(output.as_bytes())
-            .map_err(|e| ModernizeError::io("failed to write to stdout", e))?;
-        stdout
-            .flush()
-            .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;
-        return Ok(ExitCode::SUCCESS);
+        return run_subcommand(&args, subcmd);
     }
 
     // 1b. Load built-in `&'static CatalogBundle` for workspace scanning (zero startup TOML parsing).
     let catalog: &CatalogBundle = CatalogBundle::builtin()?;
 
-    // 2. Validate `--write-keep` / `--reason`, `--rule <id>` filters, and stdin flag exclusivity.
-    if args.write_keep && args.reason.as_deref().is_none_or(|s| s.trim().is_empty()) {
-        return Err(ModernizeError::Usage(
-            "`--write-keep` requires `--reason <TEXT>` explaining why baseline findings are kept"
-                .to_string(),
-        ));
-    }
-    if !args.write_keep && args.reason.is_some() {
-        return Err(ModernizeError::Usage(
-            "`--reason` can only be used together with `--write-keep`".to_string(),
-        ));
-    }
-    if args.write_keep && args.check {
-        return Err(ModernizeError::Usage(
-            "`--write-keep` cannot be combined with `--check`".to_string(),
-        ));
-    }
-    if !args.fix && (args.allow_maybe_incorrect || args.dry_run || args.allow_dirty || args.verify)
-    {
-        return Err(ModernizeError::Usage(
-            "`--allow-maybe-incorrect`, `--dry-run`, `--allow-dirty`, and `--verify` require `--fix`"
-                .to_string(),
-        ));
-    }
-    if args.fix && (args.check || args.write_keep) {
-        return Err(ModernizeError::Usage(
-            "`--fix` cannot be combined with `--check` or `--write-keep`".to_string(),
-        ));
-    }
-    if args.dry_run && args.verify {
-        return Err(ModernizeError::Usage(
-            "`--verify` cannot be combined with `--dry-run`".to_string(),
-        ));
-    }
-    let diff_uses_stdin = args.diff.as_deref() == Some("-");
-    let clippy_uses_stdin = args
-        .clippy_messages
-        .as_deref()
-        .is_some_and(|p| p == Path::new("-"));
-    if diff_uses_stdin && clippy_uses_stdin {
-        return Err(ModernizeError::Usage(
-            "`--diff -` and `--clippy-messages -` cannot both read from stdin at the same time"
-                .to_string(),
-        ));
-    }
-    if !args.rules_only.is_empty() {
-        validate_known_rules(&args.rules_only, catalog)?;
-    }
+    // 2. Validate `--write-keep` / `--reason`, `--fix`, `--rule <id>`, and stdin flag exclusivity.
+    validate_scan_flags(&args, catalog)?;
 
     // 3. Discover workspace, packages, targets, MSRV, edition, and `[lints]` safely (`RUSTUP_AUTO_INSTALL=0`).
     let cwd = std::env::current_dir()
@@ -217,10 +88,18 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     }
 
     // 5. Resolve explicit positional `<paths>` relative to `cwd` (or `ws.workspace_root`).
+    let canon_ws = ws
+        .workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| ws.workspace_root.clone());
     let mut resolved_paths = Vec::with_capacity(args.paths.len());
     for raw_p in &args.paths {
-        let resolved = resolve_cli_scope_path(raw_p, &cwd, &ws.workspace_root)?;
-        resolved_paths.push(resolved);
+        resolved_paths.push(resolve_cli_scope_path(
+            raw_p,
+            &cwd,
+            &ws.workspace_root,
+            &canon_ws,
+        )?);
     }
 
     // 6. Load hierarchical `.cargo-modernize.toml` merged with CLI flags.
@@ -256,51 +135,7 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
 
     let pkg_set: BTreeSet<String> = args.packages.iter().cloned().collect();
     let fix_pkg_set = pkg_set.clone();
-    let resolved_diff = match &args.diff {
-        Some(raw_rev) => {
-            if raw_rev.is_empty() {
-                Some(resolve_diff(
-                    &ws,
-                    &DiffSpec::WorkingTree,
-                    &VcsOptions::default(),
-                )?)
-            } else if raw_rev == "-" {
-                let mut buf = String::new();
-                io::stdin()
-                    .read_to_string(&mut buf)
-                    .map_err(|e| ModernizeError::io("failed to read unified diff from stdin", e))?;
-                Some(resolve_diff(
-                    &ws,
-                    &DiffSpec::Stdin(buf),
-                    &VcsOptions::default(),
-                )?)
-            } else {
-                match resolve_diff(
-                    &ws,
-                    &DiffSpec::Revision(raw_rev.clone()),
-                    &VcsOptions::default(),
-                ) {
-                    Ok(diff) => Some(diff),
-                    Err(vcs_err) => {
-                        if args.paths.is_empty()
-                            && let Ok(disambig_path) =
-                                resolve_cli_scope_path(Path::new(raw_rev), &cwd, &ws.workspace_root)
-                        {
-                            resolved_paths.push(disambig_path);
-                            Some(resolve_diff(
-                                &ws,
-                                &DiffSpec::WorkingTree,
-                                &VcsOptions::default(),
-                            )?)
-                        } else {
-                            return Err(vcs_err);
-                        }
-                    }
-                }
-            }
-        }
-        None => None,
-    };
+    let resolved_diff = resolve_cli_diff(&args, &ws, &cwd, &canon_ws, &mut resolved_paths)?;
 
     let scope = match &resolved_diff {
         Some(diff) => diff.build_scan_scope(pkg_set, &resolved_paths),
@@ -434,6 +269,190 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
     }
 }
 
+fn run_subcommand(
+    args: &CliArgs,
+    subcmd: &ModernizeSubcommand,
+) -> Result<ExitCode, ModernizeError> {
+    if args.write_keep
+        || args.reason.is_some()
+        || args.check
+        || args.fix
+        || args.allow_maybe_incorrect
+        || args.dry_run
+        || args.allow_dirty
+        || args.verify
+    {
+        return Err(ModernizeError::Usage(
+            "`--write-keep`, `--reason`, `--check`, and `--fix` options cannot be combined with subcommands"
+                .to_string(),
+        ));
+    }
+    let output = match subcmd {
+        ModernizeSubcommand::Guidelines { action } => match action {
+            GuidelinesSubcommand::List {
+                msrv,
+                since,
+                edition,
+                impact,
+                class,
+                format,
+            } => {
+                let need_msrv = msrv.is_none() && args.assume_rust_version.is_none();
+                let need_edition = edition.is_none();
+                let member_bounds = if need_msrv || need_edition {
+                    detect_workspace_guidelines_member_bounds(args, need_msrv, need_edition)?
+                } else {
+                    Vec::new()
+                };
+                let filter = GuidelinesFilter {
+                    msrv: (*msrv).or(args.assume_rust_version),
+                    since: *since,
+                    edition: *edition,
+                    impact: *impact,
+                    class: *class,
+                    member_bounds,
+                    include_preview: true,
+                };
+                let rows = list_builtin_guidelines(&filter);
+                match format {
+                    GuidelinesFormat::Text => render_guidelines_text(&rows, &filter),
+                    GuidelinesFormat::Compact => render_guidelines_compact(&rows, &filter),
+                    GuidelinesFormat::Json => render_guidelines_json(&rows)?,
+                }
+            }
+        },
+        ModernizeSubcommand::Explain { ids } => explain_builtin_rules(ids)?,
+        ModernizeSubcommand::Why { id, location } => {
+            let catalog: &CatalogBundle = CatalogBundle::builtin()?;
+            let cwd = std::env::current_dir().map_err(|e| {
+                ModernizeError::io("failed to determine current working directory", e)
+            })?;
+            let why_opts = WhyOptions {
+                manifest_path: args.manifest_path.clone(),
+                cwd: Some(cwd),
+                assume_rust_version: args.assume_rust_version,
+                packages: args.packages.clone(),
+                enable: args.enable.clone(),
+                disable: args.disable.clone(),
+                preview: args.preview,
+                ignore_clippy_conf_dir: args.ignore_clippy_conf_dir,
+            };
+            explain_why_not_matched(catalog, id, location, &why_opts)?
+        }
+    };
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(output.as_bytes())
+        .map_err(|e| ModernizeError::io("failed to write to stdout", e))?;
+    stdout
+        .flush()
+        .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn validate_scan_flags(args: &CliArgs, catalog: &CatalogBundle) -> Result<(), ModernizeError> {
+    if args.write_keep && args.reason.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(ModernizeError::Usage(
+            "`--write-keep` requires `--reason <TEXT>` explaining why baseline findings are kept"
+                .to_string(),
+        ));
+    }
+    if !args.write_keep && args.reason.is_some() {
+        return Err(ModernizeError::Usage(
+            "`--reason` can only be used together with `--write-keep`".to_string(),
+        ));
+    }
+    if args.write_keep && args.check {
+        return Err(ModernizeError::Usage(
+            "`--write-keep` cannot be combined with `--check`".to_string(),
+        ));
+    }
+    if !args.fix && (args.allow_maybe_incorrect || args.dry_run || args.allow_dirty || args.verify)
+    {
+        return Err(ModernizeError::Usage(
+            "`--allow-maybe-incorrect`, `--dry-run`, `--allow-dirty`, and `--verify` require `--fix`"
+                .to_string(),
+        ));
+    }
+    if args.fix && (args.check || args.write_keep) {
+        return Err(ModernizeError::Usage(
+            "`--fix` cannot be combined with `--check` or `--write-keep`".to_string(),
+        ));
+    }
+    if args.dry_run && args.verify {
+        return Err(ModernizeError::Usage(
+            "`--verify` cannot be combined with `--dry-run`".to_string(),
+        ));
+    }
+    let diff_uses_stdin = args.diff.as_deref() == Some("-");
+    let clippy_uses_stdin = args
+        .clippy_messages
+        .as_deref()
+        .is_some_and(|p| p == Path::new("-"));
+    if diff_uses_stdin && clippy_uses_stdin {
+        return Err(ModernizeError::Usage(
+            "`--diff -` and `--clippy-messages -` cannot both read from stdin at the same time"
+                .to_string(),
+        ));
+    }
+    if !args.rules_only.is_empty() {
+        validate_known_rules(&args.rules_only, catalog)?;
+    }
+    Ok(())
+}
+
+fn resolve_cli_diff(
+    args: &CliArgs,
+    ws: &WorkspaceModel,
+    cwd: &Path,
+    canon_ws: &Path,
+    resolved_paths: &mut Vec<PathBuf>,
+) -> Result<Option<ResolvedDiff>, ModernizeError> {
+    let Some(ref raw_rev) = args.diff else {
+        return Ok(None);
+    };
+    if raw_rev.is_empty() {
+        return Ok(Some(resolve_diff(
+            ws,
+            &DiffSpec::WorkingTree,
+            &VcsOptions::default(),
+        )?));
+    }
+    if raw_rev == "-" {
+        let mut buf = String::new();
+        io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| ModernizeError::io("failed to read unified diff from stdin", e))?;
+        return Ok(Some(resolve_diff(
+            ws,
+            &DiffSpec::Stdin(buf),
+            &VcsOptions::default(),
+        )?));
+    }
+    match resolve_diff(
+        ws,
+        &DiffSpec::Revision(raw_rev.clone()),
+        &VcsOptions::default(),
+    ) {
+        Ok(diff) => Ok(Some(diff)),
+        Err(vcs_err) => {
+            if args.paths.is_empty()
+                && let Ok(disambig_path) =
+                    resolve_cli_scope_path(Path::new(raw_rev), cwd, &ws.workspace_root, canon_ws)
+            {
+                resolved_paths.push(disambig_path);
+                Ok(Some(resolve_diff(
+                    ws,
+                    &DiffSpec::WorkingTree,
+                    &VcsOptions::default(),
+                )?))
+            } else {
+                Err(vcs_err)
+            }
+        }
+    }
+}
+
 fn detect_workspace_guidelines_member_bounds(
     args: &CliArgs,
     need_msrv: bool,
@@ -484,10 +503,8 @@ fn resolve_cli_scope_path(
     raw: &Path,
     cwd: &Path,
     workspace_root: &Path,
+    canon_ws: &Path,
 ) -> Result<PathBuf, ModernizeError> {
-    let canon_ws = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
     let resolved = if raw.is_absolute() {
         if raw.exists() {
             raw.canonicalize().unwrap_or_else(|_| raw.to_path_buf())
@@ -513,7 +530,7 @@ fn resolve_cli_scope_path(
             }
         }
     };
-    if !resolved.starts_with(&canon_ws) {
+    if !resolved.starts_with(canon_ws) {
         return Err(ModernizeError::Usage(format!(
             "path `{}` is outside workspace root `{}` (pass `--manifest-path` to scan another workspace)",
             raw.display(),

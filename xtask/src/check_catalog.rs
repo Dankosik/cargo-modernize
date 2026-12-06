@@ -64,20 +64,7 @@ OPTIONS:
     let text_rules = text_file.compile_all()?;
 
     // 1. Load & validate all declarative rule passports from `catalog/entries/**/*.toml`.
-    let mut entry_paths = Vec::new();
-    collect_toml_files(&catalog_dir.join("entries"), &mut entry_paths);
-    let mut metas = Vec::new();
-    for p in &entry_paths {
-        let raw =
-            fs::read_to_string(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
-        let file: RawRuleEntryFile =
-            toml::from_str(&raw).map_err(|e| format!("failed to parse {}: {e}", p.display()))?;
-        for raw_entry in file.entries {
-            let meta = RuleMeta::from_raw(raw_entry, &inventory)
-                .map_err(|e| format!("invalid entry in {}: {e}", p.display()))?;
-            metas.push(meta);
-        }
-    }
+    let metas = load_disk_rule_metas(&catalog_dir.join("entries"), &inventory)?;
     validate_rule_metas(&metas)?;
 
     // 2. Check cross-track ID uniqueness & 1-to-1 binding between `rust-ast` entries and `all_rule_specs()`.
@@ -511,6 +498,27 @@ fn compile_rust_fixture(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn load_disk_rule_metas(
+    entries_dir: &Path,
+    inventory: &InventoryIndex,
+) -> Result<Vec<RuleMeta>, String> {
+    let mut entry_paths = Vec::new();
+    collect_toml_files(entries_dir, &mut entry_paths);
+    let mut metas = Vec::new();
+    for p in &entry_paths {
+        let raw =
+            fs::read_to_string(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+        let file: RawRuleEntryFile =
+            toml::from_str(&raw).map_err(|e| format!("failed to parse {}: {e}", p.display()))?;
+        for raw_entry in file.entries {
+            let meta = RuleMeta::from_raw(raw_entry, inventory)
+                .map_err(|e| format!("invalid entry in {}: {e}", p.display()))?;
+            metas.push(meta);
+        }
+    }
+    Ok(metas)
 }
 
 fn collect_toml_files(dir: &Path, out: &mut Vec<PathBuf>) {

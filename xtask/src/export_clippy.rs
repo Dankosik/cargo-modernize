@@ -1,9 +1,8 @@
 //! Local exporter for `C4` (`needs-types`) modernization entries targeting upstream `rust-clippy`
 //! (`cargo xtask export-clippy-candidates [--out <PATH>]`).
 
-use cargo_modernize_core::rule::{
-    ClippyRelation, InventoryIndex, RawRuleEntryFile, RuleClass, RuleMeta,
-};
+use crate::check_catalog::load_disk_rule_metas;
+use cargo_modernize_core::rule::{ClippyRelation, InventoryIndex, RuleClass, RuleMeta};
 use cargo_modernize_core::triage::{TriageFile, TriageOutcome};
 use std::fmt::Write as _;
 use std::fs;
@@ -51,21 +50,11 @@ OPTIONS:
     let inventory = InventoryIndex::from_dir(&catalog_dir.join("inventory"))?;
     let triage = TriageFile::load_from_path(&catalog_dir.join("triage.toml"))?;
 
-    let mut entry_paths = Vec::new();
-    collect_toml_files(&catalog_dir.join("entries"), &mut entry_paths);
-    let mut c4_entries: Vec<RuleMeta> = Vec::new();
-    for p in &entry_paths {
-        let raw =
-            fs::read_to_string(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
-        let file: RawRuleEntryFile =
-            toml::from_str(&raw).map_err(|e| format!("failed to parse {}: {e}", p.display()))?;
-        for raw_entry in file.entries {
-            let meta = RuleMeta::from_raw(raw_entry, &inventory)?;
-            if meta.class == RuleClass::C4 {
-                c4_entries.push(meta);
-            }
-        }
-    }
+    let mut c4_entries: Vec<RuleMeta> =
+        load_disk_rule_metas(&catalog_dir.join("entries"), &inventory)?
+            .into_iter()
+            .filter(|m| m.class == RuleClass::C4)
+            .collect();
     c4_entries.sort_by(|a, b| b.since.cmp(&a.since).then_with(|| a.id.cmp(&b.id)));
 
     let is_covered = |e: &&RuleMeta| {
@@ -186,20 +175,5 @@ fn write_candidate_section(md: &mut String, e: &RuleMeta, inv: &InventoryIndex) 
         );
     } else {
         md.push('\n');
-    }
-}
-
-fn collect_toml_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            collect_toml_files(&p, out);
-        } else if p.extension().and_then(|s| s.to_str()) == Some("toml") {
-            out.push(p);
-        }
     }
 }

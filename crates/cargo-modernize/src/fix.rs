@@ -6,16 +6,15 @@ use cargo_modernize_core::{
     Applicability, CatalogBundle, ClippyMessagesIndex, EffectiveConfig, ModernizeError,
     PostScanFilterOptions, ScanScope, SpanSuggestionSlot, WorkspaceFinding, WorkspaceModel,
     apply_post_scan_filters, compute_rustfix_deferred_indices, scan_workspace,
+    write_file_atomically,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_FIX_PASSES: usize = 4;
-static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FixOptions {
@@ -387,58 +386,6 @@ fn resolve_contained_target(
     Ok(canon_target)
 }
 
-fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), ModernizeError> {
-    let parent = path.parent().ok_or_else(|| {
-        ModernizeError::Usage(format!(
-            "cannot determine parent directory for `{}`",
-            path.display()
-        ))
-    })?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("modernize");
-    let pid = std::process::id();
-    let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.cargo-modernize.{pid}.{seq}.tmp"));
-
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| {
-            ModernizeError::io(
-                format!("failed to create temporary file `{}`", tmp_path.display()),
-                e,
-            )
-        })?;
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = file.set_permissions(meta.permissions());
-    }
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ModernizeError::io(
-            format!("failed to write temporary file `{}`", tmp_path.display()),
-            e,
-        ));
-    }
-    drop(file);
-
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ModernizeError::io(
-            format!(
-                "failed to atomically replace `{}` with `{}`",
-                path.display(),
-                tmp_path.display()
-            ),
-            e,
-        ));
-    }
-    Ok(())
-}
-
 fn rollback_files(originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>) -> Result<(), ModernizeError> {
     let mut first_err: Option<ModernizeError> = None;
     for (path, (orig_bytes, expected_written)) in originals {
@@ -475,6 +422,19 @@ fn rollback_files(originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>) -> Result<(
     }
 }
 
+fn rollback_and_format<C>(
+    originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
+    ctx: C,
+    on_ok: impl FnOnce(usize, C) -> ModernizeError,
+    on_err: impl FnOnce(usize, C, ModernizeError) -> ModernizeError,
+) -> ModernizeError {
+    let count = originals.len();
+    match rollback_files(originals) {
+        Ok(()) => on_ok(count, ctx),
+        Err(rb_err) => on_err(count, ctx, rb_err),
+    }
+}
+
 fn rollback_on_fix_error(
     originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
     primary: ModernizeError,
@@ -482,16 +442,16 @@ fn rollback_on_fix_error(
     if originals.is_empty() {
         return primary;
     }
-    match rollback_files(originals) {
-        Ok(()) => ModernizeError::Workspace(format!(
-            "{primary} (rolled back {} modified file(s))",
-            originals.len()
-        )),
-        Err(rb_err) => ModernizeError::Workspace(format!(
-            "{primary}; FAILED to roll back {} modified file(s): {rb_err}",
-            originals.len()
-        )),
-    }
+    rollback_and_format(
+        originals,
+        primary,
+        |n, p| ModernizeError::Workspace(format!("{p} (rolled back {n} modified file(s))")),
+        |n, p, rb_err| {
+            ModernizeError::Workspace(format!(
+                "{p}; FAILED to roll back {n} modified file(s): {rb_err}"
+            ))
+        },
+    )
 }
 
 fn verify_or_rollback(
@@ -572,19 +532,23 @@ fn verify_or_rollback(
         let output = match output {
             Ok(out) => out,
             Err(err) => {
-                return match rollback_files(originals) {
-                    Ok(()) => Err(ModernizeError::io(
-                        format!(
-                            "failed to run `cargo check` for `--verify` (rolled back {} file(s))",
-                            originals.len()
-                        ),
-                        err,
-                    )),
-                    Err(rb_err) => Err(ModernizeError::Workspace(format!(
-                        "failed to run `cargo check` for `--verify` ({err}); FAILED to roll back {} modified file(s): {rb_err}",
-                        originals.len()
-                    ))),
-                };
+                return Err(rollback_and_format(
+                    originals,
+                    err,
+                    |n, io_err| {
+                        ModernizeError::io(
+                            format!(
+                                "failed to run `cargo check` for `--verify` (rolled back {n} file(s))"
+                            ),
+                            io_err,
+                        )
+                    },
+                    |n, io_err, rb_err| {
+                        ModernizeError::Workspace(format!(
+                            "failed to run `cargo check` for `--verify` ({io_err}); FAILED to roll back {n} modified file(s): {rb_err}"
+                        ))
+                    },
+                ));
             }
         };
 
@@ -606,20 +570,23 @@ fn verify_or_rollback(
                     manifest_path.display()
                 )
             };
-            return match rollback_files(originals) {
-                Ok(()) => Err(ModernizeError::Workspace(format!(
-                    "`--verify` failed (`{scope_desc}` exited with {}); rolled back {} modified file(s):\n{}",
-                    output.status,
-                    originals.len(),
-                    tail.join("\n")
-                ))),
-                Err(rb_err) => Err(ModernizeError::Workspace(format!(
-                    "`--verify` failed (`{scope_desc}` exited with {}); FAILED to roll back {} modified file(s) ({rb_err}):\n{}",
-                    output.status,
-                    originals.len(),
-                    tail.join("\n")
-                ))),
-            };
+            let tail_joined = tail.join("\n");
+            return Err(rollback_and_format(
+                originals,
+                (),
+                |n, ()| {
+                    ModernizeError::Workspace(format!(
+                        "`--verify` failed (`{scope_desc}` exited with {}); rolled back {n} modified file(s):\n{tail_joined}",
+                        output.status
+                    ))
+                },
+                |n, (), rb_err| {
+                    ModernizeError::Workspace(format!(
+                        "`--verify` failed (`{scope_desc}` exited with {}); FAILED to roll back {n} modified file(s) ({rb_err}):\n{tail_joined}",
+                        output.status
+                    ))
+                },
+            ));
         }
     }
     Ok(())

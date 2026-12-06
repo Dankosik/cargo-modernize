@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static KEEP_CONFIG_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const CONFIG_FILE_NAME: &str = ".cargo-modernize.toml";
 
@@ -730,13 +730,18 @@ pub fn write_keep_entries_to_config(
     }
 
     let rendered = doc.to_string();
-    write_config_atomically(&target_path, rendered.as_bytes())?;
+    write_file_atomically(&target_path, rendered.as_bytes())?;
     Ok(added)
 }
 
-fn write_config_atomically(path: &Path, bytes: &[u8]) -> Result<(), crate::error::ModernizeError> {
+/// Atomically writes `bytes` to `path` via a unique sibling temporary file in the same directory,
+/// preserving existing file permissions when `path` already exists.
+pub fn write_file_atomically(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), crate::error::ModernizeError> {
     let parent = path.parent().ok_or_else(|| {
-        crate::error::ModernizeError::Config(format!(
+        crate::error::ModernizeError::Usage(format!(
             "cannot determine parent directory for `{}`",
             path.display()
         ))
@@ -744,9 +749,9 @@ fn write_config_atomically(path: &Path, bytes: &[u8]) -> Result<(), crate::error
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or(CONFIG_FILE_NAME);
+        .unwrap_or("modernize");
     let pid = std::process::id();
-    let seq = KEEP_CONFIG_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".{file_name}.cargo-modernize.{pid}.{seq}.tmp"));
 
     let mut file = fs::OpenOptions::new()
@@ -754,10 +759,10 @@ fn write_config_atomically(path: &Path, bytes: &[u8]) -> Result<(), crate::error
         .create_new(true)
         .open(&tmp_path)
         .map_err(|e| {
-            crate::error::ModernizeError::Config(format!(
-                "failed to create temporary config `{}`: {e}",
-                tmp_path.display()
-            ))
+            crate::error::ModernizeError::io(
+                format!("failed to create temporary file `{}`", tmp_path.display()),
+                e,
+            )
         })?;
     if let Ok(meta) = fs::metadata(path) {
         let _ = file.set_permissions(meta.permissions());
@@ -765,19 +770,23 @@ fn write_config_atomically(path: &Path, bytes: &[u8]) -> Result<(), crate::error
     if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
-        return Err(crate::error::ModernizeError::Config(format!(
-            "failed to write temporary config `{}`: {e}",
-            tmp_path.display()
-        )));
+        return Err(crate::error::ModernizeError::io(
+            format!("failed to write temporary file `{}`", tmp_path.display()),
+            e,
+        ));
     }
     drop(file);
 
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(crate::error::ModernizeError::Config(format!(
-            "failed to replace `{}` atomically: {e}",
-            path.display()
-        )));
+        return Err(crate::error::ModernizeError::io(
+            format!(
+                "failed to atomically replace `{}` with `{}`",
+                path.display(),
+                tmp_path.display()
+            ),
+            e,
+        ));
     }
     Ok(())
 }
