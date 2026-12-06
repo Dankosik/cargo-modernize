@@ -8,7 +8,8 @@ use crate::preds::{
 };
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, is_result_variant_path, pat_introduces_ident,
+    DetectorFilter, RuleCtx, RuleSpec, expr_needs_trailing_semi, is_option_variant_path,
+    is_result_variant_path, pat_introduces_ident, removed_import_from_path, with_optional_semi,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
@@ -131,15 +132,7 @@ fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             let Some(path) = tp.path() else {
                 return;
             };
-            let is_some = (ast_utils::path_eq_segments(path.syntax(), &["Some"])
-                && ctx.is_unshadowed_prelude("Some", path.syntax()) != Tri::No)
-                || (ast_utils::path_eq_segments(path.syntax(), &["Option", "Some"])
-                    && ctx.is_unshadowed_prelude("Option", path.syntax()) != Tri::No)
-                || ast_utils::path_eq_segments(
-                    path.syntax(),
-                    &["core", "option", "Option", "Some"],
-                )
-                || ast_utils::path_eq_segments(path.syntax(), &["std", "option", "Option", "Some"]);
+            let is_some = is_option_variant_path(path.syntax(), "Some", path.syntax(), ctx);
             let is_ok = is_prefix && is_result_variant_path(path.syntax(), "Ok", ctx);
             if !is_some && !is_ok {
                 return;
@@ -370,27 +363,17 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    let parent_is_semi_stmt = n.parent().is_some_and(|p| {
-        p.kind() == SyntaxKind::EXPR_STMT
-            && p.children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::SEMICOLON)
-    });
-    let needs_semi = n
-        .parent()
-        .is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT && !parent_is_semi_stmt);
-    let semi = if needs_semi { ";" } else { "" };
-    let repl = format!(
-        "{} = {}.floor_char_boundary({}){semi}",
-        idx_lhs.text(),
-        sugg::recv(&s_recv),
-        idx_lhs.text()
+    let (repl, repl_kind) = with_optional_semi(
+        format!(
+            "{} = {}.floor_char_boundary({})",
+            idx_lhs.text(),
+            sugg::recv(&s_recv),
+            idx_lhs.text()
+        ),
+        expr_needs_trailing_semi(n),
     );
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-        .replacement_kind(if needs_semi {
-            ReplacementKind::Stmts
-        } else {
-            ReplacementKind::Expr
-        })
+        .replacement_kind(repl_kind)
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![s_recv.text_range(), idx_lhs.text_range()]);
 }
@@ -528,26 +511,16 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "`else` branch uses labeled or value `break`");
         return;
     }
-    let parent_is_semi_stmt = n.parent().is_some_and(|p| {
-        p.kind() == SyntaxKind::EXPR_STMT
-            && p.children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::SEMICOLON)
-    });
-    let needs_semi = n
-        .parent()
-        .is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT && !parent_is_semi_stmt);
-    let semi = if needs_semi { ";" } else { "" };
-    let repl = format!(
-        "{} = {}.{replacement_method}(){semi}",
-        slice_recv.text(),
-        sugg::recv(&slice_recv),
+    let (repl, repl_kind) = with_optional_semi(
+        format!(
+            "{} = {}.{replacement_method}()",
+            slice_recv.text(),
+            sugg::recv(&slice_recv),
+        ),
+        expr_needs_trailing_semi(n),
     );
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-        .replacement_kind(if needs_semi {
-            ReplacementKind::Stmts
-        } else {
-            ReplacementKind::Expr
-        })
+        .replacement_kind(repl_kind)
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![slice_recv.text_range()]);
 }
@@ -791,19 +764,12 @@ fn emit_cstr_from_bytes_call(
     if c_args.len() != 1 {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == expected_fn)
-    {
+    if strip_raw_ident(leaf.text()) != expected_fn {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
     let res = ctx.resolves_to(qual.syntax(), &["core::ffi::CStr", "std::ffi::CStr"]);
     if res == Tri::No {
         return;
@@ -841,25 +807,15 @@ fn emit_cstr_from_bytes_call(
             );
         }
     }
-    if let Some((lc, segs)) = extract_path_segments(qual.syntax())
-        && !lc
-        && let Some(lead) = segs.first().map(String::as_str)
-        && !matches!(lead, "std" | "core")
-    {
-        eb = eb.removes_import(lead, segs.len() >= 2);
-        if super::import_may_become_unused(emit_node, lead, emit_range, segs.len() >= 2, |_| false)
-        {
+    if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
+        eb = eb.removes_import(lead.clone(), is_mod_qual);
+        if super::import_may_become_unused(emit_node, &lead, emit_range, is_mod_qual, |_| false) {
             notes.push(format!(
                 "replacing `CStr::{expected_fn}` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
             ));
         }
     }
-    if !notes.is_empty() {
-        eb = eb
-            .downgrade_to_check(notes.join("; "))
-            .verified_by(VerifiedBy::Build);
-    }
-    let _ = eb;
+    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
 }
 
 fn plain_unsafe_block_single_tail(block: &SyntaxNode) -> Option<SyntaxNode> {
@@ -1005,16 +961,11 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             if resolved != Tri::Yes {
                 notes.push("verify `cstr!` resolves to `cstr::cstr`".to_string());
             }
-            if let Some((lc, segs)) = extract_path_segments(path.syntax())
-                && !lc
-                && let Some(lead) = segs.first().map(String::as_str)
-                && !matches!(lead, "std" | "core")
-            {
-                let require_qual = segs.len() >= 2;
-                eb = eb.removes_import(lead, require_qual);
+            if let Some((lead, require_qual)) = removed_import_from_path(path.syntax()) {
+                eb = eb.removes_import(lead.clone(), require_qual);
                 if super::import_may_become_unused(
                     &macro_expr,
-                    lead,
+                    &lead,
                     emit_range,
                     require_qual,
                     |_| false,
@@ -1024,12 +975,7 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     ));
                 }
             }
-            if !notes.is_empty() {
-                eb = eb
-                    .downgrade_to_check(notes.join("; "))
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
+            let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
         }
         _ => {}
     }
@@ -1143,19 +1089,12 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if c_args.len() != 1 {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "from_utf8_lossy")
-    {
+    if strip_raw_ident(leaf.text()) != "from_utf8_lossy" {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
     let res = ctx.resolves_to(
         qual.syntax(),
         &["alloc::string::String", "std::string::String"],
@@ -1229,16 +1168,13 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         qual.syntax().text(),
         owned.text()
     );
-    let mut eb = ctx
-        .emit(ast_utils::non_attr_range(n), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
-        .preserved_holes(vec![owned.text_range()]);
-    if ast::FieldExpr::can_cast(owned.kind()) {
-        eb = eb.downgrade_to_check(
+        .preserved_holes(vec![owned.text_range()])
+        .downgrade_if(
+            ast::FieldExpr::can_cast(owned.kind()),
             "verify parent struct is owned (not borrowed) and does not implement `Drop` (E0509)",
         );
-    }
-    let _ = eb;
 }
 
 fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
@@ -1787,19 +1723,12 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if args.len() != 1 {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "leak")
-    {
+    if strip_raw_ident(leaf.text()) != "leak" {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
     if ctx.resolves_to(qual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]) == Tri::No {
         return;
     }
@@ -1847,12 +1776,7 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if args.len() != 1 {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
-        return;
-    };
-    let Some(path) = pe.path() else { return };
-    let Some(seg) = path.segment() else { return };
-    let Some(fn_tok) = seg.name_ref().and_then(|nr| nr.ident_token()) else {
+    let Some((qual, _seg, fn_tok)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
     let fn_name = strip_raw_ident(fn_tok.text());
@@ -1862,9 +1786,6 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ) {
         return;
     }
-    let Some(qual) = path.qualifier() else {
-        return;
-    };
     let Some((_lc, q_segs)) = extract_path_segments(qual.syntax()) else {
         return;
     };

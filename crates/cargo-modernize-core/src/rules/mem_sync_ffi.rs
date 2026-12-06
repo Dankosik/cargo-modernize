@@ -5,10 +5,12 @@ use crate::engine::subtree_has_escaping_control_flow;
 use crate::inventory::RustMinorVersion;
 use crate::preds::{Tri, is_place_expr, is_pure_value_expr, same_pure_expr};
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused};
+use crate::rules::{
+    DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused, removed_import_from_path,
+};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasGenericArgs, HasName, HasVisibility};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasVisibility};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
@@ -433,7 +435,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                                 .to_string(),
                         );
                     }
-                    if let Some((lead, is_mod_qual)) = non_null_removed_import_info(qual.syntax()) {
+                    if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
                         eb = eb.removes_import(lead.clone(), is_mod_qual);
                         if import_may_become_unused(
                             emit_node,
@@ -447,12 +449,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                             ));
                         }
                     }
-                    if !notes.is_empty() {
-                        eb = eb
-                            .downgrade_to_check(notes.join("; "))
-                            .verified_by(VerifiedBy::Build);
-                    }
-                    let _ = eb;
+                    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
                     return;
                 }
             }
@@ -483,31 +480,19 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && args.is_empty()
         && let Some((callee, c_args)) = ast_utils::match_call(&recv)
         && c_args.len() == 1
-        && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
-        && let Some(path) = pe.path()
-        && let Some(qual) = path.qualifier()
+        && let Some((qual, path_seg, leaf)) = ast_utils::match_qualified_path_expr(&callee)
         && qual.segment().and_then(|s| s.generic_arg_list()).is_none()
-        && let Some(path_seg) = path.segment()
         && path_seg.generic_arg_list().is_none()
-        && path_seg
-            .name_ref()
-            .and_then(|nr| nr.ident_token())
-            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
+        && strip_raw_ident(leaf.text()) == "new"
     {
         let nn_res = ctx.resolves_to(qual.syntax(), &["core::ptr::NonNull", "std::ptr::NonNull"]);
         if nn_res != Tri::No
             && let Some((box_callee, box_args)) = ast_utils::match_call(&c_args[0])
             && box_args.len() == 1
-            && let Some(bpe) = ast::PathExpr::cast(ast_utils::peel_parens(&box_callee))
-            && let Some(bpath) = bpe.path()
-            && let Some(bqual) = bpath.qualifier()
+            && let Some((bqual, bseg, bleaf)) = ast_utils::match_qualified_path_expr(&box_callee)
             && !box_qual_has_custom_alloc(&bqual)
-            && let Some(bseg) = bpath.segment()
             && bseg.generic_arg_list().is_none()
-            && bseg
-                .name_ref()
-                .and_then(|nr| nr.ident_token())
-                .is_some_and(|t| strip_raw_ident(t.text()) == "into_raw")
+            && strip_raw_ident(bleaf.text()) == "into_raw"
         {
             let box_res =
                 ctx.resolves_to(bqual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]);
@@ -526,7 +511,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         "verify `NonNull` and `Box` resolve to standard library types".to_string(),
                     );
                 }
-                if let Some((lead, is_mod_qual)) = non_null_removed_import_info(qual.syntax()) {
+                if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
                     eb = eb.removes_import(lead.clone(), is_mod_qual);
                     if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
                         notes.push(format!(
@@ -534,12 +519,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                         ));
                     }
                 }
-                if !notes.is_empty() {
-                    eb = eb
-                        .downgrade_to_check(notes.join("; "))
-                        .verified_by(VerifiedBy::Build);
-                }
-                let _ = eb;
+                let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
             }
         }
     }
@@ -584,33 +564,11 @@ fn sole_unsafe_block_enclosing(expr: &SyntaxNode) -> Option<SyntaxNode> {
     let sl = be.stmt_list()?;
     if sl.statements().next().is_some()
         || sl.tail_expr().is_none_or(|t| t.syntax() != &cur)
-        || block.descendants_with_tokens().any(|el| {
-            el.into_token().is_some_and(|t| {
-                matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                )
-            })
-        })
+        || ast_utils::has_any_comment(&block)
     {
         return None;
     }
     Some(block)
-}
-
-fn non_null_removed_import_info(qual: &SyntaxNode) -> Option<(String, bool)> {
-    let (lc, segs) = extract_path_segments(qual)?;
-    if lc {
-        return None;
-    }
-    let lead = segs.first()?.as_str();
-    if matches!(lead, "core" | "std" | "alloc") {
-        return None;
-    }
-    Some((lead.to_string(), segs.len() >= 2))
 }
 
 // ============================================================================
@@ -791,12 +749,7 @@ fn check_ptr_from_ref(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     else {
         return;
     };
-    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
-        "std::ptr"
-    } else {
-        "core::ptr"
-    };
-    let Some(ptr_mod) = sugg::qualify_root_mod(ctx, n, "core::ptr", std_fallback) else {
+    let Some(ptr_mod) = sugg::qualify_core_prefer(ctx, n, "core::ptr", "std::ptr") else {
         return;
     };
     let repl = format!("{ptr_mod}::{fn_name}{turbofish}({arg_txt})");
@@ -1038,12 +991,7 @@ const C_FFI_TYPE_NAMES: &[&str] = &[
 ];
 
 fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
-        "std::ffi"
-    } else {
-        "core::ffi"
-    };
-    let Some(ffi_prefix) = sugg::qualify_root_mod(ctx, n, "core::ffi", std_fallback) else {
+    let Some(ffi_prefix) = sugg::qualify_core_prefer(ctx, n, "core::ffi", "std::ffi") else {
         return;
     };
     let match_prefix = |p: &ast::Path| -> Option<(bool, SyntaxNode, TextRange, Option<String>)> {
@@ -1214,17 +1162,6 @@ pub(crate) const RAW_REF_OP: RuleSpec = RuleSpec {
     check: check_raw_ref_op,
 };
 
-pub(super) fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
-    let raw = mc.token_tree()?.syntax().text().to_string();
-    if raw.len() < 2 {
-        return None;
-    }
-    let valid_delims = (raw.starts_with('(') && raw.ends_with(')'))
-        || (raw.starts_with('[') && raw.ends_with(']'))
-        || (raw.starts_with('{') && raw.ends_with('}'));
-    valid_delims.then(|| raw[1..raw.len() - 1].to_string())
-}
-
 fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(macro_expr) = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else {
         return;
@@ -1246,7 +1183,7 @@ fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         return;
     };
-    let Some(interior) = macro_tt_interior(&mc) else {
+    let Some(interior) = ast_utils::macro_tt_interior(&mc) else {
         return;
     };
     let trimmed = interior.trim();
@@ -1305,13 +1242,9 @@ fn check_raw_ref_op(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         format!("{op} {rendered_operand}")
     };
     let mut em = ctx.emit(ast_utils::non_attr_range(&macro_expr), Some(repl));
-    if let Some((lc, segs)) = extract_path_segments(path.syntax())
-        && !lc
-        && let Some(lead) = segs.first().map(String::as_str)
-        && !matches!(lead, "core" | "std")
-    {
-        em = em.removes_import(lead, segs.len() >= 2);
-        if import_may_become_unused(n, lead, macro_expr.text_range(), segs.len() >= 2, |tok| {
+    if let Some((lead, is_mod_qual)) = removed_import_from_path(path.syntax()) {
+        em = em.removes_import(lead.clone(), is_mod_qual);
+        if import_may_become_unused(n, &lead, macro_expr.text_range(), is_mod_qual, |tok| {
             tok.parent_ancestors()
                 .find_map(ast::MacroCall::cast)
                 .and_then(|other_mc| other_mc.path())
@@ -1347,17 +1280,10 @@ pub(crate) const LOCAL_KEY_CELL_METHODS: RuleSpec = RuleSpec {
 
 fn peel_closure_stmt_body(body: &SyntaxNode) -> (SyntaxNode, bool) {
     let peeled = ast_utils::peel_blocks_and_parens(body);
-    if peeled.kind() == SyntaxKind::BLOCK_EXPR
-        && peeled.children_with_tokens().all(|el| match el {
-            crate::syntax_adapter::NodeOrToken::Token(t) => t.kind().is_trivia(),
-            crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() == SyntaxKind::STMT_LIST,
-        })
-        && let Some(stmt_list) = peeled
-            .children()
-            .find(|c| c.kind() == SyntaxKind::STMT_LIST)
-        && !stmt_list.children().any(|c| c.kind() == SyntaxKind::ATTR)
+    if let Some(block) = ast::BlockExpr::cast(peeled.clone())
+        && let Some(stmt_list) = ast_utils::plain_block_stmt_list(&block)
     {
-        let mut children = stmt_list.children();
+        let mut children = stmt_list.syntax().children();
         if let Some(only) = children.next()
             && children.next().is_none()
             && only.kind() == SyntaxKind::EXPR_STMT
@@ -1380,60 +1306,18 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if strip_raw_ident(m.text()) != "with" || args.len() != 1 {
         return;
     }
-    let Some(closure) = ast::ClosureExpr::cast(ast_utils::peel_parens(&args[0])) else {
-        return;
-    };
-    if closure.async_token().is_some()
-        || closure.const_token().is_some()
-        || closure.ret_type().is_some()
-    {
-        return;
-    }
-    let Some(param_list) = closure.param_list() else {
-        return;
-    };
-    let mut params = param_list.params();
-    let Some(only_param) = params.next() else {
-        return;
-    };
-    if params.next().is_some() || only_param.ty().is_some() {
-        return;
-    }
-    let Some(ast::Pat::IdentPat(ip)) = only_param.pat() else {
-        return;
-    };
-    if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
-        return;
-    }
-    let Some(param_tok) = ip.name().and_then(|nm| nm.ident_token()) else {
+    let Some(ast_utils::SimpleClosure1 {
+        closure,
+        param_tok,
+        body: body_raw,
+    }) = ast_utils::match_simple_closure_1(&args[0])
+    else {
         return;
     };
     let param_raw = param_tok.text();
     let param = strip_raw_ident(param_raw);
-    if param == "_" {
-        return;
-    }
-    let Some(body_expr) = closure.body() else {
-        return;
-    };
-    let body_raw = body_expr.syntax().clone();
     let (body, had_semi) = peel_closure_stmt_body(&body_raw);
-    let body_range = body.text_range();
-    let drops_comment = body_raw.descendants_with_tokens().any(|el| {
-        matches!(
-            el,
-            crate::syntax_adapter::NodeOrToken::Token(ref t)
-                if matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                ) && !(body_range.start() <= t.text_range().start()
-                    && t.text_range().end() <= body_range.end())
-        )
-    });
-    if drops_comment {
+    if ast_utils::has_comment_outside(&body_raw, &[body.text_range()]) {
         ctx.reject(n, "comments inside closure block would be dropped");
         return;
     }
@@ -1470,20 +1354,7 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 );
                 return;
             }
-            let borrow_has_comment = lhs.syntax().descendants_with_tokens().any(|el| {
-                matches!(
-                    el,
-                    crate::syntax_adapter::NodeOrToken::Token(ref t)
-                        if matches!(
-                            t.kind(),
-                            SyntaxKind::COMMENT
-                                | SyntaxKind::DOC_COMMENT
-                                | SyntaxKind::INNER_DOC_COMMENT
-                                | SyntaxKind::OUTER_DOC_COMMENT
-                        )
-                )
-            });
-            if borrow_has_comment {
+            if ast_utils::has_any_comment(lhs.syntax()) {
                 ctx.reject(
                     n,
                     "comments inside `.borrow_mut()` assignment would be dropped",
@@ -1562,20 +1433,7 @@ fn check_local_key_cell_methods(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             "borrow_mut" => "with_borrow_mut",
             _ => return,
         };
-        let borrow_has_comment = c_recv.descendants_with_tokens().any(|el| {
-            matches!(
-                el,
-                crate::syntax_adapter::NodeOrToken::Token(ref t)
-                    if matches!(
-                        t.kind(),
-                        SyntaxKind::COMMENT
-                            | SyntaxKind::DOC_COMMENT
-                            | SyntaxKind::INNER_DOC_COMMENT
-                            | SyntaxKind::OUTER_DOC_COMMENT
-                    )
-            )
-        });
-        if borrow_has_comment {
+        if ast_utils::has_any_comment(&c_recv) {
             ctx.reject(n, "comments inside `.borrow()` call would be dropped");
             return;
         }
@@ -1634,7 +1492,7 @@ fn check_offset_of_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if res == Tri::No {
         return;
     }
-    let Some(interior) = macro_tt_interior(&mc) else {
+    let Some(interior) = ast_utils::macro_tt_interior(&mc) else {
         return;
     };
     let (ty_src, Some(field_tail)) = ast_utils::split_first_top_comma(&interior, ctx.edition())
@@ -1727,12 +1585,7 @@ fn check_waker_noop(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let glob_uncertain = ref_res == Tri::Unknown || owned_res == Tri::Unknown;
-    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
-        "std::task"
-    } else {
-        "core::task"
-    };
-    let Some(task_mod) = sugg::qualify_root_mod(ctx, n, "core::task", std_fallback) else {
+    let Some(task_mod) = sugg::qualify_core_prefer(ctx, n, "core::task", "std::task") else {
         return;
     };
     let repl = if is_ref {
@@ -1944,12 +1797,7 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !(ctx.has_dependency("futures", n) || ctx.has_dependency("futures-util", n)) {
         return;
     }
-    let std_fallback = if ctx.edition() == crate::syntax_adapter::RustEdition::Edition2015 {
-        "std::future"
-    } else {
-        "core::future"
-    };
-    let Some(future_mod) = sugg::qualify_root_mod(ctx, n, "core::future", std_fallback) else {
+    let Some(future_mod) = sugg::qualify_core_prefer(ctx, n, "core::future", "std::future") else {
         return;
     };
 

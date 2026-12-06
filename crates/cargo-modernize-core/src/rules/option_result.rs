@@ -5,14 +5,17 @@ use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, is_result_variant_path,
-    pat_introduces_ident,
+    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, is_option_variant_path,
+    is_option_variant_path_syntactic, is_result_variant_path, pat_introduces_ident,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg;
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::green_masks;
-use crate::syntax_adapter::{AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, strip_raw_ident};
+use crate::syntax_adapter::{
+    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_assignment_op_kind,
+    strip_raw_ident,
+};
 
 pub(crate) const RULES: &[RuleSpec] = &[
     RESULT_FLATTEN,
@@ -148,21 +151,14 @@ fn check_result_flatten(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
 fn is_option_variant_expr(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
     let e = ast_utils::peel_blocks_and_parens(expr);
-    if (ast_utils::path_eq_segments(&e, &["None"])
-        && ctx.is_unshadowed_prelude("None", &e) != Tri::No)
-        || ast_utils::path_eq_segments(&e, &["core", "option", "Option", "None"])
-        || ast_utils::path_eq_segments(&e, &["std", "option", "Option", "None"])
-    {
+    if is_option_variant_path(&e, "None", &e, ctx) {
         return true;
     }
     if let Some((callee, c_args)) = ast_utils::match_call(&e)
         && c_args.len() == 1
     {
         let c = ast_utils::peel_parens(&callee);
-        return (ast_utils::path_eq_segments(&c, &["Some"])
-            && ctx.is_unshadowed_prelude("Some", &c) != Tri::No)
-            || ast_utils::path_eq_segments(&c, &["core", "option", "Option", "Some"])
-            || ast_utils::path_eq_segments(&c, &["std", "option", "Option", "Some"]);
+        return is_option_variant_path(&c, "Some", &c, ctx);
     }
     false
 }
@@ -1487,22 +1483,9 @@ fn stmt_mutates_consumes_or_shadows_ident(stmt: &SyntaxNode, ident: &str) -> boo
                 }
             }
             SyntaxKind::BIN_EXPR => {
-                let is_assign = sub.children_with_tokens().any(|el| {
-                    matches!(
-                        el.kind(),
-                        SyntaxKind::EQ
-                            | SyntaxKind::PLUSEQ
-                            | SyntaxKind::MINUSEQ
-                            | SyntaxKind::STAREQ
-                            | SyntaxKind::SLASHEQ
-                            | SyntaxKind::PERCENTEQ
-                            | SyntaxKind::AMPEQ
-                            | SyntaxKind::PIPEEQ
-                            | SyntaxKind::CARETEQ
-                            | SyntaxKind::SHLEQ
-                            | SyntaxKind::SHREQ
-                    )
-                });
+                let is_assign = sub
+                    .children_with_tokens()
+                    .any(|el| is_assignment_op_kind(el.kind()));
                 if is_assign
                     && let Some(lhs) = sub.children().find(|c| ast::Expr::can_cast(c.kind()))
                     && ast_utils::mentions_ident(&lhs, ident)
@@ -1586,61 +1569,24 @@ fn check_result_option_inspect(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
-    let Some(closure) = ast::ClosureExpr::cast(ast_utils::peel_parens(&args[0])) else {
-        return;
-    };
-    if closure.async_token().is_some()
-        || closure.const_token().is_some()
-        || closure.ret_type().is_some()
-    {
-        return;
-    }
-    let Some(param_list) = closure.param_list() else {
-        return;
-    };
-    let mut params = param_list.params();
-    let Some(only_param) = params.next() else {
-        return;
-    };
-    if params.next().is_some() || only_param.ty().is_some() {
-        return;
-    }
-    let Some(ast::Pat::IdentPat(ip)) = only_param.pat() else {
-        return;
-    };
-    if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
-        return;
-    }
-    let Some(param_tok) = ip.name().and_then(|nm| nm.ident_token()) else {
+    let Some(ast_utils::SimpleClosure1 {
+        closure,
+        param_tok,
+        body,
+    }) = ast_utils::match_simple_closure_1(&args[0])
+    else {
         return;
     };
     let param_raw = param_tok.text();
     let param = strip_raw_ident(param_raw);
-    if param == "_" {
-        return;
-    }
 
-    let Some(body) = closure.body() else { return };
-    let peeled_body = ast_utils::peel_parens(body.syntax());
+    let peeled_body = ast_utils::peel_parens(&body);
     let Some(block) = ast::BlockExpr::cast(peeled_body) else {
         return;
     };
-    if block.syntax().children_with_tokens().any(|el| match el {
-        crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
-        crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
-    }) {
-        return;
-    }
-    let Some(stmt_list) = block.stmt_list() else {
+    let Some(stmt_list) = ast_utils::plain_block_stmt_list(&block) else {
         return;
     };
-    if stmt_list
-        .syntax()
-        .children()
-        .any(|c| c.kind() == SyntaxKind::ATTR)
-    {
-        return;
-    }
     let Some(tail) = stmt_list.tail_expr() else {
         return;
     };
@@ -1724,19 +1670,17 @@ pub(crate) const OPTION_UNZIP: RuleSpec = RuleSpec {
 };
 
 fn is_option_none_expr_or_pat(node: &SyntaxNode) -> bool {
-    let p = ast_utils::peel_parens(node);
-    ast_utils::path_eq_segments(&p, &["None"])
-        || ast_utils::path_eq_segments(&p, &["Option", "None"])
-        || ast_utils::path_eq_segments(&p, &["core", "option", "Option", "None"])
-        || ast_utils::path_eq_segments(&p, &["std", "option", "Option", "None"])
+    is_option_variant_path_syntactic(&ast_utils::peel_parens(node), "None")
 }
 
 fn extract_option_some_call_1(node: &SyntaxNode) -> Option<SyntaxNode> {
     let e = ast_utils::peel_blocks_and_parens(node);
-    ast_utils::extract_call_1(&e, &["Some"])
-        .or_else(|| ast_utils::extract_call_1(&e, &["Option", "Some"]))
-        .or_else(|| ast_utils::extract_call_1(&e, &["core", "option", "Option", "Some"]))
-        .or_else(|| ast_utils::extract_call_1(&e, &["std", "option", "Option", "Some"]))
+    let (callee, args) = ast_utils::match_call(&e)?;
+    if args.len() == 1 && is_option_variant_path_syntactic(&callee, "Some") {
+        args.into_iter().next()
+    } else {
+        None
+    }
 }
 
 fn is_none_to_none_pair_arm(pat: &SyntaxNode, val: &SyntaxNode) -> bool {
@@ -1842,28 +1786,17 @@ fn check_option_unzip(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let scrut_range = scrut.syntax().text_range();
-    let match_start = ast_utils::non_attr_range(n).start();
-    let drops_comment = n.descendants_with_tokens().any(|el| {
-        matches!(
-            el,
-            crate::syntax_adapter::NodeOrToken::Token(ref t)
-                if matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                ) && t.text_range().start() >= match_start
-                    && !(scrut_range.start() <= t.text_range().start()
-                        && t.text_range().end() <= scrut_range.end())
-        )
-    });
-    if drops_comment {
+    let emit_span = ast_utils::non_attr_range(n);
+    if ast_utils::has_comment_outside_in_span(
+        n,
+        TextRange::new(emit_span.start(), n.text_range().end()),
+        &[scrut_range],
+    ) {
         ctx.reject(n, "comments inside `match` arms would be dropped");
         return;
     }
     let repl = format!("{}.unzip()", sugg::recv(scrut.syntax()));
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+    ctx.emit(emit_span, Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![scrut_range]);
 }

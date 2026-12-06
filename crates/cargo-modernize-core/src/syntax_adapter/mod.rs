@@ -138,7 +138,29 @@ pub(crate) fn is_noise_kind(kind: SyntaxKind) -> bool {
 pub(crate) fn is_comment_token_kind(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::COMMENT | SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT
+        SyntaxKind::COMMENT
+            | SyntaxKind::DOC_COMMENT
+            | SyntaxKind::INNER_DOC_COMMENT
+            | SyntaxKind::OUTER_DOC_COMMENT
+    )
+}
+
+/// Returns true if `kind` is `=` or any compound assignment operator (`+=`, `-=`, ..., `>>=`).
+#[inline]
+pub(crate) fn is_assignment_op_kind(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::EQ
+            | SyntaxKind::PLUSEQ
+            | SyntaxKind::MINUSEQ
+            | SyntaxKind::STAREQ
+            | SyntaxKind::SLASHEQ
+            | SyntaxKind::PERCENTEQ
+            | SyntaxKind::AMPEQ
+            | SyntaxKind::PIPEEQ
+            | SyntaxKind::CARETEQ
+            | SyntaxKind::SHLEQ
+            | SyntaxKind::SHREQ
     )
 }
 

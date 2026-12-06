@@ -383,6 +383,24 @@ pub(crate) fn negate_recv(expr: &SyntaxNode) -> String {
     wrap_parens_safely(neg.trim())
 }
 
+/// Renders a `BLOCK_EXPR` with its leading `first_stmt` removed while preserving the indentation
+/// and formatting of all remaining statements inside `{ ... }`.
+pub(crate) fn block_without_first_stmt(block: &SyntaxNode, first_stmt: &SyntaxNode) -> String {
+    let body_text = block.text().to_string();
+    let body_start = usize::from(block.text_range().start());
+    let first_end = usize::from(first_stmt.text_range().end()) - body_start;
+    let rest_raw = body_text.get(first_end..).unwrap_or("");
+    let rest_trimmed = rest_raw
+        .strip_prefix("\r\n")
+        .or_else(|| rest_raw.strip_prefix('\n'))
+        .unwrap_or(rest_raw);
+    if rest_trimmed.starts_with('}') || rest_trimmed.starts_with('\n') {
+        format!("{{{rest_trimmed}")
+    } else {
+        format!("{{\n{rest_trimmed}")
+    }
+}
+
 /// Selects `std_path` when `std` is unconditionally active at `at`, or `core_path` in `#![no_std]` /
 /// conditional-std environments (respecting `#[cfg(feature = "std")]` blocks).
 pub(crate) fn qualify(
@@ -396,6 +414,22 @@ pub(crate) fn qualify(
     } else {
         core_path.to_string()
     }
+}
+
+/// Like `qualify_root_mod`, preferring `core_mod` on Edition 2018+ (where `core` is always in the
+/// extern prelude) and falling back to `std_mod` on Edition 2015 in `std` crates.
+pub(crate) fn qualify_core_prefer(
+    ctx: &RuleCtx<'_>,
+    at: &SyntaxNode,
+    core_mod: &str,
+    std_mod: &str,
+) -> Option<String> {
+    let std_fallback = if ctx.edition() == RustEdition::Edition2015 {
+        std_mod
+    } else {
+        core_mod
+    };
+    qualify_root_mod(ctx, at, core_mod, std_fallback)
 }
 
 /// Safely qualifies a root crate module path (`core::ffi` vs `std::ffi`), guarding against local

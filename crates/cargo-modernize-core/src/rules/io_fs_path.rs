@@ -6,7 +6,10 @@ use crate::preds::{
     Tri, extract_binding_ident_str, is_mutated_after_stmt_slice, is_safe_to_move_after,
 };
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused};
+use crate::rules::{
+    DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused, is_option_variant_path,
+    removed_import_from_path,
+};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
@@ -290,20 +293,12 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    let Some(seg) = path.segment() else { return };
-    if seg.generic_arg_list().is_some()
-        || !seg
-            .name_ref()
-            .and_then(|nr| nr.ident_token())
-            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
-    {
+    if seg.generic_arg_list().is_some() || strip_raw_ident(leaf.text()) != "new" {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
     let res = ctx.resolves_to(qual.syntax(), &["std::path::Path"]);
     if res == Tri::No {
         return;
@@ -329,24 +324,15 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 .to_string(),
         );
     }
-    if let Some((lc, segs)) = extract_path_segments(qual.syntax())
-        && !lc
-        && let Some(lead) = segs.first().map(String::as_str)
-        && !matches!(lead, "std" | "core")
-    {
-        eb = eb.removes_import(lead, segs.len() >= 2);
-        if import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false) {
+    if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
+        eb = eb.removes_import(lead.clone(), is_mod_qual);
+        if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
             notes.push(format!(
                 "removing `Path::new` may leave imported `{lead}` unused under `-D warnings`"
             ));
         }
     }
-    if !notes.is_empty() {
-        eb = eb
-            .downgrade_to_check(notes.join("; "))
-            .verified_by(VerifiedBy::Build);
-    }
-    let _ = eb;
+    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
 }
 
 // ============================================================================
@@ -453,14 +439,9 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 );
             }
             for imported_node in [&ast_utils::peel_parens(&callee), &stream_arg] {
-                if let Some((lc, segs)) = extract_path_segments(imported_node)
-                    && !lc
-                    && let Some(lead) = segs.first().map(String::as_str)
-                    && !matches!(lead, "std" | "core")
-                {
-                    em = em.removes_import(lead, segs.len() >= 2);
-                    if import_may_become_unused(n, lead, n.text_range(), segs.len() >= 2, |_| false)
-                    {
+                if let Some((lead, is_mod_qual)) = removed_import_from_path(imported_node) {
+                    em = em.removes_import(lead.clone(), is_mod_qual);
+                    if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
                         let msg = format!(
                             "removing `atty::is` may leave imported `{lead}` unused under `-D warnings`"
                         );
@@ -470,12 +451,7 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     }
                 }
             }
-            if !notes.is_empty() {
-                em = em
-                    .downgrade_to_check(notes.join("; "))
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = em;
+            let _ = em.downgrade_with_notes(&notes, VerifiedBy::Build);
             return;
         }
     }
@@ -563,20 +539,12 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if args.len() != 2 {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    let Some(seg) = path.segment() else { return };
-    if seg.generic_arg_list().is_some()
-        || !seg
-            .name_ref()
-            .and_then(|nr| nr.ident_token())
-            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
-    {
+    if seg.generic_arg_list().is_some() || strip_raw_ident(leaf.text()) != "new" {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
     if ctx.resolves_to(qual.syntax(), &["std::io::Error"]) != Tri::Yes {
         return;
     }
@@ -591,13 +559,9 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(emit_range, Some(repl))
         .preserved_holes(vec![args[1].text_range()]);
-    if let Some((lc, segs)) = extract_path_segments(&kind_arg)
-        && !lc
-        && let Some(lead) = segs.first().map(String::as_str)
-        && !matches!(lead, "std" | "core")
-    {
-        eb = eb.removes_import(lead, segs.len() >= 2);
-        if import_may_become_unused(n, lead, emit_range, segs.len() >= 2, |_| false) {
+    if let Some((lead, is_mod_qual)) = removed_import_from_path(&kind_arg) {
+        eb = eb.removes_import(lead.clone(), is_mod_qual);
+        if import_may_become_unused(n, &lead, emit_range, is_mod_qual, |_| false) {
             eb = eb
                 .downgrade_to_check(format!(
                     "removing `ErrorKind::Other` may leave imported `{lead}` unused under `-D warnings`"
@@ -678,20 +642,12 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !new_args.is_empty() {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    let Some(seg) = path.segment() else { return };
-    if seg.generic_arg_list().is_some()
-        || !seg
-            .name_ref()
-            .and_then(|nr| nr.ident_token())
-            .is_some_and(|t| strip_raw_ident(t.text()) == "new")
-    {
+    if seg.generic_arg_list().is_some() || strip_raw_ident(leaf.text()) != "new" {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
     if ctx.resolves_to(qual.syntax(), &["std::fs::OpenOptions"]) != Tri::Yes {
         return;
     }
@@ -709,12 +665,7 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .preserved_holes(vec![open_args[0].text_range()]);
-    let removed_lead = extract_path_segments(qual.syntax()).and_then(|(lc, segs)| {
-        let is_mod_qual = segs.len() >= 2;
-        (!lc && !matches!(segs.first().map(String::as_str), Some("std" | "core")))
-            .then(|| segs.into_iter().next().map(|lead| (lead, is_mod_qual)))
-            .flatten()
-    });
+    let removed_lead = removed_import_from_path(qual.syntax());
     if let Some((ref lead, is_mod_qual)) = removed_lead {
         eb = eb.removes_import(lead.clone(), is_mod_qual);
     }
@@ -888,19 +839,10 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, _args)) = ast_utils::match_call(n) else {
         return;
     };
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
-        return;
-    };
-    let Some(path) = pe.path() else { return };
-    let Some(method_tok) = path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-    else {
+    let Some((qual, _seg, method_tok)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
     let method_name = strip_raw_ident(method_tok.text());
-    let Some(qual) = path.qualifier() else { return };
 
     let fs2_res = if ctx.has_dependency("fs2", n) && FS2_LOCK_METHODS.contains(&method_name) {
         ctx.resolves_to_external_dep(qual.syntax(), &["fs2::FileExt"])
@@ -1056,35 +998,26 @@ fn check_std_env_home_dir(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !args.is_empty() {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((path, _seg, leaf)) = ast_utils::match_path_expr_leaf(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
     let Some(qual) = path.qualifier() else {
         return;
     };
-    if !path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| strip_raw_ident(t.text()) == "home_dir")
-    {
+    if strip_raw_ident(leaf.text()) != "home_dir" {
         return;
     }
     let res = ctx.resolves_to_external_dep(path.syntax(), &["home::home_dir"]);
     if res == Tri::No {
         return;
     }
-    let mut em = ctx
-        .emit(qual.syntax().text_range(), Some(std_env))
+    ctx.emit(qual.syntax().text_range(), Some(std_env))
         .replacement_kind(ReplacementKind::Path)
-        .verified_by(VerifiedBy::Build);
-    if res == Tri::Unknown {
-        em = em.downgrade_to_check(
+        .verified_by(VerifiedBy::Build)
+        .downgrade_if(
+            res == Tri::Unknown,
             "opaque glob import in scope; verify `home::home_dir` resolves to external `home` crate",
         );
-    }
-    let _ = em;
 }
 
 fn check_stale_home_dir_allow_deprecated(
@@ -1544,11 +1477,7 @@ fn match_some_libc_errno_expr(
         return None;
     }
     let c = ast_utils::peel_parens(&callee);
-    let is_some = (ast_utils::path_eq_segments(&c, &["Some"])
-        && ctx.is_unshadowed_prelude("Some", &c) != Tri::No)
-        || ast_utils::path_eq_segments(&c, &["core", "option", "Option", "Some"])
-        || ast_utils::path_eq_segments(&c, &["std", "option", "Option", "Some"]);
-    if !is_some {
+    if !is_option_variant_path(&c, "Some", &c, ctx) {
         return None;
     }
     lookup_libc_errno(&args[0], ctx)
@@ -1674,11 +1603,7 @@ fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         };
         let Some(tp_path) = tp.path() else { return };
-        let is_some = (ast_utils::path_eq_segments(tp_path.syntax(), &["Some"])
-            && ctx.is_unshadowed_prelude("Some", n) != Tri::No)
-            || ast_utils::path_eq_segments(tp_path.syntax(), &["core", "option", "Option", "Some"])
-            || ast_utils::path_eq_segments(tp_path.syntax(), &["std", "option", "Option", "Some"]);
-        if !is_some {
+        if !is_option_variant_path(tp_path.syntax(), "Some", n, ctx) {
             return;
         }
         let fields: Vec<_> = tp.fields().collect();

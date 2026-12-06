@@ -653,6 +653,23 @@ impl<'a> EmitBuilder<'a> {
         self
     }
 
+    pub(crate) fn downgrade_if(self, cond: bool, note: &'static str) -> Self {
+        if cond {
+            self.downgrade_to_check(note)
+        } else {
+            self
+        }
+    }
+
+    pub(crate) fn downgrade_with_notes(self, notes: &[String], verified_by: VerifiedBy) -> Self {
+        if notes.is_empty() {
+            self
+        } else {
+            self.downgrade_to_check(notes.join("; "))
+                .verified_by(verified_by)
+        }
+    }
+
     pub(crate) fn const_ok(self, allowed: bool) -> Self {
         self.emission.const_allowed_override = Some(allowed);
         self
@@ -952,6 +969,44 @@ impl<'a> RuleCtx<'a> {
         }
     }
 
+    fn resolve_segments_with_env(
+        &self,
+        leading_cc: bool,
+        segs: &[&str],
+        at_node: &SyntaxNode,
+        effective_env_tier: &crate::context::EnvTier,
+        effective_msrv: crate::inventory::RustMinorVersion,
+    ) -> Res {
+        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let anchor = self.scope_anchor_for(at_node);
+        crate::scope::resolve_path_at_in_context_with_prefix(
+            leading_cc,
+            segs,
+            anchor,
+            self.coord.fragment_node_for(at_node),
+            self.coord.intermediate_hosts(),
+            self.file_scope.get(),
+            effective_env_tier,
+            effective_msrv,
+            self.file_ctx,
+            under_cfg_test,
+            self.parent_loader,
+        )
+    }
+
+    fn resolve_segments_at(&self, leading_cc: bool, segs: &[&str], at_node: &SyntaxNode) -> Res {
+        let (effective_env_tier, effective_msrv) =
+            self.coord
+                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
+        self.resolve_segments_with_env(
+            leading_cc,
+            segs,
+            at_node,
+            &effective_env_tier,
+            effective_msrv,
+        )
+    }
+
     /// Resolves a single-segment external crate root (e.g. `futures` in `use futures::{future::ready};`)
     /// without treating it as a bare local item, returning `Tri::No` when locally shadowed (`mod futures {}`).
     pub(crate) fn resolves_crate_root_to_external_dep(
@@ -959,24 +1014,7 @@ impl<'a> RuleCtx<'a> {
         crate_name: &str,
         at_node: &SyntaxNode,
     ) -> Tri {
-        let (effective_env_tier, effective_msrv) =
-            self.coord
-                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
-        let under_cfg_test = self.effective_under_cfg_test(at_node);
-        let anchor = self.scope_anchor_for(at_node);
-        match crate::scope::resolve_path_at_in_context_with_prefix(
-            false,
-            &[crate_name, "__crate_root_probe"],
-            anchor,
-            self.coord.fragment_node_for(at_node),
-            self.coord.intermediate_hosts(),
-            self.file_scope.get(),
-            &effective_env_tier,
-            effective_msrv,
-            self.file_ctx,
-            under_cfg_test,
-            self.parent_loader,
-        ) {
+        match self.resolve_segments_at(false, &[crate_name, "__crate_root_probe"], at_node) {
             Res::Path(actual) => {
                 let expected = format!("{crate_name}::__crate_root_probe");
                 Tri::from_bool(actual == expected)
@@ -994,24 +1032,7 @@ impl<'a> RuleCtx<'a> {
         at_node: &SyntaxNode,
         targets: &[&str],
     ) -> bool {
-        let (effective_env_tier, effective_msrv) =
-            self.coord
-                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
-        let under_cfg_test = self.effective_under_cfg_test(at_node);
-        let anchor = self.scope_anchor_for(at_node);
-        match crate::scope::resolve_path_at_in_context_with_prefix(
-            false,
-            &[ident],
-            anchor,
-            self.coord.fragment_node_for(at_node),
-            self.coord.intermediate_hosts(),
-            self.file_scope.get(),
-            &effective_env_tier,
-            effective_msrv,
-            self.file_ctx,
-            under_cfg_test,
-            self.parent_loader,
-        ) {
+        match self.resolve_segments_at(false, &[ident], at_node) {
             Res::Path(actual) => {
                 let reexports = ReexportsTable::builtin();
                 targets.iter().any(|t| reexports.matches_target(&actual, t))
@@ -1024,24 +1045,7 @@ impl<'a> RuleCtx<'a> {
     /// in the lexical/module scope at `at_node`, `Tri::No` when shadowed by a local item/alias/generic,
     /// and `Tri::Unknown` when an opaque glob import may shadow it.
     pub(crate) fn is_primitive_unshadowed(&self, prim: &str, at_node: &SyntaxNode) -> Tri {
-        let (effective_env_tier, effective_msrv) =
-            self.coord
-                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
-        let under_cfg_test = self.effective_under_cfg_test(at_node);
-        let anchor = self.scope_anchor_for(at_node);
-        match crate::scope::resolve_path_at_in_context_with_prefix(
-            false,
-            &[prim, "__primitive_probe"],
-            anchor,
-            self.coord.fragment_node_for(at_node),
-            self.coord.intermediate_hosts(),
-            self.file_scope.get(),
-            &effective_env_tier,
-            effective_msrv,
-            self.file_ctx,
-            under_cfg_test,
-            self.parent_loader,
-        ) {
+        match self.resolve_segments_at(false, &[prim, "__primitive_probe"], at_node) {
             Res::Path(actual) => {
                 if actual == format!("{prim}::__primitive_probe")
                     || actual == format!("core::primitive::{prim}::__primitive_probe")
@@ -1061,24 +1065,7 @@ impl<'a> RuleCtx<'a> {
     /// `core::str` / `std::str`, `Tri::No` when `str` is shadowed by a local module/type or foreign
     /// import, and `Tri::Unknown` when an opaque glob import in scope may shadow it.
     pub(crate) fn is_str_primitive_unshadowed(&self, fn_name: &str, at_node: &SyntaxNode) -> Tri {
-        let (effective_env_tier, effective_msrv) =
-            self.coord
-                .compute_env_and_msrv(at_node, self.file_ctx, self.has_msrv_attr_in_tree);
-        let under_cfg_test = self.effective_under_cfg_test(at_node);
-        let anchor = self.scope_anchor_for(at_node);
-        match crate::scope::resolve_path_at_in_context_with_prefix(
-            false,
-            &["str", fn_name],
-            anchor,
-            self.coord.fragment_node_for(at_node),
-            self.coord.intermediate_hosts(),
-            self.file_scope.get(),
-            &effective_env_tier,
-            effective_msrv,
-            self.file_ctx,
-            under_cfg_test,
-            self.parent_loader,
-        ) {
+        match self.resolve_segments_at(false, &["str", fn_name], at_node) {
             Res::Path(actual) => {
                 let bare = format!("str::{fn_name}");
                 let core_p = format!("core::str::{fn_name}");
@@ -1105,7 +1092,6 @@ impl<'a> RuleCtx<'a> {
         else {
             return Tri::No;
         };
-        let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
         if matches!(
             ident,
@@ -1115,18 +1101,12 @@ impl<'a> RuleCtx<'a> {
         {
             return Tri::No;
         }
-        match crate::scope::resolve_path_at_in_context_with_prefix(
+        match self.resolve_segments_with_env(
             false,
             &[ident],
-            anchor,
-            self.coord.fragment_node_for(at_node),
-            self.coord.intermediate_hosts(),
-            self.file_scope.get(),
+            at_node,
             &effective_env_tier,
             effective_msrv,
-            self.file_ctx,
-            under_cfg_test,
-            self.parent_loader,
         ) {
             Res::Path(actual) => {
                 if actual == expected_prelude {
@@ -1628,6 +1608,64 @@ pub(crate) fn pred_captures_receiver_ident(pred: &SyntaxNode, recv: &SyntaxNode)
             .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), &root_ident));
     }
     ast_utils::mentions_ident(pred, &root_ident)
+}
+
+/// Extracts `(leading_ident, require_path_qualifier)` for a non-`::`-prefixed path whose leading
+/// segment is not a standard root crate (`std` / `core` / `alloc`).
+pub(crate) fn removed_import_from_path(path: &SyntaxNode) -> Option<(String, bool)> {
+    let (lc, segs) = extract_path_segments(path)?;
+    if lc {
+        return None;
+    }
+    let lead = segs.first()?.as_str();
+    if matches!(lead, "std" | "core" | "alloc") {
+        return None;
+    }
+    Some((lead.to_string(), segs.len() >= 2))
+}
+
+/// Returns `true` when a block-like expression (`match`/`if`) stands as a statement without a
+/// trailing semicolon (`EXPR_STMT` with no `;`), so replacing it with a non-block expression
+/// (`ready!(...)`, `opt.unwrap()`) must append `;` to stay syntactically valid.
+pub(crate) fn expr_needs_trailing_semi(n: &SyntaxNode) -> bool {
+    n.parent()
+        .and_then(ast::ExprStmt::cast)
+        .is_some_and(|es| es.semicolon_token().is_none())
+}
+
+/// Appends `;` and switches to `ReplacementKind::Stmts` when `needs_semi` is `true`.
+pub(crate) fn with_optional_semi(expr: String, needs_semi: bool) -> (String, ReplacementKind) {
+    if needs_semi {
+        (format!("{expr};"), ReplacementKind::Stmts)
+    } else {
+        (expr, ReplacementKind::Expr)
+    }
+}
+
+/// Returns `true` when `path` refers to `Option::{variant}` (`Some`/`None`, `Option::Some`/`None`,
+/// or `core`/`std::option::Option::...`) without shadowing at `at_node`.
+pub(crate) fn is_option_variant_path(
+    path: &SyntaxNode,
+    variant: &str,
+    at_node: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
+) -> bool {
+    if ast_utils::path_eq_segments(path, &[variant]) {
+        return ctx.is_unshadowed_prelude(variant, at_node) != Tri::No;
+    }
+    if ast_utils::path_eq_segments(path, &["Option", variant]) {
+        return ctx.is_unshadowed_prelude("Option", at_node) != Tri::No;
+    }
+    ast_utils::path_eq_segments(path, &["core", "option", "Option", variant])
+        || ast_utils::path_eq_segments(path, &["std", "option", "Option", variant])
+}
+
+/// Syntactic check for `Option::{variant}` (`Some`/`None`, `Option::...`, `core`/`std::option::Option::...`).
+pub(crate) fn is_option_variant_path_syntactic(path: &SyntaxNode, variant: &str) -> bool {
+    ast_utils::path_eq_segments(path, &[variant])
+        || ast_utils::path_eq_segments(path, &["Option", variant])
+        || ast_utils::path_eq_segments(path, &["core", "option", "Option", variant])
+        || ast_utils::path_eq_segments(path, &["std", "option", "Option", variant])
 }
 
 /// Returns `true` when `path` refers to `Result::{variant}` (`Ok`/`Err`, `Result::Ok`/`Err`, or

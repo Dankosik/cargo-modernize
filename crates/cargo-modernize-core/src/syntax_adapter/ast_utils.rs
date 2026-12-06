@@ -2,7 +2,8 @@
 
 use super::{
     AstNode, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange,
-    ast, is_noise_kind, non_noise_tokens, strip_plain_parens, strip_raw_ident,
+    ast, is_comment_token_kind, is_noise_kind, non_noise_tokens, strip_plain_parens,
+    strip_raw_ident,
 };
 use ast::HasName;
 
@@ -62,26 +63,106 @@ pub(crate) fn peel_parens(node: &SyntaxNode) -> SyntaxNode {
     strip_plain_parens(node)
 }
 
+/// Returns the `StmtList` of a modifier-free, label-free, attribute-free `BlockExpr` (allowing
+/// comments inside the block; callers decide whether comments would be dropped).
+pub(crate) fn plain_block_stmt_list(block: &ast::BlockExpr) -> Option<ast::StmtList> {
+    let is_plain = block.syntax().children_with_tokens().all(|el| match el {
+        NodeOrToken::Token(t) => t.kind().is_trivia(),
+        NodeOrToken::Node(sub) => sub.kind() == SyntaxKind::STMT_LIST,
+    });
+    if !is_plain {
+        return None;
+    }
+    let stmt_list = block.stmt_list()?;
+    if stmt_list
+        .syntax()
+        .children()
+        .any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return None;
+    }
+    Some(stmt_list)
+}
+
+/// Returns `true` when `node` contains any comment token (`//`, `/*`, or doc comment).
+pub(crate) fn has_any_comment(node: &SyntaxNode) -> bool {
+    node.descendants_with_tokens()
+        .any(|el| matches!(el, NodeOrToken::Token(ref t) if is_comment_token_kind(t.kind())))
+}
+
+/// Returns `true` when `node` contains any comment token whose range is NOT contained inside any
+/// range in `kept_ranges`.
+pub(crate) fn has_comment_outside(node: &SyntaxNode, kept_ranges: &[TextRange]) -> bool {
+    has_comment_outside_in_span(node, node.text_range(), kept_ranges)
+}
+
+/// Returns `true` when `node` contains any comment token overlapping `span` whose range is NOT
+/// contained inside any range in `kept_ranges`.
+pub(crate) fn has_comment_outside_in_span(
+    node: &SyntaxNode,
+    span: TextRange,
+    kept_ranges: &[TextRange],
+) -> bool {
+    node.descendants_with_tokens().any(|el| {
+        let NodeOrToken::Token(t) = el else {
+            return false;
+        };
+        if !is_comment_token_kind(t.kind()) {
+            return false;
+        }
+        let tr = t.text_range();
+        if tr.end() <= span.start() || tr.start() >= span.end() {
+            return false;
+        }
+        !kept_ranges
+            .iter()
+            .any(|kept| kept.start() <= tr.start() && tr.end() <= kept.end())
+    })
+}
+
+/// Extracts the interior source text between the outer delimiters (`(...)`, `[...]`, `{...}`) of a
+/// `MacroCall`'s token tree.
+pub(crate) fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
+    let raw = mc.token_tree()?.syntax().text().to_string();
+    if raw.len() < 2 {
+        return None;
+    }
+    let valid_delims = (raw.starts_with('(') && raw.ends_with(')'))
+        || (raw.starts_with('[') && raw.ends_with(']'))
+        || (raw.starts_with('{') && raw.ends_with('}'));
+    valid_delims.then(|| raw[1..raw.len() - 1].to_string())
+}
+
+/// Matches a qualified path expression `qual::leaf` (peeling outer plain parens), returning
+/// `(qualifier_path, final_segment, leaf_ident_token)`.
+pub(crate) fn match_qualified_path_expr(
+    expr: &SyntaxNode,
+) -> Option<(ast::Path, ast::PathSegment, SyntaxToken)> {
+    let (path, seg, leaf) = match_path_expr_leaf(expr)?;
+    let qual = path.qualifier()?;
+    Some((qual, seg, leaf))
+}
+
+/// Extracts `(path, final_segment, leaf_ident_token)` from any `PATH_EXPR` (peeling outer parens).
+pub(crate) fn match_path_expr_leaf(
+    expr: &SyntaxNode,
+) -> Option<(ast::Path, ast::PathSegment, SyntaxToken)> {
+    let pe = ast::PathExpr::cast(strip_plain_parens(expr))?;
+    let path = pe.path()?;
+    let seg = path.segment()?;
+    let leaf = seg.name_ref()?.ident_token()?;
+    Some((path, seg, leaf))
+}
+
 /// Unwraps plain `(expr)` and modifier-free, attr-free, single-tail `{ expr }` blocks.
 /// Comments inside the block are still tracked by `scan_skeleton_flags` to cap `Applicability`.
 pub(crate) fn peel_blocks_and_parens(node: &SyntaxNode) -> SyntaxNode {
     let mut curr = strip_plain_parens(node);
-    while curr.kind() == SyntaxKind::BLOCK_EXPR {
-        let plain_block = curr.children_with_tokens().all(|el| match el {
-            NodeOrToken::Token(t) => t.kind().is_trivia(),
-            NodeOrToken::Node(n) => n.kind() == SyntaxKind::STMT_LIST,
-        });
-        if !plain_block {
-            break;
-        }
-        let Some(stmt_list) = curr.children().find(|c| c.kind() == SyntaxKind::STMT_LIST) else {
+    while let Some(block) = ast::BlockExpr::cast(curr.clone()) {
+        let Some(stmt_list) = plain_block_stmt_list(&block) else {
             break;
         };
-        let has_inner_attr = stmt_list.children().any(|n| n.kind() == SyntaxKind::ATTR);
-        if has_inner_attr {
-            break;
-        }
-        let mut children = stmt_list.children();
+        let mut children = stmt_list.syntax().children();
         let Some(only) = children.next() else {
             break;
         };
@@ -464,6 +545,48 @@ pub(crate) fn flatten_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Vec<SyntaxNod
     }
     rec(expr, op, &mut out);
     out
+}
+
+/// Parsed simple 1-parameter closure `|x| body` (non-`async`, non-`const`, no explicit return
+/// type, no param type annotation, no `ref`/`mut`/`@` binding, and not `_`).
+pub(crate) struct SimpleClosure1 {
+    pub closure: ast::ClosureExpr,
+    pub param_tok: SyntaxToken,
+    pub body: SyntaxNode,
+}
+
+/// Matches a simple single-parameter non-`async`, non-`const`, unannotated closure `|x| body`
+/// without `ref`, `mut`, `@`, or explicit return type.
+pub(crate) fn match_simple_closure_1(expr: &SyntaxNode) -> Option<SimpleClosure1> {
+    let closure = ast::ClosureExpr::cast(strip_plain_parens(expr))?;
+    if closure.async_token().is_some()
+        || closure.const_token().is_some()
+        || closure.ret_type().is_some()
+    {
+        return None;
+    }
+    let param_list = closure.param_list()?;
+    let mut params = param_list.params();
+    let only_param = params.next()?;
+    if params.next().is_some() || only_param.ty().is_some() {
+        return None;
+    }
+    let ast::Pat::IdentPat(ip) = only_param.pat()? else {
+        return None;
+    };
+    if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
+        return None;
+    }
+    let param_tok = ip.name()?.ident_token()?;
+    if strip_raw_ident(param_tok.text()) == "_" {
+        return None;
+    }
+    let body = closure.body()?.syntax().clone();
+    Some(SimpleClosure1 {
+        closure,
+        param_tok,
+        body,
+    })
 }
 
 /// Matches a single-parameter non-`async`, non-`const` closure `|x| body` (without type annotations

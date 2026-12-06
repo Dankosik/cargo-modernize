@@ -1075,7 +1075,7 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             return None;
         }
-        let interior = super::mem_sync_ffi::macro_tt_interior(&mc)?;
+        let interior = ast_utils::macro_tt_interior(&mc)?;
         let bindings = parse_pin_macro_bindings(&interior, ctx.edition())?;
         let pin_macro = if ctx.is_imported_item("pin", n, &["core::pin::pin", "std::pin::pin"]) {
             "pin".to_string()
@@ -1242,11 +1242,7 @@ fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
             .is_some_and(|&i| lexed.kind(i) == SyntaxKind::EQ)
         && non_noise.len() >= 3
     {
-        let ends_with_line_comment = !lexed.is_empty()
-            && lexed.kind(lexed.len() - 1) == SyntaxKind::COMMENT
-            && lexed.text(lexed.len() - 1).starts_with("//")
-            && !lexed.text(lexed.len() - 1).ends_with('\n');
-        return Some(if ends_with_line_comment {
+        return Some(if sugg::ends_with_line_comment(trimmed) {
             format!("unsafe({trimmed}\n)")
         } else {
             format!("unsafe({trimmed})")

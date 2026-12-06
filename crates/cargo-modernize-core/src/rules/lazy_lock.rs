@@ -61,15 +61,12 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 && (ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]) == Tri::Unknown
                     || ctx.resolves_to(path.syntax(), &["lazy_static"]) == Tri::Yes))
         {
-            let mut em = ctx
-                .emit(ast_utils::non_attr_range(n), None)
-                .verified_by(VerifiedBy::Reading);
-            if resolved == Tri::Unknown {
-                em = em.downgrade_to_check(
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading)
+                .downgrade_if(
+                    resolved == Tri::Unknown,
                     "opaque glob import in scope; verify `lazy_static!` resolves to external crate",
                 );
-            }
-            let _ = em;
         }
         return;
     }

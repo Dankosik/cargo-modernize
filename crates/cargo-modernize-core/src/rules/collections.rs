@@ -6,15 +6,15 @@ use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, s
 use crate::rule::VerifiedBy;
 use crate::rules::{
     DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, import_may_become_unused,
-    pat_introduces_ident,
+    pat_introduces_ident, removed_import_from_path,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName, RangeItem};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_float_literal_node,
-    parse_int_literal_node, strip_raw_ident,
+    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_assignment_op_kind,
+    is_float_literal_node, parse_int_literal_node, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -183,22 +183,9 @@ fn expr_may_mutate_state(node: &SyntaxNode) -> bool {
                 return true;
             }
             SyntaxKind::BIN_EXPR
-                if desc.children_with_tokens().any(|e| {
-                    matches!(
-                        e.kind(),
-                        SyntaxKind::EQ
-                            | SyntaxKind::PLUSEQ
-                            | SyntaxKind::MINUSEQ
-                            | SyntaxKind::STAREQ
-                            | SyntaxKind::SLASHEQ
-                            | SyntaxKind::PERCENTEQ
-                            | SyntaxKind::AMPEQ
-                            | SyntaxKind::PIPEEQ
-                            | SyntaxKind::CARETEQ
-                            | SyntaxKind::SHLEQ
-                            | SyntaxKind::SHREQ
-                    )
-                }) =>
+                if desc
+                    .children_with_tokens()
+                    .any(|e| is_assignment_op_kind(e.kind())) =>
             {
                 return true;
             }
@@ -281,7 +268,7 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let val_txt = c_args[0].text().to_string();
         let count_txt = args[0].text().to_string();
         let repl = format_repeat_n_call(&qual, &val_txt, &count_txt);
-        let mut eb = ctx
+        let eb = ctx
             .emit(ast_utils::non_attr_range(n), Some(repl))
             .verified_by(VerifiedBy::Build)
             .preserved_holes(vec![c_args[0].text_range(), args[0].text_range()]);
@@ -289,26 +276,17 @@ fn check_iter_repeat_n(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if res != Tri::Yes {
             notes.push("verify `repeat` resolves to `core::iter::repeat`".to_string());
         }
-        if let Some((lc, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
-            && !lc
-            && let Some(lead) = segs.first().map(String::as_str)
-            && !matches!(lead, "std" | "core")
-            && import_may_become_unused(
-                n,
-                lead,
-                ast_utils::non_attr_range(n),
-                segs.len() >= 2,
-                |_| false,
-            )
+        if let Some((lead, is_mod_qual)) =
+            removed_import_from_path(&ast_utils::peel_parens(&callee))
+            && import_may_become_unused(n, &lead, ast_utils::non_attr_range(n), is_mod_qual, |_| {
+                false
+            })
         {
             notes.push(format!(
                 "replacing `repeat` with `repeat_n` may leave imported `{lead}` unused under `-D warnings`"
             ));
         }
-        if !notes.is_empty() {
-            eb = eb.downgrade_to_check(notes.join("; "));
-        }
-        let _ = eb;
+        let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
         return;
     }
 
@@ -1033,27 +1011,7 @@ fn stmt_list_has_dropped_comment(
     span: TextRange,
     preserved: &[TextRange],
 ) -> bool {
-    stmt_list.descendants_with_tokens().any(|el| {
-        let crate::syntax_adapter::NodeOrToken::Token(ref t) = el else {
-            return false;
-        };
-        if !matches!(
-            t.kind(),
-            SyntaxKind::COMMENT
-                | SyntaxKind::DOC_COMMENT
-                | SyntaxKind::INNER_DOC_COMMENT
-                | SyntaxKind::OUTER_DOC_COMMENT
-        ) {
-            return false;
-        }
-        let tr = t.text_range();
-        if tr.end() <= span.start() || tr.start() >= span.end() {
-            return false;
-        }
-        !preserved
-            .iter()
-            .any(|hr| hr.start() <= tr.start() && tr.end() <= hr.end())
-    })
+    ast_utils::has_comment_outside_in_span(stmt_list, span, preserved)
 }
 
 fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -1485,22 +1443,9 @@ fn check_slice_split_off(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 
     // Body block must have no modifiers or inner attrs, and its first statement must be `<slice> = <rest>;`.
-    if body_blk.syntax().children_with_tokens().any(|el| match el {
-        crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
-        crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
-    }) {
-        return;
-    }
-    let Some(stmt_list) = body_blk.stmt_list() else {
+    let Some(stmt_list) = ast_utils::plain_block_stmt_list(&body_blk) else {
         return;
     };
-    if stmt_list
-        .syntax()
-        .children()
-        .any(|c| c.kind() == SyntaxKind::ATTR)
-    {
-        return;
-    }
     let stmts: Vec<SyntaxNode> = stmt_list.syntax().children().collect();
     let Some(first_stmt) = stmts.first() else {
         return;
@@ -1541,38 +1486,16 @@ fn check_slice_split_off(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 
     // Preserve any comments in or before the removed `slice = rest;` statement.
-    let cut_end = first_stmt.text_range().end();
-    let drops_comment = body_blk.syntax().descendants_with_tokens().any(|el| {
-        matches!(
-            el,
-            crate::syntax_adapter::NodeOrToken::Token(ref t)
-                if matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                ) && t.text_range().end() <= cut_end
-        )
-    });
-    if drops_comment {
+    let cut_span = TextRange::new(
+        body_blk.syntax().text_range().start(),
+        first_stmt.text_range().end(),
+    );
+    if ast_utils::has_comment_outside_in_span(body_blk.syntax(), cut_span, &[]) {
         ctx.reject(n, "comments around slice reassignment would be dropped");
         return;
     }
 
-    let body_text = body_blk.syntax().text().to_string();
-    let body_start = usize::from(body_blk.syntax().text_range().start());
-    let first_end = usize::from(first_stmt.text_range().end()) - body_start;
-    let rest_raw = body_text.get(first_end..).unwrap_or("");
-    let rest_trimmed = rest_raw
-        .strip_prefix("\r\n")
-        .or_else(|| rest_raw.strip_prefix('\n'))
-        .unwrap_or(rest_raw);
-    let new_body = if rest_trimmed.starts_with('}') || rest_trimmed.starts_with('\n') {
-        format!("{{{rest_trimmed}")
-    } else {
-        format!("{{\n{rest_trimmed}")
-    };
+    let new_body = sugg::block_without_first_stmt(body_blk.syntax(), first_stmt);
     let else_part = else_tail
         .as_ref()
         .map_or_else(String::new, |eb| format!(" else {}", eb.text()));

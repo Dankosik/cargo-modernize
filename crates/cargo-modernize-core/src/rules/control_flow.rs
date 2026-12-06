@@ -8,15 +8,16 @@ use crate::preds::{
 };
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused, pat_introduces_ident,
+    DetectorFilter, RuleCtx, RuleSpec, expr_needs_trailing_semi, import_may_become_unused,
+    pat_introduces_ident, removed_import_from_path, with_optional_semi,
 };
-use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, non_noise_tokens,
-    parse_snippet, parse_string_literal_value, strip_raw_ident,
+    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils,
+    is_assignment_op_kind, non_noise_tokens, parse_snippet, parse_string_literal_value,
+    strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -670,12 +671,8 @@ fn record_task_ready_removed_imports<'a>(
     arms: &[(SyntaxNode, SyntaxNode)],
 ) -> super::EmitBuilder<'a> {
     for (pat, _) in arms {
-        if let Some((lc, segs)) = extract_path_segments(pat)
-            && !lc
-            && let Some(lead) = segs.first().map(String::as_str)
-            && !matches!(lead, "std" | "core")
-        {
-            eb = eb.removes_import(lead, segs.len() >= 2);
+        if let Some((lead, is_mod_qual)) = removed_import_from_path(pat) {
+            eb = eb.removes_import(lead, is_mod_qual);
         }
     }
     eb
@@ -683,15 +680,12 @@ fn record_task_ready_removed_imports<'a>(
 
 fn task_ready_unused_import_note(
     n: &SyntaxNode,
-    emit_range: crate::syntax_adapter::TextRange,
+    emit_range: TextRange,
     arms: &[(SyntaxNode, SyntaxNode)],
 ) -> Option<String> {
     for (pat, _) in arms {
-        if let Some((lc, segs)) = extract_path_segments(pat)
-            && !lc
-            && let Some(lead) = segs.first().map(String::as_str)
-            && !matches!(lead, "std" | "core")
-            && import_may_become_unused(n, lead, emit_range, segs.len() >= 2, |_| false)
+        if let Some((lead, is_mod_qual)) = removed_import_from_path(pat)
+            && import_may_become_unused(n, &lead, emit_range, is_mod_qual, |_| false)
         {
             return Some(format!(
                 "replacing `match` with `ready!` may leave imported `{lead}` unused under `-D warnings`"
@@ -756,18 +750,10 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             else {
                 return;
             };
-            let needs_semi = expr_needs_trailing_semi(n);
-            let (repl, repl_kind) = if needs_semi {
-                (
-                    format!("{qual}!({});", scrut.syntax().text()),
-                    ReplacementKind::Stmts,
-                )
-            } else {
-                (
-                    format!("{qual}!({})", scrut.syntax().text()),
-                    ReplacementKind::Expr,
-                )
-            };
+            let (repl, repl_kind) = with_optional_semi(
+                format!("{qual}!({})", scrut.syntax().text()),
+                expr_needs_trailing_semi(n),
+            );
             let emit_range = ast_utils::non_attr_range(n);
             let mut eb = ctx
                 .emit(emit_range, Some(repl))
@@ -783,12 +769,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             if let Some(unused_note) = task_ready_unused_import_note(n, emit_range, &arms) {
                 notes.push(unused_note);
             }
-            if !notes.is_empty() {
-                eb = eb
-                    .downgrade_to_check(notes.join("; "))
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
+            let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
             return;
         }
 
@@ -869,17 +850,10 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     .as_ref()
                     .and_then(|p| ast::ExprStmt::cast(p.clone()))
                     .is_some_and(|es| es.semicolon_token().is_some());
-                let (repl, repl_kind) = if parent_has_semi {
-                    (
-                        format!("{qual}!({})", scrut.syntax().text()),
-                        ReplacementKind::Expr,
-                    )
-                } else {
-                    (
-                        format!("{qual}!({});", scrut.syntax().text()),
-                        ReplacementKind::Stmts,
-                    )
-                };
+                let (repl, repl_kind) = with_optional_semi(
+                    format!("{qual}!({})", scrut.syntax().text()),
+                    !parent_has_semi,
+                );
                 let emit_range = ast_utils::non_attr_range(n);
                 let mut eb = ctx
                     .emit(emit_range, Some(repl))
@@ -1014,18 +988,15 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(holes);
     for raw_arm in &raw_arms {
         if let Some(pat) = raw_arm.pat()
-            && let Some((lc, segs)) = extract_path_segments(pat.syntax())
-            && !lc
-            && let Some(lead) = segs.first().map(String::as_str)
-            && !matches!(lead, "std" | "core")
+            && let Some((lead, is_mod_qual)) = removed_import_from_path(pat.syntax())
         {
-            eb = eb.removes_import(lead, segs.len() >= 2);
+            eb = eb.removes_import(lead, is_mod_qual);
         }
     }
-    if res != Tri::Yes {
-        eb = eb.downgrade_to_check("verify `Poll` resolves to `core::task::Poll`");
-    }
-    let _ = eb;
+    let _ = eb.downgrade_if(
+        res != Tri::Yes,
+        "verify `Poll` resolves to `core::task::Poll`",
+    );
 }
 
 // ============================================================================
@@ -1355,15 +1326,6 @@ fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![scrut.syntax().text_range()]);
 }
 
-/// Returns `true` when a block-like expression (`match`/`if`) stands as a statement without a
-/// trailing semicolon (`EXPR_STMT` with no `;`), so replacing it with a non-block expression
-/// (`ready!(...)`, `opt.unwrap()`) must append `;` to stay syntactically valid.
-fn expr_needs_trailing_semi(n: &SyntaxNode) -> bool {
-    n.parent()
-        .and_then(ast::ExprStmt::cast)
-        .is_some_and(|es| es.semicolon_token().is_none())
-}
-
 // ============================================================================
 // 10. `bool-toggle` (1.100::lib::bool_toggle, C3)
 // ============================================================================
@@ -1435,20 +1397,7 @@ fn single_nested_if_without_else(if_expr: &ast::IfExpr) -> Option<ast::IfExpr> {
     }
     let then_blk = if_expr.then_branch()?;
     // Skip `async`/`unsafe`/`try`/`const`/`label:` blocks with modifiers.
-    if then_blk.syntax().children_with_tokens().any(|el| match el {
-        crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
-        crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
-    }) {
-        return None;
-    }
-    let stmt_list = then_blk.stmt_list()?;
-    if stmt_list
-        .syntax()
-        .children()
-        .any(|c| c.kind() == SyntaxKind::ATTR)
-    {
-        return None;
-    }
+    let stmt_list = ast_utils::plain_block_stmt_list(&then_blk)?;
     let mut children = stmt_list.syntax().children();
     let only = children.next()?;
     if children.next().is_some() {
@@ -1470,22 +1419,7 @@ fn single_nested_if_without_else(if_expr: &ast::IfExpr) -> Option<ast::IfExpr> {
         return None;
     }
     // Preserve comments inside the outer `if` block outside the inner `if` expression.
-    let inner_range = inner_if.syntax().text_range();
-    let has_dropped_comment = then_blk.syntax().descendants_with_tokens().any(|el| {
-        matches!(
-            el,
-            crate::syntax_adapter::NodeOrToken::Token(ref t)
-                if matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                ) && !(inner_range.start() <= t.text_range().start()
-                    && t.text_range().end() <= inner_range.end())
-        )
-    });
-    if has_dropped_comment {
+    if ast_utils::has_comment_outside(then_blk.syntax(), &[inner_if.syntax().text_range()]) {
         return None;
     }
     Some(inner_if)
@@ -1535,29 +1469,16 @@ fn collect_collapsible_if_chain(outer: &ast::IfExpr) -> Option<(Vec<SyntaxNode>,
 
 fn chain_drops_comments(outer: &SyntaxNode, conds: &[SyntaxNode], inner_then: &SyntaxNode) -> bool {
     let outer_start = ast_utils::non_attr_range(outer).start();
-    outer.descendants_with_tokens().any(|el| {
-        let crate::syntax_adapter::NodeOrToken::Token(ref t) = el else {
-            return false;
-        };
-        if !matches!(
-            t.kind(),
-            SyntaxKind::COMMENT
-                | SyntaxKind::DOC_COMMENT
-                | SyntaxKind::INNER_DOC_COMMENT
-                | SyntaxKind::OUTER_DOC_COMMENT
-        ) {
-            return false;
-        }
-        let tr = t.text_range();
-        if tr.end() <= outer_start {
-            return false;
-        }
-        let in_preserved = conds.iter().chain(std::iter::once(inner_then)).any(|node| {
-            let nr = node.text_range();
-            nr.start() <= tr.start() && tr.end() <= nr.end()
-        });
-        !in_preserved
-    })
+    let kept: Vec<TextRange> = conds
+        .iter()
+        .chain(std::iter::once(inner_then))
+        .map(SyntaxNode::text_range)
+        .collect();
+    ast_utils::has_comment_outside_in_span(
+        outer,
+        TextRange::new(outer_start, outer.text_range().end()),
+        &kept,
+    )
 }
 
 fn let_expr_rhs_needs_parens(rhs: &SyntaxNode) -> bool {
@@ -1573,22 +1494,8 @@ fn let_expr_rhs_needs_parens(rhs: &SyntaxNode) -> bool {
         | SyntaxKind::YEET_EXPR
         | SyntaxKind::BECOME_EXPR => true,
         SyntaxKind::BIN_EXPR => rhs.children_with_tokens().any(|e| {
-            matches!(
-                e.kind(),
-                SyntaxKind::PIPE2
-                    | SyntaxKind::AMP2
-                    | SyntaxKind::EQ
-                    | SyntaxKind::PLUSEQ
-                    | SyntaxKind::MINUSEQ
-                    | SyntaxKind::STAREQ
-                    | SyntaxKind::SLASHEQ
-                    | SyntaxKind::PERCENTEQ
-                    | SyntaxKind::AMPEQ
-                    | SyntaxKind::PIPEEQ
-                    | SyntaxKind::CARETEQ
-                    | SyntaxKind::SHLEQ
-                    | SyntaxKind::SHREQ
-            )
+            matches!(e.kind(), SyntaxKind::PIPE2 | SyntaxKind::AMP2)
+                || is_assignment_op_kind(e.kind())
         }),
         _ => false,
     }
@@ -1630,23 +1537,9 @@ fn is_handled_by_outer_let_chain(if_node: &SyntaxNode) -> bool {
 fn is_low_prec_non_and_expr(node: &SyntaxNode) -> bool {
     match node.kind() {
         SyntaxKind::RANGE_EXPR => true,
-        SyntaxKind::BIN_EXPR => node.children_with_tokens().any(|e| {
-            matches!(
-                e.kind(),
-                SyntaxKind::PIPE2
-                    | SyntaxKind::EQ
-                    | SyntaxKind::PLUSEQ
-                    | SyntaxKind::MINUSEQ
-                    | SyntaxKind::STAREQ
-                    | SyntaxKind::SLASHEQ
-                    | SyntaxKind::PERCENTEQ
-                    | SyntaxKind::AMPEQ
-                    | SyntaxKind::PIPEEQ
-                    | SyntaxKind::CARETEQ
-                    | SyntaxKind::SHLEQ
-                    | SyntaxKind::SHREQ
-            )
-        }),
+        SyntaxKind::BIN_EXPR => node
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::PIPE2 || is_assignment_op_kind(e.kind())),
         _ => false,
     }
 }
@@ -1779,26 +1672,9 @@ fn check_while_let_break_chain(we: &ast::WhileExpr, ctx: &mut RuleCtx<'_>) {
     let Some(loop_body) = we.loop_body() else {
         return;
     };
-    if loop_body
-        .syntax()
-        .children_with_tokens()
-        .any(|el| match el {
-            crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
-            crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
-        })
-    {
-        return;
-    }
-    let Some(stmt_list) = loop_body.stmt_list() else {
+    let Some(stmt_list) = ast_utils::plain_block_stmt_list(&loop_body) else {
         return;
     };
-    if stmt_list
-        .syntax()
-        .children()
-        .any(|c| c.kind() == SyntaxKind::ATTR)
-    {
-        return;
-    }
     let stmts: Vec<SyntaxNode> = stmt_list.syntax().children().collect();
     if stmts.len() < 2 {
         return;
@@ -1840,26 +1716,9 @@ fn check_while_let_break_chain(we: &ast::WhileExpr, ctx: &mut RuleCtx<'_>) {
         return;
     }
     // Check that `guard_then` contains ONLY an unlabeled, value-less `break;`
-    if guard_then
-        .syntax()
-        .children_with_tokens()
-        .any(|el| match el {
-            crate::syntax_adapter::NodeOrToken::Token(t) => !t.kind().is_trivia(),
-            crate::syntax_adapter::NodeOrToken::Node(sub) => sub.kind() != SyntaxKind::STMT_LIST,
-        })
-    {
-        return;
-    }
-    let Some(gt_sl) = guard_then.stmt_list() else {
+    let Some(gt_sl) = ast_utils::plain_block_stmt_list(&guard_then) else {
         return;
     };
-    if gt_sl
-        .syntax()
-        .children()
-        .any(|c| c.kind() == SyntaxKind::ATTR)
-    {
-        return;
-    }
     let mut gt_children = gt_sl.syntax().children();
     let Some(only_gt) = gt_children.next() else {
         return;
@@ -1905,33 +1764,13 @@ fn check_while_let_break_chain(we: &ast::WhileExpr, ctx: &mut RuleCtx<'_>) {
 
     // Reject if any comment inside `first` (between `if` and `break;`) or between `{` and `stmts[1]` would be dropped.
     let kept_start = stmts[1].text_range().start();
-    let dropped_comment = first.descendants_with_tokens().any(|el| {
-        matches!(
-            el,
-            crate::syntax_adapter::NodeOrToken::Token(ref t)
-                if matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                )
-        )
-    }) || loop_body.syntax().descendants_with_tokens().any(|el| {
-        matches!(
-            el,
-            crate::syntax_adapter::NodeOrToken::Token(ref t)
-                if matches!(
-                    t.kind(),
-                    SyntaxKind::COMMENT
-                        | SyntaxKind::DOC_COMMENT
-                        | SyntaxKind::INNER_DOC_COMMENT
-                        | SyntaxKind::OUTER_DOC_COMMENT
-                ) && t.text_range().end() <= kept_start
-                    && !(while_cond.syntax().text_range().start() <= t.text_range().start()
-                        && t.text_range().end() <= while_cond.syntax().text_range().end())
-        )
-    });
+    let body_lead_span = TextRange::new(loop_body.syntax().text_range().start(), kept_start);
+    let dropped_comment = ast_utils::has_any_comment(first)
+        || ast_utils::has_comment_outside_in_span(
+            loop_body.syntax(),
+            body_lead_span,
+            &[while_cond.syntax().text_range()],
+        );
     if dropped_comment {
         ctx.reject(
             n,
@@ -1945,19 +1784,7 @@ fn check_while_let_break_chain(we: &ast::WhileExpr, ctx: &mut RuleCtx<'_>) {
         .label()
         .map_or_else(String::new, |lbl| format!("{} ", lbl.syntax().text()));
     let rendered_while_cond = format_let_chain_cond(while_cond.syntax(), target_indent, ctx);
-    let body_text = loop_body.syntax().text().to_string();
-    let body_start = usize::from(loop_body.syntax().text_range().start());
-    let first_end = usize::from(first.text_range().end()) - body_start;
-    let rest_raw = body_text.get(first_end..).unwrap_or("");
-    let rest_trimmed = rest_raw
-        .strip_prefix("\r\n")
-        .or_else(|| rest_raw.strip_prefix('\n'))
-        .unwrap_or(rest_raw);
-    let new_body = if rest_trimmed.starts_with('}') || rest_trimmed.starts_with('\n') {
-        format!("{{{rest_trimmed}")
-    } else {
-        format!("{{\n{rest_trimmed}")
-    };
+    let new_body = sugg::block_without_first_stmt(loop_body.syntax(), first);
     let repl = format!("{label_prefix}while {rendered_while_cond} && {negated_guard} {new_body}");
     let mut holes = vec![while_cond.syntax().text_range()];
     for st in &stmts[1..] {
@@ -2023,14 +1850,11 @@ fn check_let_chains(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let mut holes: Vec<_> = conds.iter().map(SyntaxNode::text_range).collect();
     holes.push(inner_then.text_range());
 
-    let mut eb = ctx
-        .emit(ast_utils::non_attr_range(n), Some(repl))
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Reading)
-        .preserved_holes(holes);
-    if has_bool_cond {
-        eb = eb.downgrade_to_check(
+        .preserved_holes(holes)
+        .downgrade_if(
+            has_bool_cond,
             "verify temporary drop order in boolean condition when collapsing into a `let` chain",
         );
-    }
-    let _ = eb;
 }

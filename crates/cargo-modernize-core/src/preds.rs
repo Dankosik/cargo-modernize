@@ -10,8 +10,8 @@ use crate::scope::{
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils, is_any_literal_node,
-    is_float_literal_node, is_noise_kind, non_noise_tokens, parse_int_literal_node,
-    strip_plain_parens, strip_raw_ident,
+    is_assignment_op_kind, is_float_literal_node, is_noise_kind, non_noise_tokens,
+    parse_int_literal_node, strip_plain_parens, strip_raw_ident,
 };
 use std::sync::Arc;
 
@@ -1495,20 +1495,7 @@ fn readonly_macro_tt_may_mutate_var(mc: &ast::MacroCall, var_ident: &str) -> boo
         }
         // Followed by assignment operator (`s = ...`, `s += ...`).
         if let Some(next) = tokens.get(i + 1) {
-            if matches!(
-                next.kind(),
-                SyntaxKind::EQ
-                    | SyntaxKind::PLUSEQ
-                    | SyntaxKind::MINUSEQ
-                    | SyntaxKind::STAREQ
-                    | SyntaxKind::SLASHEQ
-                    | SyntaxKind::PERCENTEQ
-                    | SyntaxKind::AMPEQ
-                    | SyntaxKind::PIPEEQ
-                    | SyntaxKind::CARETEQ
-                    | SyntaxKind::SHLEQ
-                    | SyntaxKind::SHREQ
-            ) {
+            if is_assignment_op_kind(next.kind()) {
                 return true;
             }
             // Followed by `.method(...)` where `method` is not a known read-only method.
@@ -1550,22 +1537,9 @@ fn subtree_may_mutate_var(root: &SyntaxNode, var_ident: &str) -> bool {
                 return true;
             }
             SyntaxKind::BIN_EXPR => {
-                let is_assign = node.children_with_tokens().any(|e| {
-                    matches!(
-                        e.kind(),
-                        SyntaxKind::EQ
-                            | SyntaxKind::PLUSEQ
-                            | SyntaxKind::MINUSEQ
-                            | SyntaxKind::STAREQ
-                            | SyntaxKind::SLASHEQ
-                            | SyntaxKind::PERCENTEQ
-                            | SyntaxKind::AMPEQ
-                            | SyntaxKind::PIPEEQ
-                            | SyntaxKind::CARETEQ
-                            | SyntaxKind::SHLEQ
-                            | SyntaxKind::SHREQ
-                    )
-                });
+                let is_assign = node
+                    .children_with_tokens()
+                    .any(|e| is_assignment_op_kind(e.kind()));
                 if is_assign
                     && node
                         .first_child()
