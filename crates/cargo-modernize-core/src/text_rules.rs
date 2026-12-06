@@ -2,7 +2,10 @@
 //! `Cargo.toml`, `.rs` outside module trees, and snapshot/reference outputs.
 
 use crate::inventory::RustMinorVersion;
-use crate::rule::{Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, VerifiedBy};
+use crate::rule::{
+    Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, UNPINNED_MSRV_NOTE,
+    VerifiedBy,
+};
 use crate::syntax_adapter::{LineCol, LineIndex, RustEdition};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use regex::Regex;
@@ -334,6 +337,29 @@ fn glob_pattern_can_match_rs(pattern: &str) -> bool {
 }
 
 impl CompiledTextRule {
+    fn from_spec_parts(
+        spec: TextRuleSpec,
+        globs: OnceLock<CompiledTextGlobs>,
+        regex: OnceLock<Regex>,
+    ) -> Self {
+        let include_fast = compile_fast_patterns(&spec.files);
+        let exclude_fast = compile_fast_patterns(&spec.exclude_files);
+        let required_literals = extract_required_literals(&spec.pattern);
+        let can_match_rs = spec.files.iter().any(|f| glob_pattern_can_match_rs(f));
+        let matches_all_rs =
+            spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
+        Self {
+            spec,
+            globs: Arc::new(globs),
+            regex: Arc::new(regex),
+            include_fast,
+            exclude_fast,
+            required_literals,
+            can_match_rs,
+            matches_all_rs,
+        }
+    }
+
     pub fn compile(spec: &TextRuleSpec) -> Result<Self, String> {
         if spec.files.is_empty() {
             return Err(format!(
@@ -357,13 +383,6 @@ impl CompiledTextRule {
         let exclude_globs = build_file_globset(&spec.exclude_files, &spec.id)?;
         let regex = Regex::new(&spec.pattern)
             .map_err(|e| format!("invalid regex in text rule `{}`: {e}", spec.id))?;
-        let can_match_rs = spec.files.iter().any(|f| glob_pattern_can_match_rs(f));
-        let matches_all_rs =
-            spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
-
-        let include_fast = compile_fast_patterns(&spec.files);
-        let exclude_fast = compile_fast_patterns(&spec.exclude_files);
-        let required_literals = extract_required_literals(&spec.pattern);
         let globs_cell = OnceLock::new();
         let _ = globs_cell.set(CompiledTextGlobs {
             include_globs,
@@ -372,16 +391,7 @@ impl CompiledTextRule {
         let regex_cell = OnceLock::new();
         let _ = regex_cell.set(regex);
 
-        Ok(Self {
-            spec: spec.clone(),
-            globs: Arc::new(globs_cell),
-            regex: Arc::new(regex_cell),
-            include_fast,
-            exclude_fast,
-            required_literals,
-            can_match_rs,
-            matches_all_rs,
-        })
+        Ok(Self::from_spec_parts(spec.clone(), globs_cell, regex_cell))
     }
 
     /// Fast startup loader for built-in precompiled text rules; compiles `GlobSet` and `Regex` lazily
@@ -390,22 +400,11 @@ impl CompiledTextRule {
         pt: &cargo_modernize_catalog::PrecomputedTextRule,
     ) -> Result<Self, String> {
         let spec = TextRuleSpec::from_precomputed(pt)?;
-        let include_fast = compile_fast_patterns(&spec.files);
-        let exclude_fast = compile_fast_patterns(&spec.exclude_files);
-        let required_literals = extract_required_literals(&spec.pattern);
-        let can_match_rs = spec.files.iter().any(|f| glob_pattern_can_match_rs(f));
-        let matches_all_rs =
-            spec.exclude_files.is_empty() && spec.files.iter().any(|f| f == "*.rs" || f == "*");
-        Ok(Self {
+        Ok(Self::from_spec_parts(
             spec,
-            globs: Arc::new(OnceLock::new()),
-            regex: Arc::new(OnceLock::new()),
-            include_fast,
-            exclude_fast,
-            required_literals,
-            can_match_rs,
-            matches_all_rs,
-        })
+            OnceLock::new(),
+            OnceLock::new(),
+        ))
     }
 
     #[inline]
@@ -441,18 +440,8 @@ impl CompiledTextRule {
                 return false;
             }
         }
-        if !self.spec.exclude_files.is_empty() {
-            let excluded = match self.exclude_fast.as_deref() {
-                Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
-                None => {
-                    let globs = self.globs();
-                    globs.exclude_globs.is_match(rel_path_unix)
-                        || globs.exclude_globs.is_match(file_name)
-                }
-            };
-            if excluded {
-                return false;
-            }
+        if self.is_excluded_by_rule_globs_with_name(rel_path_unix, file_name) {
+            return false;
         }
         match self.include_fast.as_deref() {
             Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
@@ -464,11 +453,10 @@ impl CompiledTextRule {
         }
     }
 
-    pub(crate) fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
+    fn is_excluded_by_rule_globs_with_name(&self, rel_path_unix: &str, file_name: &str) -> bool {
         if self.spec.exclude_files.is_empty() {
             return false;
         }
-        let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
         match self.exclude_fast.as_deref() {
             Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
             None => {
@@ -477,6 +465,14 @@ impl CompiledTextRule {
                     || globs.exclude_globs.is_match(file_name)
             }
         }
+    }
+
+    pub(crate) fn is_excluded_by_rule_globs(&self, rel_path_unix: &str) -> bool {
+        if self.spec.exclude_files.is_empty() {
+            return false;
+        }
+        let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
+        self.is_excluded_by_rule_globs_with_name(rel_path_unix, file_name)
     }
 
     #[inline]
@@ -648,13 +644,33 @@ pub(crate) fn scan_text_file(
     msrv_reliable: bool,
     rules: &[&CompiledTextRule],
 ) -> Vec<TextFinding> {
+    let mut line_index = None;
+    scan_text_file_with_index(
+        raw_text,
+        rel_path_unix,
+        effective_msrv,
+        effective_edition,
+        msrv_reliable,
+        rules,
+        &mut line_index,
+    )
+}
+
+pub(crate) fn scan_text_file_with_index(
+    raw_text: &str,
+    rel_path_unix: &str,
+    effective_msrv: RustMinorVersion,
+    effective_edition: Option<RustEdition>,
+    msrv_reliable: bool,
+    rules: &[&CompiledTextRule],
+    line_index: &mut Option<LineIndex>,
+) -> Vec<TextFinding> {
     let file_name = rel_path_unix.rsplit('/').next().unwrap_or(rel_path_unix);
     if is_hard_excluded_from_text_rules(file_name) {
         return Vec::new();
     }
 
     let check_hash_comments = uses_hash_line_comments(rel_path_unix);
-    let mut line_index: Option<LineIndex> = None;
     let mut out = Vec::new();
 
     for &rule in rules {
@@ -697,7 +713,7 @@ pub(crate) fn scan_text_file(
                 notes.push(cm.clone());
             }
             if !msrv_reliable {
-                notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
+                notes.push(UNPINNED_MSRV_NOTE.to_string());
             }
 
             let li = line_index.get_or_insert_with(|| LineIndex::new(raw_text));

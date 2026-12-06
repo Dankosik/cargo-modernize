@@ -13,7 +13,8 @@ use crate::fragments::{
     FragmentExtractOpts, FragmentStats, FragmentTreeInput, is_allowlisted_control_flow_macro,
 };
 use crate::rule::{
-    Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
+    Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, UNPINNED_MSRV_NOTE,
+    VerifiedBy,
 };
 use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
@@ -541,7 +542,7 @@ fn evaluate_emission(
         );
     }
     if !env.file_ctx.is_msrv_reliable {
-        notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
+        notes.push(UNPINNED_MSRV_NOTE.to_string());
     }
     let matched_clippy_expects =
         matching_enclosing_clippy_expects(&nctx.enclosing_clippy_expects, &meta.clippy_lints);

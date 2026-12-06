@@ -403,15 +403,14 @@ pub fn scan_workspace(
             }
             RustTaskResult::Scanned(done) => {
                 acc.stats.rust_files_scanned += 1;
-                for rid in done.scanned_rules {
-                    acc.scanned_file_rules.insert((done.rel_path.clone(), rid));
-                }
                 let root_rel_for_lints =
                     (!done.unconditional_root_lints.is_empty()).then(|| done.rel_path.clone());
-                if !done.inline_keeps.is_empty() {
-                    acc.inline_keeps_by_file
-                        .insert(done.rel_path, done.inline_keeps);
-                }
+                acc.ingest_common(
+                    done.rel_path,
+                    done.scanned_rules,
+                    done.inline_keeps,
+                    done.off_by_default_counts,
+                );
                 if done.file_stats.parse_errors > 0 {
                     acc.stats.files_with_parse_errors += 1;
                 }
@@ -423,12 +422,6 @@ pub fn scan_workspace(
                 acc.stats.unparsed_macro_fragments += done.file_stats.macros_with_unparsed_tokens;
                 acc.stats.hidden_by_env_tier += done.file_stats.hidden_by_env_tier;
 
-                for (off_id, cnt) in done.off_by_default_counts {
-                    *acc.stats
-                        .off_by_default_rule_sites
-                        .entry(off_id)
-                        .or_insert(0) += cnt;
-                }
                 if let Some(root_rel) = root_rel_for_lints {
                     let entry = crate_root_unconditional_lints
                         .entry(done.manifest_path)
@@ -482,19 +475,12 @@ pub fn scan_workspace(
                 }
                 TextTaskResult::Scanned(done) => {
                     acc.stats.text_files_scanned += 1;
-                    for rid in done.scanned_rules {
-                        acc.scanned_file_rules.insert((done.rel_path.clone(), rid));
-                    }
-                    if !done.inline_keeps.is_empty() {
-                        acc.inline_keeps_by_file
-                            .insert(done.rel_path, done.inline_keeps);
-                    }
-                    for (off_id, cnt) in done.off_by_default_counts {
-                        *acc.stats
-                            .off_by_default_rule_sites
-                            .entry(off_id)
-                            .or_insert(0) += cnt;
-                    }
+                    acc.ingest_common(
+                        done.rel_path,
+                        done.scanned_rules,
+                        done.inline_keeps,
+                        done.off_by_default_counts,
+                    );
                     acc.findings.extend(done.findings);
                 }
             }

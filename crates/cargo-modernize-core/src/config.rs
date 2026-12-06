@@ -64,11 +64,13 @@ pub(crate) struct KeepTableEntry {
 }
 
 /// Normalized suppression rule resolved relative to a config root (`workspace_root` or `pkg_dir`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct ResolvedKeepRule {
     pub config_file: PathBuf,
     pub base_dir: PathBuf,
     pub rel_path_pattern: String,
+    norm_rel_path_pattern: String,
+    compiled_glob: Option<globset::GlobMatcher>,
     pub rule_id: String,
     pub scope_selector: Option<String>,
     pub contains: Option<String>,
@@ -76,6 +78,39 @@ pub(crate) struct ResolvedKeepRule {
 }
 
 impl ResolvedKeepRule {
+    fn new(
+        config_file: PathBuf,
+        base_dir: PathBuf,
+        raw_path_pattern: &str,
+        rule_id: String,
+        scope_selector: Option<String>,
+        contains: Option<String>,
+        fingerprint: Option<String>,
+    ) -> Self {
+        let rel_path_pattern = raw_path_pattern.replace('\\', "/");
+        let norm_rel_path_pattern =
+            crate::fingerprint::normalize_pkg_rel_path_unix(&rel_path_pattern);
+        let compiled_glob = rel_path_pattern
+            .contains(['*', '?', '[', '{'])
+            .then(|| {
+                Glob::new(&norm_rel_path_pattern)
+                    .ok()
+                    .map(|g| g.compile_matcher())
+            })
+            .flatten();
+        Self {
+            config_file,
+            base_dir,
+            rel_path_pattern,
+            norm_rel_path_pattern,
+            compiled_glob,
+            rule_id,
+            scope_selector,
+            contains,
+            fingerprint,
+        }
+    }
+
     /// True if `rel_path_pattern` contains glob metacharacters (`*`, `?`, `[`, `{`).
     pub(crate) fn is_glob(&self) -> bool {
         self.rel_path_pattern.contains(['*', '?', '[', '{'])
@@ -87,13 +122,12 @@ impl ResolvedKeepRule {
             return false;
         };
         let rel_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&rel.to_string_lossy());
-        let pat_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&self.rel_path_pattern);
         if !self.is_glob() {
-            return rel_unix == pat_unix;
+            return rel_unix == self.norm_rel_path_pattern;
         }
-        Glob::new(&pat_unix)
-            .ok()
-            .is_some_and(|g| g.compile_matcher().is_match(&rel_unix))
+        self.compiled_glob
+            .as_ref()
+            .is_some_and(|m| m.is_match(&rel_unix))
     }
 
     /// When `!self.is_glob()`, resolves the exact workspace-relative `/` path for this `keep` entry.
@@ -101,8 +135,7 @@ impl ResolvedKeepRule {
         if self.is_glob() {
             return None;
         }
-        let pat_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&self.rel_path_pattern);
-        let full = self.base_dir.join(&pat_unix);
+        let full = self.base_dir.join(&self.norm_rel_path_pattern);
         let full_canon = full.canonicalize().unwrap_or(full);
         let ws_canon = workspace_root
             .canonicalize()
@@ -227,44 +260,43 @@ impl ConfigLayer {
                     }
                     None => (selector.trim().to_string(), None),
                 };
-                if rule_id.is_empty() {
-                    return Err(format!(
-                        "{}: empty rule id in `[keep.\"{path_key}\"]` selector `{selector}`",
-                        cfg_path.display()
-                    ));
-                }
-                if crate::fingerprint::FingerprintV1::is_valid_prefix(&rule_id) {
-                    return Err(format!(
-                        "{}: bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`",
-                        cfg_path.display()
-                    ));
-                }
                 let (fingerprint, contains, reason) = match val {
                     KeepMapValue::Reason(r) => (None, None, r),
                     KeepMapValue::Detailed(d) => (d.fingerprint, d.contains, d.reason),
                 };
-                if reason.trim().is_empty() {
-                    return Err(format!(
-                        "{}: `keep` entry `{selector}` for `{path_key}` must provide a non-empty reason",
-                        cfg_path.display()
-                    ));
-                }
-                if let Some(ref fp) = fingerprint {
-                    validate_fingerprint_prefix(fp, cfg_path)?;
-                }
-                keep_rules.push(ResolvedKeepRule {
-                    config_file: cfg_path.to_path_buf(),
-                    base_dir: base_dir.to_path_buf(),
-                    rel_path_pattern: path_key.replace('\\', "/"),
+                keep_rules.push(validate_and_build_keep_rule(KeepEntryInput {
+                    source: KeepEntrySource::TableMap {
+                        path_key: &path_key,
+                        selector: &selector,
+                    },
+                    cfg_path,
+                    base_dir,
+                    raw_path: &path_key,
                     rule_id,
                     scope_selector,
                     contains,
                     fingerprint,
-                });
+                    reason: &reason,
+                })?);
             }
         }
         for entry in raw.keep_entries {
-            push_keep_table_entry(entry, cfg_path, base_dir, &mut keep_rules)?;
+            keep_rules.push(validate_and_build_keep_rule(KeepEntryInput {
+                source: KeepEntrySource::ArrayEntry {
+                    raw_rule: &entry.rule,
+                },
+                cfg_path,
+                base_dir,
+                raw_path: &entry.path,
+                rule_id: entry.rule.trim().to_string(),
+                scope_selector: entry
+                    .scope
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                contains: entry.contains,
+                fingerprint: entry.fingerprint,
+                reason: &entry.reason,
+            })?);
         }
 
         Ok(Self {
@@ -288,54 +320,94 @@ impl ConfigLayer {
     }
 }
 
-fn push_keep_table_entry(
-    entry: KeepTableEntry,
-    cfg_path: &Path,
-    base_dir: &Path,
-    keep_rules: &mut Vec<ResolvedKeepRule>,
-) -> Result<(), String> {
-    let rule_trimmed = entry.rule.trim();
-    if rule_trimmed.is_empty() {
+enum KeepEntrySource<'a> {
+    TableMap {
+        path_key: &'a str,
+        selector: &'a str,
+    },
+    ArrayEntry {
+        raw_rule: &'a str,
+    },
+}
+
+struct KeepEntryInput<'a> {
+    source: KeepEntrySource<'a>,
+    cfg_path: &'a Path,
+    base_dir: &'a Path,
+    raw_path: &'a str,
+    rule_id: String,
+    scope_selector: Option<String>,
+    contains: Option<String>,
+    fingerprint: Option<String>,
+    reason: &'a str,
+}
+
+fn validate_and_build_keep_rule(input: KeepEntryInput<'_>) -> Result<ResolvedKeepRule, String> {
+    let KeepEntryInput {
+        source,
+        cfg_path,
+        base_dir,
+        raw_path,
+        rule_id,
+        scope_selector,
+        contains,
+        fingerprint,
+        reason,
+    } = input;
+
+    if rule_id.is_empty() {
+        return Err(match source {
+            KeepEntrySource::TableMap { path_key, selector } => format!(
+                "{}: empty rule id in `[keep.\"{path_key}\"]` selector `{selector}`",
+                cfg_path.display()
+            ),
+            KeepEntrySource::ArrayEntry { .. } => {
+                format!("{}: `[[keep-entry]]` has empty `rule`", cfg_path.display())
+            }
+        });
+    }
+    if crate::fingerprint::FingerprintV1::is_valid_prefix(&rule_id) {
+        return Err(match source {
+            KeepEntrySource::TableMap { path_key, .. } => format!(
+                "{}: bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`",
+                cfg_path.display()
+            ),
+            KeepEntrySource::ArrayEntry { .. } => format!(
+                "{}: bare fingerprint hash `{rule_id}` is not allowed as `rule` in `[[keep-entry]]`",
+                cfg_path.display()
+            ),
+        });
+    }
+    if raw_path.trim().is_empty() {
         return Err(format!(
-            "{}: `[[keep-entry]]` has empty `rule`",
+            "{}: `[[keep-entry]]` for `{rule_id}` must provide a non-empty `path`",
             cfg_path.display()
         ));
     }
-    if crate::fingerprint::FingerprintV1::is_valid_prefix(rule_trimmed) {
-        return Err(format!(
-            "{}: bare fingerprint hash `{rule_trimmed}` is not allowed as `rule` in `[[keep-entry]]`",
-            cfg_path.display()
-        ));
+    if reason.trim().is_empty() {
+        return Err(match source {
+            KeepEntrySource::TableMap { path_key, selector } => format!(
+                "{}: `keep` entry `{selector}` for `{path_key}` must provide a non-empty reason",
+                cfg_path.display()
+            ),
+            KeepEntrySource::ArrayEntry { raw_rule } => format!(
+                "{}: `[[keep-entry]]` for `{raw_rule}` must have a non-empty `reason`",
+                cfg_path.display()
+            ),
+        });
     }
-    if entry.path.trim().is_empty() {
-        return Err(format!(
-            "{}: `[[keep-entry]]` for `{rule_trimmed}` must provide a non-empty `path`",
-            cfg_path.display()
-        ));
-    }
-    if entry.reason.trim().is_empty() {
-        return Err(format!(
-            "{}: `[[keep-entry]]` for `{}` must have a non-empty `reason`",
-            cfg_path.display(),
-            entry.rule
-        ));
-    }
-    if let Some(ref fp) = entry.fingerprint {
+    if let Some(ref fp) = fingerprint {
         validate_fingerprint_prefix(fp, cfg_path)?;
     }
-    keep_rules.push(ResolvedKeepRule {
-        config_file: cfg_path.to_path_buf(),
-        base_dir: base_dir.to_path_buf(),
-        rel_path_pattern: entry.path.replace('\\', "/"),
-        rule_id: rule_trimmed.to_string(),
-        scope_selector: entry
-            .scope
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        contains: entry.contains,
-        fingerprint: entry.fingerprint,
-    });
-    Ok(())
+    Ok(ResolvedKeepRule::new(
+        cfg_path.to_path_buf(),
+        base_dir.to_path_buf(),
+        raw_path,
+        rule_id,
+        scope_selector,
+        contains,
+        fingerprint,
+    ))
 }
 
 fn validate_fingerprint_prefix(fp: &str, cfg_path: &Path) -> Result<(), String> {

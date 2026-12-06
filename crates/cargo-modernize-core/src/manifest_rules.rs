@@ -312,7 +312,7 @@ impl EmitCtx<'_> {
             check_notes.push(note);
         }
         if !self.msrv_reliable {
-            check_notes.push("raises minimum supported Rust version (unpinned MSRV)".to_string());
+            check_notes.push(crate::rule::UNPINNED_MSRV_NOTE.to_string());
         }
 
         let applicability = suggested_replacement.as_ref().map(|_| {
@@ -448,12 +448,24 @@ pub(crate) fn scan_manifest_toml(
     ws_ctx: &WorkspaceManifestContext,
     rules: &[&ManifestRuleSpec],
 ) -> Vec<ManifestFinding> {
-    if rules.is_empty() {
-        return Vec::new();
+    scan_manifest_toml_dual(raw_manifest, target, ws_ctx, rules, &[]).0
+}
+
+/// Parses `raw_manifest` (`Cargo.toml`) once, builds one `LineIndex`, and evaluates both
+/// `active_rules` and `off_rules` in a single pass.
+pub(crate) fn scan_manifest_toml_dual(
+    raw_manifest: &str,
+    target: &TargetManifestInput<'_>,
+    ws_ctx: &WorkspaceManifestContext,
+    active_rules: &[&ManifestRuleSpec],
+    off_rules: &[&ManifestRuleSpec],
+) -> (Vec<ManifestFinding>, Vec<ManifestFinding>, LineIndex) {
+    if active_rules.is_empty() && off_rules.is_empty() {
+        return (Vec::new(), Vec::new(), LineIndex::new(raw_manifest));
     }
     let bom = Utf8BomText::new(raw_manifest);
     let Ok(doc) = Document::parse(bom.body) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new(), LineIndex::new(raw_manifest));
     };
     let line_index = LineIndex::new(raw_manifest);
 
@@ -469,60 +481,65 @@ pub(crate) fn scan_manifest_toml(
         target.msrv_reliable
     };
 
-    let mut out = Vec::new();
-    for &rule in rules {
-        if effective_msrv < rule.since {
-            continue;
+    let run_slice = |slice: &[&ManifestRuleSpec]| {
+        let mut out = Vec::new();
+        for &rule in slice {
+            if effective_msrv < rule.since {
+                continue;
+            }
+            if let Some(req_ed) = rule.edition
+                && target.effective_edition.is_none_or(|ed| ed < req_ed)
+            {
+                continue;
+            }
+            let mut ctx = EmitCtx {
+                raw_manifest,
+                bom: &bom,
+                line_index: &line_index,
+                msrv_reliable,
+                rule,
+                out: &mut out,
+            };
+            match rule.detector {
+                ManifestDetector::RedundantResolverV2 => {
+                    detect_redundant_edition_resolver(
+                        &mut ctx,
+                        &doc,
+                        target,
+                        RustEdition::Edition2021,
+                        "2",
+                    );
+                }
+                ManifestDetector::RedundantResolverV3 => {
+                    detect_redundant_edition_resolver(
+                        &mut ctx,
+                        &doc,
+                        target,
+                        RustEdition::Edition2024,
+                        "3",
+                    );
+                }
+                ManifestDetector::WorkspaceDependencyInheritance => {
+                    detect_workspace_dep_inheritance(&mut ctx, &doc, target, ws_ctx);
+                }
+                ManifestDetector::WorkspacePackageInheritance => {
+                    detect_workspace_pkg_inheritance(&mut ctx, &doc, target, ws_ctx);
+                }
+                ManifestDetector::CrateLintsTable => {
+                    detect_crate_lints_table(&mut ctx, &doc, target);
+                }
+                ManifestDetector::DeprecatedUnderscoreKeys => {
+                    detect_deprecated_underscore_keys(&mut ctx, &doc);
+                }
+            }
         }
-        if let Some(req_ed) = rule.edition
-            && target.effective_edition.is_none_or(|ed| ed < req_ed)
-        {
-            continue;
-        }
-        let mut ctx = EmitCtx {
-            raw_manifest,
-            bom: &bom,
-            line_index: &line_index,
-            msrv_reliable,
-            rule,
-            out: &mut out,
-        };
-        match rule.detector {
-            ManifestDetector::RedundantResolverV2 => {
-                detect_redundant_edition_resolver(
-                    &mut ctx,
-                    &doc,
-                    target,
-                    RustEdition::Edition2021,
-                    "2",
-                );
-            }
-            ManifestDetector::RedundantResolverV3 => {
-                detect_redundant_edition_resolver(
-                    &mut ctx,
-                    &doc,
-                    target,
-                    RustEdition::Edition2024,
-                    "3",
-                );
-            }
-            ManifestDetector::WorkspaceDependencyInheritance => {
-                detect_workspace_dep_inheritance(&mut ctx, &doc, target, ws_ctx);
-            }
-            ManifestDetector::WorkspacePackageInheritance => {
-                detect_workspace_pkg_inheritance(&mut ctx, &doc, target, ws_ctx);
-            }
-            ManifestDetector::CrateLintsTable => {
-                detect_crate_lints_table(&mut ctx, &doc, target);
-            }
-            ManifestDetector::DeprecatedUnderscoreKeys => {
-                detect_deprecated_underscore_keys(&mut ctx, &doc);
-            }
-        }
-    }
+        out.sort_by_key(|f| (f.byte_range.start, f.byte_range.end, f.rule_id.clone()));
+        out
+    };
 
-    out.sort_by_key(|f| (f.byte_range.start, f.byte_range.end, f.rule_id.clone()));
-    out
+    let active_hits = run_slice(active_rules);
+    let off_hits = run_slice(off_rules);
+    (active_hits, off_hits, line_index)
 }
 
 fn detect_redundant_edition_resolver(

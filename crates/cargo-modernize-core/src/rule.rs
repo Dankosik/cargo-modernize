@@ -16,6 +16,9 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
+/// Standard check note attached to findings whenever a crate's MSRV is unpinned/inferred.
+pub(crate) const UNPINNED_MSRV_NOTE: &str = "raises minimum supported Rust version (unpinned MSRV)";
+
 /// Rustc/rustfix suggestion applicability vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Applicability {
