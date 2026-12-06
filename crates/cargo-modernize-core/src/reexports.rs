@@ -2,35 +2,35 @@
 
 use crate::syntax_adapter::strip_raw_ident;
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ReexportsFile {
-    pub schema_version: u32,
+#[derive(Debug, Deserialize)]
+struct ReexportsFile {
+    schema_version: u32,
     #[serde(default)]
-    pub exceptions: Vec<String>,
+    exceptions: Vec<String>,
     #[serde(default)]
-    pub std_to_core_modules: Vec<String>,
+    std_to_core_modules: Vec<String>,
     #[serde(default)]
-    pub alloc_to_core_modules: Vec<String>,
+    alloc_to_core_modules: Vec<String>,
     #[serde(default)]
-    pub std_to_alloc_modules: Vec<String>,
+    std_to_alloc_modules: Vec<String>,
     #[serde(default)]
-    pub prefix_map: Vec<PathRewriteEntry>,
+    prefix_map: Vec<PathRewriteEntry>,
     #[serde(default)]
-    pub ecosystem_reexport: Vec<PathRewriteEntry>,
+    ecosystem_reexport: Vec<PathRewriteEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PathRewriteEntry {
-    pub from: String,
-    pub to: String,
+#[derive(Debug, Deserialize)]
+struct PathRewriteEntry {
+    from: String,
+    to: String,
 }
 
 /// Compiled lookup structure for canonicalizing paths and evaluating `resolves_to(...)`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ReexportsTable {
     exceptions: FxHashSet<String>,
     std_to_core_modules: FxHashSet<String>,
@@ -39,64 +39,12 @@ pub(crate) struct ReexportsTable {
     prefix_rewrites: FxHashMap<String, String>,
 }
 
-enum SegmentEnds {
-    Inline([usize; 16], usize),
-    Heap(Vec<usize>),
-}
-
-impl SegmentEnds {
-    #[inline]
-    fn as_slice(&self) -> &[usize] {
-        match self {
-            Self::Inline(buf, len) => &buf[..*len],
-            Self::Heap(v) => v.as_slice(),
-        }
-    }
-}
-
-/// Finds byte end indices of each `::`-separated segment in a normalized path (`a::b::c` -> `[1, 4, 7]`).
-/// Stack-allocated for <= 16 segments (99.99%+ of paths) with heap fallback for deeper paths.
-fn collect_segment_ends(norm: &str) -> SegmentEnds {
-    if norm.is_empty() {
-        return SegmentEnds::Inline([0; 16], 0);
-    }
-    let bytes = norm.as_bytes();
-    let len = bytes.len();
-    let mut inline = [0usize; 16];
-    let mut count = 0usize;
-    let mut heap: Option<Vec<usize>> = None;
-    let mut i = 0usize;
-    while i + 1 < len {
-        if bytes[i] == b':' && bytes[i + 1] == b':' {
-            if let Some(ref mut v) = heap {
-                v.push(i);
-            } else if count < inline.len() {
-                inline[count] = i;
-                count += 1;
-            } else {
-                let mut v = Vec::with_capacity(24);
-                v.extend_from_slice(&inline);
-                v.push(i);
-                heap = Some(v);
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    if let Some(mut v) = heap {
-        v.push(len);
-        SegmentEnds::Heap(v)
-    } else if count < inline.len() {
-        inline[count] = len;
-        count += 1;
-        SegmentEnds::Inline(inline, count)
-    } else {
-        let mut v = Vec::with_capacity(17);
-        v.extend_from_slice(&inline);
-        v.push(len);
-        SegmentEnds::Heap(v)
-    }
+#[inline]
+fn concat_prefix_tail(prefix: &str, tail: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + tail.len());
+    out.push_str(prefix);
+    out.push_str(tail);
+    out
 }
 
 fn normalize_path_cow(path: &str) -> Cow<'_, str> {
@@ -122,7 +70,7 @@ impl ReexportsTable {
         })
     }
 
-    pub(crate) fn from_toml_str(src: &str) -> Result<Self, String> {
+    fn from_toml_str(src: &str) -> Result<Self, String> {
         let parsed: ReexportsFile =
             toml::from_str(src).map_err(|e| format!("invalid reexports.toml: {e}"))?;
         if parsed.schema_version != 1 {
@@ -169,66 +117,62 @@ impl ReexportsTable {
         if norm.is_empty() {
             return Cow::Borrowed("");
         }
-        let ends_buf = collect_segment_ends(&norm);
-        let ends = ends_buf.as_slice();
+        let Some(first_cc) = norm.find("::") else {
+            return norm;
+        };
 
         // 1. Explicit ecosystem or item-level prefix rewrites (longest prefix first, zero-alloc slice probes).
-        for &prefix_end in ends[1..].iter().rev() {
+        let candidate_ends = std::iter::once(norm.len()).chain(
+            norm.rmatch_indices("::")
+                .map(|(i, _)| i)
+                .take_while(|&i| i > first_cc),
+        );
+        for prefix_end in candidate_ends {
             let candidate = &norm[..prefix_end];
             if let Some(mapped) = self.prefix_rewrites.get(candidate) {
-                let tail = &norm[prefix_end..];
-                let mut out = String::with_capacity(mapped.len() + tail.len());
-                out.push_str(mapped);
-                out.push_str(tail);
+                let out = concat_prefix_tail(mapped, &norm[prefix_end..]);
                 // Run one more pass in case an ecosystem re-export mapped into `std::` which maps to `core::`.
                 if mapped.starts_with("std::") || mapped.starts_with("alloc::") {
-                    return Cow::Owned(self.canonicalize_std_or_alloc_owned(&out));
+                    return Cow::Owned(
+                        self.canonicalize_std_or_alloc_cow(Cow::Owned(out))
+                            .into_owned(),
+                    );
                 }
                 return Cow::Owned(out);
             }
         }
 
-        self.canonicalize_std_or_alloc_cow(norm, ends)
+        self.canonicalize_std_or_alloc_cow(norm)
     }
 
-    fn canonicalize_std_or_alloc_owned(&self, norm: &str) -> String {
-        let ends_buf = collect_segment_ends(norm);
-        self.canonicalize_std_or_alloc_cow(Cow::Borrowed(norm), ends_buf.as_slice())
-            .into_owned()
-    }
-
-    fn canonicalize_std_or_alloc_cow<'a>(
-        &self,
-        norm: Cow<'a, str>,
-        ends: &[usize],
-    ) -> Cow<'a, str> {
-        if ends.len() < 2 {
+    fn canonicalize_std_or_alloc_cow<'a>(&self, norm: Cow<'a, str>) -> Cow<'a, str> {
+        let Some(first_cc) = norm.find("::") else {
             return norm;
-        }
-        let krate = &norm[..ends[0]];
+        };
+        let krate = &norm[..first_cc];
         if krate != "std" && krate != "alloc" {
             return norm;
         }
 
+        let after_krate = &norm[first_cc + 2..];
         // Check exceptions on any prefix (`std::panic::PanicInfo`, `std::panic::PanicInfo::payload`, etc.).
-        for &prefix_end in &ends[1..] {
+        let prefix_ends = after_krate
+            .match_indices("::")
+            .map(|(rel, _)| first_cc + 2 + rel)
+            .chain(std::iter::once(norm.len()));
+        for prefix_end in prefix_ends {
             let candidate = &norm[..prefix_end];
             if self.exceptions.contains(candidate) {
                 // Still check explicit `prefix_rewrites` if an exception from module-level `core`
                 // instead maps `std` -> `alloc` (e.g. `std::fmt::format` -> `alloc::fmt::format`).
                 if let Some(mapped) = self.prefix_rewrites.get(candidate) {
-                    let tail = &norm[prefix_end..];
-                    let mut out = String::with_capacity(mapped.len() + tail.len());
-                    out.push_str(mapped);
-                    out.push_str(tail);
-                    return Cow::Owned(out);
+                    return Cow::Owned(concat_prefix_tail(mapped, &norm[prefix_end..]));
                 }
                 return norm;
             }
         }
 
-        let mod_start = ends[0] + 2;
-        let mod_name = &norm[mod_start..ends[1]];
+        let mod_name = after_krate.split("::").next().unwrap_or(after_krate);
         let new_krate = match krate {
             "std" if self.std_to_core_modules.contains(mod_name) => Some("core"),
             "std" if self.std_to_alloc_modules.contains(mod_name) => Some("alloc"),
@@ -237,11 +181,7 @@ impl ReexportsTable {
         };
 
         if let Some(target_krate) = new_krate {
-            let rest = &norm[ends[0]..];
-            let mut out = String::with_capacity(target_krate.len() + rest.len());
-            out.push_str(target_krate);
-            out.push_str(rest);
-            Cow::Owned(out)
+            Cow::Owned(concat_prefix_tail(target_krate, &norm[first_cc..]))
         } else {
             norm
         }
@@ -266,7 +206,7 @@ impl ReexportsTable {
 }
 
 /// Normalizes leading `::` and raw identifiers (`r#ident` -> `ident`) across `::`-separated segments.
-pub(crate) fn normalize_path_segments(path: &str) -> String {
+fn normalize_path_segments(path: &str) -> String {
     let trimmed = path.trim().trim_start_matches("::");
     trimmed
         .split("::")

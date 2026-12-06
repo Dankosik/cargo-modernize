@@ -8,8 +8,9 @@
 
 use crate::engine::Finding;
 use crate::rule::Confidence;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::BinaryHeap;
 
 /// Resolves conflicts across all candidate `findings` in a single file and sorts survivors
 /// deterministically by `(byte_range.start, Reverse(byte_range.end), rule_id)`.
@@ -27,7 +28,7 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
 
     // Deduplicate identical `(rule_id, byte_range)` keeping the highest-priority entry.
     let mut unique: Vec<Finding> = Vec::with_capacity(findings.len());
-    let mut seen_exact: BTreeSet<(String, usize, usize)> = BTreeSet::new();
+    let mut seen_exact: FxHashSet<(String, usize, usize)> = FxHashSet::default();
     for f in findings {
         if seen_exact.insert((f.rule_id.clone(), f.byte_range.start, f.byte_range.end)) {
             unique.push(f);
@@ -73,15 +74,10 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
     order.sort_by(|&ia, &ib| {
         let a = &unique[ia];
         let b = &unique[ib];
-        let len_a = a.byte_range.len();
-        let len_b = b.byte_range.len();
-        if a.byte_range == b.byte_range {
-            compare_priority(a, b, &supersedes_closures)
-        } else {
-            len_b
-                .cmp(&len_a)
-                .then_with(|| compare_priority(a, b, &supersedes_closures))
-        }
+        b.byte_range
+            .len()
+            .cmp(&a.byte_range.len())
+            .then_with(|| compare_priority(a, b, &supersedes_closures))
     });
 
     let mut rank_of = vec![0usize; n];
@@ -132,12 +128,10 @@ pub(crate) fn resolve_file_conflicts(mut findings: Vec<Finding>) -> Vec<Finding>
         state[w] = NodeState::Accepted;
         remaining -= 1;
 
-        let victims: Vec<usize> = defeats[w]
-            .iter()
-            .copied()
-            .filter(|&v| state[v] == NodeState::Pending)
-            .collect();
-        for v in victims {
+        for &v in &defeats[w] {
+            if state[v] != NodeState::Pending {
+                continue;
+            }
             state[v] = NodeState::Suppressed;
             remaining -= 1;
             for &down in &defeats[v] {
@@ -173,10 +167,32 @@ enum PairOutcome {
     KeepSecond,
 }
 
+type SupersedesMap = FxHashMap<String, FxHashSet<String>>;
+
+fn classify_contained(
+    outer: &Finding,
+    inner: &Finding,
+    supersedes_closures: &SupersedesMap,
+) -> PairOutcome {
+    let inside_preserved_hole = outer
+        .preserved_hole_ranges
+        .iter()
+        .any(|hr| hr.start <= inner.byte_range.start && inner.byte_range.end <= hr.end);
+    if inside_preserved_hole {
+        PairOutcome::Compatible
+    } else if rule_supersedes(inner, outer, supersedes_closures) {
+        // Explicit `inner.supersedes` override even when `inner` has a tighter subspan!
+        PairOutcome::KeepSecond
+    } else {
+        // `inner` crosses `outer`'s fixed skeleton -> `outer` absorbs `inner`!
+        PairOutcome::KeepFirst
+    }
+}
+
 fn classify_pair_relation(
     a: &Finding,
     b: &Finding,
-    supersedes_closures: &BTreeMap<String, BTreeSet<String>>,
+    supersedes_closures: &SupersedesMap,
 ) -> PairOutcome {
     let ra = &a.byte_range;
     let rb = &b.byte_range;
@@ -186,48 +202,22 @@ fn classify_pair_relation(
         return PairOutcome::Compatible;
     }
 
-    // Identical span (`ra == rb`): strictly pick winner by `compare_priority`!
-    if ra == rb {
-        return if compare_priority(a, b, supersedes_closures) != Ordering::Greater {
-            PairOutcome::KeepFirst
-        } else {
-            PairOutcome::KeepSecond
-        };
+    if ra != rb {
+        // Strict containment: `rb ⊂ ra`.
+        if ra.start <= rb.start && rb.end <= ra.end {
+            return classify_contained(a, b, supersedes_closures);
+        }
+        // Strict containment: `ra ⊂ rb`.
+        if rb.start <= ra.start && ra.end <= rb.end {
+            return match classify_contained(b, a, supersedes_closures) {
+                PairOutcome::Compatible => PairOutcome::Compatible,
+                PairOutcome::KeepFirst => PairOutcome::KeepSecond,
+                PairOutcome::KeepSecond => PairOutcome::KeepFirst,
+            };
+        }
     }
 
-    // Strict containment: `rb ⊂ ra` (`ra.start <= rb.start && rb.end <= ra.end && rb != ra`).
-    if ra.start <= rb.start && rb.end <= ra.end {
-        let inside_preserved_hole = a
-            .preserved_hole_ranges
-            .iter()
-            .any(|hr| hr.start <= rb.start && rb.end <= hr.end);
-        return if inside_preserved_hole {
-            PairOutcome::Compatible
-        } else if rule_supersedes(b, a, supersedes_closures) {
-            // Explicit `b.supersedes` override even when `b` has a tighter subspan!
-            PairOutcome::KeepSecond
-        } else {
-            // `b` crosses `a`'s fixed skeleton -> `a` absorbs `b`!
-            PairOutcome::KeepFirst
-        };
-    }
-
-    // Strict containment: `ra ⊂ rb`.
-    if rb.start <= ra.start && ra.end <= rb.end {
-        let inside_preserved_hole = b
-            .preserved_hole_ranges
-            .iter()
-            .any(|hr| hr.start <= ra.start && ra.end <= hr.end);
-        return if inside_preserved_hole {
-            PairOutcome::Compatible
-        } else if rule_supersedes(a, b, supersedes_closures) {
-            PairOutcome::KeepFirst
-        } else {
-            PairOutcome::KeepSecond
-        };
-    }
-
-    // Partial overlap (`ra.start < rb.start < ra.end < rb.end` or vice versa): pick winner by priority!
+    // Identical span (`ra == rb`) or partial overlap: pick winner by `compare_priority`!
     if compare_priority(a, b, supersedes_closures) != Ordering::Greater {
         PairOutcome::KeepFirst
     } else {
@@ -237,11 +227,7 @@ fn classify_pair_relation(
 
 /// Deterministic priority tie-breaker for equal or overlapping finding spans:
 /// `supersedes` -> `specificity` (desc) -> `confidence` (`Exact > Check`) -> `since` (desc) -> `rule_id` (asc).
-fn compare_priority(
-    a: &Finding,
-    b: &Finding,
-    supersedes_closures: &BTreeMap<String, BTreeSet<String>>,
-) -> Ordering {
+fn compare_priority(a: &Finding, b: &Finding, supersedes_closures: &SupersedesMap) -> Ordering {
     if a.rule_id != b.rule_id {
         if rule_supersedes(a, b, supersedes_closures) {
             return Ordering::Less;
@@ -268,35 +254,36 @@ const fn confidence_rank(c: Confidence) -> u8 {
     }
 }
 
-fn rule_supersedes(
-    winner: &Finding,
-    loser: &Finding,
-    supersedes_closures: &BTreeMap<String, BTreeSet<String>>,
-) -> bool {
+fn rule_supersedes(winner: &Finding, loser: &Finding, supersedes_closures: &SupersedesMap) -> bool {
     let Some(targets) = supersedes_closures.get(&winner.rule_id) else {
         return false;
     };
     targets.contains(&loser.rule_id) || loser.rule_aliases.iter().any(|al| targets.contains(al))
 }
 
-fn build_supersedes_closure(findings: &[Finding]) -> BTreeMap<String, BTreeSet<String>> {
-    let mut direct: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut alias_to_id: BTreeMap<String, String> = BTreeMap::new();
+fn build_supersedes_closure(findings: &[Finding]) -> SupersedesMap {
+    if findings.iter().all(|f| f.supersedes.is_empty()) {
+        return FxHashMap::default();
+    }
+    let mut direct: SupersedesMap = FxHashMap::default();
+    let mut alias_to_id: FxHashMap<String, String> = FxHashMap::default();
     for f in findings {
         alias_to_id.insert(f.rule_id.clone(), f.rule_id.clone());
         for al in &f.rule_aliases {
             alias_to_id.insert(al.clone(), f.rule_id.clone());
         }
-        direct
-            .entry(f.rule_id.clone())
-            .or_default()
-            .extend(f.supersedes.iter().cloned());
+        if !f.supersedes.is_empty() {
+            direct
+                .entry(f.rule_id.clone())
+                .or_default()
+                .extend(f.supersedes.iter().cloned());
+        }
     }
 
-    let mut closures = BTreeMap::new();
-    for rule_id in direct.keys() {
-        let mut visited = BTreeSet::new();
-        let mut stack: Vec<String> = direct.get(rule_id).into_iter().flatten().cloned().collect();
+    let mut closures = FxHashMap::default();
+    for (rule_id, direct_targets) in &direct {
+        let mut visited = FxHashSet::default();
+        let mut stack: Vec<String> = direct_targets.iter().cloned().collect();
         while let Some(next) = stack.pop() {
             if visited.insert(next.clone()) {
                 let canon = alias_to_id.get(&next).unwrap_or(&next);
@@ -325,6 +312,7 @@ mod tests {
         Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, SemverImpact,
     };
     use crate::syntax_adapter::{LineCol, SkeletonFlags};
+    use std::collections::BTreeSet;
 
     fn dummy_finding(
         id: &str,

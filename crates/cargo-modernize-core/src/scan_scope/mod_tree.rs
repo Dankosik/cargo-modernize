@@ -5,7 +5,7 @@ use super::runner::{BoundedRead, has_generated_marker_in_first_30_lines, read_bo
 use super::{MAX_FILE_BYTES, WorkspaceScanStats};
 use crate::context::{EnvTier, TargetKind, compact_attr_tokens, detect_crate_root_env_tier};
 use crate::fragments::{
-    FragmentSourceKind, FragmentStats, extract_fragments_from_tree_with_filter,
+    FragmentSourceKind, FragmentStats, FragmentTreeInput, extract_fragments_from_tree_with_filter,
 };
 use crate::scope::{ModuleScopeSummary, summarize_source_file_scopes};
 use crate::syntax_adapter::{
@@ -943,10 +943,12 @@ fn parse_discovery_file_inner(
         let mut seen_spans = FxHashSet::default();
         let mut frag_stats = FragmentStats::default();
         let frags = extract_fragments_from_tree_with_filter(
-            &parsed.root,
-            bom.body,
-            0,
-            edition,
+            FragmentTreeInput {
+                root: &parsed.root,
+                src: bom.body,
+                body_base: 0,
+                edition,
+            },
             &mut seen_spans,
             &mut frag_stats,
             false,

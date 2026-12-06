@@ -9,7 +9,9 @@ use crate::context::{
     FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
 };
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
-use crate::fragments::{FragmentExtractOpts, FragmentStats, is_allowlisted_control_flow_macro};
+use crate::fragments::{
+    FragmentExtractOpts, FragmentStats, FragmentTreeInput, is_allowlisted_control_flow_macro,
+};
 use crate::rule::{
     Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
 };
@@ -228,10 +230,12 @@ pub(crate) fn trace_rule_rejects_on_line(
     let mut seen_spans = rustc_hash::FxHashSet::default();
     let mut frag_stats = FragmentStats::default();
     for_each_nested_fragment_with_opts(
-        root,
-        bom.body,
-        0,
-        file_ctx.edition,
+        FragmentTreeInput {
+            root,
+            src: bom.body,
+            body_base: 0,
+            edition: file_ctx.edition,
+        },
         &mut seen_spans,
         &mut frag_stats,
         FragmentExtractOpts::default(),
@@ -736,15 +740,7 @@ fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
             }
         }
         SyntaxKind::MACRO_CALL => {
-            let mac_name = node
-                .children()
-                .find(|c| c.kind() == SyntaxKind::PATH)
-                .map(|p| {
-                    non_noise_tokens(&p)
-                        .map(|t| strip_raw_ident(t.text()).to_string())
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
+            let mac_name = macro_call_path_string(node).unwrap_or_default();
             if !is_allowlisted_control_flow_macro(&mac_name) {
                 return true;
             }
@@ -758,34 +754,21 @@ fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
         _ => {}
     }
 
-    match node.kind() {
-        SyntaxKind::FOR_EXPR => {
-            if let Some(fe) = crate::syntax_adapter::ast::ForExpr::cast(node.clone()) {
-                let body = fe.loop_body();
-                for child in node.children() {
-                    let child_in_loop =
-                        inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
-                    if check_control_flow_rec(&child, child_in_loop) {
-                        return true;
-                    }
-                }
-                return false;
+    if matches!(node.kind(), SyntaxKind::FOR_EXPR | SyntaxKind::WHILE_EXPR) {
+        let body = match node.kind() {
+            SyntaxKind::FOR_EXPR => crate::syntax_adapter::ast::ForExpr::cast(node.clone())
+                .and_then(|fe| fe.loop_body()),
+            SyntaxKind::WHILE_EXPR => crate::syntax_adapter::ast::WhileExpr::cast(node.clone())
+                .and_then(|we| we.loop_body()),
+            _ => None,
+        };
+        for child in node.children() {
+            let child_in_loop = inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
+            if check_control_flow_rec(&child, child_in_loop) {
+                return true;
             }
         }
-        SyntaxKind::WHILE_EXPR => {
-            if let Some(we) = crate::syntax_adapter::ast::WhileExpr::cast(node.clone()) {
-                let body = we.loop_body();
-                for child in node.children() {
-                    let child_in_loop =
-                        inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
-                    if check_control_flow_rec(&child, child_in_loop) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-        }
-        _ => {}
+        return false;
     }
 
     let next_in_loop = inside_loop || node.kind() == SyntaxKind::LOOP_EXPR;
@@ -847,8 +830,7 @@ fn macro_chain_allows_machine(
         let Some(outer_name) = macro_call_path_string(outer_host) else {
             return false;
         };
-        if !crate::fragments::is_allowlisted_pure_macro(&outer_name)
-            || !crate::fragments::is_qualified_machine_applicable_macro(&outer_name)
+        if !crate::fragments::is_qualified_machine_applicable_macro(&outer_name)
             || !crate::sugg::is_macro_root_unshadowed(
                 &outer_name,
                 outer_host,
@@ -866,8 +848,7 @@ fn macro_chain_allows_machine(
             let Some(mid_name) = macro_call_path_string(ih) else {
                 return false;
             };
-            if !crate::fragments::is_allowlisted_pure_macro(&mid_name)
-                || !crate::fragments::is_qualified_machine_applicable_macro(&mid_name)
+            if !crate::fragments::is_qualified_machine_applicable_macro(&mid_name)
                 || !crate::sugg::is_macro_root_unshadowed_with_prefix(
                     &mid_name,
                     anchor,
