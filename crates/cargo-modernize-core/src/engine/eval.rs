@@ -1,24 +1,27 @@
 //! AST traversal, per-emission gating, replacement post-validation,
 //! escaping control-flow checks, and `Applicability` classification.
 
-use super::{CoordMapper, DispatchEntry, DispatchTable, Finding, FindingOrigin};
+use super::{
+    CoordMapper, DispatchEntry, DispatchTable, Finding, FindingOrigin,
+    for_each_nested_fragment_with_opts,
+};
 use crate::context::{
     FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
 };
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
-use crate::fragments::is_allowlisted_control_flow_macro;
+use crate::fragments::{FragmentExtractOpts, FragmentStats, is_allowlisted_control_flow_macro};
 use crate::rule::{
     Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, VerifiedBy,
 };
 use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject};
-use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
+use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::sugg::validate_replacement;
 use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
     AstNode, GreenDecision, LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind,
-    SyntaxNode, call_expr_qualified_leaf_name_fast, macro_call_leaf_name_fast,
-    method_call_name_fast, non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
-    walk_green_matching,
+    SyntaxNode, Utf8BomText, WalkEvent, call_expr_qualified_leaf_name_fast,
+    macro_call_leaf_name_fast, method_call_name_fast, non_noise_tokens, scan_skeleton_flags,
+    strip_raw_ident, walk_green_matching,
 };
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -142,20 +145,130 @@ fn run_rule_on_node(
     }
 }
 
+/// Result of tracing a single AST rule's candidates and rejection notes on one source line.
+pub(crate) struct AstLineTrace {
+    pub candidate_count: usize,
+    pub rejects: Vec<(Range<usize>, String)>,
+}
+
+/// Inspects candidate AST nodes intersecting `line_range` across the main syntax tree and
+/// extracted macro/attribute fragments, running `rule` to capture `WhyReject` notes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_rule_rejects_on_line(
+    root: &SyntaxNode,
+    bom: Utf8BomText<'_>,
+    raw_text: &str,
+    line_index: &LineIndex,
+    line_range: Option<&Range<usize>>,
+    file_ctx: &FileContext,
+    rule: &CompiledRule,
+    parent_loader: &dyn ParentScopeLoader,
+) -> AstLineTrace {
+    let ext_parent_key = parent_loader
+        .has_external_parent(&file_ctx.display_path)
+        .then(|| file_ctx.display_path.clone());
+    let file_scope = summarize_source_file_scopes(root, &file_ctx.display_path, ext_parent_key);
+
+    let mut candidate_count = 0usize;
+    let mut rejects: Vec<(Range<usize>, String)> = Vec::new();
+
+    let mut eval_tree = |tree_root: &SyntaxNode, tree_text: &str, mapper: &CoordMapper<'_>| {
+        let mut candidates = Vec::new();
+        let mut depth = 0usize;
+        let mut preorder = tree_root.preorder();
+        while let Some(ev) = preorder.next() {
+            match ev {
+                WalkEvent::Enter(node) => {
+                    depth += 1;
+                    if depth > MAX_AST_DEPTH {
+                        preorder.skip_subtree();
+                        depth -= 1;
+                        continue;
+                    }
+                    if rule.spec.root_kinds.contains(&node.kind())
+                        && let Some((dr, _)) =
+                            mapper.map_tree_range_to_disk(node.text_range(), raw_text)
+                        && let Some(lr) = line_range
+                        && dr.start < lr.end
+                        && lr.start < dr.end
+                    {
+                        candidates.push(node);
+                    }
+                }
+                WalkEvent::Leave(_) => depth = depth.saturating_sub(1),
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        candidate_count += candidates.len();
+        let wctx = WhyEvalCtx {
+            raw_text,
+            tree_text,
+            line_index,
+            file_ctx,
+            edition: file_ctx.edition,
+            file_scope: &file_scope,
+            parent_loader,
+            coord: mapper,
+        };
+        for cand in &candidates {
+            let (_hits, node_rejects) = run_rule_on_node_for_why(rule, cand, &wctx);
+            for rej in node_rejects {
+                if let Some((dr, _)) = mapper.map_tree_range_to_disk(rej.tree_range, raw_text) {
+                    rejects.push((dr, rej.reason));
+                }
+            }
+        }
+    };
+
+    let main_coord = CoordMapper::Main { bom };
+    eval_tree(root, bom.body, &main_coord);
+
+    let mut seen_spans = rustc_hash::FxHashSet::default();
+    let mut frag_stats = FragmentStats::default();
+    for_each_nested_fragment_with_opts(
+        root,
+        bom.body,
+        0,
+        file_ctx.edition,
+        &mut seen_spans,
+        &mut frag_stats,
+        FragmentExtractOpts::default(),
+        &mut |frag| {
+            let frag_coord = CoordMapper::Fragment {
+                bom,
+                body_offset: frag.body_offset,
+                host_main_node: &frag.host_node,
+                intermediate_hosts: &frag.intermediate_hosts,
+                source_kind: &frag.source_kind,
+                inherited_in_const: frag.inherited_in_const,
+            };
+            let frag_tree_text = bom.body.get(frag.body_offset..).unwrap_or("");
+            eval_tree(&frag.root, frag_tree_text, &frag_coord);
+        },
+    );
+
+    AstLineTrace {
+        candidate_count,
+        rejects,
+    }
+}
+
 /// Borrowed evaluation context for `run_rule_on_node_for_why`.
-pub(crate) struct WhyEvalCtx<'a> {
-    pub raw_text: &'a str,
-    pub tree_text: &'a str,
-    pub line_index: &'a LineIndex,
-    pub file_ctx: &'a FileContext,
-    pub edition: RustEdition,
-    pub file_scope: &'a Arc<ModuleScopeSummary>,
-    pub parent_loader: &'a dyn ParentScopeLoader,
-    pub coord: &'a CoordMapper<'a>,
+struct WhyEvalCtx<'a> {
+    raw_text: &'a str,
+    tree_text: &'a str,
+    line_index: &'a LineIndex,
+    file_ctx: &'a FileContext,
+    edition: RustEdition,
+    file_scope: &'a Arc<ModuleScopeSummary>,
+    parent_loader: &'a dyn ParentScopeLoader,
+    coord: &'a CoordMapper<'a>,
 }
 
 /// Evaluates a single rule on a candidate node while capturing `WhyReject` notes (`cargo modernize why`).
-pub(crate) fn run_rule_on_node_for_why(
+fn run_rule_on_node_for_why(
     rule: &CompiledRule,
     node: &SyntaxNode,
     wctx: &WhyEvalCtx<'_>,

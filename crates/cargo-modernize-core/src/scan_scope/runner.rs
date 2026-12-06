@@ -952,11 +952,8 @@ fn evaluate_text_rules_into_worker(
         return;
     }
     let range_allowed = |byte_range: &Range<usize>| -> bool {
-        let Some(allowed) = restrict_to_ranges else {
-            return true;
-        };
-        let idx = allowed.partition_point(|lit| lit.start <= byte_range.start);
-        idx > 0 && byte_range.end <= allowed[idx - 1].end
+        restrict_to_ranges
+            .is_none_or(|allowed| crate::engine::range_in_sorted_spans(byte_range, allowed))
     };
 
     if !off_rules.is_empty() {

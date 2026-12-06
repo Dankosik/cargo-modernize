@@ -4,11 +4,10 @@ use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
 use crate::context::{EnvTier, FileContext, TargetKind, detect_crate_root_env_tier};
 use crate::engine::{
-    CoordMapper, FileTokenSummary, WhyEvalCtx, for_each_nested_fragment_with_opts,
-    run_rule_on_node_for_why, scan_file,
+    FileTokenSummary, ScanFileOptions, range_in_sorted_spans, scan_file, scan_file_dual,
+    trace_rule_rejects_on_line,
 };
 use crate::filters::extract_file_inline_keeps_excluding;
-use crate::fragments::{FragmentExtractOpts, FragmentStats};
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     ManifestDetector, ManifestRuleSpec, TargetManifestInput, scan_manifest_toml,
@@ -18,10 +17,8 @@ use crate::scan_scope::{
     BoundedRead, MAX_FILE_BYTES, SingleFileAttachment, attach_single_file_in_workspace,
     has_generated_marker_in_first_30_lines, read_bounded_utf8,
 };
-use crate::scope::{ParentScopeLoader, summarize_source_file_scopes};
-use crate::syntax_adapter::{
-    LineIndex, MAX_AST_DEPTH, RustEdition, SyntaxNode, Utf8BomText, WalkEvent, parse_source_file,
-};
+use crate::scope::ParentScopeLoader;
+use crate::syntax_adapter::{LineIndex, RustEdition, Utf8BomText, parse_source_file};
 use crate::text_rules::{CompiledTextRule, is_hard_excluded_from_text_rules, scan_text_file};
 use crate::workspace::{DiscoveryOptions, WorkspaceModel};
 use std::collections::{BTreeMap, BTreeSet};
@@ -296,6 +293,26 @@ pub fn explain_why_not_matched(
     Ok(out)
 }
 
+fn write_version_gate_reject(
+    out: &mut String,
+    rule_id: &str,
+    since: RustMinorVersion,
+    effective_msrv: RustMinorVersion,
+) {
+    let _ = writeln!(
+        out,
+        "Result: rejected by version gate — rule `{rule_id}` requires Rust >= {since}, but effective MSRV is Rust {effective_msrv}."
+    );
+}
+
+fn write_edition_gate_reject(out: &mut String, rule_id: &str, req_ed: RustEdition, found_ed: &str) {
+    let _ = writeln!(
+        out,
+        "Result: rejected by edition gate — rule `{rule_id}` requires edition >= {}, found {found_ed}.",
+        req_ed.as_str()
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn trace_manifest_rule_why(
     out: &mut String,
@@ -367,23 +384,18 @@ fn trace_manifest_rule_why(
     );
 
     if merged_msrv < rule.since {
-        let _ = writeln!(
-            out,
-            "Result: rejected by version gate — rule `{}` requires Rust >= {}, but effective MSRV is Rust {merged_msrv}.",
-            rule.id, rule.since
-        );
+        write_version_gate_reject(out, &rule.id, rule.since, merged_msrv);
         return;
     }
 
     if let Some(req_ed) = rule.edition
         && effective_edition.is_none_or(|ed| ed < req_ed)
     {
-        let _ = writeln!(
+        write_edition_gate_reject(
             out,
-            "Result: rejected by edition gate — rule `{}` requires edition >= {}, found {}.",
-            rule.id,
-            req_ed.as_str(),
-            effective_edition.map_or("none (virtual workspace)", RustEdition::as_str)
+            &rule.id,
+            req_ed,
+            effective_edition.map_or("none (virtual workspace)", RustEdition::as_str),
         );
         return;
     }
@@ -566,22 +578,17 @@ fn trace_text_rule_why(
         return;
     }
     if effective_msrv < rule.spec.since {
-        let _ = writeln!(
-            out,
-            "Result: rejected by version gate — rule `{}` requires Rust >= {}, but effective MSRV is Rust {effective_msrv}.",
-            rule.spec.id, rule.spec.since
-        );
+        write_version_gate_reject(out, &rule.spec.id, rule.spec.since, effective_msrv);
         return;
     }
     if let Some(req_ed) = rule.spec.edition
         && effective_edition.is_none_or(|ed| ed < req_ed)
     {
-        let _ = writeln!(
+        write_edition_gate_reject(
             out,
-            "Result: rejected by edition gate — rule `{}` requires edition >= {}, found {}.",
-            rule.spec.id,
-            req_ed.as_str(),
-            effective_edition.map_or("unknown", RustEdition::as_str)
+            &rule.spec.id,
+            req_ed,
+            effective_edition.map_or("unknown", RustEdition::as_str),
         );
         return;
     }
@@ -605,15 +612,12 @@ fn trace_text_rule_why(
             effective_edition.unwrap_or(RustEdition::Edition2024),
         );
         let summary = FileTokenSummary::from_root(&parsed.root);
-        let lit_ranges: Vec<_> = summary
-            .string_token_ranges
+        let lit_ranges = summary.string_literal_disk_ranges(bom);
+        if let Some(hit) = line_hits
             .iter()
-            .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
-            .collect();
-        if let Some(hit) = line_hits.iter().copied().find(|h| {
-            let idx = lit_ranges.partition_point(|lit| lit.start <= h.byte_range.start);
-            idx > 0 && h.byte_range.end <= lit_ranges[idx - 1].end
-        }) {
+            .copied()
+            .find(|h| range_in_sorted_spans(&h.byte_range, &lit_ranges))
+        {
             let _ = writeln!(
                 out,
                 "Result: text rule `{}` MATCHED on line {} (`{}`).",
@@ -665,6 +669,8 @@ fn trace_ast_rule_why(
         return;
     }
 
+    let bom = Utf8BomText::new(raw_text);
+    let mut standalone_parsed = None;
     let (file_ctx, rel_path, pkg_dir_opt, scope_cache_holder): (
         FileContext,
         String,
@@ -698,9 +704,9 @@ fn trace_ast_rule_why(
                 .assume_rust_version
                 .unwrap_or_else(|| catalog.max_covered());
             let edition = RustEdition::Edition2024;
-            let bom = Utf8BomText::new(raw_text);
             let parsed = parse_source_file(bom.body, edition);
             let (env_tier, _) = detect_crate_root_env_tier(&parsed.root, TargetKind::Lib);
+            standalone_parsed = Some(parsed);
             let mut fc = FileContext::default_for_tests(msrv, edition);
             fc.display_path = canon_file.to_string_lossy().to_string();
             fc.env_tier = env_tier;
@@ -769,26 +775,15 @@ fn trace_ast_rule_why(
     if let Some(min_ed) = meta.edition
         && file_ctx.edition < min_ed
     {
-        let _ = writeln!(
-            out,
-            "Result: rejected by edition gate — rule `{}` requires edition >= {}, found {}.",
-            meta.id,
-            min_ed.as_str(),
-            file_ctx.edition.as_str()
-        );
+        write_edition_gate_reject(out, &meta.id, min_ed, file_ctx.edition.as_str());
         return;
     }
 
     // Gate 4: File-level MSRV gate
-    let bom = Utf8BomText::new(raw_text);
-    let parsed = parse_source_file(bom.body, file_ctx.edition);
+    let parsed = standalone_parsed.unwrap_or_else(|| parse_source_file(bom.body, file_ctx.edition));
     let max_tree_msrv = file_ctx.max_possible_msrv_in_tree(&parsed.root);
     if max_tree_msrv < meta.since {
-        let _ = writeln!(
-            out,
-            "Result: rejected by version gate — rule `{}` requires Rust >= {}, but effective MSRV is Rust {}.",
-            meta.id, meta.since, file_ctx.msrv
-        );
+        write_version_gate_reject(out, &meta.id, meta.since, file_ctx.msrv);
         return;
     }
 
@@ -820,11 +815,7 @@ fn trace_ast_rule_why(
 
     // Gate 6: Run real scan on file and check if rule actually matched at `loc.line` (or was inline-kept).
     let summary = FileTokenSummary::from_root(&parsed.root);
-    let string_literal_disk_ranges: Vec<std::ops::Range<usize>> = summary
-        .string_token_ranges
-        .iter()
-        .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
-        .collect();
+    let string_literal_disk_ranges = summary.string_literal_disk_ranges(bom);
     let scan = scan_file(
         raw_text,
         &file_ctx,
@@ -883,7 +874,7 @@ fn trace_ast_rule_why(
             );
         } else {
             // Check whether a higher-priority active rule suppresses this finding in a full-catalog scan.
-            let active_rules: Vec<CompiledRule> = catalog
+            let active_rules: Vec<&CompiledRule> = catalog
                 .ast_rules
                 .iter()
                 .filter(|r| {
@@ -903,15 +894,22 @@ fn trace_ast_rule_why(
                             },
                         )
                 })
-                .cloned()
                 .collect();
-            let full_scan = scan_file(raw_text, &file_ctx, &active_rules, parent_loader);
+            let full_scan = scan_file_dual(
+                raw_text,
+                &file_ctx,
+                &active_rules,
+                &[],
+                parent_loader,
+                ScanFileOptions::default(),
+                false,
+            );
             let survived = full_scan
-                .findings
+                .active_findings
                 .iter()
                 .any(|f| f.rule_id == meta.id && f.byte_range == hit.byte_range);
             if !survived
-                && let Some(winner) = full_scan.findings.iter().find(|f| {
+                && let Some(winner) = full_scan.active_findings.iter().find(|f| {
                     f.rule_id != meta.id
                         && f.byte_range.start < hit.byte_range.end
                         && hit.byte_range.start < f.byte_range.end
@@ -931,13 +929,9 @@ fn trace_ast_rule_why(
                 );
                 return;
             }
-            let app_tag = match hit.applicability {
-                Some(Applicability::MachineApplicable) => "MachineApplicable",
-                Some(Applicability::MaybeIncorrect) => "MaybeIncorrect",
-                Some(Applicability::HasPlaceholders) => "HasPlaceholders",
-                Some(Applicability::Unspecified) => "Unspecified",
-                None => "DiagnosticOnly",
-            };
+            let app_tag = hit
+                .applicability
+                .map_or("DiagnosticOnly", Applicability::as_str);
             let repl_desc = hit
                 .suggested_replacement
                 .as_deref()
@@ -1001,119 +995,21 @@ fn trace_ast_rule_why(
     }
 
     // Gate 8: Inspect AST nodes intersecting `loc.line` across BOTH the main syntax tree and
-    // extracted macro/attribute fragments, running `run_rule_on_node_for_why` to capture explicit
-    // `ctx.reject(...)` reasons and path-resolution provenance!
+    // extracted macro/attribute fragments via the shared engine tracer.
     let line_index = LineIndex::new(raw_text);
     let line_range = line_index.line_content_range(raw_text, loc.line);
-    let ext_parent_key = parent_loader
-        .has_external_parent(&file_ctx.display_path)
-        .then(|| file_ctx.display_path.clone());
-    let file_scope =
-        summarize_source_file_scopes(&parsed.root, &file_ctx.display_path, ext_parent_key);
-    let coord = CoordMapper::Main { bom };
-
-    let mut candidate_count = 0usize;
-    let mut all_rejects: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-
-    let collect_matching_nodes =
-        |tree_root: &SyntaxNode, mapper: &CoordMapper<'_>, out_nodes: &mut Vec<SyntaxNode>| {
-            let mut depth = 0usize;
-            let mut preorder = tree_root.preorder();
-            while let Some(ev) = preorder.next() {
-                match ev {
-                    WalkEvent::Enter(node) => {
-                        depth += 1;
-                        if depth > MAX_AST_DEPTH {
-                            preorder.skip_subtree();
-                            depth -= 1;
-                            continue;
-                        }
-                        if rule.spec.root_kinds.contains(&node.kind())
-                            && let Some((dr, _)) =
-                                mapper.map_tree_range_to_disk(node.text_range(), raw_text)
-                            && let Some(ref lr) = line_range
-                            && dr.start < lr.end
-                            && lr.start < dr.end
-                        {
-                            out_nodes.push(node);
-                        }
-                    }
-                    WalkEvent::Leave(_) => depth = depth.saturating_sub(1),
-                }
-            }
-        };
-
-    let mut main_candidates = Vec::new();
-    collect_matching_nodes(&parsed.root, &coord, &mut main_candidates);
-    candidate_count += main_candidates.len();
-    let main_wctx = WhyEvalCtx {
-        raw_text,
-        tree_text: bom.body,
-        line_index: &line_index,
-        file_ctx: &file_ctx,
-        edition: file_ctx.edition,
-        file_scope: &file_scope,
-        parent_loader,
-        coord: &coord,
-    };
-    for cand in &main_candidates {
-        let (_hits, rejects) = run_rule_on_node_for_why(rule, cand, &main_wctx);
-        for rej in rejects {
-            if let Some((dr, _)) = coord.map_tree_range_to_disk(rej.tree_range, raw_text) {
-                all_rejects.push((dr, rej.reason));
-            }
-        }
-    }
-
-    // Also inspect macro/attribute fragments overlapping `loc.line` (e.g. `proptest!`, `assert_matches!`, `tokio::select!`).
-    let mut seen_spans = rustc_hash::FxHashSet::default();
-    let mut frag_stats = FragmentStats::default();
-    for_each_nested_fragment_with_opts(
+    let trace = trace_rule_rejects_on_line(
         &parsed.root,
-        bom.body,
-        0,
-        file_ctx.edition,
-        &mut seen_spans,
-        &mut frag_stats,
-        FragmentExtractOpts::default(),
-        &mut |frag| {
-            let frag_coord = CoordMapper::Fragment {
-                bom,
-                body_offset: frag.body_offset,
-                host_main_node: &frag.host_node,
-                intermediate_hosts: &frag.intermediate_hosts,
-                source_kind: &frag.source_kind,
-                inherited_in_const: frag.inherited_in_const,
-            };
-            let mut frag_candidates = Vec::new();
-            collect_matching_nodes(&frag.root, &frag_coord, &mut frag_candidates);
-            if frag_candidates.is_empty() {
-                return;
-            }
-            candidate_count += frag_candidates.len();
-            let frag_tree_text = bom.body.get(frag.body_offset..).unwrap_or("");
-            let frag_wctx = WhyEvalCtx {
-                raw_text,
-                tree_text: frag_tree_text,
-                line_index: &line_index,
-                file_ctx: &file_ctx,
-                edition: file_ctx.edition,
-                file_scope: &file_scope,
-                parent_loader,
-                coord: &frag_coord,
-            };
-            for cand in &frag_candidates {
-                let (_hits, rejects) = run_rule_on_node_for_why(rule, cand, &frag_wctx);
-                for rej in rejects {
-                    if let Some((dr, _)) =
-                        frag_coord.map_tree_range_to_disk(rej.tree_range, raw_text)
-                    {
-                        all_rejects.push((dr, rej.reason));
-                    }
-                }
-            }
-        },
+        bom,
+        raw_text,
+        &line_index,
+        line_range.as_ref(),
+        &file_ctx,
+        rule,
+        parent_loader,
     );
+    let candidate_count = trace.candidate_count;
+    let all_rejects = trace.rejects;
 
     if candidate_count == 0 {
         let expected_kinds: Vec<String> = rule

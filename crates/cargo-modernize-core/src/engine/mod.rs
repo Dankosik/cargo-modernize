@@ -6,7 +6,7 @@ mod coord;
 mod eval;
 
 pub(crate) use coord::CoordMapper;
-pub(crate) use eval::{WhyEvalCtx, run_rule_on_node_for_why, subtree_has_escaping_control_flow};
+pub(crate) use eval::{subtree_has_escaping_control_flow, trace_rule_rejects_on_line};
 
 use eval::{TreeScanEnv, scan_syntax_tree};
 
@@ -286,12 +286,8 @@ pub(crate) fn scan_file_dual(
         .filter(|r| is_rule_target_eligible(r))
         .collect();
 
-    let string_literal_disk_ranges: Vec<Range<usize>> = if collect_string_ranges {
-        main_token_summary
-            .string_token_ranges
-            .iter()
-            .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
-            .collect()
+    let string_literal_disk_ranges = if collect_string_ranges {
+        main_token_summary.string_literal_disk_ranges(bom)
     } else {
         Vec::new()
     };
@@ -817,7 +813,7 @@ fn downgrade_collective_unused_imports(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn for_each_nested_fragment_with_opts(
+pub(super) fn for_each_nested_fragment_with_opts(
     root: &SyntaxNode,
     src: &str,
     base_offset: usize,
@@ -1057,6 +1053,20 @@ impl FileTokenSummary {
         let cf = compiled_detector_filter(spec);
         self.passes_compiled_filter(&cf, target_kind)
     }
+
+    pub(crate) fn string_literal_disk_ranges(&self, bom: Utf8BomText<'_>) -> Vec<Range<usize>> {
+        self.string_token_ranges
+            .iter()
+            .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
+            .collect()
+    }
+}
+
+/// Returns `true` when `range` lies completely within one of the sorted, non-overlapping `spans`.
+#[inline]
+pub(crate) fn range_in_sorted_spans(range: &Range<usize>, spans: &[Range<usize>]) -> bool {
+    let idx = spans.partition_point(|s| s.start <= range.start);
+    idx > 0 && range.end <= spans[idx - 1].end
 }
 
 #[derive(Clone, Copy)]
