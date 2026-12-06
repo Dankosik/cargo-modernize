@@ -9,7 +9,7 @@ use crate::fragments::{
 };
 use crate::scope::{ModuleScopeSummary, summarize_source_file_scopes};
 use crate::syntax_adapter::{
-    GreenDecision, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText,
+    GreenDecision, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText, ast_utils,
     parse_source_file, parse_string_token_value, strip_raw_ident, walk_green_matching,
 };
 use rustc_hash::FxHashSet;
@@ -41,6 +41,20 @@ pub(super) struct ParsedDiscoveryFile {
 }
 
 impl ParsedDiscoveryFile {
+    fn non_root_fast(is_generated: bool, mod_edges: Vec<ModEdge>) -> Self {
+        Self {
+            is_generated,
+            parsed_as_crate_root: false,
+            mod_edges,
+            included_paths: Vec::new(),
+            root_lib_env: (EnvTier::Std, true),
+            prefer_core_from_attrs: false,
+            unconditional_root_lints: Vec::new(),
+            root_inner_attrs: Vec::new(),
+            precomputed_scope: None,
+        }
+    }
+
     pub(super) fn env_for_target_kind(&self, tk: TargetKind) -> (EnvTier, bool) {
         if matches!(
             tk,
@@ -113,42 +127,214 @@ pub(super) fn parse_discovery_file_from_disk(
     ))
 }
 
-/// Skips ASCII whitespace, `//` line comments, and nested `/* ... */` block comments starting at `pos`.
-#[inline]
-fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
-    let len = bytes.len();
-    while pos < len {
-        match bytes[pos] {
-            b' ' | b'\t' | b'\r' | b'\n' => pos += 1,
-            b'/' if pos + 1 < len && bytes[pos + 1] == b'/' => {
-                pos += 2;
-                match bytes[pos..].iter().position(|&c| c == b'\n') {
-                    Some(off) => pos += off + 1,
-                    None => return len,
-                }
-            }
-            b'/' if pos + 1 < len && bytes[pos + 1] == b'*' => {
-                pos += 2;
-                let mut depth = 1usize;
-                while pos + 1 < len && depth > 0 {
-                    if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
-                        depth += 1;
-                        pos += 2;
-                    } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
-                        depth -= 1;
-                        pos += 2;
-                    } else {
-                        pos += 1;
-                    }
-                }
-                if depth > 0 {
-                    return len;
-                }
-            }
-            _ => break,
+/// How `RustByteCursor` handles unclosed block comments and string literals.
+#[derive(Clone, Copy)]
+enum Unclosed {
+    /// Treat unclosed comments/strings as reaching EOF (`skip_ws_and_comments`, `may_contain_mod_or_include`).
+    ToEof,
+    /// Return `None` on unclosed tokens so the caller falls back to full AST parsing.
+    Fail,
+}
+
+/// Zero-allocation lexical cursor over Rust source bytes shared by discovery pre-scanners.
+struct RustByteCursor<'a> {
+    body: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> RustByteCursor<'a> {
+    #[inline]
+    fn new(body: &'a str) -> Self {
+        Self::at(body, 0)
+    }
+
+    #[inline]
+    fn at(body: &'a str, pos: usize) -> Self {
+        Self {
+            body,
+            bytes: body.as_bytes(),
+            pos,
         }
     }
-    pos
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    #[inline]
+    fn peek_at(&self, delta: usize) -> Option<u8> {
+        self.bytes.get(self.pos + delta).copied()
+    }
+
+    #[inline]
+    fn skip_line_comment(&mut self) {
+        self.pos += 2;
+        match self.bytes[self.pos..].iter().position(|&c| c == b'\n') {
+            Some(off) => self.pos += off + 1,
+            None => self.pos = self.bytes.len(),
+        }
+    }
+
+    #[inline]
+    fn skip_block_comment(&mut self, unclosed: Unclosed) -> Option<()> {
+        let len = self.bytes.len();
+        self.pos += 2;
+        let mut depth = 1usize;
+        while self.pos + 1 < len && depth > 0 {
+            if self.bytes[self.pos] == b'/' && self.bytes[self.pos + 1] == b'*' {
+                depth += 1;
+                self.pos += 2;
+            } else if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
+                depth -= 1;
+                self.pos += 2;
+            } else {
+                self.pos += 1;
+            }
+        }
+        if depth > 0 {
+            match unclosed {
+                Unclosed::ToEof => self.pos = len,
+                Unclosed::Fail => return None,
+            }
+        }
+        Some(())
+    }
+
+    /// Consumes `// ...` or nested `/* ... */` at `self.pos`. Returns `Some(true)` if a comment
+    /// was skipped, `Some(false)` if not at a comment, or `None` on unclosed `/*` under `Unclosed::Fail`.
+    #[inline]
+    fn try_skip_comment(&mut self, unclosed: Unclosed) -> Option<bool> {
+        if self.peek() != Some(b'/') {
+            return Some(false);
+        }
+        match self.peek_at(1) {
+            Some(b'/') => {
+                self.skip_line_comment();
+                Some(true)
+            }
+            Some(b'*') => {
+                self.skip_block_comment(unclosed)?;
+                Some(true)
+            }
+            _ => Some(false),
+        }
+    }
+
+    /// Returns the first byte offset at or after `start` that is neither ASCII whitespace nor a comment.
+    #[inline]
+    fn ws_and_comments_end(&self, start: usize) -> usize {
+        let mut c = Self::at(self.body, start);
+        while let Some(b) = c.peek() {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                c.pos += 1;
+            } else if c.try_skip_comment(Unclosed::ToEof) == Some(true) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        c.pos
+    }
+
+    /// Consumes a quoted string (`"..."`), raw string (`r#*"..."#*`, `br#*"..."#*`, `cr#*"..."#*`),
+    /// byte/c string (`b"..."`, `c"..."`), or char/byte/lifetime tick (`'...'`, `b'...'`) at `self.pos`.
+    #[inline]
+    fn try_skip_literal(&mut self, unclosed: Unclosed) -> Option<bool> {
+        let b = self.peek()?;
+        match b {
+            b'"' => {
+                self.advance_quoted_string(self.pos, unclosed)?;
+                Some(true)
+            }
+            b'\'' => {
+                self.pos = skip_char_literal_or_tick(self.body, self.bytes, self.pos);
+                Some(true)
+            }
+            b'r' | b'b' | b'c' => {
+                if let Some(raw_res) = try_skip_raw_string(self.bytes, self.pos) {
+                    match raw_res {
+                        Some(next) => self.pos = next,
+                        None => match unclosed {
+                            Unclosed::ToEof => self.pos = self.bytes.len(),
+                            Unclosed::Fail => return None,
+                        },
+                    }
+                    return Some(true);
+                }
+                if (b == b'b' || b == b'c') && self.peek_at(1) == Some(b'"') {
+                    self.advance_quoted_string(self.pos + 1, unclosed)?;
+                    return Some(true);
+                }
+                if b == b'b' && self.peek_at(1) == Some(b'\'') {
+                    self.pos = skip_char_literal_or_tick(self.body, self.bytes, self.pos + 1);
+                    return Some(true);
+                }
+                Some(false)
+            }
+            _ => Some(false),
+        }
+    }
+
+    #[inline]
+    fn advance_quoted_string(&mut self, quote_pos: usize, unclosed: Unclosed) -> Option<()> {
+        match skip_quoted_string(self.bytes, quote_pos) {
+            Some(next) => {
+                self.pos = next;
+                Some(())
+            }
+            None => match unclosed {
+                Unclosed::ToEof => {
+                    self.pos = self.bytes.len();
+                    Some(())
+                }
+                Unclosed::Fail => None,
+            },
+        }
+    }
+
+    #[inline]
+    fn try_scan_ascii_raw_ident(&mut self) -> Option<&'a str> {
+        if self.peek() == Some(b'r')
+            && self.peek_at(1) == Some(b'#')
+            && self
+                .peek_at(2)
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        {
+            self.pos += 2;
+            Some(self.scan_ascii_ident())
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn scan_ascii_ident(&mut self) -> &'a str {
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_alphanumeric() || self.bytes[self.pos] == b'_')
+        {
+            self.pos += 1;
+        }
+        &self.body[start..self.pos]
+    }
+
+    #[inline]
+    fn scan_utf8_ident(&mut self) -> &'a [u8] {
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.bytes.len() {
+            let nb = self.bytes[self.pos];
+            if nb.is_ascii_alphanumeric() || nb == b'_' || nb >= 0x80 {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        &self.bytes[start..self.pos]
+    }
 }
 
 /// Advances past a `"`-delimited string literal starting at `quote_pos`. Returns `None` if unclosed.
@@ -259,122 +445,64 @@ pub(super) fn may_contain_mod_or_include(body: &str) -> bool {
     if !body.contains("mod") && !body.contains("include") {
         return false;
     }
-    let bytes = body.as_bytes();
-    let len = bytes.len();
-    let mut i = 0usize;
+    let mut cur = RustByteCursor::new(body);
+    let len = cur.bytes.len();
 
-    while i < len {
-        let b = bytes[i];
-        match b {
-            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
-                i += 2;
-                match bytes[i..].iter().position(|&c| c == b'\n') {
-                    Some(off) => i += off + 1,
-                    None => break,
-                }
-            }
-            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
-                i += 2;
-                let mut depth = 1usize;
-                while i + 1 < len && depth > 0 {
-                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                        depth += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if depth > 0 {
-                    break;
-                }
-            }
-            b'"' => match skip_quoted_string(bytes, i) {
-                Some(next) => i = next,
-                None => break,
-            },
-            b'\'' => {
-                i = skip_char_literal_or_tick(body, bytes, i);
-            }
-            b if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 => {
-                if let Some(raw_res) = try_skip_raw_string(bytes, i) {
-                    match raw_res {
-                        Some(next) => {
-                            i = next;
-                            continue;
-                        }
-                        None => break,
-                    }
-                }
-                // Check `b"..."`, `c"..."`, `b'...'` prefixes before identifier scan.
-                if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
-                    i += 1;
+    while let Some(b) = cur.peek() {
+        if cur.try_skip_comment(Unclosed::ToEof) == Some(true)
+            || cur.try_skip_literal(Unclosed::ToEof) == Some(true)
+        {
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 {
+            let start = cur.pos;
+            let word = cur.scan_utf8_ident();
+            if word == b"mod" {
+                // `r#mod` is an identifier, not the `mod` keyword (but `var#mod` is not `r#mod`).
+                if start >= 2
+                    && &cur.bytes[start - 2..start] == b"r#"
+                    && (start == 2
+                        || !(cur.bytes[start - 3].is_ascii_alphanumeric()
+                            || cur.bytes[start - 3] == b'_'
+                            || cur.bytes[start - 3] >= 0x80))
+                {
                     continue;
                 }
-                if b == b'b' && bytes.get(i + 1) == Some(&b'\'') {
-                    i += 1;
-                    continue;
+                // Skip inline `mod <ident> { ... }` (e.g. `#[cfg(test)] mod tests { ... }`)
+                // while continuing to scan inside its body for any nested out-of-line `mod child;`.
+                let mut p = cur.ws_and_comments_end(cur.pos);
+                if p + 2 <= len && &cur.bytes[p..p + 2] == b"r#" {
+                    p += 2;
                 }
-
-                let start = i;
-                i += 1;
-                while i < len {
-                    let nb = bytes[i];
-                    if nb.is_ascii_alphanumeric() || nb == b'_' || nb >= 0x80 {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let word = &bytes[start..i];
-                if word == b"mod" {
-                    // `r#mod` is an identifier, not the `mod` keyword (but `var#mod` is not `r#mod`).
-                    if start >= 2
-                        && &bytes[start - 2..start] == b"r#"
-                        && (start == 2
-                            || !(bytes[start - 3].is_ascii_alphanumeric()
-                                || bytes[start - 3] == b'_'
-                                || bytes[start - 3] >= 0x80))
-                    {
-                        continue;
-                    }
-                    // Skip inline `mod <ident> { ... }` (e.g. `#[cfg(test)] mod tests { ... }`)
-                    // while continuing to scan inside its body for any nested out-of-line `mod child;`.
-                    let mut p = skip_ws_and_comments(bytes, i);
-                    if p + 2 <= len && &bytes[p..p + 2] == b"r#" {
-                        p += 2;
-                    }
-                    if p < len
-                        && (bytes[p].is_ascii_alphabetic() || bytes[p] == b'_' || bytes[p] >= 0x80)
+                if p < len
+                    && (cur.bytes[p].is_ascii_alphabetic()
+                        || cur.bytes[p] == b'_'
+                        || cur.bytes[p] >= 0x80)
+                {
+                    p += 1;
+                    while p < len
+                        && (cur.bytes[p].is_ascii_alphanumeric()
+                            || cur.bytes[p] == b'_'
+                            || cur.bytes[p] >= 0x80)
                     {
                         p += 1;
-                        while p < len
-                            && (bytes[p].is_ascii_alphanumeric()
-                                || bytes[p] == b'_'
-                                || bytes[p] >= 0x80)
-                        {
-                            p += 1;
-                        }
-                        let after_name = skip_ws_and_comments(bytes, p);
-                        if bytes.get(after_name) == Some(&b'{') {
-                            i = after_name + 1;
-                            continue;
-                        }
                     }
+                    let after_name = cur.ws_and_comments_end(p);
+                    if cur.bytes.get(after_name) == Some(&b'{') {
+                        cur.pos = after_name + 1;
+                        continue;
+                    }
+                }
+                return true;
+            }
+            if word == b"include" {
+                let after = cur.ws_and_comments_end(cur.pos);
+                if cur.bytes.get(after) == Some(&b'!') {
                     return true;
                 }
-                if word == b"include" {
-                    let after = skip_ws_and_comments(bytes, i);
-                    if bytes.get(after) == Some(&b'!') {
-                        return true;
-                    }
-                }
             }
-            _ => {
-                i += 1;
-            }
+        } else {
+            cur.pos += 1;
         }
     }
     false
@@ -382,171 +510,95 @@ pub(super) fn may_contain_mod_or_include(body: &str) -> bool {
 
 /// Advances past a `[...]` bracket group starting at `open_bracket` (skipping nested brackets,
 /// strings, char literals, and comments). Returns the byte index just after the matching `]`.
-fn skip_bracket_group(body: &str, bytes: &[u8], open_bracket: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = open_bracket + 1;
+fn skip_bracket_group(body: &str, open_bracket: usize) -> Option<usize> {
+    let mut cur = RustByteCursor::at(body, open_bracket + 1);
     let mut depth = 1usize;
-    while i < len && depth > 0 {
-        match bytes[i] {
-            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
-                i += 2;
-                i += bytes[i..].iter().position(|&c| c == b'\n')? + 1;
-            }
-            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
-                i += 2;
-                let mut cd = 1usize;
-                while i + 1 < len && cd > 0 {
-                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                        cd += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        cd -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if cd > 0 {
-                    return None;
-                }
-            }
-            b'"' => i = skip_quoted_string(bytes, i)?,
-            b'\'' => i = skip_char_literal_or_tick(body, bytes, i),
+    while depth > 0 {
+        let Some(b) = cur.peek() else {
+            break;
+        };
+        if cur.try_skip_comment(Unclosed::Fail)? || cur.try_skip_literal(Unclosed::Fail)? {
+            continue;
+        }
+        match b {
             b if b.is_ascii_alphabetic() || b == b'_' => {
-                if let Some(raw_res) = try_skip_raw_string(bytes, i) {
-                    i = raw_res?;
-                    continue;
-                }
-                if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
-                    i = skip_quoted_string(bytes, i + 1)?;
-                    continue;
-                }
-                if b == b'b' && bytes.get(i + 1) == Some(&b'\'') {
-                    i = skip_char_literal_or_tick(body, bytes, i + 1);
-                    continue;
-                }
-                i += 1;
-                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
+                cur.scan_ascii_ident();
             }
             b'[' => {
                 depth += 1;
-                i += 1;
+                cur.pos += 1;
             }
             b']' => {
                 depth -= 1;
-                i += 1;
+                cur.pos += 1;
             }
-            _ => i += 1,
+            _ => cur.pos += 1,
         }
     }
-    (depth == 0).then_some(i)
+    (depth == 0).then_some(cur.pos)
 }
 
 /// Compacts an attribute slice (`#[...]` / `#![...]`) identically to `compact_attr_tokens`,
 /// returning `None` if `reject_path_ident` is true and a `path` identifier appears (so `#[path]` /
 /// `#[cfg_attr(..., path = "...")]` fall back to full AST parsing) or on non-ASCII/unclosed tokens.
 fn compact_lexed_attr(slice: &str, reject_path_ident: bool) -> Option<String> {
-    let bytes = slice.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0usize;
-    while i < len {
-        let b = bytes[i];
-        match b {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
-            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
-                i += 2;
-                match bytes[i..].iter().position(|&c| c == b'\n') {
-                    Some(off) => i += off + 1,
-                    None => break,
-                }
+    let mut cur = RustByteCursor::new(slice);
+    let mut out = String::with_capacity(slice.len());
+    while let Some(b) = cur.peek() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            cur.pos += 1;
+            continue;
+        }
+        if cur.try_skip_comment(Unclosed::Fail)? {
+            continue;
+        }
+        let start = cur.pos;
+        if cur.try_skip_literal(Unclosed::Fail)? {
+            out.push_str(&slice[start..cur.pos]);
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let ident = cur
+                .try_scan_ascii_raw_ident()
+                .unwrap_or_else(|| cur.scan_ascii_ident());
+            if reject_path_ident && ident == "path" {
+                return None;
             }
-            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
-                i += 2;
-                let mut cd = 1usize;
-                while i + 1 < len && cd > 0 {
-                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                        cd += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        cd -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if cd > 0 {
-                    return None;
-                }
-            }
-            b'"' => {
-                let next = skip_quoted_string(bytes, i)?;
-                out.push_str(&slice[i..next]);
-                i = next;
-            }
-            b'\'' => {
-                let next = skip_char_literal_or_tick(slice, bytes, i);
-                out.push_str(&slice[i..next]);
-                i = next;
-            }
-            b if b.is_ascii_alphabetic() || b == b'_' => {
-                if let Some(raw_res) = try_skip_raw_string(bytes, i) {
-                    let next = raw_res?;
-                    out.push_str(&slice[i..next]);
-                    i = next;
-                    continue;
-                }
-                if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
-                    let next = skip_quoted_string(bytes, i + 1)?;
-                    out.push_str(&slice[i..next]);
-                    i = next;
-                    continue;
-                }
-                if b == b'b' && bytes.get(i + 1) == Some(&b'\'') {
-                    let next = skip_char_literal_or_tick(slice, bytes, i + 1);
-                    out.push_str(&slice[i..next]);
-                    i = next;
-                    continue;
-                }
-                if b == b'r'
-                    && bytes.get(i + 1) == Some(&b'#')
-                    && bytes
-                        .get(i + 2)
-                        .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_')
-                {
-                    let start = i + 2;
-                    i = start + 1;
-                    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                        i += 1;
-                    }
-                    let ident = &slice[start..i];
-                    if reject_path_ident && ident == "path" {
-                        return None;
-                    }
-                    out.push_str(ident);
-                    continue;
-                }
-                let start = i;
-                i += 1;
-                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                let ident = &slice[start..i];
-                if reject_path_ident && ident == "path" {
-                    return None;
-                }
-                out.push_str(ident);
-            }
-            b if b < 0x80 => {
-                out.push(b as char);
-                i += 1;
-            }
-            _ => return None,
+            out.push_str(ident);
+        } else if b < 0x80 {
+            out.push(b as char);
+            cur.pos += 1;
+        } else {
+            return None;
         }
     }
     Some(out)
+}
+
+struct ModItemPrefixState {
+    mod_prefix_ok: bool,
+    saw_pub: bool,
+    saw_pub_paren: bool,
+    pending_outer_attrs: Vec<(usize, usize)>,
+}
+
+impl ModItemPrefixState {
+    fn new() -> Self {
+        Self {
+            mod_prefix_ok: true,
+            saw_pub: false,
+            saw_pub_paren: false,
+            pending_outer_attrs: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn reset(&mut self, mod_prefix_ok: bool) {
+        self.mod_prefix_ok = mod_prefix_ok;
+        self.saw_pub = false;
+        self.saw_pub_paren = false;
+        self.pending_outer_attrs.clear();
+    }
 }
 
 /// Sound zero-AST discovery fast-path for non-crate-root `@generated` files (e.g. `aws-sdk-s3`
@@ -559,86 +611,49 @@ pub(super) fn try_fast_extract_mod_edges(
     file_dir: &Path,
     base_mod_dir: &Path,
 ) -> Option<Vec<ModEdge>> {
-    let bytes = body.as_bytes();
-    let len = bytes.len();
-    let mut i = 0usize;
+    let mut cur = RustByteCursor::new(body);
     let mut delim_stack: Vec<u8> = Vec::with_capacity(16);
     let mut file_inner_attrs: Vec<String> = Vec::new();
-    let mut pending_outer_attrs: Vec<(usize, usize)> = Vec::new();
     let mut mod_edges: Vec<ModEdge> = Vec::new();
-    let mut mod_prefix_ok = true;
-    let mut saw_pub = false;
-    let mut saw_pub_paren = false;
+    let mut prefix = ModItemPrefixState::new();
 
-    while i < len {
-        let b = bytes[i];
+    while let Some(b) = cur.peek() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            cur.pos += 1;
+            continue;
+        }
+        if cur.try_skip_comment(Unclosed::Fail)? {
+            continue;
+        }
+        if cur.try_skip_literal(Unclosed::Fail)? {
+            if delim_stack.is_empty() {
+                prefix.reset(false);
+            }
+            continue;
+        }
         match b {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
-            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
-                i += 2;
-                match bytes[i..].iter().position(|&c| c == b'\n') {
-                    Some(off) => i += off + 1,
-                    None => break,
-                }
-            }
-            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
-                i += 2;
-                let mut cd = 1usize;
-                while i + 1 < len && cd > 0 {
-                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                        cd += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        cd -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if cd > 0 {
-                    return None;
-                }
-            }
-            b'"' => {
-                i = skip_quoted_string(bytes, i)?;
-                if delim_stack.is_empty() {
-                    mod_prefix_ok = false;
-                    saw_pub = false;
-                    saw_pub_paren = false;
-                    pending_outer_attrs.clear();
-                }
-            }
-            b'\'' => {
-                i = skip_char_literal_or_tick(body, bytes, i);
-                if delim_stack.is_empty() {
-                    mod_prefix_ok = false;
-                    saw_pub = false;
-                    saw_pub_paren = false;
-                    pending_outer_attrs.clear();
-                }
-            }
             b'#' if delim_stack.is_empty() => {
-                let p1 = skip_ws_and_comments(bytes, i + 1);
-                if bytes.get(p1) == Some(&b'!') {
+                let p1 = cur.ws_and_comments_end(cur.pos + 1);
+                if cur.bytes.get(p1) == Some(&b'!') {
                     if !mod_edges.is_empty() {
                         return None;
                     }
-                    let p2 = skip_ws_and_comments(bytes, p1 + 1);
-                    if bytes.get(p2) != Some(&b'[') {
+                    let p2 = cur.ws_and_comments_end(p1 + 1);
+                    if cur.bytes.get(p2) != Some(&b'[') {
                         return None;
                     }
-                    let end = skip_bracket_group(body, bytes, p2)?;
-                    file_inner_attrs.push(compact_lexed_attr(&body[i..end], false)?);
-                    i = end;
-                } else if bytes.get(p1) == Some(&b'[') {
-                    let end = skip_bracket_group(body, bytes, p1)?;
-                    if saw_pub {
+                    let end = skip_bracket_group(body, p2)?;
+                    file_inner_attrs.push(compact_lexed_attr(&body[cur.pos..end], false)?);
+                    cur.pos = end;
+                } else if cur.bytes.get(p1) == Some(&b'[') {
+                    let end = skip_bracket_group(body, p1)?;
+                    if prefix.saw_pub {
                         return None;
                     }
-                    if mod_prefix_ok {
-                        pending_outer_attrs.push((i, end));
+                    if prefix.mod_prefix_ok {
+                        prefix.pending_outer_attrs.push((cur.pos, end));
                     }
-                    i = end;
+                    cur.pos = end;
                 } else {
                     return None;
                 }
@@ -650,128 +665,74 @@ pub(super) fn try_fast_extract_mod_edges(
                     _ => b'}',
                 };
                 if delim_stack.is_empty() {
-                    if b == b'(' && mod_prefix_ok && saw_pub && !saw_pub_paren {
-                        saw_pub_paren = true;
+                    if b == b'(' && prefix.mod_prefix_ok && prefix.saw_pub && !prefix.saw_pub_paren
+                    {
+                        prefix.saw_pub_paren = true;
                     } else {
-                        mod_prefix_ok = false;
-                        saw_pub = false;
-                        saw_pub_paren = false;
-                        pending_outer_attrs.clear();
+                        prefix.reset(false);
                     }
                 }
                 delim_stack.push(closer);
-                i += 1;
+                cur.pos += 1;
             }
             b')' | b']' | b'}' => {
                 if delim_stack.pop() != Some(b) {
                     return None;
                 }
                 if delim_stack.is_empty() && b == b'}' {
-                    mod_prefix_ok = true;
-                    saw_pub = false;
-                    saw_pub_paren = false;
-                    pending_outer_attrs.clear();
+                    prefix.reset(true);
                 }
-                i += 1;
+                cur.pos += 1;
             }
             b';' => {
                 if delim_stack.is_empty() {
-                    mod_prefix_ok = true;
-                    saw_pub = false;
-                    saw_pub_paren = false;
-                    pending_outer_attrs.clear();
+                    prefix.reset(true);
                 }
-                i += 1;
+                cur.pos += 1;
             }
             b if b.is_ascii_alphabetic() || b == b'_' => {
-                if let Some(raw_res) = try_skip_raw_string(bytes, i) {
-                    i = raw_res?;
+                if cur.try_scan_ascii_raw_ident().is_some() {
                     if delim_stack.is_empty() {
-                        mod_prefix_ok = false;
-                        saw_pub = false;
-                        saw_pub_paren = false;
-                        pending_outer_attrs.clear();
-                    }
-                    continue;
-                }
-                if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
-                    i = skip_quoted_string(bytes, i + 1)?;
-                    if delim_stack.is_empty() {
-                        mod_prefix_ok = false;
-                        saw_pub = false;
-                        saw_pub_paren = false;
-                        pending_outer_attrs.clear();
-                    }
-                    continue;
-                }
-                if b == b'b' && bytes.get(i + 1) == Some(&b'\'') {
-                    i = skip_char_literal_or_tick(body, bytes, i + 1);
-                    if delim_stack.is_empty() {
-                        mod_prefix_ok = false;
-                        saw_pub = false;
-                        saw_pub_paren = false;
-                        pending_outer_attrs.clear();
-                    }
-                    continue;
-                }
-                if b == b'r'
-                    && bytes.get(i + 1) == Some(&b'#')
-                    && bytes
-                        .get(i + 2)
-                        .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_')
-                {
-                    i += 3;
-                    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                        i += 1;
-                    }
-                    if delim_stack.is_empty() {
-                        mod_prefix_ok = false;
-                        saw_pub = false;
-                        saw_pub_paren = false;
-                        pending_outer_attrs.clear();
+                        prefix.reset(false);
                     }
                     continue;
                 }
 
-                let start = i;
-                i += 1;
-                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                let word = &bytes[start..i];
-                if word == b"macro_rules"
-                    && bytes.get(skip_ws_and_comments(bytes, i)) == Some(&b'!')
+                let word = cur.scan_ascii_ident();
+                if matches!(word, "macro_rules" | "include")
+                    && cur.bytes.get(cur.ws_and_comments_end(cur.pos)) == Some(&b'!')
                 {
                     return None;
                 }
-                if word == b"include" && bytes.get(skip_ws_and_comments(bytes, i)) == Some(&b'!') {
-                    return None;
-                }
-                if word == b"mod" {
-                    if !delim_stack.is_empty() || !mod_prefix_ok {
+                if word == "mod" {
+                    if !delim_stack.is_empty() || !prefix.mod_prefix_ok {
                         return None;
                     }
-                    let mut p = skip_ws_and_comments(bytes, i);
-                    if p + 2 <= len && &bytes[p..p + 2] == b"r#" {
+                    let mut p = cur.ws_and_comments_end(cur.pos);
+                    if p + 2 <= cur.bytes.len() && &cur.bytes[p..p + 2] == b"r#" {
                         p += 2;
                     }
-                    if p >= len || !(bytes[p].is_ascii_alphabetic() || bytes[p] == b'_') {
+                    if p >= cur.bytes.len()
+                        || !(cur.bytes[p].is_ascii_alphabetic() || cur.bytes[p] == b'_')
+                    {
                         return None;
                     }
                     let name_start = p;
                     p += 1;
-                    while p < len && (bytes[p].is_ascii_alphanumeric() || bytes[p] == b'_') {
+                    while p < cur.bytes.len()
+                        && (cur.bytes[p].is_ascii_alphanumeric() || cur.bytes[p] == b'_')
+                    {
                         p += 1;
                     }
                     let mod_name = body[name_start..p].to_string();
-                    let after = skip_ws_and_comments(bytes, p);
-                    match bytes.get(after) {
+                    let after = cur.ws_and_comments_end(p);
+                    match cur.bytes.get(after) {
                         Some(&b';') => {
                             let mut attr_compacts = Vec::with_capacity(
-                                file_inner_attrs.len() + pending_outer_attrs.len(),
+                                file_inner_attrs.len() + prefix.pending_outer_attrs.len(),
                             );
                             attr_compacts.extend(file_inner_attrs.iter().cloned());
-                            for &(as_, ae) in &pending_outer_attrs {
+                            for &(as_, ae) in &prefix.pending_outer_attrs {
                                 attr_compacts.push(compact_lexed_attr(&body[as_..ae], true)?);
                             }
                             mod_edges.push(ModEdge {
@@ -785,19 +746,13 @@ pub(super) fn try_fast_extract_mod_edges(
                                 inline_chain: Vec::new(),
                                 attr_compacts,
                             });
-                            mod_prefix_ok = true;
-                            saw_pub = false;
-                            saw_pub_paren = false;
-                            pending_outer_attrs.clear();
-                            i = after + 1;
+                            prefix.reset(true);
+                            cur.pos = after + 1;
                         }
                         Some(&b'{') => {
-                            mod_prefix_ok = false;
-                            saw_pub = false;
-                            saw_pub_paren = false;
-                            pending_outer_attrs.clear();
+                            prefix.reset(false);
                             delim_stack.push(b'}');
-                            i = after + 1;
+                            cur.pos = after + 1;
                         }
                         _ => return None,
                     }
@@ -805,24 +760,18 @@ pub(super) fn try_fast_extract_mod_edges(
                 }
 
                 if delim_stack.is_empty() {
-                    if word == b"pub" && mod_prefix_ok && !saw_pub {
-                        saw_pub = true;
+                    if word == "pub" && prefix.mod_prefix_ok && !prefix.saw_pub {
+                        prefix.saw_pub = true;
                     } else {
-                        mod_prefix_ok = false;
-                        saw_pub = false;
-                        saw_pub_paren = false;
-                        pending_outer_attrs.clear();
+                        prefix.reset(false);
                     }
                 }
             }
             b if b < 0x80 => {
                 if delim_stack.is_empty() {
-                    mod_prefix_ok = false;
-                    saw_pub = false;
-                    saw_pub_paren = false;
-                    pending_outer_attrs.clear();
+                    prefix.reset(false);
                 }
-                i += 1;
+                cur.pos += 1;
             }
             _ => return None,
         }
@@ -846,17 +795,7 @@ fn parse_discovery_file_inner(
     // Leaf `.rs` files without a standalone `mod` or `include` token cannot declare child modules or `include!` edges.
     if !is_crate_root && !may_contain_mod_or_include(bom.body) {
         return (
-            ParsedDiscoveryFile {
-                is_generated,
-                parsed_as_crate_root: false,
-                mod_edges: Vec::new(),
-                included_paths: Vec::new(),
-                root_lib_env: (EnvTier::Std, true),
-                prefer_core_from_attrs: false,
-                unconditional_root_lints: Vec::new(),
-                root_inner_attrs: Vec::new(),
-                precomputed_scope: None,
-            },
+            ParsedDiscoveryFile::non_root_fast(is_generated, Vec::new()),
             false,
         );
     }
@@ -882,20 +821,7 @@ fn parse_discovery_file_inner(
         && is_generated
         && let Some(mod_edges) = try_fast_extract_mod_edges(bom.body, file_dir, &base_mod_dir)
     {
-        return (
-            ParsedDiscoveryFile {
-                is_generated: true,
-                parsed_as_crate_root: false,
-                mod_edges,
-                included_paths: Vec::new(),
-                root_lib_env: (EnvTier::Std, true),
-                prefer_core_from_attrs: false,
-                unconditional_root_lints: Vec::new(),
-                root_inner_attrs: Vec::new(),
-                precomputed_scope: None,
-            },
-            false,
-        );
+        return (ParsedDiscoveryFile::non_root_fast(true, mod_edges), false);
     }
 
     let parsed = parse_source_file(bom.body, edition);
@@ -916,8 +842,6 @@ fn parse_discovery_file_inner(
         &file_inner_attrs
     };
 
-    let mut mod_edges = Vec::new();
-    let mut included_paths = Vec::new();
     let local_mod_macros = if bom.body.contains("macro_rules!") {
         collect_local_mod_declaring_macros(&parsed.root)
     } else {
@@ -926,20 +850,16 @@ fn parse_discovery_file_inner(
 
     // Scan main AST + filtered macro fragments (only when at least one non-`include!` macro call
     // exists in the file, skipping a second full-tree walk on pure `mod ...;` index files).
-    let mut saw_non_include_macro = false;
-    collect_mod_and_include_from_tree(
-        &parsed.root,
+    let mut collector = ModTreeCollector {
         file_dir,
-        &base_mod_dir,
-        &[],
-        initial_tree_attrs,
-        &local_mod_macros,
-        &mut mod_edges,
-        &mut included_paths,
-        &mut saw_non_include_macro,
-    );
+        local_mod_macros: &local_mod_macros,
+        mod_edges: Vec::new(),
+        included_paths: Vec::new(),
+        saw_non_include_macro: false,
+    };
+    collector.collect_tree(&parsed.root, &base_mod_dir, &[], initial_tree_attrs, true);
 
-    if saw_non_include_macro {
+    if collector.saw_non_include_macro {
         let mut seen_spans = FxHashSet::default();
         let mut frag_stats = FragmentStats::default();
         let frags = extract_fragments_from_tree_with_filter(
@@ -960,7 +880,6 @@ fn parse_discovery_file_inner(
                             .any(|m| inner_src.contains(m.as_str())))
             },
         );
-        let mut nested_macro_dummy = false;
         for frag in &frags {
             // Compute enclosing inline `mod` chain & outer attributes for `frag.host_node` in `parsed.root`.
             let (inline_chain, frag_mod_dir, mut host_attrs) =
@@ -971,19 +890,14 @@ fn parse_discovery_file_inner(
                     host_attrs.push("#[cfg(cfg_if)]".to_string());
                 }
             }
-            collect_mod_and_include_from_tree(
-                &frag.root,
-                file_dir,
-                &frag_mod_dir,
-                &inline_chain,
-                &host_attrs,
-                &local_mod_macros,
-                &mut mod_edges,
-                &mut included_paths,
-                &mut nested_macro_dummy,
-            );
+            collector.collect_tree(&frag.root, &frag_mod_dir, &inline_chain, &host_attrs, false);
         }
     }
+    let ModTreeCollector {
+        mod_edges,
+        included_paths,
+        ..
+    } = collector;
 
     let mut root_lib_env = (EnvTier::Std, true);
     let mut prefer_core_from_attrs = false;
@@ -1064,7 +978,7 @@ fn enclosing_inline_mod_context(
             attrs.push(compact_attr_tokens(&attr));
         }
         if anc.kind() == SyntaxKind::MODULE {
-            let Some(name) = module_item_name(&anc) else {
+            let Some(name) = ast_utils::child_name_ident(&anc) else {
                 continue;
             };
             chain.push(name.clone());
@@ -1103,7 +1017,7 @@ fn enclosing_mod_context_for_discovery(
     let mut curr_dir = base_mod_dir.to_path_buf();
     let mut acc_attrs = initial_attrs.to_vec();
     for m in mod_ancs {
-        let Some(name) = module_item_name(&m) else {
+        let Some(name) = ast_utils::child_name_ident(&m) else {
             continue;
         };
         for attr in m.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
@@ -1131,90 +1045,114 @@ fn enclosing_mod_context_for_discovery(
     (full_chain, curr_dir, acc_attrs)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_mod_and_include_from_tree(
-    tree_root: &SyntaxNode,
-    file_dir: &Path,
-    base_mod_dir: &Path,
-    initial_chain: &[String],
-    initial_attrs: &[String],
-    local_mod_macros: &FxHashSet<String>,
-    mod_edges: &mut Vec<ModEdge>,
-    included_paths: &mut Vec<PathBuf>,
-    saw_non_include_macro: &mut bool,
-) {
-    walk_green_matching(
-        tree_root,
-        usize::MAX,
-        |view| match view.kind() {
-            SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF | SyntaxKind::ATTR => {
-                GreenDecision::Skip
-            }
-            SyntaxKind::MODULE => {
-                if view.has_child_kind(SyntaxKind::ITEM_LIST) {
-                    GreenDecision::Descend
-                } else {
-                    GreenDecision::MatchAndSkip
-                }
-            }
-            SyntaxKind::MACRO_CALL => {
-                let leaf = view.macro_call_leaf_name();
-                if leaf != Some("include") {
-                    *saw_non_include_macro = true;
-                }
-                let is_relevant =
-                    leaf.is_some_and(|l| l == "include" || local_mod_macros.contains(l));
-                if is_relevant {
-                    GreenDecision::MatchAndSkip
-                } else {
+struct ModTreeCollector<'a> {
+    file_dir: &'a Path,
+    local_mod_macros: &'a FxHashSet<String>,
+    mod_edges: Vec<ModEdge>,
+    included_paths: Vec<PathBuf>,
+    saw_non_include_macro: bool,
+}
+
+impl ModTreeCollector<'_> {
+    fn collect_tree(
+        &mut self,
+        tree_root: &SyntaxNode,
+        base_mod_dir: &Path,
+        initial_chain: &[String],
+        initial_attrs: &[String],
+        track_non_include_macros: bool,
+    ) {
+        let file_dir = self.file_dir;
+        let local_mod_macros = self.local_mod_macros;
+        let mod_edges = &mut self.mod_edges;
+        let included_paths = &mut self.included_paths;
+        let saw_non_include_macro = &mut self.saw_non_include_macro;
+
+        walk_green_matching(
+            tree_root,
+            usize::MAX,
+            |view| match view.kind() {
+                SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF | SyntaxKind::ATTR => {
                     GreenDecision::Skip
                 }
-            }
-            _ => GreenDecision::Descend,
-        },
-        |node| match node.kind() {
-            SyntaxKind::MODULE => {
-                let Some(mod_name) = module_item_name(&node) else {
-                    return;
-                };
-                let (full_chain, curr_dir, mut acc_attrs) = enclosing_mod_context_for_discovery(
-                    &node,
-                    base_mod_dir,
-                    initial_chain,
-                    initial_attrs,
-                );
-                for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                    acc_attrs.push(compact_attr_tokens(&attr));
-                }
-                let explicit_paths = extract_path_attrs_on_module(&node);
-                if !explicit_paths.is_empty() {
-                    let has_unconditional_path = explicit_paths
-                        .iter()
-                        .any(|(pred, _)| pred.is_none() || pred.as_deref() == Some("all()"));
-                    // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
-                    // platform `cfg_attr` attributes attach every target file with its `cfg` guard.
-                    for (opt_cfg_pred, rel) in explicit_paths {
-                        let mut cands = vec![curr_dir.join(&rel)];
-                        if curr_dir != file_dir {
-                            cands.push(file_dir.join(&rel));
-                        }
-                        let mut edge_attrs = acc_attrs.clone();
-                        if let Some(pred) = opt_cfg_pred
-                            && pred != "all()"
-                        {
-                            edge_attrs.push(format!("#[cfg({pred})]"));
-                        }
-                        mod_edges.push(ModEdge {
-                            mod_name: mod_name.clone(),
-                            child_candidates: cands,
-                            inline_chain: full_chain.clone(),
-                            attr_compacts: edge_attrs,
-                        });
+                SyntaxKind::MODULE => {
+                    if view.has_child_kind(SyntaxKind::ITEM_LIST) {
+                        GreenDecision::Descend
+                    } else {
+                        GreenDecision::MatchAndSkip
                     }
-                    // When every `#[path]` attribute is conditional (`#[cfg_attr(pred, path = ...)]`),
-                    // Rust falls back to the default module filename (`<name>.rs` / `<name>/mod.rs`)
-                    // whenever all predicates are false — keep that fallback edge reachable too.
-                    if !has_unconditional_path {
+                }
+                SyntaxKind::MACRO_CALL => {
+                    let leaf = view.macro_call_leaf_name();
+                    if track_non_include_macros && leaf != Some("include") {
+                        *saw_non_include_macro = true;
+                    }
+                    let is_relevant =
+                        leaf.is_some_and(|l| l == "include" || local_mod_macros.contains(l));
+                    if is_relevant {
+                        GreenDecision::MatchAndSkip
+                    } else {
+                        GreenDecision::Skip
+                    }
+                }
+                _ => GreenDecision::Descend,
+            },
+            |node| match node.kind() {
+                SyntaxKind::MODULE => {
+                    let Some(mod_name) = ast_utils::child_name_ident(&node) else {
+                        return;
+                    };
+                    let (full_chain, curr_dir, mut acc_attrs) = enclosing_mod_context_for_discovery(
+                        &node,
+                        base_mod_dir,
+                        initial_chain,
+                        initial_attrs,
+                    );
+                    for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                        acc_attrs.push(compact_attr_tokens(&attr));
+                    }
+                    let explicit_paths = extract_path_attrs_on_module(&node);
+                    if !explicit_paths.is_empty() {
+                        let has_unconditional_path = explicit_paths
+                            .iter()
+                            .any(|(pred, _)| pred.is_none() || pred.as_deref() == Some("all()"));
+                        // Emit a separate `ModEdge` per `#[path]` / `#[cfg_attr(pred, path)]` so paired
+                        // platform `cfg_attr` attributes attach every target file with its `cfg` guard.
+                        for (opt_cfg_pred, rel) in explicit_paths {
+                            let mut cands = vec![curr_dir.join(&rel)];
+                            if curr_dir != file_dir {
+                                cands.push(file_dir.join(&rel));
+                            }
+                            let mut edge_attrs = acc_attrs.clone();
+                            if let Some(pred) = opt_cfg_pred
+                                && pred != "all()"
+                            {
+                                edge_attrs.push(format!("#[cfg({pred})]"));
+                            }
+                            mod_edges.push(ModEdge {
+                                mod_name: mod_name.clone(),
+                                child_candidates: cands,
+                                inline_chain: full_chain.clone(),
+                                attr_compacts: edge_attrs,
+                            });
+                        }
+                        // When every `#[path]` attribute is conditional (`#[cfg_attr(pred, path = ...)]`),
+                        // Rust falls back to the default module filename (`<name>.rs` / `<name>/mod.rs`)
+                        // whenever all predicates are false — keep that fallback edge reachable too.
+                        if !has_unconditional_path {
+                            mod_edges.push(ModEdge {
+                                mod_name: mod_name.clone(),
+                                child_candidates: default_mod_child_candidates(
+                                    &curr_dir,
+                                    file_dir,
+                                    base_mod_dir,
+                                    &mod_name,
+                                ),
+                                inline_chain: full_chain,
+                                attr_compacts: acc_attrs,
+                            });
+                        }
+                    } else {
                         mod_edges.push(ModEdge {
                             mod_name: mod_name.clone(),
                             child_candidates: default_mod_child_candidates(
@@ -1227,59 +1165,48 @@ fn collect_mod_and_include_from_tree(
                             attr_compacts: acc_attrs,
                         });
                     }
-                } else {
-                    mod_edges.push(ModEdge {
-                        mod_name: mod_name.clone(),
-                        child_candidates: default_mod_child_candidates(
-                            &curr_dir,
-                            file_dir,
-                            base_mod_dir,
-                            &mod_name,
-                        ),
-                        inline_chain: full_chain,
-                        attr_compacts: acc_attrs,
-                    });
                 }
-            }
-            SyntaxKind::MACRO_CALL => {
-                if let Some(inc_rel) = extract_literal_include_path(&node) {
-                    let resolved = file_dir.join(inc_rel);
-                    if resolved.is_file()
-                        && let Ok(can) = resolved.canonicalize()
+                SyntaxKind::MACRO_CALL => {
+                    if let Some(inc_rel) = extract_literal_include_path(&node) {
+                        let resolved = file_dir.join(inc_rel);
+                        if resolved.is_file()
+                            && let Ok(can) = resolved.canonicalize()
+                        {
+                            included_paths.push(can);
+                        }
+                    } else if !local_mod_macros.is_empty()
+                        && let Some((callee, idents)) = extract_local_mod_macro_call(&node)
+                        && local_mod_macros.contains(&callee)
                     {
-                        included_paths.push(can);
-                    }
-                } else if !local_mod_macros.is_empty()
-                    && let Some((callee, idents)) = extract_local_mod_macro_call(&node)
-                    && local_mod_macros.contains(&callee)
-                {
-                    let (full_chain, curr_dir, mut acc_attrs) = enclosing_mod_context_for_discovery(
-                        &node,
-                        base_mod_dir,
-                        initial_chain,
-                        initial_attrs,
-                    );
-                    for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                        acc_attrs.push(compact_attr_tokens(&attr));
-                    }
-                    for mod_name in idents {
-                        mod_edges.push(ModEdge {
-                            mod_name: mod_name.clone(),
-                            child_candidates: default_mod_child_candidates(
-                                &curr_dir,
-                                file_dir,
+                        let (full_chain, curr_dir, mut acc_attrs) =
+                            enclosing_mod_context_for_discovery(
+                                &node,
                                 base_mod_dir,
-                                &mod_name,
-                            ),
-                            inline_chain: full_chain.clone(),
-                            attr_compacts: acc_attrs.clone(),
-                        });
+                                initial_chain,
+                                initial_attrs,
+                            );
+                        for attr in node.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                            acc_attrs.push(compact_attr_tokens(&attr));
+                        }
+                        for mod_name in idents {
+                            mod_edges.push(ModEdge {
+                                mod_name: mod_name.clone(),
+                                child_candidates: default_mod_child_candidates(
+                                    &curr_dir,
+                                    file_dir,
+                                    base_mod_dir,
+                                    &mod_name,
+                                ),
+                                inline_chain: full_chain.clone(),
+                                attr_compacts: acc_attrs.clone(),
+                            });
+                        }
                     }
                 }
-            }
-            _ => {}
-        },
-    );
+                _ => {}
+            },
+        );
+    }
 }
 
 fn default_mod_child_candidates(
@@ -1316,12 +1243,7 @@ fn collect_local_mod_declaring_macros(root: &SyntaxNode) -> FxHashSet<String> {
             _ => GreenDecision::Descend,
         },
         |node| {
-            let Some(name) = node
-                .children()
-                .find(|c| c.kind() == SyntaxKind::NAME)
-                .and_then(|n| n.first_token())
-                .map(|t| strip_raw_ident(t.text()).to_string())
-            else {
+            let Some(name) = ast_utils::child_name_ident(&node) else {
                 return;
             };
             let toks: Vec<_> = node
@@ -1344,7 +1266,7 @@ fn collect_local_mod_declaring_macros(root: &SyntaxNode) -> FxHashSet<String> {
     out
 }
 
-fn extract_local_mod_macro_call(macro_call: &SyntaxNode) -> Option<(String, Vec<String>)> {
+fn macro_call_leaf_and_tt(macro_call: &SyntaxNode) -> Option<(String, SyntaxNode)> {
     let path_node = macro_call
         .children()
         .find(|c| c.kind() == SyntaxKind::PATH)?;
@@ -1357,6 +1279,11 @@ fn extract_local_mod_macro_call(macro_call: &SyntaxNode) -> Option<(String, Vec<
     let tt = macro_call
         .children()
         .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)?;
+    Some((callee, tt))
+}
+
+fn extract_local_mod_macro_call(macro_call: &SyntaxNode) -> Option<(String, Vec<String>)> {
+    let (callee, tt) = macro_call_leaf_and_tt(macro_call)?;
     let mut idents = Vec::new();
     for elem in tt.children_with_tokens() {
         if let NodeOrToken::Token(tok) = elem
@@ -1366,14 +1293,6 @@ fn extract_local_mod_macro_call(macro_call: &SyntaxNode) -> Option<(String, Vec<
         }
     }
     (!idents.is_empty()).then_some((callee, idents))
-}
-
-fn module_item_name(mod_node: &SyntaxNode) -> Option<String> {
-    mod_node
-        .children()
-        .find(|c| c.kind() == SyntaxKind::NAME)
-        .and_then(|n| n.first_token())
-        .map(|t| strip_raw_ident(t.text()).to_string())
 }
 
 /// Extracts `(optional_cfg_attr_predicate, path_value)` from both `#[path = "..."]` and `#[cfg_attr(pred, path = "...")]` on a `MODULE`.
@@ -1407,20 +1326,10 @@ fn extract_path_attrs_on_module(mod_node: &SyntaxNode) -> Vec<(Option<String>, S
 
 /// Extracts `"path/to/file.rs"` from a literal `include!("path/to/file.rs")` call, ignoring `include!(concat!(...))`.
 fn extract_literal_include_path(macro_call: &SyntaxNode) -> Option<String> {
-    let path_node = macro_call
-        .children()
-        .find(|c| c.kind() == SyntaxKind::PATH)?;
-    let leaf = path_node
-        .descendants_with_tokens()
-        .filter_map(NodeOrToken::into_token)
-        .filter(|t| t.kind() == SyntaxKind::IDENT)
-        .last()?;
-    if strip_raw_ident(leaf.text()) != "include" {
+    let (callee, tt) = macro_call_leaf_and_tt(macro_call)?;
+    if callee != "include" {
         return None;
     }
-    let tt = macro_call
-        .children()
-        .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)?;
     let inner_toks: Vec<_> = tt
         .children_with_tokens()
         .filter_map(NodeOrToken::into_token)
