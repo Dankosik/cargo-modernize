@@ -1,5 +1,6 @@
 //! Numeric (`NonZero*`) and time (`Duration`) modernization rules.
 
+use super::{DispatchHints, KindGreenGate};
 use crate::inventory::RustMinorVersion;
 use crate::preds::{ConstIntTy, ConstIntVal, Tri, eval_const_int_typed, same_pure_expr};
 use crate::rule::VerifiedBy;
@@ -7,6 +8,7 @@ use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg;
 use crate::syntax_adapter::ast::{HasGenericArgs, HasGenericParams, HasLoopBody, HasName};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, is_noise_kind, parse_int_literal_node,
     parse_string_literal_value, strip_raw_ident,
@@ -46,6 +48,11 @@ pub(crate) const NONZERO_MIN_MAX: RuleSpec = RuleSpec {
     id: "nonzero-min-max",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::TRY_EXPR],
     filter: DetectorFilter::any_ident(NONZERO_IDENTS),
+    dispatch: DispatchHints {
+        method_names: &["unwrap", "expect"],
+        kind_gate: KindGreenGate::NonZeroTry,
+        ..DispatchHints::DEFAULT
+    },
     check: check_nonzero_min_max,
 };
 
@@ -53,6 +60,11 @@ pub(crate) const NONZERO_CONST_BLOCK: RuleSpec = RuleSpec {
     id: "nonzero-const-block",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::TRY_EXPR],
     filter: DetectorFilter::any_ident(NONZERO_IDENTS),
+    dispatch: DispatchHints {
+        method_names: &["unwrap", "expect"],
+        kind_gate: KindGreenGate::NonZeroTry,
+        ..DispatchHints::DEFAULT
+    },
     check: check_nonzero_const_block,
 };
 
@@ -902,6 +914,10 @@ pub(crate) const DURATION_UNITS: RuleSpec = RuleSpec {
     id: "duration-units",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_secs"]),
+    dispatch: DispatchHints {
+        call_names: &["from_secs"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_duration_units,
 };
 
@@ -1092,6 +1108,11 @@ pub(crate) const INT_LOWEST_HIGHEST_ONE: RuleSpec = RuleSpec {
     id: "int-lowest-highest-one",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["trailing_zeros", "leading_zeros"]),
+    dispatch: DispatchHints {
+        method_names: &["then"],
+        if_expr_mask: green_masks::IF_INT_LOWEST_HIGHEST_ONE,
+        ..DispatchHints::DEFAULT
+    },
     check: check_int_lowest_highest_one,
 };
 
@@ -1099,6 +1120,10 @@ pub(crate) const UINT_BIT_WIDTH: RuleSpec = RuleSpec {
     id: "uint-bit-width",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::all_idents(&["BITS", "leading_zeros"]),
+    dispatch: DispatchHints {
+        bin_expr_mask: green_masks::BIN_UINT_BIT_WIDTH,
+        ..DispatchHints::DEFAULT
+    },
     check: check_uint_bit_width,
 };
 

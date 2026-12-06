@@ -1,5 +1,6 @@
 //! Control-flow and branching modernization rules (`let-else`, `bool-ok-or`, `task-ready`, `if-let-guard`, `const-option-unwrap`, `bool-toggle`).
 
+use super::{DispatchHints, KindGreenGate};
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
     Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_let_condition, is_place_expr,
@@ -12,6 +13,7 @@ use crate::rules::{
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasLoopBody, HasName};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, ast, ast_utils, non_noise_tokens,
     parse_snippet, parse_string_literal_value, strip_raw_ident,
@@ -35,6 +37,10 @@ pub(crate) const LET_ELSE: RuleSpec = RuleSpec {
     id: "let-else",
     root_kinds: &[SyntaxKind::LET_STMT],
     filter: DetectorFilter::tokens(&[SyntaxKind::LET_KW, SyntaxKind::MATCH_KW]),
+    dispatch: DispatchHints {
+        kind_gate: KindGreenGate::LetElse,
+        ..DispatchHints::DEFAULT
+    },
     check: check_let_else,
 };
 
@@ -292,6 +298,12 @@ pub(crate) const BOOL_OK_OR: RuleSpec = RuleSpec {
         SyntaxKind::STMT_LIST,
     ],
     filter: DetectorFilter::any_ident(&["Ok", "Err", "then_some"]),
+    dispatch: DispatchHints {
+        method_names: &["ok_or", "ok_or_else"],
+        stmt_list_mask: green_masks::STMT_LIST_BOOL_OK_OR,
+        if_expr_mask: green_masks::IF_BOOL_OK_OR,
+        ..DispatchHints::DEFAULT
+    },
     check: check_bool_ok_or,
 };
 
@@ -630,6 +642,7 @@ pub(crate) const TASK_READY: RuleSpec = RuleSpec {
     id: "task-ready",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Ready", "Pending"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_task_ready,
 };
 
@@ -1023,6 +1036,10 @@ pub(crate) const IF_LET_GUARD: RuleSpec = RuleSpec {
     id: "if-let-guard",
     root_kinds: &[SyntaxKind::MATCH_ARM],
     filter: DetectorFilter::tokens(&[SyntaxKind::MATCH_KW, SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
+    dispatch: DispatchHints {
+        kind_gate: KindGreenGate::IfLetGuard,
+        ..DispatchHints::DEFAULT
+    },
     check: check_if_let_guard,
 };
 
@@ -1253,6 +1270,7 @@ pub(crate) const CONST_OPTION_UNWRAP: RuleSpec = RuleSpec {
     id: "const-option-unwrap",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Some", "None", "panic"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_const_option_unwrap,
 };
 
@@ -1354,6 +1372,10 @@ pub(crate) const BOOL_TOGGLE: RuleSpec = RuleSpec {
     id: "bool-toggle",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::EQ, SyntaxKind::BANG]),
+    dispatch: DispatchHints {
+        bin_expr_mask: green_masks::BIN_BOOL_TOGGLE,
+        ..DispatchHints::DEFAULT
+    },
     check: check_bool_toggle,
 };
 
@@ -1400,6 +1422,10 @@ pub(crate) const LET_CHAINS: RuleSpec = RuleSpec {
     id: "let-chains",
     root_kinds: &[SyntaxKind::IF_EXPR, SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::IF_KW, SyntaxKind::LET_KW]),
+    dispatch: DispatchHints {
+        if_expr_mask: green_masks::IF_LET_CHAINS,
+        ..DispatchHints::DEFAULT
+    },
     check: check_let_chains,
 };
 

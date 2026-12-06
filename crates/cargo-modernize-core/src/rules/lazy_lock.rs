@@ -1,5 +1,6 @@
 //! `std::sync::LazyLock` lifting rule (`std-lazy-lock`) with static capture and shadowing analysis.
 
+use super::DispatchHints;
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
 use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
@@ -25,6 +26,14 @@ pub(crate) const STD_LAZY_LOCK: RuleSpec = RuleSpec {
         SyntaxKind::PATH_TYPE,
     ],
     filter: DetectorFilter::any_ident(&["Lazy", "OnceLock", "lazy_static"]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|rk, fc, _| match rk {
+            SyntaxKind::MACRO_CALL => fc.has_dependency_anywhere("lazy_static"),
+            SyntaxKind::PATH_TYPE => fc.has_dependency_anywhere("once_cell"),
+            _ => true,
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_lazy_lock,
 };
 
@@ -32,6 +41,11 @@ pub(crate) const STD_ONCE_LOCK: RuleSpec = RuleSpec {
     id: "std-once-lock",
     root_kinds: &[SyntaxKind::PATH_TYPE, SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["OnceCell"]),
+    dispatch: DispatchHints {
+        call_names: &["new", "with_value"],
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("once_cell")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_once_lock,
 };
 

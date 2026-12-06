@@ -1,5 +1,6 @@
 //! Slice, `Vec`, and iterator modernization rules.
 
+use super::{DispatchHints, KindGreenGate};
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, same_pure_expr};
 use crate::rule::VerifiedBy;
@@ -10,6 +11,7 @@ use crate::rules::{
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName, RangeItem};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_float_literal_node,
     parse_int_literal_node, strip_raw_ident,
@@ -35,6 +37,11 @@ pub(crate) const ITER_REPEAT_N: RuleSpec = RuleSpec {
     id: "iter-repeat-n",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["take", "map"]),
+    dispatch: DispatchHints {
+        method_names: &["take", "map"],
+        kind_gate: KindGreenGate::IterRepeatN,
+        ..DispatchHints::DEFAULT
+    },
     check: check_iter_repeat_n,
 };
 
@@ -439,6 +446,10 @@ pub(crate) const VEC_POP_IF: RuleSpec = RuleSpec {
     id: "vec-pop-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::all_idents(&["last", "pop"]),
+    dispatch: DispatchHints {
+        if_expr_mask: green_masks::IF_CONDITIONAL_POP_OR_TAKE,
+        ..DispatchHints::DEFAULT
+    },
     check: check_vec_pop_if,
 };
 
@@ -446,6 +457,10 @@ pub(crate) const VEC_DEQUE_POP_IF: RuleSpec = RuleSpec {
     id: "vec-deque-pop-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["pop_front", "pop_back"]),
+    dispatch: DispatchHints {
+        if_expr_mask: green_masks::IF_CONDITIONAL_POP_OR_TAKE,
+        ..DispatchHints::DEFAULT
+    },
     check: check_vec_deque_pop_if,
 };
 
@@ -567,6 +582,10 @@ pub(crate) const VEC_FROM_FN: RuleSpec = RuleSpec {
     id: "vec-from-fn",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["map", "collect"]),
+    dispatch: DispatchHints {
+        method_names: &["collect"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_vec_from_fn,
 };
 
@@ -800,6 +819,10 @@ pub(crate) const SLICE_AS_ARRAY: RuleSpec = RuleSpec {
     id: "slice-as-array",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_from", "ok"]),
+    dispatch: DispatchHints {
+        method_names: &["ok"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_slice_as_array,
 };
 
@@ -888,6 +911,10 @@ pub(crate) const ARRAY_WINDOWS: RuleSpec = RuleSpec {
     id: "array-windows",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["windows"]),
+    dispatch: DispatchHints {
+        method_names: &["windows"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_array_windows,
 };
 
@@ -945,6 +972,10 @@ pub(crate) const BUILD_HASHER_HASH_ONE: RuleSpec = RuleSpec {
     id: "build-hasher-hash-one",
     root_kinds: &[SyntaxKind::STMT_LIST],
     filter: DetectorFilter::all_idents(&["build_hasher", "hash", "finish"]),
+    dispatch: DispatchHints {
+        stmt_list_mask: green_masks::STMT_LIST_BUILD_HASHER_HASH_ONE,
+        ..DispatchHints::DEFAULT
+    },
     check: check_build_hasher_hash_one,
 };
 
@@ -1227,6 +1258,7 @@ pub(crate) const STD_HASH_EXPORTS: RuleSpec = RuleSpec {
     id: "std-hash-exports",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
     filter: DetectorFilter::all_idents(&["std", "collections", "hash_map"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_std_hash_exports,
 };
 
@@ -1356,6 +1388,7 @@ pub(crate) const SLICE_SPLIT_OFF: RuleSpec = RuleSpec {
     id: "slice-split-off",
     root_kinds: &[SyntaxKind::WHILE_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["split_first", "split_last"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_slice_split_off,
 };
 

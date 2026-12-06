@@ -23,14 +23,14 @@ use crate::rule::{
     SemverImpact, VerifiedBy,
 };
 use crate::rules::{
-    CompiledDetectorFilter, LazyFileScope, compiled_spec_info, filter_ident_table,
-    rule_kind_eligible_for_file,
+    CompiledDetectorFilter, KindGreenGate, LazyFileScope, compiled_detector_filter,
+    filter_ident_table,
 };
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::syntax_adapter::{
     FragmentFilter, GreenDecision, GreenNodeView, GreenTokenSummaryData, LineCol, LineIndex,
     MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, TextRange, Utf8BomText,
-    parse_source_file_lazy, scan_green_tree_summary, walk_green_matching,
+    green_masks, parse_source_file_lazy, scan_green_tree_summary, walk_green_matching,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -539,7 +539,7 @@ pub(crate) fn scan_file_dual(
                     r.meta
                         .edition
                         .is_none_or(|min_ed| effective_edition >= min_ed)
-                        && compiled_spec_info(r.spec).filter.passes_bits(
+                        && compiled_detector_filter(r.spec).passes_bits(
                             &lex_summary.token_kinds,
                             &lex_summary.ident_bits,
                             TargetKind::Test,
@@ -1054,7 +1054,7 @@ impl FileTokenSummary {
         spec: &'static crate::rules::RuleSpec,
         target_kind: TargetKind,
     ) -> bool {
-        let cf = compiled_spec_info(spec).filter;
+        let cf = compiled_detector_filter(spec);
         self.passes_compiled_filter(&cf, target_kind)
     }
 }
@@ -1222,36 +1222,34 @@ impl<'a> DispatchTable<'a> {
             {
                 return;
             }
-            let spec_info = compiled_spec_info(rule.spec);
-            if !summary.passes_compiled_filter(&spec_info.filter, target_kind) {
+            let filter = compiled_detector_filter(rule.spec);
+            if !summary.passes_compiled_filter(&filter, target_kind) {
                 return;
             }
+            let hints = rule.spec.dispatch;
             let entry = DispatchEntry { rule, is_off_probe };
-            let id = rule.spec.id;
             for &rk in rule.spec.root_kinds {
                 if prune_by_node_kinds
                     && (!summary.has_node_kind(rk)
-                        || !spec_info
+                        || !hints
                             .extra_required_node_kinds(rk)
                             .iter()
                             .all(|&req| summary.has_node_kind(req)))
                 {
                     continue;
                 }
-                if spec_info.has_dep_or_kind_gate
-                    && !rule_kind_eligible_for_file(id, rk, file_ctx, has_matches_ident)
-                {
+                if !hints.eligible_for_file(rk, file_ctx, has_matches_ident) {
                     continue;
                 }
                 match rk {
                     SyntaxKind::METHOD_CALL_EXPR => {
-                        let names = spec_info.method_names;
+                        let names = hints.method_names;
                         if names.is_empty() {
                             method_wildcard.push(entry);
                         } else {
-                            if spec_info.is_iter_repeat_n {
+                            if hints.kind_gate == KindGreenGate::IterRepeatN {
                                 method_has_iter_repeat_n = true;
-                            } else if spec_info.is_inspect {
+                            } else if hints.kind_gate == KindGreenGate::Inspect {
                                 method_has_inspect = true;
                             }
                             method_named.push((entry, names));
@@ -1259,7 +1257,7 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::CALL_EXPR => {
-                        let names = spec_info.call_names;
+                        let names = hints.call_names;
                         if names.is_empty() {
                             call_wildcard.push(entry);
                         } else {
@@ -1268,7 +1266,7 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::MACRO_CALL => {
-                        let names = spec_info.macro_names_for_file(file_ctx);
+                        let names = hints.macro_names_for_file(file_ctx);
                         if names.is_empty() {
                             macro_wildcard.push(entry);
                         } else {
@@ -1277,33 +1275,33 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::ATTR => {
-                        attr_active_mask |= spec_info.attr_mask;
+                        attr_active_mask |= hints.attr_mask;
                     }
                     SyntaxKind::BIN_EXPR => {
-                        bin_expr_active_mask |= spec_info.bin_expr_mask;
+                        bin_expr_active_mask |= hints.bin_expr_mask;
                     }
                     SyntaxKind::STMT_LIST => {
-                        stmt_list_active_mask |= spec_info.stmt_list_mask;
+                        stmt_list_active_mask |= hints.stmt_list_mask;
                     }
                     SyntaxKind::IF_EXPR => {
-                        if_expr_active_mask |= spec_info.if_expr_mask;
+                        if_expr_active_mask |= hints.if_expr_mask;
                     }
-                    SyntaxKind::LET_STMT if !spec_info.is_let_else => {
+                    SyntaxKind::LET_STMT if hints.kind_gate != KindGreenGate::LetElse => {
                         let_stmt_only_let_else = false;
                     }
-                    SyntaxKind::CAST_EXPR if !spec_info.is_ptr_from_ref => {
+                    SyntaxKind::CAST_EXPR if hints.kind_gate != KindGreenGate::PtrFromRef => {
                         cast_expr_only_ptr_from_ref = false;
                     }
-                    SyntaxKind::MATCH_ARM if !spec_info.is_if_let_guard => {
+                    SyntaxKind::MATCH_ARM if hints.kind_gate != KindGreenGate::IfLetGuard => {
                         match_arm_only_if_let_guard = false;
                     }
-                    SyntaxKind::BLOCK_EXPR if !spec_info.is_c_str_literals => {
+                    SyntaxKind::BLOCK_EXPR if hints.kind_gate != KindGreenGate::CStrBlock => {
                         block_expr_only_c_str = false;
                     }
-                    SyntaxKind::TRY_EXPR if !spec_info.is_nonzero_try => {
+                    SyntaxKind::TRY_EXPR if hints.kind_gate != KindGreenGate::NonZeroTry => {
                         try_expr_only_nonzero = false;
                     }
-                    SyntaxKind::PATH if !spec_info.is_core_ffi => {
+                    SyntaxKind::PATH if hints.kind_gate != KindGreenGate::CoreFfiPath => {
                         path_only_core_ffi = false;
                     }
                     _ => {}
@@ -1452,7 +1450,7 @@ impl<'a> DispatchTable<'a> {
                 if self.methods.entries_for(name).is_empty() {
                     return false;
                 }
-                let Some(info) = view.method_call_green_info() else {
+                let Some(info) = view.method_call_green_info_for_name(name) else {
                     return false;
                 };
                 match info.name {
@@ -1461,7 +1459,7 @@ impl<'a> DispatchTable<'a> {
                     "collect" => info.arg_count == 0 && info.recv_method_name == Some("map"),
                     "take" => info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
                     "is_empty" => info.arg_count == 0 && info.recv_method_name == Some("as_os_str"),
-                    "into_owned" | "to_owned" | "to_string" => {
+                    "into_owned" | "to_string" => {
                         info.arg_count == 0 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR
                     }
                     "with" => {
@@ -1570,22 +1568,22 @@ impl<'a> DispatchTable<'a> {
             }
             SyntaxKind::ATTR => {
                 self.attr_active_mask != 0
-                    && ((self.attr_active_mask & 0x80) != 0
+                    && ((self.attr_active_mask & green_masks::WILDCARD) != 0
                         || (view.attr_green_mask() & self.attr_active_mask) != 0)
             }
             SyntaxKind::BIN_EXPR => {
                 self.bin_expr_active_mask != 0
-                    && ((self.bin_expr_active_mask & 0x80) != 0
+                    && ((self.bin_expr_active_mask & green_masks::WILDCARD) != 0
                         || (view.bin_expr_green_mask() & self.bin_expr_active_mask) != 0)
             }
             SyntaxKind::STMT_LIST => {
                 self.stmt_list_active_mask != 0
-                    && ((self.stmt_list_active_mask & 0x80) != 0
+                    && ((self.stmt_list_active_mask & green_masks::WILDCARD) != 0
                         || (view.stmt_list_green_mask() & self.stmt_list_active_mask) != 0)
             }
             SyntaxKind::IF_EXPR => {
                 self.if_expr_active_mask != 0
-                    && ((self.if_expr_active_mask & 0x80) != 0
+                    && ((self.if_expr_active_mask & green_masks::WILDCARD) != 0
                         || (view.if_expr_green_mask() & self.if_expr_active_mask) != 0)
             }
             SyntaxKind::BLOCK_EXPR => {

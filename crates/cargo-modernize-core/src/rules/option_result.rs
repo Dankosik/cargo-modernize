@@ -1,5 +1,6 @@
 //! `Option` and `Result` combinator modernization rules.
 
+use super::{DispatchHints, KindGreenGate};
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, same_pure_expr};
 use crate::rule::VerifiedBy;
@@ -10,6 +11,7 @@ use crate::rules::{
 use crate::scope::extract_path_segments;
 use crate::sugg;
 use crate::syntax_adapter::ast::HasName;
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, strip_raw_ident};
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -32,6 +34,10 @@ pub(crate) const RESULT_FLATTEN: RuleSpec = RuleSpec {
     id: "result-flatten",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::any_ident(&["and_then", "Err"]),
+    dispatch: DispatchHints {
+        method_names: &["and_then"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_result_flatten,
 };
 
@@ -510,6 +516,15 @@ pub(crate) const MAP_OR_DEFAULT: RuleSpec = RuleSpec {
         "map_or_else",
         "map_or",
     ]),
+    dispatch: DispatchHints {
+        method_names: &[
+            "unwrap_or_default",
+            "unwrap_or_else",
+            "map_or_else",
+            "map_or",
+        ],
+        ..DispatchHints::DEFAULT
+    },
     check: check_map_or_default,
 };
 
@@ -779,6 +794,10 @@ pub(crate) const OPTION_TAKE_IF: RuleSpec = RuleSpec {
     id: "option-take-if",
     root_kinds: &[SyntaxKind::IF_EXPR],
     filter: DetectorFilter::all_idents(&["as_ref", "is_some_and", "take"]),
+    dispatch: DispatchHints {
+        if_expr_mask: green_masks::IF_CONDITIONAL_POP_OR_TAKE,
+        ..DispatchHints::DEFAULT
+    },
     check: check_option_take_if,
 };
 
@@ -874,6 +893,10 @@ pub(crate) const OPTION_IS_NONE_OR: RuleSpec = RuleSpec {
     id: "option-is-none-or",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map_or", "unwrap_or"]),
+    dispatch: DispatchHints {
+        method_names: &["map_or", "unwrap_or"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_option_is_none_or,
 };
 
@@ -953,6 +976,10 @@ pub(crate) const OPTION_IS_SOME_AND: RuleSpec = RuleSpec {
     id: "option-is-some-and",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map_or", "unwrap_or"]),
+    dispatch: DispatchHints {
+        method_names: &["map_or", "unwrap_or"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_option_is_some_and,
 };
 
@@ -1023,6 +1050,10 @@ pub(crate) const OPTION_GET_OR_INSERT_DEFAULT: RuleSpec = RuleSpec {
     id: "option-get-or-insert-default",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["get_or_insert_with"]),
+    dispatch: DispatchHints {
+        method_names: &["get_or_insert_with"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_option_get_or_insert_default,
 };
 
@@ -1069,6 +1100,10 @@ pub(crate) const OPTION_AS_SLICE: RuleSpec = RuleSpec {
     id: "option-as-slice",
     root_kinds: &[SyntaxKind::MATCH_EXPR, SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["from_ref", "from_mut"]),
+    dispatch: DispatchHints {
+        method_names: &["map_or", "unwrap_or", "unwrap_or_default"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_option_as_slice,
 };
 
@@ -1306,6 +1341,11 @@ pub(crate) const RESULT_OPTION_INSPECT: RuleSpec = RuleSpec {
     id: "result-option-inspect",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["map", "map_err"]),
+    dispatch: DispatchHints {
+        method_names: &["map", "map_err"],
+        kind_gate: KindGreenGate::Inspect,
+        ..DispatchHints::DEFAULT
+    },
     check: check_result_option_inspect,
 };
 
@@ -1679,6 +1719,7 @@ pub(crate) const OPTION_UNZIP: RuleSpec = RuleSpec {
     id: "option-unzip",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Some", "None"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_option_unzip,
 };
 

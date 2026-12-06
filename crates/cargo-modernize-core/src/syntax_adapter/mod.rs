@@ -40,6 +40,8 @@ pub(crate) use parse::{
 
 /// Shared bitmask constants for zero-red-node green prefilters (`GreenNodeView::*_green_mask`).
 pub(crate) mod green_masks {
+    pub(crate) const WILDCARD: u8 = 0x80;
+
     pub(crate) const ATTR_CFG_BOOLEAN_LITERALS: u8 = 1 << 0;
     pub(crate) const ATTR_UNSAFE_ATTRIBUTES: u8 = 1 << 1;
 

@@ -1,5 +1,6 @@
 //! String, `char`, `CStr`, and byte-slice modernization rules.
 
+use super::{DispatchHints, KindGreenGate, MacroNames};
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
     Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_place_expr, is_safe_to_move_after,
@@ -12,6 +13,7 @@ use crate::rules::{
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast,
     ast_utils, is_noise_kind, literal_pattern_bytes, parse_int_literal_node, parse_snippet,
@@ -39,6 +41,11 @@ pub(crate) const TRIM_AFFIX: RuleSpec = RuleSpec {
     id: "trim-affix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix"]),
+    dispatch: DispatchHints {
+        method_names: &["unwrap_or", "unwrap_or_else"],
+        if_expr_mask: green_masks::IF_TRIM_AFFIX,
+        ..DispatchHints::DEFAULT
+    },
     check: check_trim_affix,
 };
 
@@ -223,6 +230,7 @@ pub(crate) const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
     id: "floor-char-boundary",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_char_boundary"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_floor_char_boundary,
 };
 
@@ -395,6 +403,7 @@ pub(crate) const BYTE_SLICE_TRIM_ASCII: RuleSpec = RuleSpec {
     id: "byte-slice-trim-ascii",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_ascii_whitespace"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_byte_slice_trim_ascii,
 };
 
@@ -551,6 +560,11 @@ pub(crate) const STRIP_CIRCUMFIX: RuleSpec = RuleSpec {
     id: "strip-circumfix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix", "starts_with"]),
+    dispatch: DispatchHints {
+        method_names: &["and_then", "strip_suffix"],
+        bin_expr_mask: green_masks::BIN_STRIP_CIRCUMFIX,
+        ..DispatchHints::DEFAULT
+    },
     check: check_strip_circumfix,
 };
 
@@ -753,6 +767,15 @@ pub(crate) const C_STR_LITERALS: RuleSpec = RuleSpec {
         "from_bytes_with_nul_unchecked",
         "cstr",
     ]),
+    dispatch: DispatchHints {
+        method_names: &["unwrap", "expect"],
+        call_names: &["from_bytes_with_nul_unchecked"],
+        kind_gate: KindGreenGate::CStrBlock,
+        dep_gate: Some(|rk, fc, _| {
+            rk != SyntaxKind::MACRO_CALL || fc.has_dependency_anywhere("cstr")
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_c_str_literals,
 };
 
@@ -1100,6 +1123,10 @@ pub(crate) const FROM_UTF8_LOSSY_OWNED: RuleSpec = RuleSpec {
     id: "from-utf8-lossy-owned",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_utf8_lossy"]),
+    dispatch: DispatchHints {
+        method_names: &["into_owned", "to_string"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_from_utf8_lossy_owned,
 };
 
@@ -1679,6 +1706,10 @@ pub(crate) const CHAR_MAX_LEN: RuleSpec = RuleSpec {
     id: "char-max-len",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["encode_utf8", "encode_utf16"]),
+    dispatch: DispatchHints {
+        method_names: &["encode_utf8", "encode_utf16"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_char_max_len,
 };
 
@@ -1742,6 +1773,10 @@ pub(crate) const STRING_LEAK: RuleSpec = RuleSpec {
     id: "string-leak",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["Box", "leak", "into_boxed_str"]),
+    dispatch: DispatchHints {
+        call_names: &["leak"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_string_leak,
 };
 
@@ -1793,6 +1828,15 @@ pub(crate) const STR_FROM_UTF8: RuleSpec = RuleSpec {
         "from_utf8_unchecked",
         "from_utf8_unchecked_mut",
     ]),
+    dispatch: DispatchHints {
+        call_names: &[
+            "from_utf8",
+            "from_utf8_mut",
+            "from_utf8_unchecked",
+            "from_utf8_unchecked_mut",
+        ],
+        ..DispatchHints::DEFAULT
+    },
     check: check_str_from_utf8,
 };
 
@@ -1865,6 +1909,20 @@ pub(crate) const OS_STR_DISPLAY: RuleSpec = RuleSpec {
     id: "os-str-display",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["to_string_lossy"]),
+    dispatch: DispatchHints {
+        macro_names: MacroNames::Static(&[
+            "format",
+            "format_args",
+            "write",
+            "writeln",
+            "print",
+            "println",
+            "eprint",
+            "eprintln",
+            "panic",
+        ]),
+        ..DispatchHints::DEFAULT
+    },
     check: check_os_str_display,
 };
 

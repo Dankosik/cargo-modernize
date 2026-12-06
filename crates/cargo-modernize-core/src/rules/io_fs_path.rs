@@ -1,5 +1,6 @@
 //! `std::io`, `std::fs`, `std::path`, and terminal detection modernization rules.
 
+use super::{DispatchHints, MacroNames};
 use crate::inventory::RustMinorVersion;
 use crate::preds::{
     Tri, extract_binding_ident_str, is_mutated_after_stmt_slice, is_safe_to_move_after,
@@ -9,6 +10,7 @@ use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
     parse_string_literal_value, strip_raw_ident,
@@ -37,6 +39,10 @@ pub(crate) const IO_READ_TO_STRING: RuleSpec = RuleSpec {
     id: "io-read-to-string",
     root_kinds: &[SyntaxKind::STMT_LIST],
     filter: DetectorFilter::all_idents(&["String", "new", "read_to_string"]),
+    dispatch: DispatchHints {
+        stmt_list_mask: green_masks::STMT_LIST_IO_READ_TO_STRING,
+        ..DispatchHints::DEFAULT
+    },
     check: check_io_read_to_string,
 };
 
@@ -258,6 +264,10 @@ pub(crate) const FS_EXISTS: RuleSpec = RuleSpec {
     id: "fs-exists",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["new", "try_exists"]),
+    dispatch: DispatchHints {
+        method_names: &["try_exists"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_fs_exists,
 };
 
@@ -347,6 +357,16 @@ pub(crate) const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     id: "std-is-terminal",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
     filter: DetectorFilter::any_ident(&["atty", "is", "is_terminal", "IsTerminal"]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|rk, fc, _| match rk {
+            SyntaxKind::USE_TREE => fc.has_dependency_anywhere("is-terminal"),
+            SyntaxKind::CALL_EXPR => {
+                fc.has_dependency_anywhere("atty") || fc.has_dependency_anywhere("is-terminal")
+            }
+            _ => true,
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_is_terminal,
 };
 
@@ -492,6 +512,10 @@ pub(crate) const PATH_IS_EMPTY: RuleSpec = RuleSpec {
     id: "path-is-empty",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["as_os_str", "is_empty"]),
+    dispatch: DispatchHints {
+        method_names: &["is_empty"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_path_is_empty,
 };
 
@@ -522,6 +546,10 @@ pub(crate) const IO_ERROR_OTHER: RuleSpec = RuleSpec {
     id: "io-error-other",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["new", "Other"]),
+    dispatch: DispatchHints {
+        call_names: &["new"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_io_error_other,
 };
 
@@ -588,6 +616,10 @@ pub(crate) const FILE_CREATE_NEW: RuleSpec = RuleSpec {
     id: "file-create-new",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["create_new", "open"]),
+    dispatch: DispatchHints {
+        method_names: &["open"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_file_create_new,
 };
 
@@ -719,6 +751,10 @@ pub(crate) const STD_IO_PIPE: RuleSpec = RuleSpec {
     id: "std-io-pipe",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["pipe"]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("os_pipe")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_io_pipe,
 };
 
@@ -754,6 +790,24 @@ pub(crate) const STD_FS_FILE_LOCK: RuleSpec = RuleSpec {
     id: "std-fs-file-lock",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["fs2", "fd_lock", "FileExt", "RwLock"]),
+    dispatch: DispatchHints {
+        call_names: &[
+            "new",
+            "lock_exclusive",
+            "lock_shared",
+            "try_lock_exclusive",
+            "try_lock_shared",
+            "unlock",
+        ],
+        dep_gate: Some(|rk, fc, _| match rk {
+            SyntaxKind::USE_TREE => fc.has_dependency_anywhere("fs2"),
+            SyntaxKind::CALL_EXPR => {
+                fc.has_dependency_anywhere("fs2") || fc.has_dependency_anywhere("fd-lock")
+            }
+            _ => true,
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_fs_file_lock,
 };
 
@@ -884,6 +938,14 @@ pub(crate) const STD_ENV_HOME_DIR: RuleSpec = RuleSpec {
         SyntaxKind::ATTR,
     ],
     filter: DetectorFilter::all_idents(&["home_dir"]),
+    dispatch: DispatchHints {
+        call_names: &["home_dir"],
+        dep_gate: Some(|rk, fc, _| match rk {
+            SyntaxKind::USE_TREE | SyntaxKind::CALL_EXPR => fc.has_dependency_anywhere("home"),
+            _ => true,
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_env_home_dir,
 };
 
@@ -1128,6 +1190,10 @@ pub(crate) const STD_FS_SET_TIMES: RuleSpec = RuleSpec {
         "set_file_atime",
         "set_symlink_file_times",
     ]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("filetime")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_fs_set_times,
 };
 
@@ -1211,6 +1277,10 @@ pub(crate) const PATHBUF_INTO_STRING: RuleSpec = RuleSpec {
     id: "pathbuf-into-string",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["into_os_string", "into_string"]),
+    dispatch: DispatchHints {
+        method_names: &["into_string", "map_err"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_pathbuf_into_string,
 };
 
@@ -1385,6 +1455,11 @@ pub(crate) const IO_ERROR_KIND_MORE: RuleSpec = RuleSpec {
     id: "io-error-kind-more",
     root_kinds: &[SyntaxKind::BIN_EXPR, SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["raw_os_error"]),
+    dispatch: DispatchHints {
+        macro_names: MacroNames::Static(&["matches"]),
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("libc")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_io_error_kind_more,
 };
 

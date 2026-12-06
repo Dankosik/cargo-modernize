@@ -1,5 +1,6 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
+use super::{DispatchHints, MacroNames};
 use crate::context::TargetKind;
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
@@ -7,6 +8,7 @@ use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasName, HasVisibility};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode,
     SyntaxToken, TextRange, ast, ast_utils, is_noise_kind, non_noise_tokens, parse_snippet,
@@ -36,6 +38,15 @@ pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
         "assert_matches",
         "debug_assert_matches",
     ]),
+    dispatch: DispatchHints {
+        macro_names: MacroNames::AssertMatches,
+        dep_gate: Some(|rk, fc, has_matches| {
+            rk != SyntaxKind::MACRO_CALL
+                || fc.has_dependency_anywhere("assert_matches")
+                || has_matches
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_assert_matches,
 };
 
@@ -428,6 +439,10 @@ pub(crate) const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
     id: "build-script-cargo-directives",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::custom_build(&["println", "writeln"]),
+    dispatch: DispatchHints {
+        macro_names: MacroNames::Static(&["println", "writeln"]),
+        ..DispatchHints::DEFAULT
+    },
     check: check_cargo_directives,
 };
 
@@ -838,6 +853,10 @@ pub(crate) const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
     id: "cfg-boolean-literals",
     root_kinds: &[SyntaxKind::ATTR],
     filter: DetectorFilter::any_ident(&["cfg", "cfg_attr"]),
+    dispatch: DispatchHints {
+        attr_mask: green_masks::ATTR_CFG_BOOLEAN_LITERALS,
+        ..DispatchHints::DEFAULT
+    },
     check: check_cfg_boolean_literals,
 };
 
@@ -880,6 +899,7 @@ pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
     id: "pin-macro",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_pin_macro,
 };
 
@@ -1104,6 +1124,7 @@ pub(crate) const UNSAFE_EXTERN: RuleSpec = RuleSpec {
     id: "unsafe-extern",
     root_kinds: &[SyntaxKind::EXTERN_BLOCK],
     filter: DetectorFilter::tokens(&[SyntaxKind::EXTERN_KW]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_unsafe_extern,
 };
 
@@ -1151,6 +1172,11 @@ pub(crate) const CFG_SELECT: RuleSpec = RuleSpec {
     id: "cfg-select",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["cfg_if"]),
+    dispatch: DispatchHints {
+        macro_names: MacroNames::Static(&["cfg_if"]),
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("cfg-if")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_cfg_select,
 };
 
@@ -1184,6 +1210,10 @@ pub(crate) const UNSAFE_ATTRIBUTES: RuleSpec = RuleSpec {
     id: "unsafe-attributes",
     root_kinds: &[SyntaxKind::ATTR],
     filter: DetectorFilter::any_ident(&["no_mangle", "export_name", "link_section"]),
+    dispatch: DispatchHints {
+        attr_mask: green_masks::ATTR_UNSAFE_ATTRIBUTES,
+        ..DispatchHints::DEFAULT
+    },
     check: check_unsafe_attributes,
 };
 

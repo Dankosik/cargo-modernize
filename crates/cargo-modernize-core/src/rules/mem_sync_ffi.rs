@@ -1,5 +1,6 @@
 //! Memory, pointer, cell, synchronization, and `core::ffi` modernization rules.
 
+use super::{DispatchHints, KindGreenGate};
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::inventory::RustMinorVersion;
 use crate::preds::{Tri, is_place_expr, is_pure_value_expr, same_pure_expr};
@@ -8,6 +9,7 @@ use crate::rules::{DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName, HasVisibility};
+use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
     strip_raw_ident,
@@ -41,6 +43,10 @@ pub(crate) const ARC_UNWRAP_OR_CLONE: RuleSpec = RuleSpec {
     id: "arc-unwrap-or-clone",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_unwrap", "unwrap_or_else", "clone"]),
+    dispatch: DispatchHints {
+        method_names: &["unwrap_or_else"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_arc_unwrap_or_clone,
 };
 
@@ -130,6 +136,10 @@ pub(crate) const ARC_INTO_INNER: RuleSpec = RuleSpec {
     id: "arc-into-inner",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["try_unwrap", "ok"]),
+    dispatch: DispatchHints {
+        method_names: &["ok"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_arc_into_inner,
 };
 
@@ -204,6 +214,10 @@ pub(crate) const CELL_UPDATE: RuleSpec = RuleSpec {
     id: "cell-update",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["set", "get"]),
+    dispatch: DispatchHints {
+        method_names: &["set"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_cell_update,
 };
 
@@ -278,6 +292,10 @@ pub(crate) const LOCAL_KEY_CELL_UPDATE: RuleSpec = RuleSpec {
     id: "local-key-cell-update",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["with", "set", "get"]),
+    dispatch: DispatchHints {
+        method_names: &["with"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_local_key_cell_update,
 };
 
@@ -325,6 +343,11 @@ pub(crate) const BOX_INTO_NON_NULL: RuleSpec = RuleSpec {
     id: "box-into-non-null",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["into_raw", "from_raw"]),
+    dispatch: DispatchHints {
+        method_names: &["unwrap"],
+        call_names: &["new_unchecked", "from_raw"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_box_into_non_null,
 };
 
@@ -598,6 +621,10 @@ pub(crate) const NON_NULL_FROM_REF: RuleSpec = RuleSpec {
     id: "non-null-from-ref",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["NonNull", "from"]),
+    dispatch: DispatchHints {
+        call_names: &["from"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_non_null_from_ref,
 };
 
@@ -656,6 +683,10 @@ pub(crate) const PTR_FROM_REF: RuleSpec = RuleSpec {
     id: "ptr-from-ref",
     root_kinds: &[SyntaxKind::CAST_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::AMP]),
+    dispatch: DispatchHints {
+        kind_gate: KindGreenGate::PtrFromRef,
+        ..DispatchHints::DEFAULT
+    },
     check: check_ptr_from_ref,
 };
 
@@ -820,6 +851,10 @@ pub(crate) const PTR_ADDR_EQ: RuleSpec = RuleSpec {
     id: "ptr-addr-eq",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::tokens(&[SyntaxKind::AS_KW, SyntaxKind::EQ]),
+    dispatch: DispatchHints {
+        bin_expr_mask: green_masks::BIN_PTR_ADDR_EQ,
+        ..DispatchHints::DEFAULT
+    },
     check: check_ptr_addr_eq,
 };
 
@@ -906,6 +941,10 @@ pub(crate) const SIZE_OF_PRELUDE: RuleSpec = RuleSpec {
     id: "size-of-prelude",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["size_of", "size_of_val", "align_of", "align_of_val"]),
+    dispatch: DispatchHints {
+        call_names: &["size_of", "size_of_val", "align_of", "align_of_val"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_size_of_prelude,
 };
 
@@ -974,6 +1013,10 @@ pub(crate) const CORE_FFI_C_TYPES: RuleSpec = RuleSpec {
     id: "core-ffi-c-types",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
     filter: DetectorFilter::all_idents(&["std", "os", "raw"]),
+    dispatch: DispatchHints {
+        kind_gate: KindGreenGate::CoreFfiPath,
+        ..DispatchHints::DEFAULT
+    },
     check: check_core_ffi_c_types,
 };
 
@@ -1122,6 +1165,10 @@ pub(crate) const DROP_GUARD: RuleSpec = RuleSpec {
     id: "drop-guard",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["guard", "defer"]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("scopeguard")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_drop_guard,
 };
 
@@ -1163,6 +1210,7 @@ pub(crate) const RAW_REF_OP: RuleSpec = RuleSpec {
     id: "raw-ref-op",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["addr_of", "addr_of_mut"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_raw_ref_op,
 };
 
@@ -1290,6 +1338,10 @@ pub(crate) const LOCAL_KEY_CELL_METHODS: RuleSpec = RuleSpec {
     id: "local-key-cell-methods",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["with"]),
+    dispatch: DispatchHints {
+        method_names: &["with"],
+        ..DispatchHints::DEFAULT
+    },
     check: check_local_key_cell_methods,
 };
 
@@ -1563,6 +1615,10 @@ pub(crate) const OFFSET_OF_MACRO: RuleSpec = RuleSpec {
     id: "offset-of-macro",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["offset_of"]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("memoffset")),
+        ..DispatchHints::DEFAULT
+    },
     check: check_offset_of_macro,
 };
 
@@ -1620,6 +1676,14 @@ pub(crate) const WAKER_NOOP: RuleSpec = RuleSpec {
     id: "waker-noop",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["noop_waker", "noop_waker_ref"]),
+    dispatch: DispatchHints {
+        dep_gate: Some(|_, fc, _| {
+            fc.has_dependency_anywhere("futures")
+                || fc.has_dependency_anywhere("futures-task")
+                || fc.has_dependency_anywhere("futures-util")
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_waker_noop,
 };
 
@@ -1696,6 +1760,7 @@ pub(crate) const FUTURE_PRELUDE: RuleSpec = RuleSpec {
     id: "future-prelude",
     root_kinds: &[SyntaxKind::USE, SyntaxKind::PATH],
     filter: DetectorFilter::any_ident(&["Future", "IntoFuture"]),
+    dispatch: DispatchHints::DEFAULT,
     check: check_future_prelude,
 };
 
@@ -1863,6 +1928,13 @@ pub(crate) const STD_FUTURE_PRIMITIVES: RuleSpec = RuleSpec {
     id: "std-future-primitives",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
     filter: DetectorFilter::any_ident(&["poll_fn", "pending", "ready"]),
+    dispatch: DispatchHints {
+        call_names: &["poll_fn", "pending", "ready"],
+        dep_gate: Some(|_, fc, _| {
+            fc.has_dependency_anywhere("futures") || fc.has_dependency_anywhere("futures-util")
+        }),
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_future_primitives,
 };
 

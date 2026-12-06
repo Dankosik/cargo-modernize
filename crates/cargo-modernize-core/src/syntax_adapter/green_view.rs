@@ -436,11 +436,13 @@ impl<'g> GreenNodeView<'g> {
     }
 
     /// Single-pass structural summary of a `METHOD_CALL_EXPR` green node for zero-allocation
-    /// receiver/argument prefiltering.
+    /// receiver/argument prefiltering, reusing the already-extracted normalized `name`.
     #[inline]
-    pub(crate) fn method_call_green_info(&self) -> Option<MethodCallGreenInfo<'g>> {
+    pub(crate) fn method_call_green_info_for_name(
+        &self,
+        name: &'g str,
+    ) -> Option<MethodCallGreenInfo<'g>> {
         let mut recv: Option<&'g rowan::GreenNodeData> = None;
-        let mut name: Option<&'g str> = None;
         let mut arg_list: Option<&'g rowan::GreenNodeData> = None;
 
         for ch in self.0.children() {
@@ -448,23 +450,12 @@ impl<'g> GreenNodeView<'g> {
                 continue;
             };
             match green_kind(n) {
-                SyntaxKind::NAME_REF => {
-                    for tok_el in n.children() {
-                        if let rowan::NodeOrToken::Token(tok) = tok_el
-                            && SyntaxKind::from(tok.kind().0) == SyntaxKind::IDENT
-                        {
-                            name = Some(strip_raw_ident(tok.text()));
-                            break;
-                        }
-                    }
-                }
                 SyntaxKind::ARG_LIST => arg_list = Some(n),
                 k if recv.is_none() && ast::Expr::can_cast(k) => recv = Some(n),
                 _ => {}
             }
         }
 
-        let name = name?;
         let recv_peeled = peel_green_parens(recv?);
         let recv_peeled_kind = green_kind(recv_peeled);
         let recv_method_name = if recv_peeled_kind == SyntaxKind::METHOD_CALL_EXPR {
