@@ -373,7 +373,38 @@ impl ResolveCtx<'_> {
             return Res::Unknown;
         }
 
-        self.resolve_prelude_or_external(first, rest, current_mod.has_no_implicit_prelude)
+        self.resolve_prelude_or_external(first, rest, self.has_no_implicit_prelude(current_mod))
+    }
+
+    fn has_no_implicit_prelude(&self, mod_scope: &Arc<ModuleScopeSummary>) -> bool {
+        if self.file_ctx.inherited.no_implicit_prelude || mod_scope.has_no_implicit_prelude {
+            return true;
+        }
+        if mod_scope.inline_parent.is_none() && mod_scope.external_parent_key.is_none() {
+            return false;
+        }
+        let mut stack = Vec::new();
+        if let Some(ref inline_par) = mod_scope.inline_parent {
+            stack.push(Arc::clone(inline_par));
+        } else if let Some(ref ext_key) = mod_scope.external_parent_key {
+            stack.extend(self.parent_loader.load_parent_scopes(ext_key));
+        }
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        seen.insert(mod_scope.scope_key.clone());
+        while let Some(m) = stack.pop() {
+            if m.has_no_implicit_prelude {
+                return true;
+            }
+            if !seen.insert(m.scope_key.clone()) {
+                continue;
+            }
+            if let Some(ref inline_par) = m.inline_parent {
+                stack.push(Arc::clone(inline_par));
+            } else if let Some(ref ext_key) = m.external_parent_key {
+                stack.extend(self.parent_loader.load_parent_scopes(ext_key));
+            }
+        }
+        false
     }
 
     fn resolve_prelude_or_external(
@@ -1033,7 +1064,7 @@ impl ResolveCtx<'_> {
         if let Some(found) = self.lookup_in_module(segs, defining_mod, depth, visited) {
             return found;
         }
-        self.resolve_prelude_or_external(first, rest, defining_mod.has_no_implicit_prelude)
+        self.resolve_prelude_or_external(first, rest, self.has_no_implicit_prelude(defining_mod))
     }
 }
 

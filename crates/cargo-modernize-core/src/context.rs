@@ -172,6 +172,7 @@ pub struct InheritedModContext {
     pub enclosing_unsafe_expect: bool,
     pub forbids_unsafe_code: bool,
     pub denies_unsafe_code: bool,
+    pub no_implicit_prelude: bool,
 }
 
 impl InheritedModContext {
@@ -216,6 +217,7 @@ impl InheritedModContext {
             enclosing_unsafe_expect: self.enclosing_unsafe_expect || other.enclosing_unsafe_expect,
             forbids_unsafe_code: self.forbids_unsafe_code || other.forbids_unsafe_code,
             denies_unsafe_code: self.denies_unsafe_code || other.denies_unsafe_code,
+            no_implicit_prelude: self.no_implicit_prelude || other.no_implicit_prelude,
         }
     }
 }
@@ -662,6 +664,12 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
     apply_lint_attr_to_allowed_clippy(compact, &mut ctx.allowed_clippy_lints);
     record_expect_tool_namespaces(compact, ctx);
     record_unsafe_code_lint_attr(compact, ctx);
+    if matches!(
+        compact,
+        "#[no_implicit_prelude]" | "#![no_implicit_prelude]"
+    ) {
+        ctx.no_implicit_prelude = true;
+    }
 
     if let Some(inner) = compact
         .strip_prefix("#[cfg(")
@@ -725,6 +733,9 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
                 if item.starts_with("forbid(") || item.starts_with("deny(") {
                     let synth = format!("#[{item}]");
                     record_unsafe_code_lint_attr(&synth, ctx);
+                }
+                if item == "no_implicit_prelude" {
+                    ctx.no_implicit_prelude = true;
                 }
             }
         }

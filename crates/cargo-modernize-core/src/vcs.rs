@@ -648,7 +648,9 @@ fn resolve_git_diff(
         .canonicalize()
         .unwrap_or_else(|_| vcs_root.to_path_buf());
 
-    let (diff_target, include_untracked) = if let Some((left, right)) = rev.split_once("...") {
+    let (diff_target, include_untracked, commit_range_left) = if let Some((left, right)) =
+        rev.split_once("...")
+    {
         let left_ref = if left.is_empty() { "HEAD" } else { left };
         let right_ref = if right.is_empty() { "HEAD" } else { right };
         verify_git_commit(&vcs_root_canon, git_bin, left_ref)?;
@@ -662,7 +664,7 @@ fn resolve_git_diff(
             ));
         }
         compute_git_merge_base(&vcs_root_canon, git_bin, left_ref, right_ref)?;
-        (rev.to_string(), false)
+        (rev.to_string(), false, Some(left_ref.to_string()))
     } else if let Some((left, right)) = rev.split_once("..") {
         let left_ref = if left.is_empty() { "HEAD" } else { left };
         let right_ref = if right.is_empty() { "HEAD" } else { right };
@@ -676,15 +678,15 @@ fn resolve_git_diff(
                 &head_oid[..head_oid.len().min(12)],
             ));
         }
-        (rev.to_string(), false)
+        (rev.to_string(), false, Some(left_ref.to_string()))
     } else if rev == "HEAD" {
         verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
-        ("HEAD".to_string(), true)
+        ("HEAD".to_string(), true, None)
     } else {
         verify_git_commit(&vcs_root_canon, git_bin, rev)?;
         verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
         let base = compute_git_merge_base(&vcs_root_canon, git_bin, rev, "HEAD")?;
-        (base, true)
+        (base, true, None)
     };
 
     let diff_out = git_no_locks(&vcs_root_canon, git_bin)
@@ -710,6 +712,57 @@ fn resolve_git_diff(
 
     let diff_str = String::from_utf8_lossy(&diff_out.stdout);
     let parsed_files = parse_unified_diff(&diff_str);
+
+    // For commit-to-HEAD ranges (`A..HEAD` / `A...HEAD`), line numbers in the diff belong to
+    // committed `HEAD`, whereas `--diff` scans files from the working tree on disk. Reject when
+    // any diff-touched file also has uncommitted staged/unstaged changes relative to `HEAD`.
+    if let Some(left_ref) = commit_range_left
+        && !parsed_files.is_empty()
+    {
+        let dirty_out = git_no_locks(&vcs_root_canon, git_bin)
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--name-only",
+                "-z",
+                "HEAD",
+                "--",
+            ])
+            .output()
+            .map_err(|e| format!("failed to run `git diff --name-only HEAD`: {e}"))?;
+        if dirty_out.status.success() {
+            let dirty_set: BTreeSet<String> = dirty_out
+                .stdout
+                .split(|&b| b == 0)
+                .filter(|raw| !raw.is_empty())
+                .filter_map(|raw| str::from_utf8(raw).ok())
+                .map(normalize_pkg_rel_path_unix)
+                .collect();
+            let conflicting: Vec<String> = parsed_files
+                .iter()
+                .filter(|pf| !pf.is_deleted_file)
+                .filter_map(|pf| pf.effective_path().map(normalize_pkg_rel_path_unix))
+                .filter(|rel| dirty_set.contains(rel.as_str()))
+                .collect();
+            if !conflicting.is_empty() {
+                let preview = conflicting
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let more = if conflicting.len() > 3 {
+                    format!(" (+{} more)", conflicting.len() - 3)
+                } else {
+                    String::new()
+                };
+                return Err(format!(
+                    "`--diff {rev}` computes line numbers at committed `HEAD`, but the working tree has uncommitted changes in `{preview}`{more}; commit or stash those edits first, or pass `--diff {left_ref}` to diff against the working tree"
+                ));
+            }
+        }
+    }
 
     let mut untracked_vcs_rel: Vec<String> = Vec::new();
     if include_untracked {

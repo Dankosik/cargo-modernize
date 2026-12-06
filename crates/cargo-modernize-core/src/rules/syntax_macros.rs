@@ -413,6 +413,7 @@ pub(crate) const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "rustc-link-arg-tests",
     "rustc-link-arg-benches",
     "rustc-link-arg-examples",
+    "rustc-link-arg-cdylib",
     "rustc-cdylib-link-arg",
     "rustc-link-lib",
     "rustc-link-search",

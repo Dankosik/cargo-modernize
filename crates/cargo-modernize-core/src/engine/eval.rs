@@ -468,20 +468,8 @@ fn evaluate_emission(
         }
     }
 
-    let macro_origin_allows_machine = match &origin {
-        FindingOrigin::MacroArg {
-            macro_name,
-            allowlisted_pure_macro: true,
-        } => {
-            crate::fragments::is_qualified_machine_applicable_macro(macro_name)
-                && crate::sugg::is_macro_root_unshadowed(
-                    macro_name,
-                    env.coord.scope_anchor_for(node),
-                    env.file_scope.get(),
-                )
-        }
-        _ => false,
-    };
+    let macro_origin_allows_machine =
+        macro_chain_allows_machine(env.coord, node, &origin, env.file_scope.get());
 
     // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
     // rule with a replacement is downgraded by macro/attr/doc origins or `&`/UFCS.
@@ -683,8 +671,82 @@ fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
     false
 }
 
+fn macro_call_path_string(mc: &SyntaxNode) -> Option<String> {
+    let path = mc.children().find(|c| c.kind() == SyntaxKind::PATH)?;
+    let mut text = String::new();
+    for tok in non_noise_tokens(&path) {
+        text.push_str(strip_raw_ident(tok.text()));
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+fn macro_chain_allows_machine(
+    coord: &CoordMapper<'_>,
+    node: &SyntaxNode,
+    origin: &FindingOrigin,
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+) -> bool {
+    let FindingOrigin::MacroArg {
+        macro_name,
+        allowlisted_pure_macro: true,
+    } = origin
+    else {
+        return false;
+    };
+    let anchor = coord.scope_anchor_for(node);
+    let frag_node = coord.fragment_node_for(node);
+    let inter_hosts = coord.intermediate_hosts();
+    if !crate::fragments::is_qualified_machine_applicable_macro(macro_name)
+        || !crate::sugg::is_macro_root_unshadowed_with_prefix(
+            macro_name,
+            anchor,
+            frag_node,
+            inter_hosts,
+            file_scope,
+        )
+    {
+        return false;
+    }
+    // Verify the outermost host `MACRO_CALL` and every intermediate enclosing `MACRO_CALL` so a
+    // shadowed outer macro (e.g. `use shadow as core; core::assert_eq!(std::vec![...])`) can
+    // never be upgraded to `MachineApplicable` by a qualified inner macro.
+    let outer_host = coord.main_node_for(node);
+    if outer_host.kind() == SyntaxKind::MACRO_CALL {
+        let Some(outer_name) = macro_call_path_string(outer_host) else {
+            return false;
+        };
+        if !crate::fragments::is_allowlisted_pure_macro(&outer_name)
+            || !crate::fragments::is_qualified_machine_applicable_macro(&outer_name)
+            || !crate::sugg::is_macro_root_unshadowed(&outer_name, outer_host, file_scope)
+        {
+            return false;
+        }
+    }
+    for (idx, ih) in inter_hosts.iter().enumerate() {
+        if ih.kind() == SyntaxKind::MACRO_CALL {
+            let Some(mid_name) = macro_call_path_string(ih) else {
+                return false;
+            };
+            if !crate::fragments::is_allowlisted_pure_macro(&mid_name)
+                || !crate::fragments::is_qualified_machine_applicable_macro(&mid_name)
+                || !crate::sugg::is_macro_root_unshadowed_with_prefix(
+                    &mid_name,
+                    anchor,
+                    Some(ih),
+                    &inter_hosts[..idx],
+                    file_scope,
+                )
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn token_tree_has_control_flow_tokens(tt: &SyntaxNode) -> bool {
-    for tok in non_noise_tokens(tt) {
+    let toks: Vec<_> = non_noise_tokens(tt).collect();
+    for (i, tok) in toks.iter().enumerate() {
         match tok.kind() {
             SyntaxKind::QUESTION
             | SyntaxKind::AWAIT_KW
@@ -695,6 +757,40 @@ fn token_tree_has_control_flow_tokens(tt: &SyntaxNode) -> bool {
             | SyntaxKind::BECOME_KW => return true,
             SyntaxKind::IDENT if matches!(strip_raw_ident(tok.text()), "yeet" | "asm") => {
                 return true;
+            }
+            SyntaxKind::BANG
+                if i > 0
+                    && toks[i - 1].kind() == SyntaxKind::IDENT
+                    && toks.get(i + 1).is_some_and(|next| {
+                        matches!(
+                            next.kind(),
+                            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+                        )
+                    }) =>
+            {
+                let mut start = i - 1;
+                while start >= 2
+                    && toks[start - 1].kind() == SyntaxKind::COLON2
+                    && matches!(
+                        toks[start - 2].kind(),
+                        SyntaxKind::IDENT
+                            | SyntaxKind::CRATE_KW
+                            | SyntaxKind::SELF_KW
+                            | SyntaxKind::SUPER_KW
+                    )
+                {
+                    start -= 2;
+                }
+                if start >= 1 && toks[start - 1].kind() == SyntaxKind::COLON2 {
+                    start -= 1;
+                }
+                let nested_name: String = toks[start..i]
+                    .iter()
+                    .map(|t| strip_raw_ident(t.text()))
+                    .collect();
+                if !is_allowlisted_control_flow_macro(&nested_name) {
+                    return true;
+                }
             }
             _ => {}
         }

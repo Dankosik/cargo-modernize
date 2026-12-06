@@ -15,7 +15,8 @@ use crate::manifest_rules::{
 };
 use crate::rule::{Applicability, CompiledRule, RuleStatus};
 use crate::scan_scope::{
-    SingleFileAttachment, attach_single_file_in_workspace, has_generated_marker_in_first_30_lines,
+    BoundedRead, MAX_FILE_BYTES, SingleFileAttachment, attach_single_file_in_workspace,
+    has_generated_marker_in_first_30_lines, read_bounded_utf8,
 };
 use crate::scope::{ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{
@@ -25,7 +26,6 @@ use crate::text_rules::{CompiledTextRule, is_hard_excluded_from_text_rules, scan
 use crate::workspace::{DiscoveryOptions, WorkspaceModel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -143,15 +143,28 @@ pub fn explain_why_not_matched(
     let canon_file = candidate_path
         .canonicalize()
         .unwrap_or_else(|_| candidate_path.clone());
-    let raw_bytes = fs::read(&canon_file).map_err(|e| {
-        crate::error::ModernizeError::io(format!("failed to read `{}`", canon_file.display()), e)
-    })?;
-    let raw_text = std::str::from_utf8(&raw_bytes).map_err(|_| {
-        crate::error::ModernizeError::Usage(format!(
-            "file `{}` is not valid UTF-8",
-            canon_file.display()
-        ))
-    })?;
+    let raw_text_owned = match read_bounded_utf8(&canon_file, MAX_FILE_BYTES) {
+        BoundedRead::Ok(text) => text,
+        BoundedRead::TooLarge => {
+            return Err(crate::error::ModernizeError::Usage(format!(
+                "file `{}` exceeds the {MAX_FILE_BYTES}-byte scanner size limit",
+                canon_file.display()
+            )));
+        }
+        BoundedRead::NonUtf8 => {
+            return Err(crate::error::ModernizeError::Usage(format!(
+                "file `{}` is not valid UTF-8",
+                canon_file.display()
+            )));
+        }
+        BoundedRead::IoErr => {
+            return Err(crate::error::ModernizeError::Workspace(format!(
+                "failed to read `{}`",
+                canon_file.display()
+            )));
+        }
+    };
+    let raw_text = raw_text_owned.as_str();
 
     let all_lines: Vec<&str> = raw_text.lines().collect();
     let max_line = all_lines.len().max(1);
@@ -198,7 +211,11 @@ pub fn explain_why_not_matched(
         rustc_bin: None,
     };
 
-    let ws_opt = WorkspaceModel::discover(&disc_opts).ok();
+    let ws_opt = match WorkspaceModel::discover(&disc_opts) {
+        Ok(ws) => Some(ws),
+        Err(err) if opts.manifest_path.is_some() => return Err(err),
+        Err(_) => None,
+    };
     let pkg_filter: BTreeSet<String> = opts.packages.iter().cloned().collect();
 
     let config = if let Some(ref ws) = ws_opt {
@@ -1128,6 +1145,7 @@ fn trace_ast_rule_why(
 mod tests {
     use super::*;
     use crate::inventory::RustMinorVersion;
+    use std::fs;
 
     #[test]
     fn why_picks_rejection_overlapping_requested_line_in_multi_site_stmt_list() {
@@ -1228,6 +1246,39 @@ fn demo<R: Read>(mut r1: R, h: &mut Holder<R>) -> std::io::Result<(String, Strin
         assert!(
             nz_rep.contains("nonzero-min-max"),
             "expected nonzero-min-max deferral explanation, got:\n{nz_rep}"
+        );
+
+        // 4. M1: Explicit `--manifest-path` to a missing Cargo.toml must error (not silently fall back).
+        let bad_manifest_opts = WhyOptions {
+            manifest_path: Some(dir.path().join("does-not-exist/Cargo.toml")),
+            cwd: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let bad_err = explain_why_not_matched(
+            cat,
+            "duration-units",
+            &format!("{}:2", nz_path.display()),
+            &bad_manifest_opts,
+        )
+        .expect_err("explicit missing --manifest-path must fail");
+        assert!(
+            !bad_err.to_string().is_empty(),
+            "expected non-empty error for missing --manifest-path"
+        );
+
+        // 5. M2: Files exceeding MAX_FILE_BYTES are rejected rather than read unboundedly.
+        let huge_path = dir.path().join("huge.rs");
+        fs::write(&huge_path, vec![b' '; MAX_FILE_BYTES + 16]).unwrap();
+        let huge_err = explain_why_not_matched(
+            cat,
+            "duration-units",
+            &format!("{}:1", huge_path.display()),
+            &opts,
+        )
+        .expect_err("oversized file must be rejected by why");
+        assert!(
+            huge_err.to_string().contains("size limit"),
+            "expected size limit error, got: {huge_err}"
         );
     }
 }

@@ -906,6 +906,31 @@ impl<'a> RuleCtx<'a> {
         self.coord.intermediate_hosts()
     }
 
+    /// Returns `true` when `node` sits inside an enclosing `unsafe { ... }` block or `unsafe fn`
+    /// anywhere along its fragment tree, intermediate macro hosts, or host AST ancestors.
+    pub(crate) fn is_inside_enclosing_unsafe(&self, node: &SyntaxNode) -> bool {
+        let has_unsafe_anc = |start: &SyntaxNode| {
+            start.ancestors().any(|anc| {
+                (anc.kind() == SyntaxKind::BLOCK_EXPR
+                    && anc
+                        .children_with_tokens()
+                        .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+                    || (anc.kind() == SyntaxKind::FN
+                        && anc
+                            .children_with_tokens()
+                            .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
+            })
+        };
+        if has_unsafe_anc(node) {
+            return true;
+        }
+        if self.intermediate_hosts().iter().any(&has_unsafe_anc) {
+            return true;
+        }
+        let anchor = self.scope_anchor_for(node);
+        !std::ptr::eq(anchor, node) && has_unsafe_anc(anchor)
+    }
+
     #[inline]
     pub(crate) fn edition(&self) -> RustEdition {
         self.edition
@@ -2772,7 +2797,7 @@ pub fn f(p: &Path) {
                 .is_some_and(|c| c.contains("O_WRONLY"))
         );
 
-        // 2. `std-is-terminal`: `atty::is` is MachineApplicable; `is_terminal::IsTerminal` is MaybeIncorrect.
+        // 2. `std-is-terminal`: both `atty::is` (Windows FILE_TYPE_PIPE/msys- divergence) and `is_terminal::IsTerminal` (sealed) are MaybeIncorrect.
         let term_src = r#"
 use is_terminal::IsTerminal;
 pub fn t() -> (bool, bool) {
@@ -2792,7 +2817,7 @@ pub fn t() -> (bool, bool) {
         );
         assert_eq!(
             term_findings[1].applicability,
-            Some(Applicability::MachineApplicable)
+            Some(Applicability::MaybeIncorrect)
         );
         assert_eq!(
             term_findings[2].applicability,
@@ -3150,6 +3175,233 @@ pub extern "C" fn sym() {}
                     )),
             "unsafe-attributes with trailing line comment must emit valid newline before `)`: {:?}",
             ed2015_out.findings
+        );
+    }
+
+    #[test]
+    fn v035_audit_soundness_regressions() {
+        use crate::rule::Applicability;
+        let cat = crate::CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        // 1. B1: `build-script-cargo-directives` recognizes `rustc-link-arg-cdylib` even with `links`.
+        let mut fc_build = fc.clone();
+        fc_build.target_kind = crate::context::TargetKind::CustomBuild;
+        fc_build.has_links = true;
+        let build_src = r#"fn main() {
+    println!("cargo:rustc-link-arg-cdylib=-Wl,-dead_strip");
+}
+"#;
+        let build_out = scan_file_default(build_src, &fc_build, &cat.ast_rules);
+        let build_hit = build_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "build-script-cargo-directives")
+            .expect("expected build-script-cargo-directives hit");
+        assert_eq!(
+            build_hit.suggested_replacement.as_deref(),
+            Some("\"cargo::rustc-link-arg-cdylib=-Wl,-dead_strip\""),
+            "must NOT rewrite rustc-link-arg-cdylib to cargo::metadata"
+        );
+        assert_eq!(
+            build_hit.applicability,
+            Some(Applicability::MachineApplicable)
+        );
+
+        // 2. B2: Nested qualified macro under a shadowed outer macro must NOT stay MachineApplicable.
+        let nested_shadow_src = r#"
+mod shadow {
+    #[macro_export]
+    macro_rules! assert_eq { ($e:expr) => { 1u8 }; }
+    pub use assert_eq;
+}
+use shadow as core;
+use std::time::Duration;
+pub fn f() -> u8 {
+    core::assert_eq!(std::vec![Duration::from_secs(60)])
+}
+"#;
+        let ns_out = scan_file_default(nested_shadow_src, &fc, &cat.ast_rules);
+        let ns_hit = ns_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "duration-units")
+            .expect("expected duration-units finding");
+        assert_eq!(
+            ns_hit.applicability,
+            Some(Applicability::MaybeIncorrect),
+            "shadowed outer core::assert_eq! must downgrade inner std::vec! finding: {ns_hit:?}"
+        );
+
+        // 3. B4 + S7: `task-ready` `Poll::Ready(()) => {}` must NOT be MachineApplicable, and
+        //    `Poll::Ready(_) => {}` must not advise `let _ = ...`.
+        let ready_src = r#"
+use core::task::Poll;
+fn generic_poll<T: Default>() -> Poll<T> { Poll::Ready(T::default()) }
+pub fn f(p: Poll<&mut ()>, q: Poll<String>) -> Poll<()> {
+    match generic_poll() {
+        Poll::Ready(()) => {}
+        Poll::Pending => return Poll::Pending,
+    }
+    match p {
+        Poll::Ready(()) => {}
+        Poll::Pending => return Poll::Pending,
+    }
+    drop(p);
+    match q {
+        Poll::Ready(_) => {}
+        Poll::Pending => return Poll::Pending,
+    }
+    Poll::Ready(())
+}
+"#;
+        let ready_out = scan_file_default(ready_src, &fc, &cat.ast_rules);
+        let ready_hits: Vec<_> = ready_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "task-ready")
+            .collect();
+        assert_eq!(
+            ready_hits.len(),
+            3,
+            "expected 3 task-ready hits: {ready_hits:?}"
+        );
+        for hit in &ready_hits {
+            assert_eq!(
+                hit.applicability,
+                Some(Applicability::MaybeIncorrect),
+                "Poll::Ready(()) / Poll::Ready(_) must stay MaybeIncorrect: {hit:?}"
+            );
+        }
+        assert!(
+            ready_hits[2]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| !c.contains("bind with `let _ =") && c.contains("does not move")),
+            "wildcard check note must not advise `let _ =`: {:?}",
+            ready_hits[2].check_condition
+        );
+
+        // 4. S2: Host-AST `unsafe` block around allowlisted macro downgrades `c-str-literals`
+        //    and `box-into-non-null` to MaybeIncorrect, including when a second unsafe op exists.
+        let host_unsafe_src = r#"
+unsafe fn other_unsafe() {}
+pub fn f(b: Box<u8>) {
+    unsafe {
+        core::assert_eq!(
+            core::ffi::CStr::from_bytes_with_nul_unchecked(b"hi\0"),
+            c"hi"
+        );
+    }
+    unsafe {
+        core::assert_eq!(
+            core::ffi::CStr::from_bytes_with_nul_unchecked(b"ok\0"),
+            c"ok"
+        );
+        other_unsafe();
+    }
+    unsafe {
+        core::assert_eq!(
+            core::ptr::NonNull::new_unchecked(Box::into_raw(b)).is_aligned(),
+            true
+        );
+    }
+}
+"#;
+        let hu_out = scan_file_default(host_unsafe_src, &fc, &cat.ast_rules);
+        let cstr_hu: Vec<_> = hu_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "c-str-literals")
+            .collect();
+        assert_eq!(
+            cstr_hu.len(),
+            2,
+            "both c-str-literals sites should be reported"
+        );
+        assert_eq!(cstr_hu[0].suggested_replacement.as_deref(), Some("c\"hi\""));
+        assert_eq!(cstr_hu[1].suggested_replacement.as_deref(), Some("c\"ok\""));
+        for hit in &cstr_hu {
+            assert_eq!(hit.applicability, Some(Applicability::MaybeIncorrect));
+            assert!(
+                hit.check_condition
+                    .as_deref()
+                    .is_some_and(|c| c.contains("unused_unsafe")),
+                "expected unused_unsafe note: {hit:?}"
+            );
+        }
+        let box_hu = hu_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "box-into-non-null")
+            .expect("expected box-into-non-null hit");
+        assert_eq!(box_hu.applicability, Some(Applicability::MaybeIncorrect));
+        assert!(
+            box_hu
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("unused_unsafe")),
+            "expected unused_unsafe note: {box_hu:?}"
+        );
+
+        // 5. S3: `nonzero-min-max` and `c-str-literals` Form B (`cstr!`) downgrade when removing last import use.
+        let mut fc_cstr = fc.clone();
+        fc_cstr.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+            "cstr".to_string(),
+        ])));
+        let unused_imp_src = r#"
+use core::num::NonZeroU32;
+use core::primitive::u32;
+use cstr::cstr;
+pub fn f() -> (NonZeroU32, &'static core::ffi::CStr) {
+    (NonZeroU32::new(u32::MAX).unwrap(), cstr!("hi"))
+}
+"#;
+        let ui_out = scan_file_default(unused_imp_src, &fc_cstr, &cat.ast_rules);
+        let nz_hit = ui_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "nonzero-min-max")
+            .expect("expected nonzero-min-max hit");
+        assert_eq!(
+            nz_hit.applicability,
+            Some(Applicability::MaybeIncorrect),
+            "removing last `use core::primitive::u32` use must downgrade: {nz_hit:?}"
+        );
+        let cstr_hit = ui_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "c-str-literals")
+            .expect("expected c-str-literals hit");
+        assert_eq!(
+            cstr_hit.applicability,
+            Some(Applicability::MaybeIncorrect),
+            "removing last `use cstr::cstr` use must downgrade: {cstr_hit:?}"
+        );
+
+        // 6. S6: `subtree_has_escaping_control_flow` rejects unknown nested macro inside `format!`.
+        let nested_cf_src = r#"
+macro_rules! bail_early {
+    () => {{
+        if true { return String::from("early"); }
+        "unused"
+    }};
+}
+pub fn f(cond: bool) -> String {
+    let _: Result<(), String> = if cond {
+        Ok(())
+    } else {
+        Err(format!("{}", bail_early!()))
+    };
+    String::from("late")
+}
+"#;
+        let ncf_out = scan_file_default(nested_cf_src, &fc, &cat.ast_rules);
+        assert!(
+            !ncf_out.findings.iter().any(|f| f.rule_id == "bool-ok-or"),
+            "unknown nested macro inside allowlisted format! must block closure lifting: {:?}",
+            ncf_out.findings
         );
     }
 }

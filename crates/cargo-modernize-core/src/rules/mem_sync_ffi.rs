@@ -372,17 +372,8 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     // so we can remove the now-unnecessary `unsafe` wrapper cleanly (avoiding `unused_unsafe`).
                     let solo_unsafe_block = sole_unsafe_block_enclosing(n);
                     let emit_node = solo_unsafe_block.as_ref().unwrap_or(n);
-                    let inside_other_unsafe = solo_unsafe_block.is_none()
-                        && n.ancestors().any(|anc| {
-                            (anc.kind() == SyntaxKind::BLOCK_EXPR
-                                && anc
-                                    .children_with_tokens()
-                                    .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
-                                || (anc.kind() == SyntaxKind::FN
-                                    && anc
-                                        .children_with_tokens()
-                                        .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
-                        });
+                    let inside_other_unsafe =
+                        solo_unsafe_block.is_none() && ctx.is_inside_enclosing_unsafe(n);
                     let repl = format!(
                         "{}::into_non_null({})",
                         bqual.syntax().text(),

@@ -525,9 +525,51 @@ fn detect_redundant_edition_resolver(
         ) else {
             continue;
         };
+        // Deleting a dotted `workspace.resolver = "..."` when it is the sole `workspace.*` key
+        // would drop the `[workspace]` table altogether, causing a nested standalone crate to
+        // attach to an enclosing workspace. Preserve an empty `[workspace]` table instead (and
+        // skip if inserting `[workspace]` would change top-level table scoping for later dotted keys).
+        let replacement = if section_name == "workspace"
+            && tbl.len() == 1
+            && (tbl.is_dotted() || tbl.is_implicit())
+        {
+            let orig = &ctx.raw_manifest[disk_range.clone()];
+            let eol = if orig.ends_with("\r\n") {
+                "\r\n"
+            } else if orig.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            let candidate = format!("[workspace]{eol}");
+            let mut patched = String::with_capacity(
+                ctx.raw_manifest.len() - (disk_range.end - disk_range.start) + candidate.len(),
+            );
+            patched.push_str(&ctx.raw_manifest[..disk_range.start]);
+            patched.push_str(&candidate);
+            patched.push_str(&ctx.raw_manifest[disk_range.end..]);
+            let patched_bom = Utf8BomText::new(&patched);
+            let preserves_top_level = Document::parse(patched_bom.body).is_ok_and(|pdoc| {
+                pdoc.as_table().len() == doc.as_table().len()
+                    && doc
+                        .as_table()
+                        .iter()
+                        .all(|(k, _)| pdoc.as_table().contains_key(k))
+                    && pdoc
+                        .get("workspace")
+                        .and_then(Item::as_table)
+                        .is_some_and(Table::is_empty)
+            });
+            if !preserves_top_level {
+                continue;
+            }
+            candidate
+        } else {
+            String::new()
+        };
         ctx.push(
             disk_range,
-            Some(String::new()),
+            Some(replacement),
             scope_chain.to_string(),
             format!("resolver = \"{expected_resolver}\""),
         );
@@ -597,6 +639,7 @@ fn scan_dep_table_for_ws_inheritance(
             || inline.contains_key("path")
             || inline.contains_key("git")
             || inline.contains_key("registry")
+            || inline.contains_key("registry-index")
         {
             continue;
         }
@@ -745,7 +788,9 @@ fn detect_workspace_pkg_inheritance(
         };
         // `license-file` and `readme` string values resolve relative to the declaring manifest in Cargo:
         // inheriting them via `.workspace = true` switches resolution to the workspace root!
-        // Only allow inheritance when resolved lexical paths coincide (or for `readme = false`).
+        // Only allow inheritance when resolved lexical paths coincide.
+        // Note: Cargo normalizes `[workspace.package] readme = false` to `None`, rejecting
+        // `readme.workspace = true` with `` `workspace.package.readme` was not defined ``.
         if matches!(field, "license-file" | "readme") {
             let paths_match = if let Some(mem_path) = val.as_str() {
                 ws_ctx
@@ -757,8 +802,6 @@ fn detect_workspace_pkg_inheritance(
                             .zip(normalize_lexical_rel_path(std::path::Path::new(ws_path)))
                             .is_some_and(|(a, b)| a == b)
                     })
-            } else if field == "readme" && val.as_bool() == Some(false) {
-                ws_norm == "false"
             } else {
                 false
             };
@@ -1534,11 +1577,18 @@ serde = { version = "1.0", features = ["derive"] }
             crate_root_lint_files: &[],
         };
 
-        // 1. `workspace.resolver = "2"` and `package.resolver = "2"` delete the full dotted line
-        //    and produce valid reparsable TOML (never leaving `workspace.` or `package.`).
-        for dotted_toml in [
-            "workspace.resolver = \"2\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            "package.name = \"demo\"\npackage.version = \"0.1.0\"\npackage.edition = \"2021\"\npackage.resolver = \"2\"\n",
+        // 1. `workspace.resolver = "2"` preserves an empty `[workspace]` table when it was the sole
+        //    workspace declaration (keeping nested standalone crate isolation intact), while
+        //    `package.resolver = "2"` deletes the full dotted line.
+        for (dotted_toml, expect_workspace_table) in [
+            (
+                "workspace.resolver = \"2\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+                true,
+            ),
+            (
+                "package.name = \"demo\"\npackage.version = \"0.1.0\"\npackage.edition = \"2021\"\npackage.resolver = \"2\"\n",
+                false,
+            ),
         ] {
             let hits = scan_manifest_toml(dotted_toml, &target, &ws_ctx, &[res_rule]);
             assert_eq!(hits.len(), 1, "expected 1 resolver hit for:\n{dotted_toml}");
@@ -1551,14 +1601,18 @@ serde = { version = "1.0", features = ["derive"] }
                 hits[0].byte_range.clone(),
                 hits[0].suggested_replacement.as_deref().unwrap(),
             );
-            assert!(
-                Document::parse(patched.as_str()).is_ok(),
-                "patched dotted resolver manifest must be valid TOML:\n{patched}"
-            );
+            let parsed = Document::parse(patched.as_str())
+                .expect("patched dotted resolver manifest must be valid TOML");
             assert!(
                 !patched.contains("resolver"),
-                "patched manifest must drop full dotted resolver line:\n{patched}"
+                "patched manifest must drop dotted resolver entry:\n{patched}"
             );
+            if expect_workspace_table {
+                assert!(
+                    parsed.get("workspace").and_then(Item::as_table).is_some(),
+                    "patched manifest must preserve `[workspace]` boundary:\n{patched}"
+                );
+            }
         }
 
         // 2. `[dev_dependencies]` + `[dev_dependencies.bar]` must NOT emit a partial single-span
@@ -1580,6 +1634,99 @@ version = "1"
             split_hits[0].suggested_replacement.is_none() && split_hits[0].applicability.is_none(),
             "split `[dev_dependencies]` + `[dev_dependencies.bar]` must stay diagnostic-only: {:?}",
             split_hits[0]
+        );
+    }
+
+    #[test]
+    fn v035_manifest_audit_registry_index_readme_false_and_dotted_workspace_scope() {
+        let mf =
+            ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
+                .expect("embedded manifest rules");
+        let dep_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-dep-inherit")
+            .unwrap();
+        let pkg_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-workspace-pkg-inherit")
+            .unwrap();
+        let res_rule = mf
+            .rules
+            .iter()
+            .find(|r| r.id == "cargo-redundant-resolver-v2")
+            .unwrap();
+
+        // 1. B3: `registry-index` on `[workspace.dependencies]` or member inline dep must NOT inherit.
+        let root_doc = "[workspace.dependencies]\nfoo = { version = \"1.0\", registry-index = \"https://example.invalid/index\" }\nbar = \"1.0\"\n"
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        let ws_deps = crate::workspace::parse_ws_deps_for_test(
+            root_doc
+                .get("workspace")
+                .and_then(Item::as_table_like)
+                .and_then(|w| w.get("dependencies"))
+                .and_then(Item::as_table_like),
+        );
+        assert!(
+            ws_deps["foo"].has_custom_source,
+            "registry-index in workspace.dependencies must set has_custom_source"
+        );
+        let mut ws_pkg_vals = BTreeMap::new();
+        ws_pkg_vals.insert("readme".to_string(), "false".to_string());
+        let ws_ctx = WorkspaceManifestContext {
+            has_workspace_table: true,
+            min_workspace_msrv: RustMinorVersion::new(1, 85),
+            all_msrv_reliable: true,
+            workspace_package_values: ws_pkg_vals,
+            workspace_package_path_values: BTreeMap::new(),
+            workspace_dependencies: ws_deps,
+        };
+        let member_target = TargetManifestInput {
+            is_workspace_root: false,
+            is_workspace_member: true,
+            member_rel_dir: Some(std::path::Path::new("crates/a")),
+            effective_msrv: RustMinorVersion::new(1, 85),
+            msrv_reliable: true,
+            effective_edition: Some(RustEdition::Edition2024),
+            unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
+        };
+        // 2. B5: `readme = false` must NOT suggest `readme.workspace = true`.
+        let member_toml = r#"[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+readme = false
+
+[dependencies]
+foo = "1.0"
+bar = { version = "1.0", registry-index = "https://example.invalid/index" }
+"#;
+        let hits = scan_manifest_toml(member_toml, &member_target, &ws_ctx, &[dep_rule, pkg_rule]);
+        assert!(
+            hits.is_empty(),
+            "registry-index deps and readme = false must not emit inheritance fixes: {hits:#?}"
+        );
+
+        // 3. B6: `workspace.resolver = "2"` followed by top-level dotted `package.*` keys must be skipped
+        //    so inserting `[workspace]` cannot swallow `package.*` into `[workspace.package]`.
+        let dotted_pkg_after_ws = "workspace.resolver = \"2\"\npackage.name = \"demo\"\npackage.version = \"0.1.0\"\npackage.edition = \"2021\"\n";
+        let root_target = TargetManifestInput {
+            is_workspace_root: true,
+            is_workspace_member: true,
+            member_rel_dir: None,
+            effective_msrv: RustMinorVersion::new(1, 98),
+            msrv_reliable: true,
+            effective_edition: Some(RustEdition::Edition2021),
+            unconditional_crate_root_lints: &[],
+            crate_root_lint_files: &[],
+        };
+        let ws_hits = scan_manifest_toml(dotted_pkg_after_ws, &root_target, &ws_ctx, &[res_rule]);
+        assert!(
+            ws_hits.is_empty(),
+            "must skip rewriting sole dotted workspace.resolver when top-level dotted keys follow: {ws_hits:#?}"
         );
     }
 }

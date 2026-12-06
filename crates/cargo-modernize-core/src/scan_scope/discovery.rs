@@ -113,6 +113,8 @@ pub(super) struct ScanPlan {
     pub(super) all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
     pub(super) parent_attachments: HashMap<String, Vec<ParentAttachment>>,
     pub(super) precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>>,
+    /// Canonical disk path -> all attached package manifest paths (including multi-crate `#[path]` consumers).
+    pub(super) file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub(super) warnings: Vec<String>,
 }
 
@@ -704,6 +706,7 @@ pub(super) fn plan_workspace_files(
 
     // Intersect target constraints for every discovered Rust module file shared across targets.
     // Skip constructing `PlannedRustFile` + `FileContext` for files already confirmed `@generated` during discovery.
+    let mut file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
     let mut rust_files =
         Vec::with_capacity(file_targets.len().saturating_sub(generated_paths.len()));
     for (disk_path, t_infos) in file_targets {
@@ -711,12 +714,40 @@ pub(super) fn plan_workspace_files(
             stats.skipped_generated_files += 1;
             continue;
         }
+        let canon_key = disk_path
+            .canonicalize()
+            .unwrap_or_else(|_| disk_path.clone());
+        let manifests_entry = file_manifests.entry(canon_key).or_default();
+        for inst in &t_infos {
+            let pkg = active_packages[target_infos[inst.target_info_idx].pkg_idx];
+            manifests_entry.insert(pkg.manifest_path.clone());
+        }
         if let Some(mut planned) =
             intersect_target_envs_for_file(ws, active_packages, &target_infos, disk_path, &t_infos)
         {
             planned.known_generated = generated_paths.contains(&planned.disk_path);
             rust_files.push(planned);
         }
+    }
+    for mf in &manifest_files {
+        let canon_key = mf
+            .disk_path
+            .canonicalize()
+            .unwrap_or_else(|_| mf.disk_path.clone());
+        file_manifests
+            .entry(canon_key)
+            .or_default()
+            .insert(mf.disk_path.clone());
+    }
+    for tf in &text_files {
+        let canon_key = tf
+            .disk_path
+            .canonicalize()
+            .unwrap_or_else(|_| tf.disk_path.clone());
+        file_manifests
+            .entry(canon_key)
+            .or_default()
+            .insert(tf.manifest_path.clone());
     }
 
     ScanPlan {
@@ -726,6 +757,7 @@ pub(super) fn plan_workspace_files(
         all_known_mod_files,
         parent_attachments,
         precomputed_scopes,
+        file_manifests,
         warnings: plan_warnings,
     }
 }

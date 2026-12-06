@@ -504,7 +504,7 @@ fn is_cargo_fuzz_manifest(doc: &DocumentMut) -> bool {
         == Some(true)
 }
 
-pub(super) fn parse_workspace_dependencies_table(
+pub(crate) fn parse_workspace_dependencies_table(
     ws_deps: Option<&dyn TableLike>,
 ) -> BTreeMap<String, WorkspaceDepEntry> {
     let mut out = BTreeMap::new();
@@ -541,8 +541,10 @@ pub(super) fn parse_workspace_dependencies_table(
                         .collect()
                 })
                 .unwrap_or_default();
-            let has_custom_source =
-                tl.contains_key("path") || tl.contains_key("git") || tl.contains_key("registry");
+            let has_custom_source = tl.contains_key("path")
+                || tl.contains_key("git")
+                || tl.contains_key("registry")
+                || tl.contains_key("registry-index");
             out.insert(
                 dep_key.to_string(),
                 WorkspaceDepEntry {

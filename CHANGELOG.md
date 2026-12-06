@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-06
+
+### Fixed
+
+- **Soundness fixes for `MachineApplicable` (`--fix`) Rust AST and manifest rules**:
+  - `build-script-cargo-directives` (`syntax_macros.rs`): adds `"rustc-link-arg-cdylib"` to `CARGO_177_BUILD_INSTRUCTIONS`, preventing `cargo:rustc-link-arg-cdylib=...` in crates with `[package].links` from being silently rewritten to `cargo::metadata=rustc-link-arg-cdylib=...`.
+  - Nested macro provenance (`engine/eval.rs`, `sugg.rs`): verifies that the outermost host `MACRO_CALL` and every intermediate enclosing `MACRO_CALL` are qualified, allowlisted, and unshadowed (including fragment-local shadowing) so a shadowed outer macro (`use shadow as core; core::assert_eq!(std::vec![...])`) can never be upgraded to `MachineApplicable` by a qualified inner macro.
+  - `cargo-workspace-dep-inherit` (`workspace/static_manifest.rs`, `manifest_rules.rs`): treats `registry-index` alongside `path`/`git`/`registry` as a custom dependency source on both `[workspace.dependencies]` and member inline tables so `--fix` never silently switches dependency registries.
+  - `task-ready` (`control_flow.rs`): downgrades `Poll::Ready(()) => {}` (`EmptyReadyPat::Unit`) to `MaybeIncorrect` because replacing it with `ready!(...);` drops the `()` type-inference constraint (`E0277` on generic `Poll<T>`) and moves the payload out of `Poll<&mut ()>` (`E0382`); also corrects the `Poll::Ready(_)` wildcard check note so it no longer suggests `let _ = ready!(...)` as move-free.
+  - `cargo-workspace-pkg-inherit` (`manifest_rules.rs`): stops suggesting `readme.workspace = true` for `readme = false`, which Cargo rejects with `` `workspace.package.readme` was not defined ``.
+  - `cargo-redundant-resolver-v2` / `v3` (`manifest_rules.rs`): preserves an empty `[workspace]` table when removing a sole dotted `workspace.resolver = "2"` / `"3"` declaration (keeping nested standalone crate isolation intact), and skips rewriting if inserting `[workspace]` would alter top-level dotted key scoping.
+  - Out-of-line `#![no_implicit_prelude]` inheritance (`context.rs`, `scope/resolve.rs`): propagates `#![no_implicit_prelude]` and `#[no_implicit_prelude]` across crate roots, `mod` attributes, and external parent module scopes so `--enable size-of-prelude` / `--enable future-prelude` never break out-of-line submodules (`E0425` / `E0599`).
+  - Host-AST `unsafe` and unused-import guards (`rules/mod.rs`, `str_bytes.rs`, `mem_sync_ffi.rs`, `num_time.rs`): checks enclosing `unsafe` blocks/functions across macro fragment hosts (`ctx.is_inside_enclosing_unsafe`) in `c-str-literals` and `box-into-non-null` (avoiding `unused_unsafe` under `-D warnings`), and registers `.removes_import(...)` in `nonzero-min-max` (for bare primitive imports like `use core::primitive::u32`) and `c-str-literals` Form B (`cstr!`).
+  - `std-is-terminal` (`catalog/entries/1.64-1.87.toml`): downgraded from `MachineApplicable` (`behavior = "none"`) to `MaybeIncorrect` (`confidence = "check"`, `verified-by = "build"`) with explicit Windows `FILE_TYPE_PIPE` / MSYS pipe-name divergence documented against `atty` 0.2.
+- **Verification, `--diff`, control-flow safety, `why`, and catalog accuracy**:
+  - `--fix --verify` (`scan_scope/discovery.rs`, `scan_scope/mod.rs`, `crates/cargo-modernize/src/fix.rs`, `main.rs`): tracks every package manifest attached to each scanned file (including standalone crates pulling in a shared file via `#[path = "..."]`) so `--verify` compiles every consumer crate, and honors `CARGO_MODERNIZE_CARGO_BIN` + `RUSTUP_AUTO_INSTALL=0` consistently with discovery.
+  - `--diff A..HEAD` / `A...HEAD` (`vcs.rs`): rejects commit-to-`HEAD` ranges when any file in the diff also has uncommitted staged/unstaged working-tree edits relative to `HEAD` (preventing line-number drift against files on disk) while allowing unrelated dirty files.
+  - `subtree_has_escaping_control_flow` (`engine/eval.rs`): detects unknown nested macro invocations inside allowlisted macro token trees (e.g. `format!("{}", bail_early!())`) so closure-lifting rules never silently redirect `return`/`?` into a closure.
+  - `why` (`explain/why.rs`): propagates workspace discovery errors when `--manifest-path` is explicitly provided instead of silently falling back to standalone mode, and enforces the `MAX_FILE_BYTES` (2 MiB) bounded file read limit.
+  - `path-with-added-extension` (`catalog/entries/1.88-1.100.toml`): corrected `check`, `keep-when`, and `[entry.behavior]` for trailing-separator stripping (`"/dir/"` -> `"/dir.gz"`) and separator-containing extension panics.
+
 ## [0.3.4] - 2026-12-06
 
 ### Fixed

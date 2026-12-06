@@ -796,29 +796,20 @@ fn emit_cstr_from_bytes_call(
     let repl = format!("c\"{body}\"");
     let emit_range = ast_utils::non_attr_range(emit_node);
     let enclosing_unsafe_expect = ctx.node_ctx(emit_node).enclosing_unsafe_expect;
+    let inside_enclosing_unsafe = expected_fn == "from_bytes_with_nul_unchecked"
+        && emit_node.kind() != SyntaxKind::BLOCK_EXPR
+        && ctx.is_inside_enclosing_unsafe(emit_node);
     let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
     let mut notes = Vec::new();
     if res != Tri::Yes {
         notes.push("verify `CStr` resolves to `core::ffi::CStr`".to_string());
     }
     if expected_fn == "from_bytes_with_nul_unchecked" {
-        if emit_node.kind() != SyntaxKind::BLOCK_EXPR {
-            let inside_unsafe = emit_node.ancestors().any(|anc| {
-                (anc.kind() == SyntaxKind::BLOCK_EXPR
-                    && anc
-                        .children_with_tokens()
-                        .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
-                    || (anc.kind() == SyntaxKind::FN
-                        && anc
-                            .children_with_tokens()
-                            .any(|e| e.kind() == SyntaxKind::UNSAFE_KW))
-            });
-            if inside_unsafe {
-                notes.push(
-                    "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`"
-                        .to_string(),
-                );
-            }
+        if inside_enclosing_unsafe {
+            notes.push(
+                "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`"
+                    .to_string(),
+            );
         }
         if enclosing_unsafe_expect {
             notes.push(
@@ -985,12 +976,34 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 }
                 _ => return,
             };
-            let mut eb = ctx
-                .emit(ast_utils::non_attr_range(&macro_expr), Some(repl))
-                .const_ok(true);
+            let emit_range = ast_utils::non_attr_range(&macro_expr);
+            let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
+            let mut notes = Vec::new();
             if resolved != Tri::Yes {
+                notes.push("verify `cstr!` resolves to `cstr::cstr`".to_string());
+            }
+            if let Some((lc, segs)) = extract_path_segments(path.syntax())
+                && !lc
+                && let Some(lead) = segs.first().map(String::as_str)
+                && !matches!(lead, "std" | "core")
+            {
+                let require_qual = segs.len() >= 2;
+                eb = eb.removes_import(lead, require_qual);
+                if super::import_may_become_unused(
+                    &macro_expr,
+                    lead,
+                    emit_range,
+                    require_qual,
+                    |_| false,
+                ) {
+                    notes.push(format!(
+                        "replacing `cstr!` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
+                    ));
+                }
+            }
+            if !notes.is_empty() {
                 eb = eb
-                    .downgrade_to_check("verify `cstr!` resolves to `cstr::cstr`")
+                    .downgrade_to_check(notes.join("; "))
                     .verified_by(VerifiedBy::Build);
             }
             let _ = eb;

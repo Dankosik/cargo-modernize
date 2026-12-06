@@ -376,6 +376,7 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
             &fix_pkg_set,
             clippy_index.as_ref(),
             displayed_slice,
+            &scan_report.file_manifests,
             FixOptions {
                 allow_maybe_incorrect: args.allow_maybe_incorrect,
                 dry_run: args.dry_run,

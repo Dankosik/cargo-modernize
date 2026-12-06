@@ -884,3 +884,202 @@ fn v034_fix_verify_checks_standalone_nested_crate() {
         "standalone nested crate edit must be rolled back on --verify failure"
     );
 }
+
+#[test]
+fn v035_fix_verify_checks_standalone_consumer_via_path_attr() {
+    let td = TempDir::new().unwrap();
+    write_file_all(
+        &td.path().join("Cargo.toml"),
+        "[package]\nname = \"root_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(&td.path().join("src/lib.rs"), "pub mod shared;\n");
+    let shared_orig = "pub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n";
+    let shared_path = td.path().join("src/shared.rs");
+    write_file_all(&shared_path, shared_orig);
+
+    // Standalone nested crate pulling in `../../src/shared.rs` via `#[path]` and failing to compile:
+    // `--fix --verify` MUST also verify `standalone/Cargo.toml` and roll back `src/shared.rs`.
+    write_file_all(
+        &td.path().join("standalone/Cargo.toml"),
+        "[package]\nname = \"standalone\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(
+        &td.path().join("standalone/src/lib.rs"),
+        "#[path = \"../../src/shared.rs\"]\npub mod shared;\npub fn broken() -> u32 { \"bad\" }\n",
+    );
+
+    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(
+        code, 2,
+        "broken standalone #[path] consumer must fail --verify; stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(&shared_path).unwrap(),
+        shared_orig,
+        "shared.rs must be rolled back when standalone consumer fails --verify"
+    );
+}
+
+#[test]
+fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
+    // 1. B7: Crate-root `#![no_implicit_prelude]` must propagate to out-of-line `src/sub.rs`
+    //    so `--enable size-of-prelude --enable future-prelude --fix --verify` keeps cargo check green.
+    let td = TempDir::new().unwrap();
+    write_file_all(
+        &td.path().join("Cargo.toml"),
+        "[package]\nname = \"no_prelude_ws\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(
+        &td.path().join("src/lib.rs"),
+        "#![no_implicit_prelude]\nextern crate std;\npub mod sub;\n",
+    );
+    let sub_orig = "extern crate std;\nuse std::future::Future as _;\npub fn sz() -> usize { std::mem::size_of::<u32>() }\npub fn poll_it<F: std::future::Future>(f: std::pin::Pin<&mut F>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> { f.poll(cx) }\n";
+    let sub_path = td.path().join("src/sub.rs");
+    write_file_all(&sub_path, sub_orig);
+
+    let (code, stdout, stderr) = run_cmd(
+        td.path(),
+        &[
+            "--enable",
+            "size-of-prelude",
+            "--enable",
+            "future-prelude",
+            "--fix",
+            "--allow-dirty",
+            "--verify",
+        ],
+    );
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        fs::read_to_string(&sub_path).unwrap(),
+        sub_orig,
+        "out-of-line submodule under #![no_implicit_prelude] must not be broken by prelude rules"
+    );
+
+    // 2. B5 + B6: Real Cargo check passes after `--fix --verify` on nested crate with sole
+    //    `workspace.resolver = "2"` and workspace member with `readme = false`.
+    let td2 = TempDir::new().unwrap();
+    write_file_all(
+        &td2.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n\n[workspace.package]\nedition = \"2024\"\nrust-version = \"1.98\"\nreadme = false\n",
+    );
+    write_file_all(
+        &td2.path().join("crates/a/Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\nreadme = false\n",
+    );
+    write_file_all(&td2.path().join("crates/a/src/lib.rs"), "pub fn a() {}\n");
+
+    let (code2, stdout2, stderr2) = run_cmd(
+        td2.path(),
+        &[
+            "--rule",
+            "cargo-workspace-pkg-inherit",
+            "--fix",
+            "--allow-dirty",
+            "--verify",
+        ],
+    );
+    assert_eq!(code2, 0, "stdout: {stdout2}\nstderr: {stderr2}");
+    let member_after = fs::read_to_string(td2.path().join("crates/a/Cargo.toml")).unwrap();
+    assert!(
+        member_after.contains("readme = false") && !member_after.contains("readme.workspace"),
+        "readme = false must remain local:\n{member_after}"
+    );
+
+    // Nested standalone crate with sole `workspace.resolver = "2"` inside parent workspace.
+    write_file_all(
+        &td2.path().join("nested/Cargo.toml"),
+        "workspace.resolver = \"2\"\n\n[package]\nname = \"nested\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(&td2.path().join("nested/src/lib.rs"), "pub fn n() {}\n");
+    let (code3, stdout3, stderr3) = run_cmd(
+        &td2.path().join("nested"),
+        &[
+            "--rule",
+            "cargo-redundant-resolver-v2",
+            "--fix",
+            "--allow-dirty",
+            "--verify",
+        ],
+    );
+    assert_eq!(code3, 0, "stdout: {stdout3}\nstderr: {stderr3}");
+    let nested_after = fs::read_to_string(td2.path().join("nested/Cargo.toml")).unwrap();
+    assert!(
+        nested_after.contains("[workspace]") && !nested_after.contains("resolver"),
+        "nested standalone crate must preserve [workspace] table:\n{nested_after}"
+    );
+}
+
+#[test]
+fn v035_git_commit_range_diff_rejects_dirty_overlapping_file() {
+    let td = TempDir::new().unwrap();
+    write_file_all(
+        &td.path().join("Cargo.toml"),
+        "[package]\nname = \"diff_dirty\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(
+        &td.path().join("src/lib.rs"),
+        "pub fn a() {}\npub mod other;\n",
+    );
+    write_file_all(&td.path().join("src/other.rs"), "pub fn o() {}\n");
+
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(td.path())
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init", "-q"]);
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "init"]);
+
+    // Commit a change to `src/lib.rs`.
+    write_file_all(
+        &td.path().join("src/lib.rs"),
+        "pub fn a() -> std::time::Duration { std::time::Duration::from_secs(60) }\npub mod other;\n",
+    );
+    run_git(&["add", "src/lib.rs"]);
+    run_git(&["commit", "-q", "-m", "add duration"]);
+
+    // Dirty an UNRELATED file (`src/other.rs`): `HEAD~1..HEAD` still matches `src/lib.rs` on disk.
+    write_file_all(&td.path().join("src/other.rs"), "pub fn o() -> u32 { 1 }\n");
+    let (code_ok, stdout_ok, stderr_ok) = run_cmd(
+        td.path(),
+        &["--diff", "HEAD~1..HEAD", "--format", "compact"],
+    );
+    assert_eq!(
+        code_ok, 0,
+        "unrelated dirty file must not fail; stdout: {stdout_ok}\nstderr: {stderr_ok}"
+    );
+    assert!(stdout_ok.contains("duration-units"), "stdout: {stdout_ok}");
+
+    // Dirty `src/lib.rs` (shifting line numbers relative to committed HEAD): must fail with exit 2.
+    write_file_all(
+        &td.path().join("src/lib.rs"),
+        "// inserted line 1\n// inserted line 2\npub fn a() -> std::time::Duration { std::time::Duration::from_secs(60) }\npub mod other;\n",
+    );
+    let (code_err, stdout_err, stderr_err) = run_cmd(
+        td.path(),
+        &["--diff", "HEAD~1..HEAD", "--format", "compact"],
+    );
+    assert_eq!(
+        code_err, 2,
+        "dirty overlapping file must fail --diff HEAD~1..HEAD; stdout: {stdout_err}\nstderr: {stderr_err}"
+    );
+    assert!(
+        stderr_err.contains("uncommitted changes"),
+        "stderr: {stderr_err}"
+    );
+}

@@ -5,6 +5,8 @@
 mod static_manifest;
 mod toolchain;
 
+#[cfg(test)]
+pub(crate) use self::static_manifest::parse_workspace_dependencies_table as parse_ws_deps_for_test;
 use self::static_manifest::{
     build_from_static_manifests, discover_standalone_nested_packages,
     load_static_guideline_packages, parse_workspace_dependencies_table,

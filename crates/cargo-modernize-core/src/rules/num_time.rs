@@ -422,14 +422,26 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let repl = format!("{}::{assoc}", nz.qual.syntax().text());
-    let mut eb = ctx
-        .emit(ast_utils::non_attr_range(n), Some(repl))
-        .const_ok(true);
+    let emit_range = ast_utils::non_attr_range(n);
+    let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
+    let mut notes = Vec::new();
     if res != Tri::Yes || gen_prim_res != Tri::Yes || arg_prim_res != Tri::Yes {
+        notes.push(
+            "verify `NonZero*` and primitive integer type resolve to exact standard library items"
+                .to_string(),
+        );
+    }
+    if !is_generic && let Some(NonZeroPrimRef::Bare(prim, _)) = arg_prim.as_ref() {
+        eb = eb.removes_import(*prim, false);
+        if super::import_may_become_unused(n, prim, emit_range, false, |_| false) {
+            notes.push(format!(
+                "removing `{prim}::{assoc}` may leave imported `{prim}` unused under `-D warnings`"
+            ));
+        }
+    }
+    if !notes.is_empty() {
         eb = eb
-            .downgrade_to_check(
-                "verify `NonZero*` and primitive integer type resolve to exact standard library items",
-            )
+            .downgrade_to_check(notes.join("; "))
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;

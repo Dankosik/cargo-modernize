@@ -590,6 +590,18 @@ pub(crate) fn is_macro_root_unshadowed(
     anchor: &SyntaxNode,
     file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
 ) -> bool {
+    is_macro_root_unshadowed_with_prefix(macro_path, anchor, None, &[], file_scope)
+}
+
+/// Like [`is_macro_root_unshadowed`], also checking fragment-local and intermediate-host scopes
+/// for nested macro invocations (e.g. `core::assert_eq!({ use shadow as std; std::vec![...] })`).
+pub(crate) fn is_macro_root_unshadowed_with_prefix(
+    macro_path: &str,
+    anchor: &SyntaxNode,
+    fragment_node: Option<&SyntaxNode>,
+    intermediate_hosts: &[SyntaxNode],
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+) -> bool {
     let trimmed = macro_path.trim();
     if trimmed.starts_with("::") {
         return true;
@@ -601,7 +613,7 @@ pub(crate) fn is_macro_root_unshadowed(
     if !matches!(root, "std" | "core" | "alloc") {
         return false;
     }
-    !is_root_crate_shadowed(anchor, file_scope, root)
+    !is_root_crate_shadowed_with_prefix(anchor, fragment_node, intermediate_hosts, file_scope, root)
 }
 
 /// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:

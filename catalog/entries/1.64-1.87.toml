@@ -262,19 +262,26 @@ track = "rust-ast"
 summary = "Replace unmaintained `atty::is(...)` and external `is-terminal` with standard `std::io::IsTerminal`"
 message = "replace `atty` / `is-terminal` with standard `std::io::IsTerminal::is_terminal(...)`"
 requires = ["1.70::lib::is_terminal"]
-confidence = "exact"
+confidence = "check"
 status = "stable"
 default = "on"
-earned = "MachineApplicable"
-behavior = "none"
+check = "verify Windows terminal detection does not rely on `atty`'s broad full-path `msys-` substring match (`std` requires `FILE_TYPE_PIPE` and basename prefix `msys-`/`cygwin-`), and verify custom `AsFd`/`AsHandle` wrappers are not expected"
+verified-by = "build"
 semver = "none"
-keep-when = "supporting MSRV < 1.70 or calling `is_terminal` on custom `AsFd`/`AsHandle` wrappers or sockets (`std::io::IsTerminal` is sealed to standard I/O handles)"
+keep-when = "supporting MSRV < 1.70, relying on `atty` 0.2's legacy Windows path-substring heuristic, or calling `is_terminal` on custom `AsFd`/`AsHandle` wrappers or sockets (`std::io::IsTerminal` is sealed to standard I/O handles)"
 before-example = """
 if atty::is(atty::Stream::Stdout) {}
 """
 after-example = """
 if std::io::IsTerminal::is_terminal(&std::io::stdout()) {}
 """
+[entry.behavior]
+evaluation = "on Windows, `std::io::IsTerminal` requires `FILE_TYPE_PIPE` and a pipe basename starting with `msys-`/`cygwin-`, whereas `atty` 0.2 matches `.contains(\"msys-\")` across any file path without checking `FILE_TYPE_PIPE`; `std::io::IsTerminal` is also sealed to standard I/O handles unlike `is-terminal`"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "not const"
 
 [[entry]]
 id = "arc-unwrap-or-clone"

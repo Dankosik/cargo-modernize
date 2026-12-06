@@ -253,6 +253,8 @@ pub struct WorkspaceScanReport {
     pub(crate) scanned_file_rules: BTreeSet<(String, String)>,
     /// Extracted inline `// cargo-modernize: keep` directives per scanned file.
     pub(crate) inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
+    /// Canonical disk path -> all attached package manifest paths (for `--fix --verify` across `#[path]` consumers).
+    pub file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 // ============================================================================
@@ -327,6 +329,7 @@ pub fn scan_workspace(
             stats,
             scanned_file_rules: BTreeSet::new(),
             inline_keeps_by_file: BTreeMap::new(),
+            file_manifests: BTreeMap::new(),
         });
     }
 
@@ -508,6 +511,7 @@ pub fn scan_workspace(
         stats: acc.stats,
         scanned_file_rules: acc.scanned_file_rules,
         inline_keeps_by_file: acc.inline_keeps_by_file,
+        file_manifests: plan.file_manifests,
     })
 }
 

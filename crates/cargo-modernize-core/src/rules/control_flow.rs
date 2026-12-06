@@ -862,12 +862,21 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                     .preserved_holes(vec![scrut.syntax().text_range()]);
                 eb = record_task_ready_removed_imports(eb, &arms);
                 let mut notes = Vec::new();
-                if matches!(pat_kind, EmptyReadyPat::Wildcard) {
-                    notes.push(
-                        "if the `Poll` output is `#[must_use]` (e.g. `Result`), bind with `let _ = ...` or handle the value"
-                            .to_string(),
-                    );
-                } else if res != Tri::Yes {
+                match pat_kind {
+                    EmptyReadyPat::Wildcard => {
+                        notes.push(
+                            "matching `Poll::Ready(_)` does not move the payload, whereas `ready!(...)` moves and drops it immediately (may trigger `E0382`, change `Drop` order, or warn on `#[must_use]` — use `let Poll::Ready(_) = ... else { return Poll::Pending; };` on Rust 1.65+ to preserve in-place matching)"
+                                .to_string(),
+                        );
+                    }
+                    EmptyReadyPat::Unit => {
+                        notes.push(
+                            "replacing `Poll::Ready(()) => {}` with `ready!(...);` removes the `()` type-inference constraint and moves the payload out of `Poll` (can break generic `Poll<T>` calls or match-ergonomics borrows like `Poll<&mut ()>`)"
+                                .to_string(),
+                        );
+                    }
+                }
+                if res != Tri::Yes {
                     notes.push("verify `Poll` resolves to `core::task::Poll`".to_string());
                 }
                 if let Some(unused_note) = task_ready_unused_import_note(n, emit_range, &arms) {

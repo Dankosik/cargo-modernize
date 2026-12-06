@@ -51,6 +51,7 @@ pub(crate) fn run_fix_mode(
     pkg_set: &BTreeSet<String>,
     clippy_index: Option<&ClippyMessagesIndex>,
     initial_findings: &[WorkspaceFinding],
+    initial_file_manifests: &BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     opts: FixOptions,
     out: &mut impl Write,
 ) -> Result<(), ModernizeError> {
@@ -73,6 +74,7 @@ pub(crate) fn run_fix_mode(
     // restores the original contents without silently clobbering concurrent external edits.
     let mut originals: BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)> = BTreeMap::new();
     let mut deferred_files: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut file_manifests = initial_file_manifests.clone();
 
     // Pass 1 operates directly on the already-filtered `initial_findings`.
     summary.passes_run = 1;
@@ -116,6 +118,12 @@ pub(crate) fn run_fix_mode(
                 Ok(rep) => rep,
                 Err(err) => return Err(rollback_on_fix_error(&originals, err)),
             };
+            for (path, manifests) in &next_report.file_manifests {
+                file_manifests
+                    .entry(path.clone())
+                    .or_default()
+                    .extend(manifests.iter().cloned());
+            }
             apply_post_scan_filters(
                 &mut next_report,
                 ws,
@@ -149,7 +157,7 @@ pub(crate) fn run_fix_mode(
     }
 
     if opts.verify && !opts.dry_run && !originals.is_empty() {
-        verify_or_rollback(ws, &originals)?;
+        verify_or_rollback(ws, &file_manifests, &originals)?;
         summary.verified = true;
     }
 
@@ -488,14 +496,33 @@ fn rollback_on_fix_error(
 
 fn verify_or_rollback(
     ws: &WorkspaceModel,
+    file_manifests: &BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     originals: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<(), ModernizeError> {
     // Verify the root workspace when any workspace-member or root file was touched, AND verify
     // each distinct modified standalone nested crate (`is_workspace_member == false`) separately
-    // so `--verify` never reports green without compiling every edited crate.
+    // — including standalone crates that pull in a modified file via `#[path = "..."]` — so
+    // `--verify` never reports green without compiling every edited crate.
     let mut check_root_ws = false;
     let mut standalone_manifests: BTreeSet<PathBuf> = BTreeSet::new();
     for modified_path in originals.keys() {
+        if let Some(attached) = file_manifests.get(modified_path)
+            && !attached.is_empty()
+        {
+            for manifest_path in attached {
+                match ws
+                    .packages
+                    .iter()
+                    .find(|p| p.manifest_path == *manifest_path)
+                {
+                    Some(pkg) if !pkg.is_workspace_member => {
+                        standalone_manifests.insert(pkg.manifest_path.clone());
+                    }
+                    _ => check_root_ws = true,
+                }
+            }
+            continue;
+        }
         let mut best_pkg: Option<(usize, &cargo_modernize_core::PackageModel)> = None;
         for pkg in &ws.packages {
             let pkg_can = pkg
@@ -525,9 +552,16 @@ fn verify_or_rollback(
         targets.push((manifest, false));
     }
 
+    let cargo_bin = std::env::var_os("CARGO_MODERNIZE_CARGO_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("cargo"));
+
     for (manifest_path, is_workspace) in targets {
-        let mut cmd = Command::new("cargo");
-        cmd.args(["check", "--manifest-path"]).arg(&manifest_path);
+        let mut cmd = Command::new(&cargo_bin);
+        cmd.env("RUSTUP_AUTO_INSTALL", "0")
+            .args(["check", "--manifest-path"])
+            .arg(&manifest_path);
         if is_workspace {
             cmd.arg("--workspace");
         }
