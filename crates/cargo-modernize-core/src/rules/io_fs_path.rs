@@ -417,16 +417,17 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 return;
             };
             let stream_arg = ast_utils::peel_parens(&args[0]);
-            let stdout_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stdout"]);
-            let stderr_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stderr"]);
-            let stdin_res = ctx.resolves_to_external_dep(&stream_arg, &["atty::Stream::Stdin"]);
-            let (std_stream, stream_res) = if stdout_res != Tri::No {
-                (format!("{std_io}::stdout()"), stdout_res)
-            } else if stderr_res != Tri::No {
-                (format!("{std_io}::stderr()"), stderr_res)
-            } else if stdin_res != Tri::No {
-                (format!("{std_io}::stdin()"), stdin_res)
-            } else {
+            const ATTY_STREAMS: &[(&str, &str)] = &[
+                ("atty::Stream::Stdout", "stdout()"),
+                ("atty::Stream::Stderr", "stderr()"),
+                ("atty::Stream::Stdin", "stdin()"),
+            ];
+            let Some((std_stream, stream_res)) =
+                ATTY_STREAMS.iter().find_map(|&(target, fn_call)| {
+                    let res = ctx.resolves_to_external_dep(&stream_arg, &[target]);
+                    (res != Tri::No).then(|| (format!("{std_io}::{fn_call}"), res))
+                })
+            else {
                 return;
             };
             let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
@@ -1419,16 +1420,20 @@ const LIBC_ERRNO_TO_ERROR_KIND: &[(&str, &str, u32)] = &[
     ("EDQUOT", "QuotaExceeded", 85),
 ];
 
+fn find_libc_errno_entry(leaf: &str) -> Option<(&'static str, &'static str, u32)> {
+    LIBC_ERRNO_TO_ERROR_KIND
+        .iter()
+        .copied()
+        .find(|&(e, _, _)| e == leaf)
+}
+
 fn lookup_libc_errno(
     node: &SyntaxNode,
     ctx: &RuleCtx<'_>,
 ) -> Option<(&'static str, &'static str, u32)> {
     let p = ast_utils::peel_parens(node);
     let (_, segs) = extract_path_segments(&p)?;
-    let leaf = segs.last()?.as_str();
-    let &(errno, kind, min_minor) = LIBC_ERRNO_TO_ERROR_KIND
-        .iter()
-        .find(|&&(e, _, _)| e == leaf)?;
+    let (errno, kind, min_minor) = find_libc_errno_entry(segs.last()?.as_str())?;
     let target = format!("libc::{errno}");
     let res = ctx.resolves_to_external_dep(&p, &[&target]);
     (res != Tri::No).then_some((errno, kind, min_minor))
@@ -1441,17 +1446,9 @@ fn lookup_libc_errno_in_snippet(
 ) -> Option<(&'static str, &'static str, u32)> {
     let p = ast_utils::peel_parens(node);
     let (lc, segs) = extract_path_segments(&p)?;
-    let leaf = segs.last()?.as_str();
-    let &(errno, kind, min_minor) = LIBC_ERRNO_TO_ERROR_KIND
-        .iter()
-        .find(|&&(e, _, _)| e == leaf)?;
-    let is_libc = match segs
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["libc", _] => true,
+    let (errno, kind, min_minor) = find_libc_errno_entry(segs.last()?.as_str())?;
+    let is_libc = match segs.as_slice() {
+        [root, _] if root == "libc" => true,
         [_] if !lc => {
             let target = format!("libc::{errno}");
             ctx.is_imported_item(errno, scope_site, &[&target])
@@ -1562,6 +1559,33 @@ fn qualify_error_kind_variant(
     }
 }
 
+fn emit_io_error_kind_more(
+    n: &SyntaxNode,
+    anchor: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    err_recv: &SyntaxNode,
+    op_str: &str,
+    (errno, variant, min_minor): (&str, &str, u32),
+    holes: Vec<TextRange>,
+) {
+    if ctx.node_ctx(n).effective_msrv < RustMinorVersion::new(1, min_minor) {
+        ctx.reject(
+            n,
+            format!(
+                "`io::ErrorKind::{variant}` (for `libc::{errno}`) requires Rust 1.{min_minor}+"
+            ),
+        );
+        return;
+    }
+    let Some(ek_path) = qualify_error_kind_variant(variant, n, ctx) else {
+        return;
+    };
+    let repl = format!("{}.kind() {op_str} {ek_path}", sugg::recv(err_recv));
+    ctx.emit(ast_utils::non_attr_range(anchor), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(holes);
+}
+
 fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.has_dependency("libc", n) || !ctx.supports_std(n) {
         return;
@@ -1575,12 +1599,10 @@ fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if !is_matches {
             return;
         }
-        let Some(tt) = mc.token_tree() else { return };
-        let tt_text = tt.syntax().text().to_string();
-        let Some(inner) = tt_text.get(1..tt_text.len().saturating_sub(1)) else {
+        let Some(inner) = ast_utils::macro_tt_interior(&mc) else {
             return;
         };
-        let (scrut_src, pat_opt) = ast_utils::split_first_top_comma(inner, ctx.edition());
+        let (scrut_src, pat_opt) = ast_utils::split_first_top_comma(&inner, ctx.edition());
         let Some(pat_src) = pat_opt else { return };
         let pat_trimmed = pat_src.trim().trim_end_matches(',').trim();
         if pat_trimmed.is_empty() || pat_trimmed.contains('|') {
@@ -1610,30 +1632,14 @@ fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let [only_field] = fields.as_slice() else {
             return;
         };
-        let Some((errno, variant, min_minor)) =
-            lookup_libc_errno_in_snippet(only_field.syntax(), n, ctx)
-        else {
+        let Some(entry) = lookup_libc_errno_in_snippet(only_field.syntax(), n, ctx) else {
             return;
         };
-        if ctx.node_ctx(n).effective_msrv < RustMinorVersion::new(1, min_minor) {
-            ctx.reject(
-                n,
-                format!(
-                    "`io::ErrorKind::{variant}` (for `libc::{errno}`) requires Rust 1.{min_minor}+"
-                ),
-            );
-            return;
-        }
-        let Some(ek_path) = qualify_error_kind_variant(variant, n, ctx) else {
-            return;
-        };
-        let repl = format!("{}.kind() == {ek_path}", sugg::recv(&err_recv));
         let anchor = n
             .parent()
             .filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)
             .unwrap_or_else(|| n.clone());
-        ctx.emit(ast_utils::non_attr_range(&anchor), Some(repl))
-            .verified_by(VerifiedBy::Build);
+        emit_io_error_kind_more(n, &anchor, ctx, &err_recv, "==", entry, Vec::new());
         return;
     }
 
@@ -1645,7 +1651,7 @@ fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         return;
     };
-    let Some((err_recv, (errno, variant, min_minor))) = match_raw_os_error_call(&lhs)
+    let Some((err_recv, entry)) = match_raw_os_error_call(&lhs)
         .and_then(|r| match_some_libc_errno_expr(&rhs, ctx).map(|e| (r, e)))
         .or_else(|| {
             match_raw_os_error_call(&rhs)
@@ -1661,20 +1667,6 @@ fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    if ctx.node_ctx(n).effective_msrv < RustMinorVersion::new(1, min_minor) {
-        ctx.reject(
-            n,
-            format!(
-                "`io::ErrorKind::{variant}` (for `libc::{errno}`) requires Rust 1.{min_minor}+"
-            ),
-        );
-        return;
-    }
-    let Some(ek_path) = qualify_error_kind_variant(variant, n, ctx) else {
-        return;
-    };
-    let repl = format!("{}.kind() {op_str} {ek_path}", sugg::recv(&err_recv));
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-        .verified_by(VerifiedBy::Build)
-        .preserved_holes(vec![err_recv.text_range()]);
+    let hole = vec![err_recv.text_range()];
+    emit_io_error_kind_more(n, n, ctx, &err_recv, op_str, entry, hole);
 }

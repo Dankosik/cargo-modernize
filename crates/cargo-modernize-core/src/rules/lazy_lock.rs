@@ -49,6 +49,32 @@ pub(crate) const STD_ONCE_LOCK: RuleSpec = RuleSpec {
     check: check_std_once_lock,
 };
 
+fn emit_once_cell_advisory(
+    n: &SyntaxNode,
+    path_node: &SyntaxNode,
+    unsync_target: &str,
+    sync_target: &str,
+    ctx: &mut RuleCtx<'_>,
+) -> bool {
+    let targets: &[&str] = if ctx.supports_std(n) {
+        &[unsync_target, sync_target]
+    } else {
+        &[unsync_target]
+    };
+    let res = ctx.resolves_to_external_dep(path_node, targets);
+    if res != Tri::No {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Build)
+            .downgrade_if(
+                res == Tri::Unknown,
+                "opaque glob import in scope; verify `once_cell` path resolves to external crate",
+            );
+        true
+    } else {
+        false
+    }
+}
+
 fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if let Some(mc) = ast::MacroCall::cast(n.clone()) {
         if !ctx.has_dependency("lazy_static", n) || !ctx.supports_std(n) {
@@ -79,23 +105,13 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let Some(path) = path_ty.path() else { return };
-        let targets: &[&str] = if ctx.supports_std(n) {
-            &["once_cell::unsync::Lazy", "once_cell::sync::Lazy"]
-        } else {
-            &["once_cell::unsync::Lazy"]
-        };
-        let res = ctx.resolves_to_external_dep(path.syntax(), targets);
-        if res != Tri::No {
-            let mut em = ctx
-                .emit(ast_utils::non_attr_range(n), None)
-                .verified_by(VerifiedBy::Build);
-            if res == Tri::Unknown {
-                em = em.downgrade_to_check(
-                    "opaque glob import in scope; verify `once_cell` path resolves to external crate",
-                );
-            }
-            let _ = em;
-        }
+        emit_once_cell_advisory(
+            n,
+            path.syntax(),
+            "once_cell::unsync::Lazy",
+            "once_cell::sync::Lazy",
+            ctx,
+        );
         return;
     }
 
@@ -112,25 +128,16 @@ fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     // Form 1: `static X: once_cell::{sync,unsync}::Lazy<T> = Lazy::new(|| ...);`
     // (including `thread_local! { static X: once_cell::unsync::Lazy<T> = ...; }`).
-    if ctx.has_dependency("once_cell", n) {
-        let targets: &[&str] = if ctx.supports_std(n) {
-            &["once_cell::unsync::Lazy", "once_cell::sync::Lazy"]
-        } else {
-            &["once_cell::unsync::Lazy"]
-        };
-        let res = ctx.resolves_to_external_dep(path.syntax(), targets);
-        if res != Tri::No {
-            let mut em = ctx
-                .emit(ast_utils::non_attr_range(n), None)
-                .verified_by(VerifiedBy::Build);
-            if res == Tri::Unknown {
-                em = em.downgrade_to_check(
-                    "opaque glob import in scope; verify `once_cell` path resolves to external crate",
-                );
-            }
-            let _ = em;
-            return;
-        }
+    if ctx.has_dependency("once_cell", n)
+        && emit_once_cell_advisory(
+            n,
+            path.syntax(),
+            "once_cell::unsync::Lazy",
+            "once_cell::sync::Lazy",
+            ctx,
+        )
+    {
+        return;
     }
 
     // Form 2: Private `static X: std::sync::OnceLock<T> = OnceLock::new();` with a single
@@ -357,10 +364,9 @@ fn collect_decl_item_names(container: &SyntaxNode, out: &mut FxHashSet<String>) 
     }
 }
 
+#[inline]
 fn pat_binds_name(pat: &SyntaxNode, name: &str) -> bool {
-    let mut bound = FxHashSet::default();
-    collect_pat_bindings(pat, &mut bound);
-    bound.contains(name)
+    super::pat_introduces_ident(pat, name)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -472,59 +478,36 @@ fn collect_oncelock_refs(
             }
             return Ok(());
         }
-        SyntaxKind::FN => {
-            if let Some(f) = ast::Fn::cast(node.clone()) {
-                let param_shadows = f.param_list().is_some_and(|pl| {
-                    pl.params()
-                        .filter_map(|p| p.pat())
-                        .any(|pat| pat_binds_name(pat.syntax(), static_name))
-                });
-                let body_range = f.body().map(|b| b.syntax().text_range());
-                for child in node.children() {
-                    let child_shadowed = if body_range == Some(child.text_range()) {
-                        bare_shadowed || param_shadows
-                    } else {
-                        bare_shadowed
-                    };
-                    collect_oncelock_refs(
-                        &child,
-                        owner_scope,
-                        static_range,
-                        static_name,
-                        is_mod_scope,
-                        child_shadowed,
-                        out,
-                    )?;
-                }
-                return Ok(());
+        SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR => {
+            let (param_list, body_range) = if let Some(f) = ast::Fn::cast(node.clone()) {
+                (f.param_list(), f.body().map(|b| b.syntax().text_range()))
+            } else if let Some(cl) = ast::ClosureExpr::cast(node.clone()) {
+                (cl.param_list(), cl.body().map(|b| b.syntax().text_range()))
+            } else {
+                (None, None)
+            };
+            let param_shadows = param_list.is_some_and(|pl| {
+                pl.params()
+                    .filter_map(|p| p.pat())
+                    .any(|pat| pat_binds_name(pat.syntax(), static_name))
+            });
+            for child in node.children() {
+                let child_shadowed = if body_range == Some(child.text_range()) {
+                    bare_shadowed || param_shadows
+                } else {
+                    bare_shadowed
+                };
+                collect_oncelock_refs(
+                    &child,
+                    owner_scope,
+                    static_range,
+                    static_name,
+                    is_mod_scope,
+                    child_shadowed,
+                    out,
+                )?;
             }
-        }
-        SyntaxKind::CLOSURE_EXPR => {
-            if let Some(cl) = ast::ClosureExpr::cast(node.clone()) {
-                let param_shadows = cl.param_list().is_some_and(|pl| {
-                    pl.params()
-                        .filter_map(|p| p.pat())
-                        .any(|pat| pat_binds_name(pat.syntax(), static_name))
-                });
-                let body_range = cl.body().map(|b| b.syntax().text_range());
-                for child in node.children() {
-                    let child_shadowed = if body_range == Some(child.text_range()) {
-                        bare_shadowed || param_shadows
-                    } else {
-                        bare_shadowed
-                    };
-                    collect_oncelock_refs(
-                        &child,
-                        owner_scope,
-                        static_range,
-                        static_name,
-                        is_mod_scope,
-                        child_shadowed,
-                        out,
-                    )?;
-                }
-                return Ok(());
-            }
+            return Ok(());
         }
         SyntaxKind::FOR_EXPR => {
             if let Some(fe) = ast::ForExpr::cast(node.clone()) {
@@ -1064,31 +1047,13 @@ fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
     if let Some(path_ty) = ast::PathType::cast(n.clone()) {
         let Some(path) = path_ty.path() else { return };
-        let unsync_res =
-            ctx.resolves_to_external_dep(path.syntax(), &["once_cell::unsync::OnceCell"]);
-        let sync_res = if ctx.supports_std(n) {
-            ctx.resolves_to_external_dep(path.syntax(), &["once_cell::sync::OnceCell"])
-        } else {
-            Tri::No
-        };
-        let res = if unsync_res == Tri::Yes || sync_res == Tri::Yes {
-            Tri::Yes
-        } else if unsync_res == Tri::Unknown || sync_res == Tri::Unknown {
-            Tri::Unknown
-        } else {
-            Tri::No
-        };
-        if res != Tri::No {
-            let mut em = ctx
-                .emit(ast_utils::non_attr_range(n), None)
-                .verified_by(VerifiedBy::Build);
-            if res == Tri::Unknown {
-                em = em.downgrade_to_check(
-                    "opaque glob import in scope; verify `once_cell` path resolves to external crate",
-                );
-            }
-            let _ = em;
-        }
+        emit_once_cell_advisory(
+            n,
+            path.syntax(),
+            "once_cell::unsync::OnceCell",
+            "once_cell::sync::OnceCell",
+            ctx,
+        );
         return;
     }
 
@@ -1098,45 +1063,22 @@ fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if parent_binding_has_explicit_ty(n) {
         return;
     }
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
-    let valid_ctor = path
-        .segment()
-        .and_then(|s| s.name_ref())
-        .and_then(|nr| nr.ident_token())
-        .is_some_and(|t| match strip_raw_ident(t.text()) {
-            "new" => args.is_empty(),
-            "with_value" => args.len() == 1,
-            _ => false,
-        });
+    let valid_ctor = match strip_raw_ident(leaf.text()) {
+        "new" => args.is_empty(),
+        "with_value" => args.len() == 1,
+        _ => false,
+    };
     if !valid_ctor {
         return;
     }
-    let Some(qual) = path.qualifier() else { return };
-    let unsync_res = ctx.resolves_to_external_dep(qual.syntax(), &["once_cell::unsync::OnceCell"]);
-    let sync_res = if ctx.supports_std(n) {
-        ctx.resolves_to_external_dep(qual.syntax(), &["once_cell::sync::OnceCell"])
-    } else {
-        Tri::No
-    };
-    let res = if unsync_res == Tri::Yes || sync_res == Tri::Yes {
-        Tri::Yes
-    } else if unsync_res == Tri::Unknown || sync_res == Tri::Unknown {
-        Tri::Unknown
-    } else {
-        Tri::No
-    };
-    if res != Tri::No {
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Build);
-        if res == Tri::Unknown {
-            em = em.downgrade_to_check(
-                "opaque glob import in scope; verify `once_cell` path resolves to external crate",
-            );
-        }
-        let _ = em;
-    }
+    emit_once_cell_advisory(
+        n,
+        qual.syntax(),
+        "once_cell::unsync::OnceCell",
+        "once_cell::sync::OnceCell",
+        ctx,
+    );
 }

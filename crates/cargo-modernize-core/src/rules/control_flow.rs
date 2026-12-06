@@ -433,25 +433,62 @@ fn format_bool_ok_or_call(
     }
 }
 
+const LOCK_OR_BORROW_GUARD_METHODS: &[&str] = &[
+    "borrow",
+    "borrow_mut",
+    "try_borrow",
+    "try_borrow_mut",
+    "lock",
+    "try_lock",
+    "read",
+    "write",
+    "try_read",
+    "try_write",
+];
+
 fn cond_contains_temp_guard_call(cond: &SyntaxNode) -> bool {
     cond.descendants().any(|d| {
         ast_utils::match_method_call(&d).is_some_and(|(_, m, args)| {
-            args.is_empty()
-                && matches!(
-                    strip_raw_ident(m.text()),
-                    "borrow"
-                        | "borrow_mut"
-                        | "try_borrow"
-                        | "try_borrow_mut"
-                        | "lock"
-                        | "try_lock"
-                        | "read"
-                        | "write"
-                        | "try_read"
-                        | "try_write"
-                )
+            args.is_empty() && LOCK_OR_BORROW_GUARD_METHODS.contains(&strip_raw_ident(m.text()))
         })
     })
+}
+
+fn format_bool_ok_or_or_else(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    recv: &str,
+    err_expr: &SyntaxNode,
+    indent_offset: usize,
+    in_fragment: bool,
+) -> Option<(String, bool)> {
+    let target_indent = ctx.line_indent_at(indent_offset);
+    let err_txt = sugg::reindent_node(err_expr, target_indent, ctx);
+    let is_pure = is_pure_value_expr(err_expr);
+    if is_pure {
+        Some((
+            format_bool_ok_or_call(recv, "ok_or", "", &err_txt, target_indent, in_fragment),
+            true,
+        ))
+    } else if subtree_has_escaping_control_flow(err_expr) {
+        ctx.reject(
+            n,
+            "error expression contains escaping control flow (`?`/`.await`/`return`/`break`) and cannot be wrapped in `ok_or_else(|| ...)`",
+        );
+        None
+    } else {
+        Some((
+            format_bool_ok_or_call(
+                recv,
+                "ok_or_else",
+                "|| ",
+                &err_txt,
+                target_indent,
+                in_fragment,
+            ),
+            false,
+        ))
+    }
 }
 
 fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -537,26 +574,15 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             sugg::recv(cond.syntax())
         };
-        let target_indent = ctx.line_indent(n);
-        let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
-        let is_pure = is_pure_value_expr(&err_expr);
-        let repl = if is_pure {
-            format_bool_ok_or_call(&recv, "ok_or", "", &err_txt, target_indent, in_fragment)
-        } else if subtree_has_escaping_control_flow(&err_expr) {
-            ctx.reject(
-                n,
-                "error expression contains escaping control flow (`?`/`.await`/`return`/`break`) and cannot be wrapped in `ok_or_else(|| ...)`",
-            );
+        let Some((repl, is_pure)) = format_bool_ok_or_or_else(
+            n,
+            ctx,
+            &recv,
+            &err_expr,
+            n.text_range().start().into(),
+            in_fragment,
+        ) else {
             return;
-        } else {
-            format_bool_ok_or_call(
-                &recv,
-                "ok_or_else",
-                "|| ",
-                &err_txt,
-                target_indent,
-                in_fragment,
-            )
         };
         let mut em = ctx
             .emit(ast_utils::non_attr_range(n), Some(repl))
@@ -608,25 +634,10 @@ fn check_bool_ok_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             return;
         }
         let recv = sugg::negate_recv(&cond);
-        let target_indent = ctx.line_indent_at(span.start().into());
-        let err_txt = sugg::reindent_node(&err_expr, target_indent, ctx);
-        let repl = if is_pure_value_expr(&err_expr) {
-            format_bool_ok_or_call(&recv, "ok_or", "", &err_txt, target_indent, in_fragment)
-        } else if subtree_has_escaping_control_flow(&err_expr) {
-            ctx.reject(
-                n,
-                "error expression contains escaping control flow (`?`/`.await`/`return`/`break`) and cannot be wrapped in `ok_or_else(|| ...)`",
-            );
+        let Some((repl, _)) =
+            format_bool_ok_or_or_else(n, ctx, &recv, &err_expr, span.start().into(), in_fragment)
+        else {
             return;
-        } else {
-            format_bool_ok_or_call(
-                &recv,
-                "ok_or_else",
-                "|| ",
-                &err_txt,
-                target_indent,
-                in_fragment,
-            )
         };
         ctx.emit(span, Some(repl))
             .verified_by(VerifiedBy::Build)
@@ -647,23 +658,47 @@ pub(crate) const TASK_READY: RuleSpec = RuleSpec {
     check: check_task_ready,
 };
 
+fn is_poll_pending_path(node: &SyntaxNode) -> bool {
+    ast_utils::path_eq_segments(node, &["Poll", "Pending"])
+        || ast_utils::path_eq_segments(node, &["Pending"])
+        || ast_utils::path_eq_segments(node, &["core", "task", "Poll", "Pending"])
+        || ast_utils::path_eq_segments(node, &["std", "task", "Poll", "Pending"])
+}
+
 fn pending_return_expr(pat: &SyntaxNode, val: &SyntaxNode) -> Option<SyntaxNode> {
-    let pat_ok = ast_utils::path_eq_segments(pat, &["Poll", "Pending"])
-        || ast_utils::path_eq_segments(pat, &["Pending"])
-        || ast_utils::path_eq_segments(pat, &["core", "task", "Poll", "Pending"])
-        || ast_utils::path_eq_segments(pat, &["std", "task", "Poll", "Pending"]);
-    if !pat_ok {
+    if !is_poll_pending_path(pat) {
         return None;
     }
     let v = ast_utils::peel_blocks_and_parens(val);
     let ret = ast::ReturnExpr::cast(v)?;
     let re = ret.expr()?;
     let rs = re.syntax();
-    let ret_ok = ast_utils::path_eq_segments(rs, &["Poll", "Pending"])
-        || ast_utils::path_eq_segments(rs, &["Pending"])
-        || ast_utils::path_eq_segments(rs, &["core", "task", "Poll", "Pending"])
-        || ast_utils::path_eq_segments(rs, &["std", "task", "Poll", "Pending"]);
-    ret_ok.then(|| rs.clone())
+    is_poll_pending_path(rs).then(|| rs.clone())
+}
+
+fn resolve_poll_pending_and_qual(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    pending_pat: &SyntaxNode,
+    pending_ret: &SyntaxNode,
+) -> Option<(Tri, String)> {
+    const TARGETS: &[&str] = &["core::task::Poll::Pending", "std::task::Poll::Pending"];
+    let pat_res = ctx.resolves_to(pending_pat, TARGETS);
+    let ret_res = ctx.resolves_to(pending_ret, TARGETS);
+    if pat_res == Tri::No || ret_res == Tri::No {
+        ctx.reject(
+            n,
+            "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
+        );
+        return None;
+    }
+    let res = if pat_res == Tri::Yes && ret_res == Tri::Yes {
+        Tri::Yes
+    } else {
+        Tri::Unknown
+    };
+    let qual = sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")?;
+    Some((res, qual))
 }
 
 fn record_task_ready_removed_imports<'a>(
@@ -730,23 +765,8 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             None
         };
         if let Some((pending_pat, pending_ret)) = pending_arm {
-            let pat_res = ctx.resolves_to(
-                pending_pat,
-                &["core::task::Poll::Pending", "std::task::Poll::Pending"],
-            );
-            let ret_res = ctx.resolves_to(
-                &pending_ret,
-                &["core::task::Poll::Pending", "std::task::Poll::Pending"],
-            );
-            if pat_res == Tri::No || ret_res == Tri::No {
-                ctx.reject(
-                    n,
-                    "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
-                );
-                return;
-            }
-            let Some(qual) =
-                sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")
+            let Some((res, qual)) =
+                resolve_poll_pending_and_qual(n, ctx, pending_pat, &pending_ret)
             else {
                 return;
             };
@@ -761,7 +781,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 .preserved_holes(vec![scrut.syntax().text_range()]);
             eb = record_task_ready_removed_imports(eb, &arms);
             let mut notes = Vec::new();
-            if pat_res != Tri::Yes || ret_res != Tri::Yes {
+            if res != Tri::Yes {
                 notes.push(
                     "verify `Poll::Pending` resolves to `core::task::Poll::Pending`".to_string(),
                 );
@@ -821,28 +841,8 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 p.kind() == SyntaxKind::EXPR_STMT || p.kind() == SyntaxKind::STMT_LIST
             });
             if in_stmt_pos {
-                let pat_res = ctx.resolves_to(
-                    pending_pat,
-                    &["core::task::Poll::Pending", "std::task::Poll::Pending"],
-                );
-                let ret_res = ctx.resolves_to(
-                    &pending_ret,
-                    &["core::task::Poll::Pending", "std::task::Poll::Pending"],
-                );
-                if pat_res == Tri::No || ret_res == Tri::No {
-                    ctx.reject(
-                        n,
-                        "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
-                    );
-                    return;
-                }
-                let res = if pat_res == Tri::Yes && ret_res == Tri::Yes {
-                    Tri::Yes
-                } else {
-                    Tri::Unknown
-                };
-                let Some(qual) =
-                    sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready")
+                let Some((res, qual)) =
+                    resolve_poll_pending_and_qual(n, ctx, pending_pat, &pending_ret)
                 else {
                     return;
                 };
@@ -881,12 +881,7 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 if let Some(unused_note) = task_ready_unused_import_note(n, emit_range, &arms) {
                     notes.push(unused_note);
                 }
-                if !notes.is_empty() {
-                    eb = eb
-                        .downgrade_to_check(notes.join("; "))
-                        .verified_by(VerifiedBy::Build);
-                }
-                let _ = eb;
+                let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
                 return;
             }
         }
@@ -934,27 +929,8 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ready_arms.len() < 2 {
         return;
     }
-    let pat_res = ctx.resolves_to(
-        &pending_pat,
-        &["core::task::Poll::Pending", "std::task::Poll::Pending"],
-    );
-    let ret_res = ctx.resolves_to(
-        &pending_ret,
-        &["core::task::Poll::Pending", "std::task::Poll::Pending"],
-    );
-    if pat_res == Tri::No || ret_res == Tri::No {
-        ctx.reject(
-            n,
-            "`Poll::Pending` pattern or return value does not resolve to `core::task::Poll::Pending`",
-        );
-        return;
-    }
-    let res = if pat_res == Tri::Yes && ret_res == Tri::Yes {
-        Tri::Yes
-    } else {
-        Tri::Unknown
-    };
-    let Some(qual) = sugg::qualify_root_mod(ctx, n, "core::task::ready", "std::task::ready") else {
+    let Some((res, qual)) = resolve_poll_pending_and_qual(n, ctx, &pending_pat, &pending_ret)
+    else {
         return;
     };
     let indent = ctx.line_indent(n);
@@ -1102,10 +1078,9 @@ fn check_if_let_guard(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 );
                 return;
             }
-            if sib_arm.guard().is_none()
-                && sib_arm
-                    .pat()
-                    .is_some_and(|p| is_irrefutable_catch_all_pat(p.syntax()))
+            if sib_arm
+                .pat()
+                .is_some_and(|p| is_irrefutable_catch_all_pat(p.syntax()))
             {
                 has_catch_all_wildcard = true;
                 break;
@@ -1428,19 +1403,7 @@ fn single_nested_if_without_else(if_expr: &ast::IfExpr) -> Option<ast::IfExpr> {
 fn cond_calls_lock_or_borrow_guard(cond: &SyntaxNode) -> bool {
     cond.descendants().any(|sub| {
         ast_utils::match_method_call(&sub).is_some_and(|(_, m, _)| {
-            matches!(
-                strip_raw_ident(m.text()),
-                "lock"
-                    | "try_lock"
-                    | "read"
-                    | "try_read"
-                    | "write"
-                    | "try_write"
-                    | "borrow"
-                    | "try_borrow"
-                    | "borrow_mut"
-                    | "try_borrow_mut"
-            )
+            LOCK_OR_BORROW_GUARD_METHODS.contains(&strip_raw_ident(m.text()))
         })
     })
 }
@@ -1451,20 +1414,26 @@ fn chain_has_bool_lock_or_borrow_guard(conds: &[SyntaxNode]) -> bool {
         .any(|c| !is_let_condition(c) && cond_calls_lock_or_borrow_guard(c))
 }
 
-fn collect_collapsible_if_chain(outer: &ast::IfExpr) -> Option<(Vec<SyntaxNode>, SyntaxNode)> {
+fn collect_collapsible_if_chain_with_first(
+    outer: &ast::IfExpr,
+    first_inner: ast::IfExpr,
+) -> Option<(Vec<SyntaxNode>, SyntaxNode)> {
     let first_cond = outer.condition()?.syntax().clone();
-    let mut conds = vec![first_cond];
-    let mut current = outer.clone();
+    let second_cond = first_inner.condition()?.syntax().clone();
+    let mut conds = vec![first_cond, second_cond];
+    let mut current = first_inner;
     while let Some(next_if) = single_nested_if_without_else(&current) {
         let next_cond = next_if.condition()?.syntax().clone();
         conds.push(next_cond);
         current = next_if;
     }
-    if conds.len() < 2 {
-        return None;
-    }
     let inner_then = current.then_branch()?.syntax().clone();
     Some((conds, inner_then))
+}
+
+fn collect_collapsible_if_chain(outer: &ast::IfExpr) -> Option<(Vec<SyntaxNode>, SyntaxNode)> {
+    let first_inner = single_nested_if_without_else(outer)?;
+    collect_collapsible_if_chain_with_first(outer, first_inner)
 }
 
 fn chain_drops_comments(outer: &SyntaxNode, conds: &[SyntaxNode], inner_then: &SyntaxNode) -> bool {
@@ -1519,19 +1488,19 @@ fn is_handled_by_outer_let_chain(if_node: &SyntaxNode) -> bool {
     let Some(outer_if) = ast::IfExpr::cast(outer_if_node) else {
         return false;
     };
-    let Some((conds, inner_then)) = collect_collapsible_if_chain(&outer_if) else {
+    let Some(first_inner) = single_nested_if_without_else(&outer_if) else {
         return false;
     };
-    if !conds.iter().any(is_let_condition) {
+    if first_inner.syntax() != if_node {
         return false;
     }
-    if chain_has_bool_lock_or_borrow_guard(&conds) {
+    let Some((conds, inner_then)) = collect_collapsible_if_chain_with_first(&outer_if, first_inner)
+    else {
         return false;
-    }
-    if chain_drops_comments(outer_if.syntax(), &conds, &inner_then) {
-        return false;
-    }
-    single_nested_if_without_else(&outer_if).is_some_and(|inner| inner.syntax() == if_node)
+    };
+    conds.iter().any(is_let_condition)
+        && !chain_has_bool_lock_or_borrow_guard(&conds)
+        && !chain_drops_comments(outer_if.syntax(), &conds, &inner_then)
 }
 
 fn is_low_prec_non_and_expr(node: &SyntaxNode) -> bool {

@@ -694,6 +694,35 @@ pub(crate) fn match_method_or_ufcs(
     None
 }
 
+/// Splits `src` at every top-level comma (respecting nested `(...)`, `[...]`, `{...}`, strings,
+/// comments, and Rust edition lexing), returning `(start, end)` byte ranges for each segment.
+/// A trailing whitespace-only segment after a final comma is omitted; empty interior segments
+/// (`a, , b`) are preserved.
+pub(crate) fn split_top_level_comma_spans(src: &str, edition: RustEdition) -> Vec<(usize, usize)> {
+    let lexed = LexedBuffer::new(src, edition);
+    let mut out = Vec::new();
+    let mut depth: i32 = 0;
+    let mut seg_start = 0usize;
+    for i in 0..lexed.len() {
+        match lexed.kind(i) {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => {
+                depth = (depth - 1).max(0);
+            }
+            SyntaxKind::COMMA if depth == 0 => {
+                let r = lexed.text_range(i);
+                out.push((seg_start, r.start));
+                seg_start = r.end;
+            }
+            _ => {}
+        }
+    }
+    if seg_start <= src.len() && !src[seg_start..].trim().is_empty() {
+        out.push((seg_start, src.len()));
+    }
+    out
+}
+
 /// Splits a raw macro token-tree argument slice at the first top-level comma (respecting
 /// nested `(...)`, `[...]`, `{...}`, strings, comments, and Rust edition lexing).
 pub(crate) fn split_first_top_comma(src: &str, edition: RustEdition) -> (&str, Option<&str>) {

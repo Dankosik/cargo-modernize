@@ -543,7 +543,6 @@ fn extract_enclosing_vec_type(collect_node: &SyntaxNode) -> Option<ast::Type> {
 }
 
 fn check_vec_from_fn(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    use crate::syntax_adapter::ast::RangeItem;
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
@@ -969,15 +968,6 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         }
 
-        // Reject if any collapsed statement carries outer or inner attributes (e.g. `#[cfg(...)]`
-        // or `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `win[1..=2]`).
-        if win[0].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
-            || win[1].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
-            || win[2].descendants().any(|c| c.kind() == SyntaxKind::ATTR)
-        {
-            continue;
-        }
-
         // Step 2: `key.hash(&mut h);` or `Hash::hash(&key, &mut h);`
         if win[1].kind() != SyntaxKind::EXPR_STMT {
             continue;
@@ -998,12 +988,8 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 &ast_utils::peel_parens(&callee),
                 &["core::hash::Hash::hash", "std::hash::Hash::hash"],
             ) != Tri::No
-            && ast::PathExpr::cast(ast_utils::peel_parens(&callee))
-                .and_then(|pe| pe.path())
-                .and_then(|p| p.segment())
-                .and_then(|s| s.name_ref())
-                .and_then(|nr| nr.ident_token())
-                .is_some_and(|t| strip_raw_ident(t.text()) == "hash")
+            && ast_utils::match_path_expr_leaf(&callee)
+                .is_some_and(|(_, _, t)| strip_raw_ident(t.text()) == "hash")
         {
             Some(c_args[0].clone())
         } else {
@@ -1013,25 +999,6 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             continue;
         };
         if ast_utils::mentions_ident(&key_node, &h_name) {
-            continue;
-        }
-        // Evaluating `key_node` inside `bh_recv.hash_one(&key_node)` borrows `bh_recv` across the
-        // evaluation of `key_node`; reject call/block/macro/await expressions that could mutably
-        // borrow the same owner (e.g. `self.state.hash_one(&self.next_val())` -> E0502).
-        if key_node.descendants().any(|c| {
-            matches!(
-                c.kind(),
-                SyntaxKind::CALL_EXPR
-                    | SyntaxKind::METHOD_CALL_EXPR
-                    | SyntaxKind::MACRO_EXPR
-                    | SyntaxKind::BLOCK_EXPR
-                    | SyntaxKind::AWAIT_EXPR
-            )
-        }) {
-            ctx.reject(
-                &win[1],
-                "hash key expression contains a call/block that may conflict with borrowing the `BuildHasher` receiver",
-            );
             continue;
         }
 
@@ -1090,6 +1057,34 @@ fn check_build_hasher_hash_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let Some(repl) = repl_opt else {
             continue;
         };
+
+        // Reject if any collapsed statement carries outer or inner attributes (e.g. `#[cfg(...)]`
+        // or `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `win[1..=2]`).
+        if win[0..3]
+            .iter()
+            .any(|st| st.descendants().any(|c| c.kind() == SyntaxKind::ATTR))
+        {
+            continue;
+        }
+        // Evaluating `key_node` inside `bh_recv.hash_one(&key_node)` borrows `bh_recv` across the
+        // evaluation of `key_node`; reject call/block/macro/await expressions that could mutably
+        // borrow the same owner (e.g. `self.state.hash_one(&self.next_val())` -> E0502).
+        if key_node.descendants().any(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::CALL_EXPR
+                    | SyntaxKind::METHOD_CALL_EXPR
+                    | SyntaxKind::MACRO_EXPR
+                    | SyntaxKind::BLOCK_EXPR
+                    | SyntaxKind::AWAIT_EXPR
+            )
+        }) {
+            ctx.reject(
+                &win[1],
+                "hash key expression contains a call/block that may conflict with borrowing the `BuildHasher` receiver",
+            );
+            continue;
+        }
 
         if !is_unused_after_stmt_slice(&h_name, &win[2]) {
             ctx.reject(

@@ -302,27 +302,52 @@ fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> boo
     if root.kind() != SyntaxKind::SOURCE_FILE {
         return false;
     }
-    // Reject if the file declares any out-of-line `mod foo;` which could `impl Debug`.
-    if root
-        .descendants()
-        .filter_map(ast::Module::cast)
-        .any(|m| m.item_list().is_none())
-    {
-        return false;
+    // Single pass over `root.descendants()`: bail immediately on out-of-line `mod foo;`,
+    // multiple matching enums, `impl ... Debug for EnumName`, or item-level macro mentioning `enum_name`.
+    let mut matched_enum: Option<ast::Enum> = None;
+    for desc in root.descendants() {
+        match desc.kind() {
+            SyntaxKind::MODULE => {
+                if ast::Module::cast(desc).is_some_and(|m| m.item_list().is_none()) {
+                    return false;
+                }
+            }
+            SyntaxKind::ENUM => {
+                if let Some(en) = ast::Enum::cast(desc)
+                    && en
+                        .name()
+                        .and_then(|n| n.ident_token())
+                        .is_some_and(|t| strip_raw_ident(t.text()) == enum_name)
+                {
+                    if matched_enum.is_some() {
+                        return false;
+                    }
+                    matched_enum = Some(en);
+                }
+            }
+            SyntaxKind::IMPL => {
+                if let Some(imp) = ast::Impl::cast(desc)
+                    && let Some(tr) = imp.trait_()
+                    && tr.syntax().text().to_string().contains("Debug")
+                    && imp
+                        .self_ty()
+                        .is_some_and(|st| ast_utils::mentions_ident(st.syntax(), enum_name))
+                {
+                    return false;
+                }
+            }
+            SyntaxKind::MACRO_CALL
+                if !desc.ancestors().any(|a| a.kind() == SyntaxKind::FN)
+                    && ast_utils::mentions_ident(&desc, enum_name) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
     }
-    let matching_enums: Vec<ast::Enum> = root
-        .descendants()
-        .filter_map(ast::Enum::cast)
-        .filter(|e| {
-            e.name()
-                .and_then(|n| n.ident_token())
-                .is_some_and(|t| strip_raw_ident(t.text()) == enum_name)
-        })
-        .collect();
-    if matching_enums.len() != 1 {
+    let Some(en) = matched_enum else {
         return false;
-    }
-    let en = &matching_enums[0];
+    };
     // Only suppress for strictly private enums (no `pub`, `pub(crate)`, or `pub(super)`).
     if en.visibility().is_some() {
         return false;
@@ -385,26 +410,6 @@ fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> boo
                 }
             }
         } else if attr_leaf == "cfg_attr" && meta.syntax().text().to_string().contains("Debug") {
-            return false;
-        }
-    }
-    // Check no `impl ... Debug for EnumName` exists in the file.
-    for imp in root.descendants().filter_map(ast::Impl::cast) {
-        if let Some(tr) = imp.trait_()
-            && tr.syntax().text().to_string().contains("Debug")
-            && imp
-                .self_ty()
-                .is_some_and(|st| ast_utils::mentions_ident(st.syntax(), enum_name))
-        {
-            return false;
-        }
-    }
-    // Check no item-level macro call mentions `enum_name` (could generate `impl Debug`).
-    for mc in root.descendants().filter_map(ast::MacroCall::cast) {
-        if mc.syntax().ancestors().any(|a| a.kind() == SyntaxKind::FN) {
-            continue;
-        }
-        if ast_utils::mentions_ident(mc.syntax(), enum_name) {
             return false;
         }
     }
@@ -913,29 +918,16 @@ fn parse_pin_macro_bindings(
     }
 
     // Form A: `tokio::pin!(a)` / `tokio::pin!(a, b)` / `pin_mut!(x)` — comma-separated identifiers.
-    let mut ident_bindings = Vec::new();
+    let spans = ast_utils::split_top_level_comma_spans(trimmed, edition);
+    let mut ident_bindings = Vec::with_capacity(spans.len());
     let mut all_idents = true;
-    let mut rest = trimmed;
-    while !rest.is_empty() {
-        let (part, next) = ast_utils::split_first_top_comma(rest, edition);
-        let part = part.trim();
-        if part.is_empty() {
-            if next.is_none() {
-                break;
-            }
+    for (s, e) in spans {
+        let part = trimmed[s..e].trim();
+        if part.is_empty() || !is_valid_rust_ident(part) {
             all_idents = false;
             break;
         }
-        if is_valid_rust_ident(part) {
-            ident_bindings.push((part.to_string(), part.to_string()));
-        } else {
-            all_idents = false;
-            break;
-        }
-        match next {
-            Some(tail) => rest = tail.trim(),
-            None => break,
-        }
+        ident_bindings.push((part.to_string(), part.to_string()));
     }
     if all_idents && !ident_bindings.is_empty() {
         return Some(ident_bindings);
@@ -1282,22 +1274,18 @@ fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
         let inside = &trimmed[open_end..close_start];
 
         // First segment is the cfg predicate; only subsequent sub-attribute items are rewritten.
-        let (_, Some(mut rest)) = ast_utils::split_first_top_comma(inside, edition) else {
+        let seg_spans = ast_utils::split_top_level_comma_spans(inside, edition);
+        if seg_spans.len() < 2 {
             return None;
-        };
+        }
         let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        loop {
-            let seg_offset = inside.len() - rest.len();
-            let (seg, next_rest) = ast_utils::split_first_top_comma(rest, edition);
+        for &(seg_start, seg_end) in &seg_spans[1..] {
+            let seg = &inside[seg_start..seg_end];
             let ws_lead = seg.len() - seg.trim_start().len();
             let core = seg.trim();
             if let Some(rewritten_core) = rewrite_unsafe_attr_item(core, edition) {
-                let start = seg_offset + ws_lead;
+                let start = seg_start + ws_lead;
                 edits.push((start, start + core.len(), rewritten_core));
-            }
-            match next_rest {
-                Some(nr) => rest = nr,
-                None => break,
             }
         }
         if edits.is_empty() {

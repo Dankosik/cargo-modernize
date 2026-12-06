@@ -360,118 +360,137 @@ fn box_qual_has_custom_alloc(qual: &ast::Path) -> bool {
         .is_some_and(|gal| gal.generic_args().count() > 1)
 }
 
+fn match_box_into_raw(expr: &SyntaxNode) -> Option<(ast::Path, SyntaxNode)> {
+    let (box_callee, box_args) = ast_utils::match_call(expr)?;
+    if box_args.len() != 1 {
+        return None;
+    }
+    let (bqual, bseg, bleaf) = ast_utils::match_qualified_path_expr(&box_callee)?;
+    if box_qual_has_custom_alloc(&bqual)
+        || bseg.generic_arg_list().is_some()
+        || strip_raw_ident(bleaf.text()) != "into_raw"
+    {
+        return None;
+    }
+    Some((bqual, box_args.into_iter().next()?))
+}
+
+fn emit_box_into_non_null(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    nn_qual: &ast::Path,
+    box_arg_call: &SyntaxNode,
+    is_unchecked: bool,
+) {
+    let nn_res = ctx.resolves_to(
+        nn_qual.syntax(),
+        &["core::ptr::NonNull", "std::ptr::NonNull"],
+    );
+    if nn_res == Tri::No {
+        return;
+    }
+    let Some((bqual, box_arg)) = match_box_into_raw(box_arg_call) else {
+        return;
+    };
+    let box_res = ctx.resolves_to(bqual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]);
+    if box_res == Tri::No {
+        return;
+    }
+    // For `NonNull::new_unchecked`, check whether `n` is the sole expression inside an
+    // unattributed `unsafe { ... }` block so we can drop the wrapper cleanly (avoiding `unused_unsafe`).
+    let solo_unsafe_block = is_unchecked
+        .then(|| sole_unsafe_block_enclosing(n))
+        .flatten();
+    let emit_node = solo_unsafe_block.as_ref().unwrap_or(n);
+    let inside_other_unsafe =
+        is_unchecked && solo_unsafe_block.is_none() && ctx.is_inside_enclosing_unsafe(n);
+    let enclosing_unsafe_expect = is_unchecked && ctx.node_ctx(emit_node).enclosing_unsafe_expect;
+    let repl = format!(
+        "{}::into_non_null({})",
+        bqual.syntax().text(),
+        box_arg.text()
+    );
+    let mut eb = ctx
+        .emit(ast_utils::non_attr_range(emit_node), Some(repl))
+        .preserved_holes(vec![box_arg.text_range()]);
+    let mut notes = Vec::new();
+    if nn_res != Tri::Yes || box_res != Tri::Yes {
+        notes.push("verify `NonNull` and `Box` resolve to standard library types".to_string());
+    }
+    if is_unchecked {
+        if inside_other_unsafe {
+            notes.push(
+                "replacing `NonNull::new_unchecked` with safe `Box::into_non_null` may leave an `unused_unsafe` block under `-D warnings`"
+                    .to_string(),
+            );
+        }
+        if solo_unsafe_block.is_some() && !box_arg_provably_safe_outside_unsafe(&box_arg, n) {
+            notes.push(
+                "verify the inner `Box` expression does not itself require `unsafe` before removing the enclosing `unsafe` block"
+                    .to_string(),
+            );
+        }
+        if enclosing_unsafe_expect {
+            notes.push(
+                "under enclosing #[expect(unsafe_code)] / #[expect(unused_unsafe)]: verify replacing unsafe `NonNull::new_unchecked` with `Box::into_non_null` does not leave an unfulfilled lint expectation"
+                    .to_string(),
+            );
+        }
+    }
+    if let Some((lead, is_mod_qual)) = removed_import_from_path(nn_qual.syntax()) {
+        eb = eb.removes_import(lead.clone(), is_mod_qual);
+        if import_may_become_unused(
+            emit_node,
+            &lead,
+            emit_node.text_range(),
+            is_mod_qual,
+            |_| false,
+        ) {
+            let removed_fn = if is_unchecked {
+                "NonNull::new_unchecked"
+            } else {
+                "NonNull::new"
+            };
+            notes.push(format!(
+                "removing `{removed_fn}` may leave imported `{lead}` unused under `-D warnings`"
+            ));
+        }
+    }
+    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
+}
+
 fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     // Pattern A: `NonNull::new_unchecked(Box::into_raw(b))`
+    // Pattern B: `Box::from_raw(p.as_ptr())` (C3: receiver `p` must be `NonNull<T>`!)
     if let Some((callee, args)) = ast_utils::match_call(n)
         && args.len() == 1
-        && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
-        && let Some(path) = pe.path()
-        && let Some(qual) = path.qualifier()
-        && let Some(path_seg) = path.segment()
-        && let Some(seg) = path_seg.name_ref().and_then(|nr| nr.ident_token())
+        && let Some((qual, path_seg, leaf)) = ast_utils::match_qualified_path_expr(&callee)
+        && path_seg.generic_arg_list().is_none()
     {
-        let seg_name = strip_raw_ident(seg.text());
-        if seg_name == "new_unchecked"
-            && path_seg.generic_arg_list().is_none()
-            && qual.segment().and_then(|s| s.generic_arg_list()).is_none()
-        {
-            let nn_res =
-                ctx.resolves_to(qual.syntax(), &["core::ptr::NonNull", "std::ptr::NonNull"]);
-            if nn_res != Tri::No
-                && let Some((box_callee, box_args)) = ast_utils::match_call(&args[0])
-                && box_args.len() == 1
-                && let Some(bpe) = ast::PathExpr::cast(ast_utils::peel_parens(&box_callee))
-                && let Some(bpath) = bpe.path()
-                && let Some(bqual) = bpath.qualifier()
-                && !box_qual_has_custom_alloc(&bqual)
-                && let Some(bseg) = bpath.segment()
-                && bseg.generic_arg_list().is_none()
-                && bseg
-                    .name_ref()
-                    .and_then(|nr| nr.ident_token())
-                    .is_some_and(|t| strip_raw_ident(t.text()) == "into_raw")
-            {
-                let box_res =
-                    ctx.resolves_to(bqual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]);
-                if box_res != Tri::No {
-                    // Check whether `n` is the sole expression inside an unattributed `unsafe { ... }` block
-                    // so we can remove the now-unnecessary `unsafe` wrapper cleanly (avoiding `unused_unsafe`).
-                    let solo_unsafe_block = sole_unsafe_block_enclosing(n);
-                    let emit_node = solo_unsafe_block.as_ref().unwrap_or(n);
-                    let inside_other_unsafe =
-                        solo_unsafe_block.is_none() && ctx.is_inside_enclosing_unsafe(n);
-                    let repl = format!(
-                        "{}::into_non_null({})",
-                        bqual.syntax().text(),
-                        box_args[0].text()
-                    );
-                    let enclosing_unsafe_expect = ctx.node_ctx(emit_node).enclosing_unsafe_expect;
-                    let mut eb = ctx
-                        .emit(ast_utils::non_attr_range(emit_node), Some(repl))
-                        .preserved_holes(vec![box_args[0].text_range()]);
-                    let mut notes = Vec::new();
-                    if nn_res != Tri::Yes || box_res != Tri::Yes {
-                        notes.push(
-                            "verify `NonNull` and `Box` resolve to standard library types"
-                                .to_string(),
-                        );
-                    }
-                    if inside_other_unsafe {
-                        notes.push(
-                            "replacing `NonNull::new_unchecked` with safe `Box::into_non_null` may leave an `unused_unsafe` block under `-D warnings`"
-                                .to_string(),
-                        );
-                    }
-                    if solo_unsafe_block.is_some()
-                        && !box_arg_provably_safe_outside_unsafe(&box_args[0], n)
-                    {
-                        notes.push(
-                            "verify the inner `Box` expression does not itself require `unsafe` before removing the enclosing `unsafe` block"
-                                .to_string(),
-                        );
-                    }
-                    if enclosing_unsafe_expect {
-                        notes.push(
-                            "under enclosing #[expect(unsafe_code)] / #[expect(unused_unsafe)]: verify replacing unsafe `NonNull::new_unchecked` with `Box::into_non_null` does not leave an unfulfilled lint expectation"
-                                .to_string(),
-                        );
-                    }
-                    if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
-                        eb = eb.removes_import(lead.clone(), is_mod_qual);
-                        if import_may_become_unused(
-                            emit_node,
-                            &lead,
-                            emit_node.text_range(),
-                            is_mod_qual,
-                            |_| false,
-                        ) {
-                            notes.push(format!(
-                                "removing `NonNull::new_unchecked` may leave imported `{lead}` unused under `-D warnings`"
-                            ));
-                        }
-                    }
-                    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
-                    return;
-                }
+        match strip_raw_ident(leaf.text()) {
+            "new_unchecked" if qual.segment().and_then(|s| s.generic_arg_list()).is_none() => {
+                emit_box_into_non_null(n, ctx, &qual, &args[0], true);
+                return;
             }
-        }
-        // Pattern B: `Box::from_raw(p.as_ptr())` (C3: receiver `p` must be `NonNull<T>`!)
-        if seg_name == "from_raw"
-            && path_seg.generic_arg_list().is_none()
-            && !box_qual_has_custom_alloc(&qual)
-            && ctx.resolves_to(qual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]) != Tri::No
-            && let Some((p_recv, pm, p_args)) = ast_utils::match_method_call(&args[0])
-            && strip_raw_ident(pm.text()) == "as_ptr"
-            && p_args.is_empty()
-        {
-            let repl = format!("{}::from_non_null({})", qual.syntax().text(), p_recv.text());
-            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-                .downgrade_to_check(
-                    "verify `p` in `Box::from_raw(p.as_ptr())` has type `NonNull<T>`",
-                )
-                .verified_by(VerifiedBy::Build)
-                .preserved_holes(vec![p_recv.text_range()]);
-            return;
+            "from_raw"
+                if !box_qual_has_custom_alloc(&qual)
+                    && ctx
+                        .resolves_to(qual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"])
+                        != Tri::No
+                    && let Some((p_recv, pm, p_args)) = ast_utils::match_method_call(&args[0])
+                    && strip_raw_ident(pm.text()) == "as_ptr"
+                    && p_args.is_empty() =>
+            {
+                let repl = format!("{}::from_non_null({})", qual.syntax().text(), p_recv.text());
+                ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+                    .downgrade_to_check(
+                        "verify `p` in `Box::from_raw(p.as_ptr())` has type `NonNull<T>`",
+                    )
+                    .verified_by(VerifiedBy::Build)
+                    .preserved_holes(vec![p_recv.text_range()]);
+                return;
+            }
+            _ => {}
         }
     }
 
@@ -486,43 +505,7 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         && path_seg.generic_arg_list().is_none()
         && strip_raw_ident(leaf.text()) == "new"
     {
-        let nn_res = ctx.resolves_to(qual.syntax(), &["core::ptr::NonNull", "std::ptr::NonNull"]);
-        if nn_res != Tri::No
-            && let Some((box_callee, box_args)) = ast_utils::match_call(&c_args[0])
-            && box_args.len() == 1
-            && let Some((bqual, bseg, bleaf)) = ast_utils::match_qualified_path_expr(&box_callee)
-            && !box_qual_has_custom_alloc(&bqual)
-            && bseg.generic_arg_list().is_none()
-            && strip_raw_ident(bleaf.text()) == "into_raw"
-        {
-            let box_res =
-                ctx.resolves_to(bqual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]);
-            if box_res != Tri::No {
-                let repl = format!(
-                    "{}::into_non_null({})",
-                    bqual.syntax().text(),
-                    box_args[0].text()
-                );
-                let mut eb = ctx
-                    .emit(ast_utils::non_attr_range(n), Some(repl))
-                    .preserved_holes(vec![box_args[0].text_range()]);
-                let mut notes = Vec::new();
-                if nn_res != Tri::Yes || box_res != Tri::Yes {
-                    notes.push(
-                        "verify `NonNull` and `Box` resolve to standard library types".to_string(),
-                    );
-                }
-                if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
-                    eb = eb.removes_import(lead.clone(), is_mod_qual);
-                    if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
-                        notes.push(format!(
-                            "removing `NonNull::new` may leave imported `{lead}` unused under `-D warnings`"
-                        ));
-                    }
-                }
-                let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
-            }
-        }
+        emit_box_into_non_null(n, ctx, &qual, &c_args[0], false);
     }
 }
 
@@ -1698,6 +1681,17 @@ pub(crate) const STD_FUTURE_PRIMITIVES: RuleSpec = RuleSpec {
 
 const STD_FUTURE_PRIMITIVE_NAMES: &[&str] = &["poll_fn", "pending", "ready"];
 
+fn is_single_future_primitive_use_tree(ut: &ast::UseTree) -> bool {
+    ut.use_tree_list().is_none()
+        && ut.star_token().is_none()
+        && ut
+            .path()
+            .and_then(|sp| extract_path_segments(sp.syntax()))
+            .is_some_and(|(lc, s)| {
+                !lc && s.len() == 1 && STD_FUTURE_PRIMITIVE_NAMES.contains(&s[0].as_str())
+            })
+}
+
 fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !(ctx.has_dependency("futures", n) || ctx.has_dependency("futures-util", n)) {
         return;
@@ -1717,6 +1711,8 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
             return;
         };
+        const USE_GLOB_NOTE: &str =
+            "opaque glob import in scope; verify import resolves to `futures` / `futures_util`";
         match segs
             .iter()
             .map(String::as_str)
@@ -1742,18 +1738,12 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 if res != Tri::No
                     && let Some(qual) = path.qualifier()
                 {
-                    let mut em = ctx
-                        .emit(qual.syntax().text_range(), Some(future_mod))
-                        .replacement_kind(ReplacementKind::Path);
-                    if res == Tri::Unknown {
-                        em = em.downgrade_to_check(
-                            "opaque glob import in scope; verify import resolves to `futures` / `futures_util`",
-                        );
-                    }
-                    let _ = em;
+                    ctx.emit(qual.syntax().text_range(), Some(future_mod))
+                        .replacement_kind(ReplacementKind::Path)
+                        .downgrade_if(res == Tri::Unknown, USE_GLOB_NOTE);
                 }
             }
-            ["futures" | "futures_util", "future"] if ut.use_tree_list().is_some() => {
+            ["futures" | "futures_util", "future"] if let Some(list) = ut.use_tree_list() => {
                 let res = ctx.resolves_to_external_dep(
                     path.syntax(),
                     &["futures::future", "futures_util::future"],
@@ -1761,37 +1751,21 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 if res == Tri::No {
                     return;
                 }
-                let list = ut.use_tree_list().unwrap();
                 let mut saw_any = false;
                 let mut has_target = false;
                 let mut all_targets = true;
                 for sub in list.use_trees() {
                     saw_any = true;
-                    let is_single_target = sub.use_tree_list().is_none()
-                        && sub.star_token().is_none()
-                        && sub
-                            .path()
-                            .and_then(|sp| extract_path_segments(sp.syntax()))
-                            .is_some_and(|(lc, s)| {
-                                !lc && s.len() == 1
-                                    && STD_FUTURE_PRIMITIVE_NAMES.contains(&s[0].as_str())
-                            });
-                    if is_single_target {
+                    if is_single_future_primitive_use_tree(&sub) {
                         has_target = true;
                     } else {
                         all_targets = false;
                     }
                 }
                 if saw_any && all_targets {
-                    let mut em = ctx
-                        .emit(path.syntax().text_range(), Some(future_mod))
-                        .replacement_kind(ReplacementKind::Path);
-                    if res == Tri::Unknown {
-                        em = em.downgrade_to_check(
-                            "opaque glob import in scope; verify import resolves to `futures` / `futures_util`",
-                        );
-                    }
-                    let _ = em;
+                    ctx.emit(path.syntax().text_range(), Some(future_mod))
+                        .replacement_kind(ReplacementKind::Path)
+                        .downgrade_if(res == Tri::Unknown, USE_GLOB_NOTE);
                 } else if has_target {
                     ctx.emit(ast_utils::non_attr_range(n), None)
                         .verified_by(VerifiedBy::Build);
@@ -1799,13 +1773,11 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             }
             [root @ ("futures" | "futures_util")]
                 if ut.use_tree_list().is_some()
-                    && use_tree_contains_nested_future_primitive(&ut) =>
+                    && use_tree_contains_nested_future_primitive(&ut)
+                    && ctx.resolves_crate_root_to_external_dep(root, path.syntax()) != Tri::No =>
             {
-                let res = ctx.resolves_crate_root_to_external_dep(root, path.syntax());
-                if res != Tri::No {
-                    ctx.emit(ast_utils::non_attr_range(n), None)
-                        .verified_by(VerifiedBy::Build);
-                }
+                ctx.emit(ast_utils::non_attr_range(n), None)
+                    .verified_by(VerifiedBy::Build);
             }
             _ => {}
         }
@@ -1817,15 +1789,10 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, _args)) = ast_utils::match_call(n) else {
         return;
     };
-    let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
+    let Some((path, _seg, fn_tok)) = ast_utils::match_path_expr_leaf(&callee) else {
         return;
     };
-    let Some(path) = pe.path() else { return };
     let Some(qual) = path.qualifier() else {
-        return;
-    };
-    let Some(seg) = path.segment() else { return };
-    let Some(fn_tok) = seg.name_ref().and_then(|nr| nr.ident_token()) else {
         return;
     };
     let fn_name = strip_raw_ident(fn_tok.text());
@@ -1838,15 +1805,12 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if res == Tri::No {
         return;
     }
-    let mut em = ctx
-        .emit(qual.syntax().text_range(), Some(future_mod))
-        .replacement_kind(ReplacementKind::Path);
-    if res == Tri::Unknown {
-        em = em.downgrade_to_check(
+    ctx.emit(qual.syntax().text_range(), Some(future_mod))
+        .replacement_kind(ReplacementKind::Path)
+        .downgrade_if(
+            res == Tri::Unknown,
             "opaque glob import in scope; verify path resolves to `futures` / `futures_util`",
         );
-    }
-    let _ = em;
 }
 
 fn use_tree_contains_nested_future_primitive(ut: &ast::UseTree) -> bool {
@@ -1874,22 +1838,13 @@ fn use_tree_contains_nested_future_primitive(ut: &ast::UseTree) -> bool {
             {
                 return true;
             }
-            ["future"] if sub.use_tree_list().is_some() => {
+            ["future"]
                 if let Some(inner) = sub.use_tree_list()
-                    && inner.use_trees().any(|leaf_ut| {
-                        leaf_ut.use_tree_list().is_none()
-                            && leaf_ut.star_token().is_none()
-                            && leaf_ut
-                                .path()
-                                .and_then(|lp| extract_path_segments(lp.syntax()))
-                                .is_some_and(|(llc, ls)| {
-                                    !llc && ls.len() == 1
-                                        && STD_FUTURE_PRIMITIVE_NAMES.contains(&ls[0].as_str())
-                                })
-                    })
-                {
-                    return true;
-                }
+                    && inner
+                        .use_trees()
+                        .any(|leaf_ut| is_single_future_primitive_use_tree(&leaf_ut)) =>
+            {
+                return true;
             }
             _ => {}
         }

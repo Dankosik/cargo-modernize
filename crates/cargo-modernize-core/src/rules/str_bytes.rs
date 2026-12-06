@@ -227,6 +227,23 @@ pub(crate) const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
     check: check_floor_char_boundary,
 };
 
+fn extract_single_block_expr(blk: &ast::BlockExpr) -> Option<SyntaxNode> {
+    let mut stmts = blk
+        .stmt_list()?
+        .syntax()
+        .children()
+        .filter(|c| c.kind() != SyntaxKind::ATTR);
+    let only = stmts.next()?;
+    if stmts.next().is_some() {
+        return None;
+    }
+    if only.kind() == SyntaxKind::EXPR_STMT {
+        only.first_child()
+    } else {
+        Some(only)
+    }
+}
+
 fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(we) = ast::WhileExpr::cast(n.clone()) else {
         return;
@@ -234,25 +251,8 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let (Some(cond), Some(body)) = (we.condition(), we.loop_body()) else {
         return;
     };
-    let body_stmts: Vec<SyntaxNode> = body
-        .stmt_list()
-        .map(|sl| {
-            sl.syntax()
-                .children()
-                .filter(|c| c.kind() != SyntaxKind::ATTR)
-                .collect()
-        })
-        .unwrap_or_default();
-    if body_stmts.len() != 1 {
+    let Some(stmt_inner) = extract_single_block_expr(&body) else {
         return;
-    }
-    let stmt_inner = if body_stmts[0].kind() == SyntaxKind::EXPR_STMT {
-        let Some(first) = body_stmts[0].first_child() else {
-            return;
-        };
-        first
-    } else {
-        body_stmts[0].clone()
     };
     // Accept `i -= 1`, `i = i - 1`, or `i = i.saturating_sub(1)`.
     let is_one = |e: &SyntaxNode| {
@@ -433,25 +433,8 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     // Body: single `if elem.is_ascii_whitespace() { slice = rest; } else { break; }`
-    let body_stmts: Vec<SyntaxNode> = body
-        .stmt_list()
-        .map(|sl| {
-            sl.syntax()
-                .children()
-                .filter(|c| c.kind() != SyntaxKind::ATTR)
-                .collect()
-        })
-        .unwrap_or_default();
-    if body_stmts.len() != 1 {
+    let Some(if_node) = extract_single_block_expr(&body) else {
         return;
-    }
-    let if_node = if body_stmts[0].kind() == SyntaxKind::EXPR_STMT {
-        let Some(first) = body_stmts[0].first_child() else {
-            return;
-        };
-        first
-    } else {
-        body_stmts[0].clone()
     };
     let Some(if_expr) = ast::IfExpr::cast(if_node) else {
         return;
@@ -472,22 +455,6 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         return;
     }
-    let extract_single_block_expr = |blk: &ast::BlockExpr| -> Option<SyntaxNode> {
-        let stmts: Vec<SyntaxNode> = blk
-            .stmt_list()?
-            .syntax()
-            .children()
-            .filter(|c| c.kind() != SyntaxKind::ATTR)
-            .collect();
-        if stmts.len() != 1 {
-            return None;
-        }
-        if stmts[0].kind() == SyntaxKind::EXPR_STMT {
-            stmts[0].first_child()
-        } else {
-            Some(stmts[0].clone())
-        }
-    };
     let Some(then_inner) = extract_single_block_expr(&then_b) else {
         return;
     };
@@ -981,43 +948,13 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 }
 
-fn byte_literal_body_has_no_nul(inner: &str) -> bool {
+/// Scans the interior of a non-raw byte string literal `b"..."` for NUL escapes (`\0` / `\x00`).
+/// Returns `None` on malformed escapes, literal `0x00` bytes, or multiple NUL escapes;
+/// `Some(None)` if zero NUL escapes exist; `Some(Some((start, end)))` if exactly one exists.
+fn scan_byte_literal_nuls(inner: &str) -> Option<Option<(usize, usize)>> {
     let bytes = inner.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == 0 {
-            return false;
-        }
-        if bytes[i] == b'\\' {
-            if i + 1 >= bytes.len() {
-                return false;
-            }
-            match bytes[i + 1] {
-                b'0' => return false,
-                b'x' => {
-                    if i + 3 >= bytes.len() || (bytes[i + 2] == b'0' && bytes[i + 3] == b'0') {
-                        return false;
-                    }
-                    i += 4;
-                }
-                _ => i += 2,
-            }
-        } else {
-            i += 1;
-        }
-    }
-    true
-}
-
-/// Validates a non-raw byte string literal `b"..."` for conversion to `c"..."`:
-/// - Must end with an unescaped `\0` or `\x00` (even number of preceding backslashes).
-/// - Must contain NO interior unescaped `\0` or `\x00` (nor literal NUL byte `0x00`).
-fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
-    let inner = lit_text.strip_circumfix("b\"", '"')?;
-    let bytes = inner.as_bytes();
-    let mut i = 0usize;
-    let mut last_nul_start: Option<(usize, usize)> = None;
-    let mut nul_count = 0usize;
+    let mut nul_span: Option<(usize, usize)> = None;
 
     while i < bytes.len() {
         if bytes[i] == 0 {
@@ -1029,8 +966,10 @@ fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
             }
             match bytes[i + 1] {
                 b'0' => {
-                    nul_count += 1;
-                    last_nul_start = Some((i, i + 2));
+                    if nul_span.is_some() {
+                        return None;
+                    }
+                    nul_span = Some((i, i + 2));
                     i += 2;
                 }
                 b'x' => {
@@ -1038,27 +977,35 @@ fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
                         return None;
                     }
                     if bytes[i + 2] == b'0' && bytes[i + 3] == b'0' {
-                        nul_count += 1;
-                        last_nul_start = Some((i, i + 4));
+                        if nul_span.is_some() {
+                            return None;
+                        }
+                        nul_span = Some((i, i + 4));
                     }
                     i += 4;
                 }
-                _ => {
-                    i += 2;
-                }
+                _ => i += 2,
             }
         } else {
             i += 1;
         }
     }
+    Some(nul_span)
+}
 
-    if nul_count == 1
-        && let Some((nul_start, nul_end)) = last_nul_start
-        && nul_end == bytes.len()
-    {
-        return inner.get(..nul_start);
+fn byte_literal_body_has_no_nul(inner: &str) -> bool {
+    scan_byte_literal_nuls(inner) == Some(None)
+}
+
+/// Validates a non-raw byte string literal `b"..."` for conversion to `c"..."`:
+/// - Must end with an unescaped `\0` or `\x00` (even number of preceding backslashes).
+/// - Must contain NO interior unescaped `\0` or `\x00` (nor literal NUL byte `0x00`).
+fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
+    let inner = lit_text.strip_circumfix("b\"", '"')?;
+    match scan_byte_literal_nuls(inner) {
+        Some(Some((nul_start, nul_end))) if nul_end == inner.len() => inner.get(..nul_start),
+        _ => None,
     }
-    None
 }
 
 // ============================================================================
@@ -1388,13 +1335,18 @@ fn borrowed_binding_reason(
     None
 }
 
-fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+fn peel_field_base(owned: &SyntaxNode) -> Option<SyntaxNode> {
     let mut cur = ast_utils::peel_parens(owned);
     ast::FieldExpr::cast(cur.clone())?;
     while let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
         let base = fe.expr()?;
         cur = ast_utils::peel_parens(base.syntax());
     }
+    Some(cur)
+}
+
+fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+    let cur = peel_field_base(owned)?;
     if matches!(cur.kind(), SyntaxKind::PREFIX_EXPR | SyntaxKind::INDEX_EXPR) {
         return Some(
             "cannot move field out of a dereferenced or indexed container into `String::from_utf8_lossy_owned`"
@@ -1472,12 +1424,7 @@ fn find_let_expr_binding_ident(cond: &SyntaxNode, ident: &str) -> Option<ast::Le
 }
 
 fn extract_field_root_ident(owned: &SyntaxNode) -> Option<String> {
-    let mut cur = ast_utils::peel_parens(owned);
-    ast::FieldExpr::cast(cur.clone())?;
-    while let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
-        let base = fe.expr()?;
-        cur = ast_utils::peel_parens(base.syntax());
-    }
+    let cur = peel_field_base(owned)?;
     if ast::PathExpr::cast(cur.clone()).is_some_and(|pe| pe.syntax().text() == "self") {
         return Some("self".to_string());
     }
@@ -1861,29 +1808,6 @@ fn fmt_macro_format_arg_index(path: &ast::Path) -> Option<usize> {
     }
 }
 
-fn split_top_level_args(src: &str, edition: RustEdition) -> Vec<(usize, usize)> {
-    let lexed = LexedBuffer::new(src, edition);
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut seg_start = 0usize;
-    for idx in 0..lexed.len() {
-        match lexed.kind(idx) {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => depth -= 1,
-            SyntaxKind::COMMA if depth == 0 => {
-                let r = lexed.text_range(idx);
-                out.push((seg_start, r.start));
-                seg_start = r.end;
-            }
-            _ => {}
-        }
-    }
-    if seg_start <= src.len() && !src[seg_start..].trim().is_empty() {
-        out.push((seg_start, src.len()));
-    }
-    out
-}
-
 /// Parses optional `name = <expr>` prefix on a format argument, returning `(Option<name>, val_start, val_end)`.
 fn split_named_fmt_arg(
     src: &str,
@@ -2187,7 +2111,7 @@ fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     let interior = &tt_raw[1..tt_raw.len() - 1];
-    let arg_spans = split_top_level_args(interior, ctx.edition());
+    let arg_spans = ast_utils::split_top_level_comma_spans(interior, ctx.edition());
     if arg_spans.len() <= fmt_idx + 1 {
         return;
     }
