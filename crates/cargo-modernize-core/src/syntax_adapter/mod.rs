@@ -123,6 +123,30 @@ pub(crate) fn strip_raw_ident(text: &str) -> &str {
     text.strip_prefix("r#").unwrap_or(text)
 }
 
+/// Returns true if `s` is one of Rust's 17 built-in primitive type names.
+#[inline]
+pub(crate) fn is_primitive_type_name(s: &str) -> bool {
+    matches!(
+        s,
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "char"
+            | "str"
+    )
+}
+
 /// Returns true if `kind` is whitespace, a regular comment, or a doc-comment node/token.
 #[inline]
 pub(crate) fn is_noise_kind(kind: SyntaxKind) -> bool {

@@ -822,13 +822,12 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
                             continue;
                         };
                         let init_syn = init.syntax();
-                        let borrows_var = ast_utils::mentions_ident(init_syn, var_ident)
-                            && (pat_has_any_ref(pat.syntax())
-                                || expr_may_borrow_ident(init_syn, var_ident));
-                        let propagates_alias = !borrows_var
-                            && borrow_aliases
-                                .iter()
-                                .any(|a| expr_may_propagate_borrow_alias(init_syn, a));
+                        let borrows_or_propagates = pat_expr_borrows_or_propagates(
+                            pat.syntax(),
+                            init_syn,
+                            var_ident,
+                            &borrow_aliases,
+                        );
                         if pat_binds_ident(pat.syntax(), var_ident) {
                             // Previous aliases borrowed an older shadowed `var_ident`, not the new binding.
                             borrow_aliases.clear();
@@ -836,7 +835,7 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
                         } else {
                             borrow_aliases.retain(|a| !pat_binds_ident(pat.syntax(), a));
                         }
-                        if borrows_var || propagates_alias {
+                        if borrows_or_propagates {
                             let prev_len = borrow_aliases.len();
                             collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
                             if expr_may_construct_raii_guard(init_syn) {
@@ -880,17 +879,14 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
             SyntaxKind::FOR_EXPR => {
                 if let Some(fe) = ast::ForExpr::cast(scope)
                     && let (Some(pat), Some(iter_expr)) = (fe.pat(), fe.iterable())
+                    && pat_expr_borrows_or_propagates(
+                        pat.syntax(),
+                        iter_expr.syntax(),
+                        var_ident,
+                        &borrow_aliases,
+                    )
                 {
-                    let iter_syn = iter_expr.syntax();
-                    let borrows = (ast_utils::mentions_ident(iter_syn, var_ident)
-                        && (pat_has_any_ref(pat.syntax())
-                            || expr_may_borrow_ident(iter_syn, var_ident)))
-                        || borrow_aliases
-                            .iter()
-                            .any(|a| expr_may_propagate_borrow_alias(iter_syn, a));
-                    if borrows {
-                        collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
-                    }
+                    collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
                 }
             }
             SyntaxKind::MATCH_ARM
@@ -900,18 +896,15 @@ fn has_live_borrow_alias_after(var_ident: &str, moved_site: &SyntaxNode) -> bool
                         .syntax()
                         .ancestors()
                         .find_map(ast::MatchExpr::cast)
-                        .and_then(|me| me.expr()) =>
+                        .and_then(|me| me.expr())
+                    && pat_expr_borrows_or_propagates(
+                        pat.syntax(),
+                        scrut.syntax(),
+                        var_ident,
+                        &borrow_aliases,
+                    ) =>
             {
-                let scrut_syn = scrut.syntax();
-                let borrows = (ast_utils::mentions_ident(scrut_syn, var_ident)
-                    && (pat_has_any_ref(pat.syntax())
-                        || expr_may_borrow_ident(scrut_syn, var_ident)))
-                    || borrow_aliases
-                        .iter()
-                        .any(|a| expr_may_propagate_borrow_alias(scrut_syn, a));
-                if borrows {
-                    collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
-                }
+                collect_pat_bound_idents(pat.syntax(), &mut borrow_aliases);
             }
             _ => {}
         }
@@ -1135,6 +1128,19 @@ fn pat_has_any_ref(pat: &SyntaxNode) -> bool {
         .any(|el| el.kind() == SyntaxKind::REF_KW)
 }
 
+fn pat_expr_borrows_or_propagates(
+    pat: &SyntaxNode,
+    expr: &SyntaxNode,
+    var_ident: &str,
+    borrow_aliases: &[String],
+) -> bool {
+    (ast_utils::mentions_ident(expr, var_ident)
+        && (pat_has_any_ref(pat) || expr_may_borrow_ident(expr, var_ident)))
+        || borrow_aliases
+            .iter()
+            .any(|a| expr_may_propagate_borrow_alias(expr, a))
+}
+
 fn propagate_let_expr_aliases(
     cond: &SyntaxNode,
     var_ident: &str,
@@ -1143,16 +1149,14 @@ fn propagate_let_expr_aliases(
     for desc in cond.descendants() {
         if let Some(le) = ast::LetExpr::cast(desc)
             && let (Some(pat), Some(expr)) = (le.pat(), le.expr())
+            && pat_expr_borrows_or_propagates(
+                pat.syntax(),
+                expr.syntax(),
+                var_ident,
+                borrow_aliases,
+            )
         {
-            let expr_syn = expr.syntax();
-            let borrows = (ast_utils::mentions_ident(expr_syn, var_ident)
-                && (pat_has_any_ref(pat.syntax()) || expr_may_borrow_ident(expr_syn, var_ident)))
-                || borrow_aliases
-                    .iter()
-                    .any(|a| expr_may_propagate_borrow_alias(expr_syn, a));
-            if borrows {
-                collect_pat_bound_idents(pat.syntax(), borrow_aliases);
-            }
+            collect_pat_bound_idents(pat.syntax(), borrow_aliases);
         }
     }
 }
@@ -1351,37 +1355,11 @@ fn cond_binds_ident(cond: &SyntaxNode, var_ident: &str) -> bool {
     false
 }
 
-/// Checks that `var_ident` is NOT read or mutated in any statement following `last_matched_stmt`
-/// within the same `STMT_LIST` (accounting for shadowing `let var_ident = init;` after checking `init`).
-pub(crate) fn is_unused_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
-    let Some(stmt) = climb_to_stmt_in_list(last_matched_stmt) else {
-        return false;
-    };
-    let mut next_sib = stmt.next_sibling();
-    while let Some(sib) = next_sib {
-        if sib.kind() == SyntaxKind::LET_STMT {
-            for child in sib.children() {
-                if !ast::Pat::can_cast(child.kind()) && ast_utils::mentions_ident(&child, var_ident)
-                {
-                    return false;
-                }
-            }
-            if let Some(pat) = sib.children().find(|c| ast::Pat::can_cast(c.kind()))
-                && pat_binds_ident(&pat, var_ident)
-            {
-                return true;
-            }
-        } else if ast_utils::mentions_ident(&sib, var_ident) {
-            return false;
-        }
-        next_sib = sib.next_sibling();
-    }
-    true
-}
-
-/// Conservatively checks whether `var_ident` may be mutated (or passed to a macro / `&mut` /
-/// assignment / method call) in any statement following `last_matched_stmt` within the same `STMT_LIST`.
-pub(crate) fn is_mutated_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
+fn any_subsequent_stmt_matches(
+    var_ident: &str,
+    last_matched_stmt: &SyntaxNode,
+    mut pred: impl FnMut(&SyntaxNode, &str) -> bool,
+) -> bool {
     let Some(stmt) = climb_to_stmt_in_list(last_matched_stmt) else {
         return true;
     };
@@ -1389,7 +1367,7 @@ pub(crate) fn is_mutated_after_stmt_slice(var_ident: &str, last_matched_stmt: &S
     while let Some(sib) = next_sib {
         if sib.kind() == SyntaxKind::LET_STMT {
             for child in sib.children() {
-                if !ast::Pat::can_cast(child.kind()) && subtree_may_mutate_var(&child, var_ident) {
+                if !ast::Pat::can_cast(child.kind()) && pred(&child, var_ident) {
                     return true;
                 }
             }
@@ -1398,12 +1376,24 @@ pub(crate) fn is_mutated_after_stmt_slice(var_ident: &str, last_matched_stmt: &S
             {
                 return false;
             }
-        } else if subtree_may_mutate_var(&sib, var_ident) {
+        } else if pred(&sib, var_ident) {
             return true;
         }
         next_sib = sib.next_sibling();
     }
     false
+}
+
+/// Checks that `var_ident` is NOT read or mutated in any statement following `last_matched_stmt`
+/// within the same `STMT_LIST` (accounting for shadowing `let var_ident = init;` after checking `init`).
+pub(crate) fn is_unused_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
+    !any_subsequent_stmt_matches(var_ident, last_matched_stmt, ast_utils::mentions_ident)
+}
+
+/// Conservatively checks whether `var_ident` may be mutated (or passed to a macro / `&mut` /
+/// assignment / method call) in any statement following `last_matched_stmt` within the same `STMT_LIST`.
+pub(crate) fn is_mutated_after_stmt_slice(var_ident: &str, last_matched_stmt: &SyntaxNode) -> bool {
+    any_subsequent_stmt_matches(var_ident, last_matched_stmt, subtree_may_mutate_var)
 }
 
 fn climb_to_stmt_in_list(node: &SyntaxNode) -> Option<SyntaxNode> {
@@ -1565,15 +1555,9 @@ fn subtree_may_mutate_var(root: &SyntaxNode, var_ident: &str) -> bool {
     false
 }
 
+#[inline]
 fn pat_binds_ident(pat: &SyntaxNode, var_ident: &str) -> bool {
-    pat.descendants()
-        .filter(|n| n.kind() == SyntaxKind::IDENT_PAT)
-        .any(|ip| {
-            ip.children()
-                .find(|c| c.kind() == SyntaxKind::NAME)
-                .and_then(|n| n.first_token())
-                .is_some_and(|t| strip_raw_ident(t.text()) == var_ident)
-        })
+    crate::syntax_adapter::pat_green_introduces_ident(pat, var_ident)
 }
 
 /// Target primitive integer type for exact Rust checked constant-expression evaluation.
@@ -1745,8 +1729,8 @@ impl FixedIntWidth {
     }
 
     fn eval_bin(self, op: SyntaxKind, l: ConstIntVal, r: ConstIntVal) -> Option<ConstIntVal> {
-        macro_rules! eval_u {
-            ($ty:ty, $l:expr, $r:expr) => {{
+        macro_rules! eval_op {
+            ($ty:ty, $variant:ident, $wide:ty, $l:expr, $r:expr) => {{
                 let a = $l as $ty;
                 let b = $r as $ty;
                 let res: $ty = match op {
@@ -1760,79 +1744,105 @@ impl FixedIntWidth {
                     SyntaxKind::CARET => a ^ b,
                     _ => return None,
                 };
-                Some(ConstIntVal::Unsigned(res as u128))
-            }};
-        }
-        macro_rules! eval_i {
-            ($ty:ty, $l:expr, $r:expr) => {{
-                let a = $l as $ty;
-                let b = $r as $ty;
-                let res: $ty = match op {
-                    SyntaxKind::PLUS => a.checked_add(b)?,
-                    SyntaxKind::MINUS => a.checked_sub(b)?,
-                    SyntaxKind::STAR => a.checked_mul(b)?,
-                    SyntaxKind::SLASH => a.checked_div(b)?,
-                    SyntaxKind::PERCENT => a.checked_rem(b)?,
-                    SyntaxKind::AMP => a & b,
-                    SyntaxKind::PIPE => a | b,
-                    SyntaxKind::CARET => a ^ b,
-                    _ => return None,
-                };
-                Some(ConstIntVal::Signed(res as i128))
+                Some(ConstIntVal::$variant(res as $wide))
             }};
         }
         match (self, l, r) {
-            (Self::U8, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u8, a, b),
-            (Self::U16, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u16, a, b),
-            (Self::U32, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u32, a, b),
-            (Self::U64, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u64, a, b),
-            (Self::U128, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => eval_u!(u128, a, b),
-            (Self::I8, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i8, a, b),
-            (Self::I16, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i16, a, b),
-            (Self::I32, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i32, a, b),
-            (Self::I64, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i64, a, b),
-            (Self::I128, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => eval_i!(i128, a, b),
+            (Self::U8, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => {
+                eval_op!(u8, Unsigned, u128, a, b)
+            }
+            (Self::U16, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => {
+                eval_op!(u16, Unsigned, u128, a, b)
+            }
+            (Self::U32, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => {
+                eval_op!(u32, Unsigned, u128, a, b)
+            }
+            (Self::U64, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => {
+                eval_op!(u64, Unsigned, u128, a, b)
+            }
+            (Self::U128, ConstIntVal::Unsigned(a), ConstIntVal::Unsigned(b)) => {
+                eval_op!(u128, Unsigned, u128, a, b)
+            }
+            (Self::I8, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => {
+                eval_op!(i8, Signed, i128, a, b)
+            }
+            (Self::I16, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => {
+                eval_op!(i16, Signed, i128, a, b)
+            }
+            (Self::I32, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => {
+                eval_op!(i32, Signed, i128, a, b)
+            }
+            (Self::I64, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => {
+                eval_op!(i64, Signed, i128, a, b)
+            }
+            (Self::I128, ConstIntVal::Signed(a), ConstIntVal::Signed(b)) => {
+                eval_op!(i128, Signed, i128, a, b)
+            }
             _ => None,
         }
     }
 
     fn eval_shift(self, op: SyntaxKind, l: ConstIntVal, shift: u32) -> Option<ConstIntVal> {
-        macro_rules! shift_u {
-            ($ty:ty, $l:expr) => {{
+        macro_rules! shift_op {
+            ($ty:ty, $variant:ident, $wide:ty, $l:expr) => {{
                 let a = $l as $ty;
                 let res: $ty = match op {
                     SyntaxKind::SHL => a.checked_shl(shift)?,
                     SyntaxKind::SHR => a.checked_shr(shift)?,
                     _ => return None,
                 };
-                Some(ConstIntVal::Unsigned(res as u128))
-            }};
-        }
-        macro_rules! shift_i {
-            ($ty:ty, $l:expr) => {{
-                let a = $l as $ty;
-                let res: $ty = match op {
-                    SyntaxKind::SHL => a.checked_shl(shift)?,
-                    SyntaxKind::SHR => a.checked_shr(shift)?,
-                    _ => return None,
-                };
-                Some(ConstIntVal::Signed(res as i128))
+                Some(ConstIntVal::$variant(res as $wide))
             }};
         }
         match (self, l) {
-            (Self::U8, ConstIntVal::Unsigned(a)) => shift_u!(u8, a),
-            (Self::U16, ConstIntVal::Unsigned(a)) => shift_u!(u16, a),
-            (Self::U32, ConstIntVal::Unsigned(a)) => shift_u!(u32, a),
-            (Self::U64, ConstIntVal::Unsigned(a)) => shift_u!(u64, a),
-            (Self::U128, ConstIntVal::Unsigned(a)) => shift_u!(u128, a),
-            (Self::I8, ConstIntVal::Signed(a)) => shift_i!(i8, a),
-            (Self::I16, ConstIntVal::Signed(a)) => shift_i!(i16, a),
-            (Self::I32, ConstIntVal::Signed(a)) => shift_i!(i32, a),
-            (Self::I64, ConstIntVal::Signed(a)) => shift_i!(i64, a),
-            (Self::I128, ConstIntVal::Signed(a)) => shift_i!(i128, a),
+            (Self::U8, ConstIntVal::Unsigned(a)) => shift_op!(u8, Unsigned, u128, a),
+            (Self::U16, ConstIntVal::Unsigned(a)) => shift_op!(u16, Unsigned, u128, a),
+            (Self::U32, ConstIntVal::Unsigned(a)) => shift_op!(u32, Unsigned, u128, a),
+            (Self::U64, ConstIntVal::Unsigned(a)) => shift_op!(u64, Unsigned, u128, a),
+            (Self::U128, ConstIntVal::Unsigned(a)) => shift_op!(u128, Unsigned, u128, a),
+            (Self::I8, ConstIntVal::Signed(a)) => shift_op!(i8, Signed, i128, a),
+            (Self::I16, ConstIntVal::Signed(a)) => shift_op!(i16, Signed, i128, a),
+            (Self::I32, ConstIntVal::Signed(a)) => shift_op!(i32, Signed, i128, a),
+            (Self::I64, ConstIntVal::Signed(a)) => shift_op!(i64, Signed, i128, a),
+            (Self::I128, ConstIntVal::Signed(a)) => shift_op!(i128, Signed, i128, a),
             _ => None,
         }
     }
+}
+
+impl ConstIntTy {
+    const fn fixed_width(self) -> Option<FixedIntWidth> {
+        match self {
+            Self::U8 => Some(FixedIntWidth::U8),
+            Self::U16 => Some(FixedIntWidth::U16),
+            Self::U32 => Some(FixedIntWidth::U32),
+            Self::U64 => Some(FixedIntWidth::U64),
+            Self::U128 => Some(FixedIntWidth::U128),
+            Self::I8 => Some(FixedIntWidth::I8),
+            Self::I16 => Some(FixedIntWidth::I16),
+            Self::I32 => Some(FixedIntWidth::I32),
+            Self::I64 => Some(FixedIntWidth::I64),
+            Self::I128 => Some(FixedIntWidth::I128),
+            Self::Usize | Self::Isize => None,
+        }
+    }
+}
+
+fn eval_ptr_width(
+    node: &SyntaxNode,
+    w64: FixedIntWidth,
+    w32: FixedIntWidth,
+    w16: FixedIntWidth,
+    expected_suffix: &str,
+) -> Option<TypedConstInt> {
+    let (v64, suffix) = eval_fixed_width(node, w64, expected_suffix)?;
+    let portable = eval_fixed_width(node, w32, expected_suffix).is_some_and(|(v32, _)| v32 == v64)
+        && eval_fixed_width(node, w16, expected_suffix).is_some_and(|(v16, _)| v16 == v64);
+    Some(TypedConstInt {
+        value: v64,
+        suffix,
+        portable_ptr_width: portable,
+    })
 }
 
 /// Evaluates a constant integer AST expression (`100`, `60 * 5`, `1 << 4_u8`, etc.) using exact
@@ -1840,121 +1850,31 @@ impl FixedIntWidth {
 /// or mismatched integer suffixes.
 pub(crate) fn eval_const_int_typed(node: &SyntaxNode, ty: ConstIntTy) -> Option<TypedConstInt> {
     let expected_suffix = ty.prim_name();
+    if let Some(width) = ty.fixed_width() {
+        return eval_fixed_width(node, width, expected_suffix).map(|(value, suffix)| {
+            TypedConstInt {
+                value,
+                suffix,
+                portable_ptr_width: true,
+            }
+        });
+    }
     match ty {
-        ConstIntTy::U8 => {
-            eval_fixed_width(node, FixedIntWidth::U8, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::U16 => {
-            eval_fixed_width(node, FixedIntWidth::U16, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::U32 => {
-            eval_fixed_width(node, FixedIntWidth::U32, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::U64 => {
-            eval_fixed_width(node, FixedIntWidth::U64, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::U128 => {
-            eval_fixed_width(node, FixedIntWidth::U128, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::I8 => {
-            eval_fixed_width(node, FixedIntWidth::I8, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::I16 => {
-            eval_fixed_width(node, FixedIntWidth::I16, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::I32 => {
-            eval_fixed_width(node, FixedIntWidth::I32, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::I64 => {
-            eval_fixed_width(node, FixedIntWidth::I64, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::I128 => {
-            eval_fixed_width(node, FixedIntWidth::I128, expected_suffix).map(|(value, suffix)| {
-                TypedConstInt {
-                    value,
-                    suffix,
-                    portable_ptr_width: true,
-                }
-            })
-        }
-        ConstIntTy::Usize => {
-            let (v64, suffix) = eval_fixed_width(node, FixedIntWidth::U64, expected_suffix)?;
-            let portable = eval_fixed_width(node, FixedIntWidth::U32, expected_suffix)
-                .is_some_and(|(v32, _)| v32 == v64)
-                && eval_fixed_width(node, FixedIntWidth::U16, expected_suffix)
-                    .is_some_and(|(v16, _)| v16 == v64);
-            Some(TypedConstInt {
-                value: v64,
-                suffix,
-                portable_ptr_width: portable,
-            })
-        }
-        ConstIntTy::Isize => {
-            let (v64, suffix) = eval_fixed_width(node, FixedIntWidth::I64, expected_suffix)?;
-            let portable = eval_fixed_width(node, FixedIntWidth::I32, expected_suffix)
-                .is_some_and(|(v32, _)| v32 == v64)
-                && eval_fixed_width(node, FixedIntWidth::I16, expected_suffix)
-                    .is_some_and(|(v16, _)| v16 == v64);
-            Some(TypedConstInt {
-                value: v64,
-                suffix,
-                portable_ptr_width: portable,
-            })
-        }
+        ConstIntTy::Usize => eval_ptr_width(
+            node,
+            FixedIntWidth::U64,
+            FixedIntWidth::U32,
+            FixedIntWidth::U16,
+            expected_suffix,
+        ),
+        ConstIntTy::Isize => eval_ptr_width(
+            node,
+            FixedIntWidth::I64,
+            FixedIntWidth::I32,
+            FixedIntWidth::I16,
+            expected_suffix,
+        ),
+        _ => unreachable!("all fixed-width integer types handled above"),
     }
 }
 

@@ -21,7 +21,7 @@ use crate::text_rules::{CompiledTextRule, is_hard_excluded_from_text_rules};
 use crate::workspace::{PackageModel, TargetModel, WorkspaceModel, find_deepest_prefix};
 use ignore::WalkBuilder;
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -111,7 +111,7 @@ pub(super) struct ScanPlan {
     pub(super) manifest_files: Vec<PlannedManifestFile>,
     pub(super) text_files: Vec<PlannedTextFile>,
     pub(super) all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
-    pub(super) parent_attachments: HashMap<String, Vec<ParentAttachment>>,
+    pub(super) parent_attachments: FxHashMap<String, Vec<ParentAttachment>>,
     pub(super) precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>>,
     /// Canonical disk path -> all attached package manifest paths (including multi-crate `#[path]` consumers).
     pub(super) file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
@@ -119,7 +119,7 @@ pub(super) struct ScanPlan {
 }
 
 fn push_parent_attachment(
-    map: &mut HashMap<String, Vec<ParentAttachment>>,
+    map: &mut FxHashMap<String, Vec<ParentAttachment>>,
     child_disp: String,
     att: ParentAttachment,
 ) {
@@ -280,7 +280,7 @@ struct DiscoveryPlanner<'a> {
     config: &'a EffectiveConfig,
     canon_ws_root: PathBuf,
     parse_cache: HashMap<PathBuf, ParsedDiscoveryFile>,
-    parent_attachments: HashMap<String, Vec<ParentAttachment>>,
+    parent_attachments: FxHashMap<String, Vec<ParentAttachment>>,
     all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
     target_infos: Vec<TargetEnvInfo>,
     target_info_map: HashMap<(usize, usize), usize>,
@@ -339,7 +339,7 @@ impl<'a> DiscoveryPlanner<'a> {
             config,
             canon_ws_root,
             parse_cache: HashMap::new(),
-            parent_attachments: HashMap::new(),
+            parent_attachments: FxHashMap::default(),
             all_known_mod_files,
             target_infos: Vec::new(),
             target_info_map: HashMap::new(),

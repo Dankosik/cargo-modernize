@@ -1,6 +1,8 @@
 //! Scope-aware, `Send + Sync` import map, `(edition, env_tier)` prelude, and lazy `ParentScopeLoader`.
 
 mod resolve;
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 use resolve::resolve_path_at;
@@ -13,9 +15,10 @@ use crate::context::EnvTier;
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
 use crate::syntax_adapter::{
-    RustEdition, SyntaxKind, SyntaxNode, non_noise_tokens, strip_raw_ident,
+    RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, ast_utils, non_noise_tokens, strip_raw_ident,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
 /// Resolution outcome for a path expression/type at a specific AST location.
@@ -29,10 +32,10 @@ pub(crate) enum Res {
     Unknown,
 }
 
-/// Compact, `Send + Sync` summary of item/import declarations in a module or block scope.
-/// Replaces passing `!Send` `SyntaxNode` across worker threads.
+/// Immutable item/import body shared between a module's base summary (referenced by inline
+/// children via `inline_parent`) and its completed summary (with `inline_children` populated).
 #[derive(Debug, Clone)]
-pub struct ModuleScopeSummary {
+pub struct ScopeBody {
     /// Unique key identifying this module scope (for cycle detection on `use super::*` chains).
     pub(crate) scope_key: String,
     pub(crate) bindings: FxHashMap<String, ScopeBinding>,
@@ -51,8 +54,6 @@ pub struct ModuleScopeSummary {
     pub(crate) inline_parent: Option<Arc<ModuleScopeSummary>>,
     /// Key to pass to `ParentScopeLoader` when reaching file root with `use super::*`.
     pub(crate) external_parent_key: Option<String>,
-    /// Child inline modules declared with `{ ... }` inside this scope: `mod_name -> summary`.
-    pub(crate) inline_children: FxHashMap<String, Arc<ModuleScopeSummary>>,
     /// Out-of-line `mod child;` module names declared inside this scope (including inside macros like `cfg_if!`).
     pub(crate) out_of_line_mods: FxHashSet<String>,
     /// True when `#![no_implicit_prelude]` / `#[no_implicit_prelude]` is active on this scope or an inline ancestor.
@@ -60,6 +61,35 @@ pub struct ModuleScopeSummary {
     /// True when this scope directly contains an opaque macro invocation (e.g. `def_items!();`)
     /// that could expand to item/type/module declarations shadowing outer or prelude bindings.
     pub(crate) has_opaque_item_macro: bool,
+}
+
+/// Compact, `Send + Sync` summary of item/import declarations in a module or block scope.
+/// Replaces passing `!Send` `SyntaxNode` across worker threads.
+#[derive(Debug, Clone)]
+pub struct ModuleScopeSummary {
+    pub(crate) body: Arc<ScopeBody>,
+    /// Child inline modules declared with `{ ... }` inside this scope: `mod_name -> summary`.
+    pub(crate) inline_children: FxHashMap<String, Arc<ModuleScopeSummary>>,
+}
+
+impl Deref for ModuleScopeSummary {
+    type Target = ScopeBody;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.body
+    }
+}
+
+impl ModuleScopeSummary {
+    /// Returns `true` when this scope contains any glob import (`use super::*`, local/bare globs, or external globs).
+    #[inline]
+    pub(crate) fn has_any_glob(&self) -> bool {
+        self.has_glob_other
+            || self.has_glob_super
+            || !self.local_globs.is_empty()
+            || !self.bare_local_globs.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,13 +108,10 @@ pub(crate) enum ScopeBinding {
 
 /// Thread-safe lazy loader for parent, child, and crate-root module scopes.
 pub trait ParentScopeLoader: Send + Sync {
-    /// Loads the parent `ModuleScopeSummary` for `scope_key` (which may represent an inline
+    /// Loads all parent `ModuleScopeSummary` scopes for `scope_key` (which may represent an inline
     /// `ITEM_LIST` inside a parent file if `mod child;` was declared inside `mod inner { ... }`).
-    fn load_parent_scope(&self, scope_key: &str) -> Option<Arc<ModuleScopeSummary>>;
-
-    /// Loads all parent scopes when a file is attached to multiple parents (defaults to `load_parent_scope`).
-    fn load_parent_scopes(&self, scope_key: &str) -> Vec<Arc<ModuleScopeSummary>> {
-        self.load_parent_scope(scope_key).into_iter().collect()
+    fn load_parent_scopes(&self, _scope_key: &str) -> Vec<Arc<ModuleScopeSummary>> {
+        Vec::new()
     }
 
     /// Loads child out-of-line module scope(s) declared inside `parent_scope_key` as `mod <child_mod_name>;`.
@@ -114,11 +141,7 @@ pub trait ParentScopeLoader: Send + Sync {
     }
 }
 
-impl ParentScopeLoader for () {
-    fn load_parent_scope(&self, _scope_key: &str) -> Option<Arc<ModuleScopeSummary>> {
-        None
-    }
-}
+impl ParentScopeLoader for () {}
 
 /// Extracts segment names of a path-like AST node (`NAME_REF`, `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`),
 /// normalizing raw identifiers (`r#Duration` -> `Duration`) and dropping generic argument lists.
@@ -197,42 +220,33 @@ pub(super) fn build_scope_summary_recursive(
         || inline_parent
             .as_ref()
             .is_some_and(|p| p.has_no_implicit_prelude);
+    let body = Arc::new(ScopeBody {
+        scope_key: scope_key.clone(),
+        bindings: raw.bindings,
+        cfg_guarded_bindings: raw.cfg_guarded_bindings,
+        local_globs: raw.local_globs,
+        bare_local_globs: raw.bare_local_globs,
+        has_glob_super: raw.has_glob_super,
+        has_unconditional_glob_super: raw.has_unconditional_glob_super,
+        has_glob_other: raw.has_glob_other,
+        inline_parent,
+        external_parent_key,
+        out_of_line_mods: raw.out_of_line_mods,
+        has_no_implicit_prelude,
+        has_opaque_item_macro: raw.has_opaque_item_macro,
+    });
     if raw.inline_mods.is_empty() {
         return Arc::new(ModuleScopeSummary {
-            scope_key,
-            bindings: raw.bindings,
-            cfg_guarded_bindings: raw.cfg_guarded_bindings,
-            local_globs: raw.local_globs,
-            bare_local_globs: raw.bare_local_globs,
-            has_glob_super: raw.has_glob_super,
-            has_unconditional_glob_super: raw.has_unconditional_glob_super,
-            has_glob_other: raw.has_glob_other,
-            inline_parent,
-            external_parent_key,
+            body,
             inline_children: FxHashMap::default(),
-            out_of_line_mods: raw.out_of_line_mods,
-            has_no_implicit_prelude,
-            has_opaque_item_macro: raw.has_opaque_item_macro,
         });
     }
 
     // Construct this scope before inline children so `use super::*` inside `mod inner { ... }`
-    // points back to the enclosing module's bindings.
+    // points back to the enclosing module's bindings without cloning its maps.
     let base_arc = Arc::new(ModuleScopeSummary {
-        scope_key: scope_key.clone(),
-        bindings: raw.bindings.clone(),
-        cfg_guarded_bindings: raw.cfg_guarded_bindings.clone(),
-        local_globs: raw.local_globs.clone(),
-        bare_local_globs: raw.bare_local_globs.clone(),
-        has_glob_super: raw.has_glob_super,
-        has_unconditional_glob_super: raw.has_unconditional_glob_super,
-        has_glob_other: raw.has_glob_other,
-        inline_parent: inline_parent.clone(),
-        external_parent_key: external_parent_key.clone(),
+        body: Arc::clone(&body),
         inline_children: FxHashMap::default(),
-        out_of_line_mods: raw.out_of_line_mods.clone(),
-        has_no_implicit_prelude,
-        has_opaque_item_macro: raw.has_opaque_item_macro,
     });
 
     let mut inline_children = FxHashMap::default();
@@ -249,20 +263,8 @@ pub(super) fn build_scope_summary_recursive(
     }
 
     Arc::new(ModuleScopeSummary {
-        scope_key,
-        bindings: raw.bindings,
-        cfg_guarded_bindings: raw.cfg_guarded_bindings,
-        local_globs: raw.local_globs,
-        bare_local_globs: raw.bare_local_globs,
-        has_glob_super: raw.has_glob_super,
-        has_unconditional_glob_super: raw.has_unconditional_glob_super,
-        has_glob_other: raw.has_glob_other,
-        inline_parent,
-        external_parent_key,
+        body,
         inline_children,
-        out_of_line_mods: raw.out_of_line_mods,
-        has_no_implicit_prelude,
-        has_opaque_item_macro: raw.has_opaque_item_macro,
     })
 }
 
@@ -380,7 +382,7 @@ fn extract_rename(node: &SyntaxNode) -> Option<String> {
     {
         Some("_".to_string())
     } else {
-        item_defined_name(&r)
+        ast_utils::child_name_ident(&r)
     }
 }
 
@@ -418,7 +420,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                 }
             }
             SyntaxKind::MODULE => {
-                if let Some(mod_name) = item_defined_name(&item) {
+                if let Some(mod_name) = ast_utils::child_name_ident(&item) {
                     col.per_name
                         .entry(mod_name.clone())
                         .or_default()
@@ -438,7 +440,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                 }
             }
             SyntaxKind::TYPE_ALIAS => {
-                if let Some(name) = item_defined_name(&item) {
+                if let Some(name) = ast_utils::child_name_ident(&item) {
                     let binding = item
                         .children()
                         .find(|c| c.kind() == SyntaxKind::PATH_TYPE)
@@ -461,7 +463,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
             | SyntaxKind::FN
             | SyntaxKind::MACRO_RULES
             | SyntaxKind::MACRO_DEF => {
-                if let Some(name) = item_defined_name(&item) {
+                if let Some(name) = ast_utils::child_name_ident(&item) {
                     col.per_name
                         .entry(name)
                         .or_default()
@@ -474,11 +476,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                 record_scope_macro_call(&item, &mut col);
             }
             SyntaxKind::EXPR_STMT => {
-                if let Some(mc) = item
-                    .children()
-                    .find(|c| c.kind() == SyntaxKind::MACRO_EXPR)
-                    .and_then(|me| me.children().find(|c| c.kind() == SyntaxKind::MACRO_CALL))
-                {
+                if let Some(mc) = stmt_macro_call(&item) {
                     record_scope_macro_call(&mc, &mut col);
                 }
             }
@@ -649,25 +647,41 @@ fn record_scope_macro_call(mc: &SyntaxNode, col: &mut ScopeCollector) {
     }
 }
 
-fn attr_is_no_implicit_prelude(attr: &SyntaxNode) -> bool {
+pub(super) fn stmt_macro_call(stmt: &SyntaxNode) -> Option<SyntaxNode> {
+    match stmt.kind() {
+        SyntaxKind::MACRO_CALL => Some(stmt.clone()),
+        SyntaxKind::EXPR_STMT => stmt
+            .children()
+            .find(|c| c.kind() == SyntaxKind::MACRO_EXPR)
+            .and_then(|me| me.children().find(|c| c.kind() == SyntaxKind::MACRO_CALL)),
+        _ => None,
+    }
+}
+
+fn attr_body_tokens(
+    attr: &SyntaxNode,
+    allow_inner: bool,
+) -> Option<(SyntaxToken, impl Iterator<Item = SyntaxToken>)> {
     let mut toks = non_noise_tokens(attr);
     if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::POUND) {
-        return false;
+        return None;
     }
-    let Some(t1) = toks.next() else {
-        return false;
-    };
-    let after_lbrack = if t1.kind() == SyntaxKind::BANG {
+    let t1 = toks.next()?;
+    let after_lbrack = if allow_inner && t1.kind() == SyntaxKind::BANG {
         if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_BRACK) {
-            return false;
+            return None;
         }
-        toks.next()
+        toks.next()?
     } else if t1.kind() == SyntaxKind::L_BRACK {
-        toks.next()
+        toks.next()?
     } else {
-        return false;
+        return None;
     };
-    let Some(name_tok) = after_lbrack else {
+    Some((after_lbrack, toks))
+}
+
+fn attr_is_no_implicit_prelude(attr: &SyntaxNode) -> bool {
+    let Some((name_tok, mut toks)) = attr_body_tokens(attr, true) else {
         return false;
     };
     strip_raw_ident(name_tok.text()) == "no_implicit_prelude"
@@ -729,39 +743,21 @@ fn canonical_binding_key(b: &ScopeBinding, reexports: &ReexportsTable) -> Option
     }
 }
 
-pub(super) fn item_defined_name(item: &SyntaxNode) -> Option<String> {
-    item.children()
-        .find(|c| c.kind() == SyntaxKind::NAME)
-        .and_then(|n| n.first_token())
-        .map(|t| strip_raw_ident(t.text()).to_string())
-}
-
 fn item_has_cfg_guard(node: &SyntaxNode) -> bool {
     node.children()
         .filter(|c| c.kind() == SyntaxKind::ATTR)
         .any(|attr| {
-            let mut toks = non_noise_tokens(&attr);
-            let Some(t0) = toks.next() else {
+            let Some((head_tok, mut toks)) = attr_body_tokens(&attr, false) else {
                 return false;
             };
-            let Some(t1) = toks.next() else {
-                return false;
-            };
-            let Some(t2) = toks.next() else {
-                return false;
-            };
-            if t0.kind() != SyntaxKind::POUND || t1.kind() != SyntaxKind::L_BRACK {
-                return false;
-            }
-            let head = strip_raw_ident(t2.text());
-            if head == "cfg" {
-                toks.next()
-                    .is_some_and(|t3| t3.kind() == SyntaxKind::L_PAREN)
-            } else if head == "rustversion" {
-                toks.next()
-                    .is_some_and(|t3| t3.kind() == SyntaxKind::COLON2)
-            } else {
-                false
+            match strip_raw_ident(head_tok.text()) {
+                "cfg" => toks
+                    .next()
+                    .is_some_and(|t3| t3.kind() == SyntaxKind::L_PAREN),
+                "rustversion" => toks
+                    .next()
+                    .is_some_and(|t3| t3.kind() == SyntaxKind::COLON2),
+                _ => false,
             }
         })
 }
@@ -888,477 +884,4 @@ pub(crate) fn lookup_prelude_item(
     }
 
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::context::FileContext;
-    use crate::syntax_adapter::parse_source_file;
-    use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct CountingLoader {
-        calls: AtomicUsize,
-        map: BTreeMap<String, Arc<ModuleScopeSummary>>,
-        children: BTreeMap<(String, String), Vec<Arc<ModuleScopeSummary>>>,
-        roots: BTreeMap<String, Arc<ModuleScopeSummary>>,
-    }
-
-    impl ParentScopeLoader for CountingLoader {
-        fn load_parent_scope(&self, scope_key: &str) -> Option<Arc<ModuleScopeSummary>> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.map.get(scope_key).cloned()
-        }
-
-        fn load_child_scopes(
-            &self,
-            parent_scope_key: &str,
-            child_mod_name: &str,
-        ) -> Vec<Arc<ModuleScopeSummary>> {
-            self.children
-                .get(&(parent_scope_key.to_string(), child_mod_name.to_string()))
-                .cloned()
-                .unwrap_or_default()
-        }
-
-        fn load_crate_root_scope(&self, crate_root_key: &str) -> Option<Arc<ModuleScopeSummary>> {
-            self.roots.get(crate_root_key).cloned()
-        }
-    }
-
-    #[test]
-    fn lazy_parent_loader_supports_inline_item_list_and_cycle_guard() {
-        let parent_src = r#"
-use std::time::Duration as OuterDur;
-mod inner {
-    use std::time::Duration as InnerDur;
-    mod child;
-}
-"#;
-        let child_src = r#"
-use super::*;
-fn test_fn() {
-    let _ = InnerDur::from_secs(60);
-    let _ = OuterDur::from_secs(60);
-}
-"#;
-        let parent_parsed = parse_source_file(parent_src, RustEdition::Edition2021);
-        let child_parsed = parse_source_file(child_src, RustEdition::Edition2021);
-
-        let parent_root = summarize_source_file_scopes(&parent_parsed.root, "src/lib.rs", None);
-        let declaring = parent_root
-            .inline_children
-            .get("inner")
-            .cloned()
-            .expect("must find inline `mod inner`'s ITEM_LIST scope");
-        assert_eq!(declaring.scope_key, "src/lib.rs::inner");
-        assert!(declaring.out_of_line_mods.contains("child"));
-
-        let mut map = BTreeMap::new();
-        map.insert("src/inner/child.rs".to_string(), declaring);
-        let cyclic = Arc::new(ModuleScopeSummary {
-            scope_key: "cycle_a".to_string(),
-            bindings: FxHashMap::default(),
-            cfg_guarded_bindings: FxHashSet::default(),
-            local_globs: Vec::new(),
-            bare_local_globs: Vec::new(),
-            has_glob_super: true,
-            has_unconditional_glob_super: true,
-            has_glob_other: false,
-            inline_parent: None,
-            external_parent_key: Some("cycle_a".to_string()),
-            inline_children: FxHashMap::default(),
-            out_of_line_mods: FxHashSet::default(),
-            has_no_implicit_prelude: false,
-            has_opaque_item_macro: false,
-        });
-        map.insert("cycle_a".to_string(), cyclic);
-
-        let loader = CountingLoader {
-            calls: AtomicUsize::new(0),
-            map,
-            children: BTreeMap::new(),
-            roots: BTreeMap::new(),
-        };
-        let child_scope =
-            summarize_source_file_scopes(&child_parsed.root, "src/inner/child.rs", None);
-        let fctx =
-            FileContext::default_for_tests(RustMinorVersion::new(1, 95), RustEdition::Edition2021);
-        let call_exprs: Vec<SyntaxNode> = child_parsed
-            .root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
-            .collect();
-
-        // `InnerDur::from_secs` resolves through `mod inner`'s `ITEM_LIST`.
-        let p0 = call_exprs[0].first_child().unwrap();
-        let (lc0, segs0) = extract_path_segments(&p0).unwrap();
-        let res0 = resolve_path_at(
-            lc0,
-            &segs0,
-            &p0,
-            &child_scope,
-            &EnvTier::Std,
-            fctx.msrv,
-            &fctx,
-            &loader,
-        );
-        assert_eq!(
-            res0,
-            Res::Path("std::time::Duration::from_secs".to_string())
-        );
-        assert_eq!(loader.calls.load(Ordering::SeqCst), 1);
-
-        // `OuterDur` is not in `mod inner`, and `mod inner` has no `use super::*`, so `OuterDur`
-        // must not leak from `src/lib.rs`.
-        let p1 = call_exprs[1].first_child().unwrap();
-        let (lc1, segs1) = extract_path_segments(&p1).unwrap();
-        let res1 = resolve_path_at(
-            lc1,
-            &segs1,
-            &p1,
-            &child_scope,
-            &EnvTier::Std,
-            fctx.msrv,
-            &fctx,
-            &loader,
-        );
-        assert_ne!(
-            res1,
-            Res::Path("std::time::Duration::from_secs".to_string())
-        );
-
-        // Verify cycle termination.
-        let cyc_scope = summarize_source_file_scopes(
-            &child_parsed.root,
-            "cycle_start",
-            Some("cycle_a".to_string()),
-        );
-        let res_cyc = resolve_path_at(
-            lc0,
-            &segs0,
-            &p0,
-            &cyc_scope,
-            &EnvTier::Std,
-            fctx.msrv,
-            &fctx,
-            &loader,
-        );
-        assert_eq!(res_cyc, Res::Unknown);
-    }
-
-    #[test]
-    fn no_std_prelude_excludes_vec_and_conflicting_cfg_use_returns_unknown() {
-        let src = r#"
-#[cfg(unix)]
-use std::time::Duration;
-#[cfg(windows)]
-use custom_crate::Duration;
-
-fn check() {
-    let _ = Vec::new();
-    let _ = Duration::from_secs(60);
-}
-"#;
-        let parsed = parse_source_file(src, RustEdition::Edition2021);
-        let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
-        let mut fctx =
-            FileContext::default_for_tests(RustMinorVersion::new(1, 95), RustEdition::Edition2021);
-        fctx.env_tier = EnvTier::NoStd { alloc: true };
-
-        let calls: Vec<SyntaxNode> = parsed
-            .root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
-            .collect();
-        let p_vec = calls[0].first_child().unwrap();
-        let (lc_v, segs_v) = extract_path_segments(&p_vec).unwrap();
-        let res_vec = resolve_path_at(
-            lc_v,
-            &segs_v,
-            &p_vec,
-            &scope,
-            &fctx.env_tier,
-            fctx.msrv,
-            &fctx,
-            &(),
-        );
-        assert_ne!(res_vec, Res::Path("alloc::vec::Vec::new".to_string()));
-
-        let p_dur = calls[1].first_child().unwrap();
-        let (lc_d, segs_d) = extract_path_segments(&p_dur).unwrap();
-        let res_dur = resolve_path_at(
-            lc_d,
-            &segs_d,
-            &p_dur,
-            &scope,
-            &fctx.env_tier,
-            fctx.msrv,
-            &fctx,
-            &(),
-        );
-        assert_eq!(res_dur, Res::Unknown);
-    }
-
-    #[test]
-    fn resolves_explicit_super_crate_self_imports() {
-        let root_src = r#"
-pub mod prelude {
-    pub use core::time::Duration;
-}
-pub mod local_types {
-    pub struct Duration;
-}
-pub mod sub;
-"#;
-        let sub_src = r#"
-use super::prelude::Duration as SuperDur;
-use crate::prelude::*;
-use crate::local_types::Duration as LocalDur;
-
-fn check() {
-    let _ = SuperDur::from_secs(60);
-    let _ = Duration::from_secs(60);
-    let _ = LocalDur::from_secs(60);
-    let _ = super::prelude::Duration::from_secs(60);
-}
-"#;
-        let root_parsed = parse_source_file(root_src, RustEdition::Edition2021);
-        let sub_parsed = parse_source_file(sub_src, RustEdition::Edition2021);
-        let root_scope = summarize_source_file_scopes(&root_parsed.root, "src/lib.rs", None);
-
-        let sub_scope = summarize_source_file_scopes(
-            &sub_parsed.root,
-            "src/sub.rs",
-            Some("src/sub.rs".to_string()),
-        );
-        let mut map = BTreeMap::new();
-        map.insert("src/sub.rs".to_string(), Arc::clone(&root_scope));
-        let mut children = BTreeMap::new();
-        children.insert(
-            ("src/lib.rs".to_string(), "sub".to_string()),
-            vec![Arc::clone(&sub_scope)],
-        );
-        let mut roots = BTreeMap::new();
-        roots.insert("src/lib.rs".to_string(), Arc::clone(&root_scope));
-        let loader = CountingLoader {
-            calls: AtomicUsize::new(0),
-            map,
-            children,
-            roots,
-        };
-
-        let mut fctx =
-            FileContext::default_for_tests(RustMinorVersion::new(1, 95), RustEdition::Edition2021);
-        fctx.display_path = "src/sub.rs".to_string();
-        fctx.crate_root_keys = Arc::new(vec!["src/lib.rs".to_string()]);
-
-        let calls: Vec<SyntaxNode> = sub_parsed
-            .root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
-            .collect();
-        assert_eq!(calls.len(), 4);
-
-        let resolve_call = |idx: usize| {
-            let callee = calls[idx].first_child().unwrap();
-            let (lc, segs) = extract_path_segments(&callee).unwrap();
-            resolve_path_at(
-                lc,
-                &segs,
-                &callee,
-                &sub_scope,
-                &EnvTier::Std,
-                fctx.msrv,
-                &fctx,
-                &loader,
-            )
-        };
-
-        assert_eq!(
-            resolve_call(0),
-            Res::Path("core::time::Duration::from_secs".to_string())
-        );
-        assert_eq!(
-            resolve_call(1),
-            Res::Path("core::time::Duration::from_secs".to_string())
-        );
-        assert_eq!(resolve_call(2), Res::Local);
-        assert_eq!(
-            resolve_call(3),
-            Res::Path("core::time::Duration::from_secs".to_string())
-        );
-    }
-
-    #[test]
-    fn unconditional_super_glob_resolves_alongside_external_glob_while_cfg_super_stays_unknown() {
-        let src = r#"
-use std::time::Duration;
-#[cfg(unix)]
-use std::num::NonZeroU32;
-
-mod tests {
-    use proptest::prelude::*;
-    use super::*;
-
-    fn check() {
-        let _ = Duration::from_secs(60);
-        let _ = NonZeroU32::new(1);
-    }
-}
-"#;
-        let parsed = parse_source_file(src, RustEdition::Edition2024);
-        let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
-        let fctx =
-            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
-        let calls: Vec<SyntaxNode> = parsed
-            .root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
-            .collect();
-        assert_eq!(calls.len(), 2);
-
-        let resolve_call = |idx: usize| {
-            let callee = calls[idx].first_child().unwrap();
-            let (lc, segs) = extract_path_segments(&callee).unwrap();
-            resolve_path_at(
-                lc,
-                &segs,
-                &callee,
-                &scope,
-                &EnvTier::Std,
-                fctx.msrv,
-                &fctx,
-                &(),
-            )
-        };
-        assert_eq!(
-            resolve_call(0),
-            Res::Path("std::time::Duration::from_secs".to_string())
-        );
-        assert_eq!(resolve_call(1), Res::Unknown);
-    }
-
-    #[test]
-    fn for_binder_generic_type_param_shadows_prelude_and_imports() {
-        let src = r#"
-use std::time::Duration;
-fn f() {
-    let _c = for<Duration> |x: Duration| -> Duration { x };
-    let _o: for<Option> fn(Option) -> Option;
-}
-"#;
-        let parsed = parse_source_file(src, RustEdition::Edition2024);
-        let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
-        let fctx =
-            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
-        let path_types: Vec<SyntaxNode> = parsed
-            .root
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::PATH_TYPE)
-            .collect();
-        assert!(
-            path_types.len() >= 4,
-            "expected PATH_TYPE nodes inside for<...> binders, got {}",
-            path_types.len()
-        );
-        for pt in &path_types {
-            let path = pt.first_child().unwrap();
-            let (lc, segs) = extract_path_segments(&path).unwrap();
-            let res = resolve_path_at(
-                lc,
-                &segs,
-                &path,
-                &scope,
-                &EnvTier::Std,
-                fctx.msrv,
-                &fctx,
-                &(),
-            );
-            assert_eq!(
-                res,
-                Res::Local,
-                "for<T> binder must shadow `{}` as Local",
-                pt.text()
-            );
-        }
-    }
-
-    #[test]
-    fn bare_sibling_glob_before_mod_decl_does_not_poison_has_glob_other() {
-        let support_src = r#"
-#[cfg(test)]
-pub(crate) use unit::*;
-
-#[cfg(test)]
-mod unit {
-    pub fn helper() {}
-}
-"#;
-        let tests_src = r#"
-use crate::test_support::*;
-
-fn check() {
-    tokio::pin!(fut);
-}
-"#;
-        let support_parsed = parse_source_file(support_src, RustEdition::Edition2024);
-        let tests_parsed = parse_source_file(tests_src, RustEdition::Edition2024);
-
-        let support_scope =
-            summarize_source_file_scopes(&support_parsed.root, "src/test_support.rs", None);
-        assert!(
-            !support_scope.has_glob_other,
-            "bare sibling glob `use unit::*;` before `mod unit` must not set has_glob_other"
-        );
-        assert_eq!(support_scope.bare_local_globs, vec![vec!["unit"]]);
-
-        let tests_scope = summarize_source_file_scopes(&tests_parsed.root, "src/tests.rs", None);
-        let root_parsed =
-            parse_source_file("mod test_support;\nmod tests;\n", RustEdition::Edition2024);
-        let root_scope = summarize_source_file_scopes(&root_parsed.root, "src/lib.rs", None);
-
-        let mut children = BTreeMap::new();
-        children.insert(
-            ("src/lib.rs".to_string(), "test_support".to_string()),
-            vec![Arc::clone(&support_scope)],
-        );
-        let mut roots = BTreeMap::new();
-        roots.insert("src/lib.rs".to_string(), Arc::clone(&root_scope));
-        let loader = CountingLoader {
-            calls: AtomicUsize::new(0),
-            map: BTreeMap::new(),
-            children,
-            roots,
-        };
-
-        let mut fctx =
-            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
-        fctx.display_path = "src/tests.rs".to_string();
-        fctx.crate_root_keys = Arc::new(vec!["src/lib.rs".to_string()]);
-        fctx.known_deps = Some(Arc::new(["tokio".to_string()].into_iter().collect()));
-
-        let mc = tests_parsed
-            .root
-            .descendants()
-            .find(|n| n.kind() == SyntaxKind::MACRO_CALL)
-            .expect("macro call");
-        let path = mc
-            .children()
-            .find(|c| c.kind() == SyntaxKind::PATH)
-            .unwrap();
-        let (lc, segs) = extract_path_segments(&path).unwrap();
-        let res = resolve_path_at(
-            lc,
-            &segs,
-            &path,
-            &tests_scope,
-            &EnvTier::Std,
-            fctx.msrv,
-            &fctx,
-            &loader,
-        );
-        assert_eq!(res, Res::Path("tokio::pin".to_string()));
-    }
 }

@@ -233,7 +233,7 @@ impl ConfigLayer {
                         cfg_path.display()
                     ));
                 }
-                if is_valid_fingerprint_hex(&rule_id) {
+                if crate::fingerprint::FingerprintV1::is_valid_prefix(&rule_id) {
                     return Err(format!(
                         "{}: bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`",
                         cfg_path.display()
@@ -301,7 +301,7 @@ fn push_keep_table_entry(
             cfg_path.display()
         ));
     }
-    if is_valid_fingerprint_hex(rule_trimmed) {
+    if crate::fingerprint::FingerprintV1::is_valid_prefix(rule_trimmed) {
         return Err(format!(
             "{}: bare fingerprint hash `{rule_trimmed}` is not allowed as `rule` in `[[keep-entry]]`",
             cfg_path.display()
@@ -338,13 +338,8 @@ fn push_keep_table_entry(
     Ok(())
 }
 
-fn is_valid_fingerprint_hex(s: &str) -> bool {
-    let t = s.trim();
-    (8..=16).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn validate_fingerprint_prefix(fp: &str, cfg_path: &Path) -> Result<(), String> {
-    if !is_valid_fingerprint_hex(fp) {
+    if !crate::fingerprint::FingerprintV1::is_valid_prefix(fp) {
         return Err(format!(
             "{}: fingerprint `{fp}` must be 8 to 16 hexadecimal characters",
             cfg_path.display()

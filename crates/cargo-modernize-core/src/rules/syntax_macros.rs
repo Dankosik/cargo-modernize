@@ -699,10 +699,7 @@ fn bare_std_macro_shadow_state(
                             explicitly_imported_std = true;
                         }
                     }
-                    if scope.has_glob_other
-                        || scope.has_glob_super
-                        || !scope.local_globs.is_empty()
-                        || !scope.bare_local_globs.is_empty()
+                    if scope.has_any_glob()
                         || (anc.kind() == SyntaxKind::STMT_LIST
                             && crate::scope::stmt_list_has_opaque_sibling_macro(
                                 &anc, self_range, &scope, file_scope,
@@ -751,12 +748,7 @@ fn bare_std_macro_shadow_state(
             "out-of-line build-script submodule may inherit shadowed `println!` / `writeln!` macros",
         );
     }
-    if file_scope.has_glob_other
-        || file_scope.has_glob_super
-        || !file_scope.local_globs.is_empty()
-        || !file_scope.bare_local_globs.is_empty()
-        || file_scope.has_opaque_item_macro
-    {
+    if file_scope.has_any_glob() || file_scope.has_opaque_item_macro {
         return BareMacroState::Ambiguous(
             "glob import or opaque macro in build script; verify `println!` / `writeln!` is not shadowed",
         );

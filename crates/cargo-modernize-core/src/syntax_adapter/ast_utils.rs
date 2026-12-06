@@ -63,6 +63,20 @@ pub(crate) fn peel_parens(node: &SyntaxNode) -> SyntaxNode {
     strip_plain_parens(node)
 }
 
+/// Returns the first token inside a direct `SyntaxKind::NAME` child node, if present.
+#[inline]
+pub(crate) fn child_name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.children()
+        .find(|c| c.kind() == SyntaxKind::NAME)
+        .and_then(|n| n.first_token())
+}
+
+/// Extracts the normalized identifier text (`r#ident` -> `ident`) of a direct `NAME` child.
+#[inline]
+pub(crate) fn child_name_ident(node: &SyntaxNode) -> Option<String> {
+    child_name_token(node).map(|t| strip_raw_ident(t.text()).to_string())
+}
+
 /// Returns the `StmtList` of a modifier-free, label-free, attribute-free `BlockExpr` (allowing
 /// comments inside the block; callers decide whether comments would be dropped).
 pub(crate) fn plain_block_stmt_list(block: &ast::BlockExpr) -> Option<ast::StmtList> {

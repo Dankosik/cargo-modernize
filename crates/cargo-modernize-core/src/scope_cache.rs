@@ -5,7 +5,6 @@ use crate::scan_scope::{BoundedRead, MAX_FILE_BYTES, read_bounded_utf8};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -64,9 +63,8 @@ impl WorkspaceScopeCache {
                 Option<Arc<ModuleScopeSummary>>,
             ),
         >,
-        parents: HashMap<String, Vec<ParentAttachment>>,
+        parents: FxHashMap<String, Vec<ParentAttachment>>,
     ) -> Self {
-        let parents: FxHashMap<String, Vec<ParentAttachment>> = parents.into_iter().collect();
         let mut children: FxHashMap<String, FxHashMap<String, Vec<String>>> = FxHashMap::default();
         let mut parent_files: FxHashSet<&str> = FxHashSet::default();
         for (child_display_path, atts) in &parents {
@@ -158,10 +156,6 @@ impl WorkspaceScopeCache {
 }
 
 impl ParentScopeLoader for WorkspaceScopeCache {
-    fn load_parent_scope(&self, child_scope_key: &str) -> Option<Arc<ModuleScopeSummary>> {
-        self.load_parent_scopes(child_scope_key).into_iter().next()
-    }
-
     fn load_parent_scopes(&self, child_scope_key: &str) -> Vec<Arc<ModuleScopeSummary>> {
         let Some(attachments) = self.parents.get(child_scope_key) else {
             return Vec::new();

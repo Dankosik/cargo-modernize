@@ -7,13 +7,14 @@
 //! local variables to De Bruijn indices (`v0`, `v1`, ...).
 
 use crate::syntax_adapter::{
-    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, is_noise_kind,
-    plain_single_tail_expr, strip_plain_parens, strip_raw_ident,
+    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, ast_utils,
+    is_noise_kind, is_primitive_type_name, plain_single_tail_expr, strip_plain_parens,
+    strip_raw_ident,
 };
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 /// 64-bit (`16` hex characters) `v1` structural fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -47,7 +48,6 @@ impl FingerprintV1 {
         let digest = hasher.finalize();
         let mut hex = String::with_capacity(16);
         for &b in &digest[..8] {
-            use fmt::Write as _;
             let _ = write!(&mut hex, "{b:02x}");
         }
         Self(hex)
@@ -65,13 +65,17 @@ impl FingerprintV1 {
         &self.0[..8]
     }
 
+    /// Returns `true` when `candidate` is a valid 8..=16 hex-character fingerprint prefix.
+    #[inline]
+    pub(crate) fn is_valid_prefix(candidate: &str) -> bool {
+        let trimmed = candidate.trim();
+        (8..=16).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
     /// Matches a user-supplied hex prefix in `.cargo-modernize.toml` (requires 8..=16 hex chars).
     pub(crate) fn matches_prefix(&self, candidate: &str) -> bool {
         let trimmed = candidate.trim();
-        if !(8..=16).contains(&trimmed.len()) || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
-        }
-        self.0[..trimmed.len()].eq_ignore_ascii_case(trimmed)
+        Self::is_valid_prefix(trimmed) && self.0[..trimmed.len()].eq_ignore_ascii_case(trimmed)
     }
 }
 
@@ -93,43 +97,25 @@ pub(crate) fn compute_scope_chain(main_node: &SyntaxNode, in_doc_example: bool) 
     let mut parts: Vec<String> = Vec::new();
     let ancestors: Vec<SyntaxNode> = main_node.ancestors().collect();
     for anc in ancestors.into_iter().rev() {
-        match anc.kind() {
-            SyntaxKind::MODULE => {
-                if let Some(name) = item_name(&anc) {
-                    parts.push(format!("mod:{name}"));
-                }
+        if anc.kind() == SyntaxKind::IMPL {
+            if let Some(head) = impl_self_type_head(&anc) {
+                parts.push(format!("impl:{head}"));
             }
-            SyntaxKind::IMPL => {
-                if let Some(head) = impl_self_type_head(&anc) {
-                    parts.push(format!("impl:{head}"));
-                }
-            }
-            SyntaxKind::TRAIT => {
-                if let Some(name) = item_name(&anc) {
-                    parts.push(format!("trait:{name}"));
-                }
-            }
-            SyntaxKind::FN => {
-                if let Some(name) = item_name(&anc) {
-                    parts.push(format!("fn:{name}"));
-                }
-            }
-            SyntaxKind::CONST => {
-                if let Some(name) = item_name(&anc) {
-                    parts.push(format!("const:{name}"));
-                }
-            }
-            SyntaxKind::STATIC => {
-                if let Some(name) = item_name(&anc) {
-                    parts.push(format!("static:{name}"));
-                }
-            }
+            continue;
+        }
+        let prefix = match anc.kind() {
+            SyntaxKind::MODULE => "mod",
+            SyntaxKind::TRAIT => "trait",
+            SyntaxKind::FN => "fn",
+            SyntaxKind::CONST => "const",
+            SyntaxKind::STATIC => "static",
             SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TYPE_ALIAS => {
-                if let Some(name) = item_name(&anc) {
-                    parts.push(format!("type:{name}"));
-                }
+                "type"
             }
-            _ => {}
+            _ => continue,
+        };
+        if let Some(name) = ast_utils::child_name_ident(&anc) {
+            parts.push(format!("{prefix}:{name}"));
         }
     }
     if in_doc_example {
@@ -141,34 +127,29 @@ pub(crate) fn compute_scope_chain(main_node: &SyntaxNode, in_doc_example: bool) 
     parts.join("::")
 }
 
+#[inline]
+fn ends_with_scoped_segment(haystack: &str, needle: &str) -> bool {
+    haystack
+        .strip_suffix(needle)
+        .is_some_and(|pre| pre.is_empty() || pre.ends_with("::"))
+}
+
 /// Checks whether `scope_chain` matches a `.cargo-modernize.toml` `@scope` selector
 /// (either with explicit `fn:`/`impl:` tags or clean human suffixes like `JobRunner::complete` or `complete`).
 pub(crate) fn scope_chain_matches_selector(scope_chain: &str, selector: &str) -> bool {
     let sel = selector.trim();
-    if sel.is_empty() {
-        return true;
-    }
-    if scope_chain == sel || scope_chain.ends_with(&format!("::{sel}")) {
+    if sel.is_empty() || ends_with_scoped_segment(scope_chain, sel) {
         return true;
     }
     // Strip `mod:` / `impl:` / `fn:` / `trait:` / `const:` / `static:` / `type:` prefixes for human selectors.
-    let bare = scope_chain
-        .split("::")
+    let mut bare_rev = scope_chain
+        .rsplit("::")
         .filter(|seg| *seg != "doc")
         .map(|seg| {
             seg.split_once(':')
                 .map_or(seg, |(_kind, bare_name)| bare_name)
-        })
-        .collect::<Vec<_>>()
-        .join("::");
-    bare == sel || bare.ends_with(&format!("::{sel}"))
-}
-
-fn item_name(node: &SyntaxNode) -> Option<String> {
-    node.children()
-        .find(|c| c.kind() == SyntaxKind::NAME)
-        .and_then(|n| n.first_token())
-        .map(|t| strip_raw_ident(t.text()).to_string())
+        });
+    sel.rsplit("::").all(|want| bare_rev.next() == Some(want))
 }
 
 fn impl_self_type_head(impl_node: &SyntaxNode) -> Option<String> {
@@ -227,10 +208,7 @@ fn extract_type_head_name(ty_node: &SyntaxNode) -> String {
 /// - Replaces local variables with De Bruijn indices (`v0`, `v1`, ...) while preserving numbers, keywords,
 ///   types/variants, and method/function names.
 pub(crate) fn compute_structural_sketch(cand_node: &SyntaxNode, tree_range: TextRange) -> String {
-    let mut state = SketchState {
-        alpha: BTreeMap::new(),
-        out: Vec::new(),
-    };
+    let mut state = SketchState::default();
     if cand_node.kind() == SyntaxKind::STMT_LIST {
         for child in cand_node.children() {
             let cr = child.text_range();
@@ -238,11 +216,11 @@ pub(crate) fn compute_structural_sketch(cand_node: &SyntaxNode, tree_range: Text
                 state.emit_node(&child, false);
             }
         }
-        return state.out.join(" ");
+        return state.out;
     }
     let root = unwrap_equiv_expr(cand_node);
     state.emit_node(&root, true);
-    state.out.join(" ")
+    state.out
 }
 
 fn unwrap_equiv_expr(node: &SyntaxNode) -> SyntaxNode {
@@ -288,12 +266,29 @@ fn extract_terminal_of_block(block_expr: &SyntaxNode) -> Option<SyntaxNode> {
     None
 }
 
+#[derive(Default)]
 struct SketchState {
-    alpha: BTreeMap<String, usize>,
-    out: Vec<String>,
+    alpha: FxHashMap<String, usize>,
+    out: String,
+    has_piece: bool,
 }
 
 impl SketchState {
+    #[inline]
+    fn push_sep(&mut self) {
+        if self.has_piece {
+            self.out.push(' ');
+        } else {
+            self.has_piece = true;
+        }
+    }
+
+    #[inline]
+    fn push_piece(&mut self, s: &str) {
+        self.push_sep();
+        self.out.push_str(s);
+    }
+
     fn emit_node(&mut self, node: &SyntaxNode, is_root: bool) {
         if node.kind() == SyntaxKind::ATTR && !is_root {
             return;
@@ -324,10 +319,7 @@ impl SketchState {
 
         // Normalize `IDENT_PAT` (`mut x` -> `x` -> `v0`) so adding/removing `mut` doesn't churn fingerprints.
         if target.kind() == SyntaxKind::IDENT_PAT
-            && let Some(name_tok) = target
-                .children()
-                .find(|c| c.kind() == SyntaxKind::NAME)
-                .and_then(|n| n.first_token())
+            && let Some(name_tok) = ast_utils::child_name_token(&target)
         {
             let ident = strip_raw_ident(name_tok.text());
             self.emit_ident_str(ident, &name_tok);
@@ -353,26 +345,32 @@ impl SketchState {
             | SyntaxKind::C_STRING
             | SyntaxKind::CHAR
             | SyntaxKind::BYTE => {
-                self.out.push("STR".to_string());
+                self.push_piece("STR");
             }
             SyntaxKind::IDENT => {
                 let ident = strip_raw_ident(tok.text());
                 self.emit_ident_str(ident, tok);
             }
             _ => {
-                self.out.push(tok.text().to_string());
+                self.push_piece(tok.text());
             }
         }
     }
 
     fn emit_ident_str(&mut self, ident: &str, tok: &SyntaxToken) {
         if should_preserve_ident_verbatim(ident, tok) {
-            self.out.push(ident.to_string());
+            self.push_piece(ident);
             return;
         }
-        let next_idx = self.alpha.len();
-        let idx = *self.alpha.entry(ident.to_string()).or_insert(next_idx);
-        self.out.push(format!("v{idx}"));
+        let idx = if let Some(&existing) = self.alpha.get(ident) {
+            existing
+        } else {
+            let next_idx = self.alpha.len();
+            self.alpha.insert(ident.to_string(), next_idx);
+            next_idx
+        };
+        self.push_sep();
+        let _ = write!(&mut self.out, "v{idx}");
     }
 }
 
@@ -381,29 +379,7 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
         return true;
     }
     // 1. Built-in primitive types and special path roots.
-    if matches!(
-        ident,
-        "u8" | "u16"
-            | "u32"
-            | "u64"
-            | "u128"
-            | "usize"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "i128"
-            | "isize"
-            | "f32"
-            | "f64"
-            | "bool"
-            | "char"
-            | "str"
-            | "Self"
-            | "self"
-            | "super"
-            | "crate"
-    ) {
+    if is_primitive_type_name(ident) || matches!(ident, "Self" | "self" | "super" | "crate") {
         return true;
     }
     // 2. `UpperCamelCase` / `SCREAMING_SNAKE_CASE` types, enum variants, and constants (`Ok`, `Err`, `Duration`, `MAX`).
@@ -417,29 +393,27 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
 
     let prev_non_trivia = std::iter::successors(tok.prev_token(), |t| t.prev_token())
         .find(|t| !is_noise_kind(t.kind()));
+
+    // 4. Method/field name after `.` or multi-segment path component after `::`.
+    if prev_non_trivia
+        .as_ref()
+        .is_some_and(|t| matches!(t.kind(), SyntaxKind::DOT | SyntaxKind::COLON2))
+    {
+        return true;
+    }
+
     let next_non_trivia = std::iter::successors(tok.next_token(), |t| t.next_token())
         .find(|t| !is_noise_kind(t.kind()));
 
-    // 3. Method or field name immediately after `.` (`x.from_secs`, `worker.state`).
-    if prev_non_trivia
+    // 5. Multi-segment path component before `::` or macro invocation before `!`.
+    if next_non_trivia
         .as_ref()
-        .is_some_and(|t| t.kind() == SyntaxKind::DOT)
+        .is_some_and(|t| matches!(t.kind(), SyntaxKind::COLON2 | SyntaxKind::BANG))
     {
         return true;
     }
 
-    // 4. Multi-segment path component or macro invocation (`std::mem::replace`, `vec!`, `tracing::info!`).
-    if prev_non_trivia
-        .as_ref()
-        .is_some_and(|t| t.kind() == SyntaxKind::COLON2)
-        || next_non_trivia
-            .as_ref()
-            .is_some_and(|t| matches!(t.kind(), SyntaxKind::COLON2 | SyntaxKind::BANG))
-    {
-        return true;
-    }
-
-    // 5. Direct free-function callee (`foo(x)` -> preserve `foo`, normalize `x`).
+    // 6. Direct free-function callee (`foo(x)` -> preserve `foo`, normalize `x`).
     if next_non_trivia
         .as_ref()
         .is_some_and(|t| t.kind() == SyntaxKind::L_PAREN)
@@ -453,7 +427,7 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
         return true;
     }
 
-    // 6. Struct literal field label (`Foo { field: val }` where `field` is inside `RECORD_EXPR_FIELD` before `:`,
+    // 7. Struct literal field label (`Foo { field: val }` where `field` is inside `RECORD_EXPR_FIELD` before `:`,
     // unless shorthand `Foo { x }` where `x` is also a local variable!).
     if next_non_trivia
         .as_ref()

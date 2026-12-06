@@ -566,7 +566,7 @@ pub(super) struct TextTargetMeta<'a> {
 pub(super) fn build_scope_cache(
     all_known_mod_files: &HashMap<String, (PathBuf, RustEdition)>,
     precomputed_scopes: &HashMap<PathBuf, Arc<ModuleScopeSummary>>,
-    parent_attachments: HashMap<String, Vec<ParentAttachment>>,
+    parent_attachments: rustc_hash::FxHashMap<String, Vec<ParentAttachment>>,
 ) -> Arc<WorkspaceScopeCache> {
     Arc::new(WorkspaceScopeCache::with_multi_parents(
         all_known_mod_files.iter().map(|(disp, (path, ed))| {

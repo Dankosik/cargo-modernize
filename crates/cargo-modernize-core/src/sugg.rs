@@ -67,35 +67,15 @@ pub(crate) fn reindent_multiline_expr(
     }
     let lexed = LexedBuffer::new(expr_text, edition);
     let mut out = String::with_capacity(expr_text.len() + 32);
-    for idx in 0..lexed.len() {
-        let text = lexed.text(idx);
-        if lexed.kind(idx) != SyntaxKind::WHITESPACE || !text.contains('\n') {
-            out.push_str(text);
-            continue;
-        }
-        let mut segs = text.split('\n');
-        if let Some(first) = segs.next() {
-            out.push_str(first);
-        }
-        let rest: Vec<&str> = segs.collect();
-        let last_pos = rest.len().saturating_sub(1);
-        for (seg_i, seg) in rest.into_iter().enumerate() {
-            out.push('\n');
-            if seg_i < last_pos {
-                // Blank line between consecutive newlines: keep `\r` if CRLF, avoid trailing spaces.
-                if seg.ends_with('\r') {
-                    out.push('\r');
-                }
-            } else if idx + 1 < lexed.len() {
-                // Leading indentation immediately before the next Rust token on this line.
-                let stripped = strip_indent_prefix(seg, source_indent);
-                out.push_str(target_indent);
-                out.push_str(stripped);
-            } else if seg.ends_with('\r') {
-                out.push('\r');
-            }
-        }
-    }
+    push_reindented_ws_tokens(
+        &lexed,
+        0,
+        source_indent,
+        target_indent,
+        false,
+        true,
+        &mut out,
+    );
     out
 }
 
@@ -197,6 +177,27 @@ pub(crate) fn reindent_multiline_block(
         out.push_str(target_indent);
     }
 
+    push_reindented_ws_tokens(
+        &lexed,
+        start_idx,
+        strip_prefix,
+        target_indent,
+        true,
+        false,
+        &mut out,
+    );
+    out.trim_end_matches([' ', '\t']).to_string()
+}
+
+fn push_reindented_ws_tokens(
+    lexed: &LexedBuffer<'_>,
+    start_idx: usize,
+    source_indent: &str,
+    target_indent: &str,
+    trim_before_first_nl: bool,
+    keep_trailing_cr_at_eof: bool,
+    out: &mut String,
+) {
     for idx in start_idx..lexed.len() {
         let text = lexed.text(idx);
         if lexed.kind(idx) != SyntaxKind::WHITESPACE || !text.contains('\n') {
@@ -204,28 +205,33 @@ pub(crate) fn reindent_multiline_block(
             continue;
         }
         let mut segs = text.split('\n');
-        if let Some(before_nl) = segs.next() {
-            // Trim trailing horizontal spaces before newline, preserving `\r` if CRLF.
-            if before_nl.ends_with('\r') {
-                out.push('\r');
+        if let Some(first) = segs.next() {
+            if trim_before_first_nl {
+                if first.ends_with('\r') {
+                    out.push('\r');
+                }
+            } else {
+                out.push_str(first);
             }
         }
-        let rest: Vec<&str> = segs.collect();
-        let last_pos = rest.len().saturating_sub(1);
-        for (seg_i, seg) in rest.into_iter().enumerate() {
+        let mut rest = segs.peekable();
+        while let Some(seg) = rest.next() {
             out.push('\n');
-            if seg_i < last_pos {
+            if rest.peek().is_some() {
+                // Blank line between consecutive newlines: keep `\r` if CRLF, avoid trailing spaces.
                 if seg.ends_with('\r') {
                     out.push('\r');
                 }
             } else if idx + 1 < lexed.len() {
-                let stripped = strip_indent_prefix(seg, strip_prefix);
+                // Leading indentation immediately before the next Rust token on this line.
+                let stripped = strip_indent_prefix(seg, source_indent);
                 out.push_str(target_indent);
                 out.push_str(stripped);
+            } else if keep_trailing_cr_at_eof && seg.ends_with('\r') {
+                out.push('\r');
             }
         }
     }
-    out.trim_end_matches([' ', '\t']).to_string()
 }
 
 fn leading_indent(s: &str) -> &str {
@@ -458,6 +464,22 @@ pub(crate) fn qualify_root_mod(
             .crate_root_keys
             .iter()
             .any(|k| k == &ctx.file_ctx.display_path);
+    let finish = |path: &str, crate_name: &str| {
+        let needs_cc = root_crate_needs_leading_coloncolon(
+            anchor,
+            frag_node,
+            inter_hosts,
+            file_scope,
+            nctx.no_implicit_prelude,
+            crate_name,
+        );
+        if needs_cc {
+            format!("::{path}")
+        } else {
+            path.to_string()
+        }
+    };
+
     if ctx.edition() == RustEdition::Edition2015 {
         let crate_root_shadows = |crate_name: &str| {
             if is_crate_root_file {
@@ -477,71 +499,23 @@ pub(crate) fn qualify_root_mod(
             let core_available = matches!(nctx.effective_env_tier, EnvTier::NoStd { .. })
                 || scope_explicitly_imports_root_crate(file_scope, "core");
             if core_available && !crate_root_shadows("core") {
-                let needs_cc = root_crate_needs_leading_coloncolon(
-                    anchor,
-                    frag_node,
-                    inter_hosts,
-                    file_scope,
-                    nctx.no_implicit_prelude,
-                    "core",
-                );
-                return Some(if needs_cc {
-                    format!("::{preferred}")
-                } else {
-                    preferred.to_string()
-                });
+                return Some(finish(preferred, "core"));
             }
             if nctx.effective_env_tier == EnvTier::Std
                 && std_mod.starts_with("std")
                 && !crate_root_shadows("std")
             {
-                let needs_cc = root_crate_needs_leading_coloncolon(
-                    anchor,
-                    frag_node,
-                    inter_hosts,
-                    file_scope,
-                    nctx.no_implicit_prelude,
-                    "std",
-                );
-                return Some(if needs_cc {
-                    format!("::{std_mod}")
-                } else {
-                    std_mod.to_string()
-                });
+                return Some(finish(std_mod, "std"));
             }
             return None;
         }
         if crate_root_shadows(root_crate) {
             return None;
         }
-        let needs_cc = root_crate_needs_leading_coloncolon(
-            anchor,
-            frag_node,
-            inter_hosts,
-            file_scope,
-            nctx.no_implicit_prelude,
-            root_crate,
-        );
-        return Some(if needs_cc {
-            format!("::{preferred}")
-        } else {
-            preferred.to_string()
-        });
+        return Some(finish(preferred, root_crate));
     }
 
-    let needs_cc = root_crate_needs_leading_coloncolon(
-        anchor,
-        frag_node,
-        inter_hosts,
-        file_scope,
-        nctx.no_implicit_prelude,
-        root_crate,
-    );
-    if needs_cc {
-        Some(format!("::{preferred}"))
-    } else {
-        Some(preferred.to_string())
-    }
+    Some(finish(preferred, root_crate))
 }
 
 fn binding_shadows_root_crate(binding: &ScopeBinding, root_crate: &str) -> bool {
@@ -558,19 +532,12 @@ fn scope_explicitly_imports_root_crate(
     ) && !scope.cfg_guarded_bindings.contains(root_crate)
 }
 
-fn scope_has_any_glob(scope: &crate::scope::ModuleScopeSummary) -> bool {
-    scope.has_glob_other
-        || scope.has_glob_super
-        || !scope.local_globs.is_empty()
-        || !scope.bare_local_globs.is_empty()
-}
-
 fn scope_may_shadow_root_crate(scope: &crate::scope::ModuleScopeSummary, root_crate: &str) -> bool {
     if let Some(binding) = scope.bindings.get(root_crate) {
         return binding_shadows_root_crate(binding, root_crate)
             || scope.cfg_guarded_bindings.contains(root_crate);
     }
-    scope_has_any_glob(scope) || scope.has_opaque_item_macro
+    scope.has_any_glob() || scope.has_opaque_item_macro
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -581,6 +548,38 @@ enum RootCrateState {
     ExplicitlyImported,
     /// Not shadowed and not explicitly imported; relies on implicit extern prelude.
     ImplicitPrelude,
+}
+
+fn check_stmt_list_root_crate(
+    anc: &SyntaxNode,
+    self_range: crate::syntax_adapter::TextRange,
+    scope_tag: &str,
+    current_mod: &crate::scope::ModuleScopeSummary,
+    root_crate: &str,
+) -> Option<bool> {
+    if !crate::scope::stmt_list_has_scope_items(anc, self_range) {
+        return Some(false);
+    }
+    let block_scope = crate::scope::summarize_source_file_scopes(anc, scope_tag, None);
+    if let Some(b) = block_scope.bindings.get(root_crate) {
+        if binding_shadows_root_crate(b, root_crate)
+            || block_scope.cfg_guarded_bindings.contains(root_crate)
+        {
+            return None;
+        }
+        return Some(true);
+    }
+    if block_scope.has_any_glob()
+        || crate::scope::stmt_list_has_opaque_sibling_macro(
+            anc,
+            self_range,
+            &block_scope,
+            current_mod,
+        )
+    {
+        return None;
+    }
+    Some(false)
 }
 
 fn classify_root_crate_with_prefix(
@@ -607,26 +606,15 @@ fn classify_root_crate_with_prefix(
         for anc in frag_start.ancestors() {
             match anc.kind() {
                 SyntaxKind::STMT_LIST => {
-                    if crate::scope::stmt_list_has_scope_items(&anc, self_range) {
-                        let block_scope =
-                            crate::scope::summarize_source_file_scopes(&anc, "__frag_block", None);
-                        if let Some(b) = block_scope.bindings.get(root_crate) {
-                            if binding_shadows_root_crate(b, root_crate)
-                                || block_scope.cfg_guarded_bindings.contains(root_crate)
-                            {
-                                return RootCrateState::MayBeShadowed;
-                            }
-                            explicitly_imported = true;
-                        } else if scope_has_any_glob(&block_scope)
-                            || crate::scope::stmt_list_has_opaque_sibling_macro(
-                                &anc,
-                                self_range,
-                                &block_scope,
-                                &current_mod,
-                            )
-                        {
-                            return RootCrateState::MayBeShadowed;
-                        }
+                    match check_stmt_list_root_crate(
+                        &anc,
+                        self_range,
+                        "__frag_block",
+                        &current_mod,
+                        root_crate,
+                    ) {
+                        None => return RootCrateState::MayBeShadowed,
+                        Some(imp) => explicitly_imported |= imp,
                     }
                 }
                 SyntaxKind::MODULE => return RootCrateState::MayBeShadowed,
@@ -640,26 +628,15 @@ fn classify_root_crate_with_prefix(
     for anc in anchor.ancestors() {
         match anc.kind() {
             SyntaxKind::STMT_LIST => {
-                if crate::scope::stmt_list_has_scope_items(&anc, anchor_range) {
-                    let block_scope =
-                        crate::scope::summarize_source_file_scopes(&anc, "__block", None);
-                    if let Some(b) = block_scope.bindings.get(root_crate) {
-                        if binding_shadows_root_crate(b, root_crate)
-                            || block_scope.cfg_guarded_bindings.contains(root_crate)
-                        {
-                            return RootCrateState::MayBeShadowed;
-                        }
-                        explicitly_imported = true;
-                    } else if scope_has_any_glob(&block_scope)
-                        || crate::scope::stmt_list_has_opaque_sibling_macro(
-                            &anc,
-                            anchor_range,
-                            &block_scope,
-                            &current_mod,
-                        )
-                    {
-                        return RootCrateState::MayBeShadowed;
-                    }
+                match check_stmt_list_root_crate(
+                    &anc,
+                    anchor_range,
+                    "__block",
+                    &current_mod,
+                    root_crate,
+                ) {
+                    None => return RootCrateState::MayBeShadowed,
+                    Some(imp) => explicitly_imported |= imp,
                 }
             }
             SyntaxKind::MODULE => break,

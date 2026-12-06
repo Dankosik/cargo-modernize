@@ -3,16 +3,54 @@
 
 use super::{
     ModuleScopeSummary, ParentScopeLoader, Res, ScopeBinding, build_scope_summary_recursive,
-    classify_scope_macro_call, item_defined_name, lookup_prelude_item,
+    classify_scope_macro_call, lookup_prelude_item, stmt_macro_call,
 };
 use crate::context::{EnvTier, FileContext};
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
-use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode};
+use crate::syntax_adapter::{
+    RustEdition, SyntaxKind, SyntaxNode, ast_utils, is_primitive_type_name, strip_raw_ident,
+};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+fn with_small_strs<'a, const N: usize, R>(
+    iter: impl IntoIterator<Item = &'a str>,
+    f: impl FnOnce(&[&'a str]) -> R,
+) -> R {
+    let mut stack_buf = [""; N];
+    let mut spill: Vec<&'a str> = Vec::new();
+    let mut len = 0usize;
+    for s in iter {
+        if spill.is_empty() && len < N {
+            stack_buf[len] = s;
+            len += 1;
+        } else {
+            if spill.is_empty() {
+                spill.extend_from_slice(&stack_buf[..len]);
+            }
+            spill.push(s);
+        }
+    }
+    if spill.is_empty() {
+        f(&stack_buf[..len])
+    } else {
+        f(&spill)
+    }
+}
+
+fn join_path(head: &str, rest: &[&str]) -> String {
+    let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
+    let mut out = String::with_capacity(head.len() + tail_len);
+    out.push_str(head);
+    for seg in rest {
+        out.push_str("::");
+        out.push_str(seg);
+    }
+    out
+}
 
 /// Stack-borrowed cycle-detection frame (`depth <= 12` => zero heap allocation across all branches).
 struct VisitedFrame<'a> {
@@ -57,34 +95,6 @@ pub(crate) fn resolve_path_at<S: AsRef<str>>(
     file_ctx: &FileContext,
     parent_loader: &dyn ParentScopeLoader,
 ) -> Res {
-    resolve_path_at_in_context(
-        leading_coloncolon,
-        segs,
-        at_main_node,
-        file_scope,
-        effective_env_tier,
-        effective_msrv,
-        file_ctx,
-        file_ctx.inherited.under_cfg_test,
-        parent_loader,
-    )
-}
-
-/// Resolves a segmented path with explicit `under_cfg_test` so inline `#[cfg(test)]` modules
-/// in `lib`/`bin` targets observe `[dev-dependencies]` renames and `known_deps`.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-pub(crate) fn resolve_path_at_in_context<S: AsRef<str>>(
-    leading_coloncolon: bool,
-    segs: &[S],
-    at_main_node: &SyntaxNode,
-    file_scope: &Arc<ModuleScopeSummary>,
-    effective_env_tier: &EnvTier,
-    effective_msrv: RustMinorVersion,
-    file_ctx: &FileContext,
-    under_cfg_test: bool,
-    parent_loader: &dyn ParentScopeLoader,
-) -> Res {
     resolve_path_at_in_context_with_prefix(
         leading_coloncolon,
         segs,
@@ -95,7 +105,7 @@ pub(crate) fn resolve_path_at_in_context<S: AsRef<str>>(
         effective_env_tier,
         effective_msrv,
         file_ctx,
-        under_cfg_test,
+        file_ctx.inherited.under_cfg_test,
         parent_loader,
     )
 }
@@ -127,28 +137,15 @@ pub(crate) fn resolve_path_at_in_context_with_prefix<S: AsRef<str>>(
         under_cfg_test,
         parent_loader,
     };
-    if segs.len() <= 8 {
-        let mut buf = [""; 8];
-        for (i, s) in segs.iter().enumerate() {
-            buf[i] = s.as_ref();
-        }
+    with_small_strs::<8, _>(segs.iter().map(AsRef::as_ref), |seg_strs| {
         ctx.resolve_at(
             leading_coloncolon,
-            &buf[..segs.len()],
+            seg_strs,
             at_main_node,
             fragment_node,
             intermediate_hosts,
         )
-    } else {
-        let vec: Vec<&str> = segs.iter().map(AsRef::as_ref).collect();
-        ctx.resolve_at(
-            leading_coloncolon,
-            &vec,
-            at_main_node,
-            fragment_node,
-            intermediate_hosts,
-        )
-    }
+    })
 }
 
 impl ResolveCtx<'_> {
@@ -261,28 +258,9 @@ impl ResolveCtx<'_> {
                         }
                         break;
                     }
-                    SyntaxKind::FN
-                    | SyntaxKind::STRUCT
-                    | SyntaxKind::ENUM
-                    | SyntaxKind::UNION
-                    | SyntaxKind::TRAIT
-                    | SyntaxKind::TYPE_ALIAS
-                    | SyntaxKind::IMPL
-                    | SyntaxKind::CONST
-                    | SyntaxKind::FOR_BINDER
-                        if check_type_param
-                            && !shadowed_by_type_param
-                            && node_defines_generic_param(&anc, first) =>
-                    {
-                        shadowed_by_type_param = true;
-                    }
-                    SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED
-                        if check_type_param
-                            && !shadowed_by_type_param
-                            && anc
-                                .children()
-                                .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
-                                .is_some_and(|fb| node_defines_generic_param(&fb, first)) =>
+                    _ if check_type_param
+                        && !shadowed_by_type_param
+                        && anc_defines_generic_param(&anc, first) =>
                     {
                         shadowed_by_type_param = true;
                     }
@@ -294,8 +272,7 @@ impl ResolveCtx<'_> {
         if !hit_fragment_module {
             let main_range = at_main_node.text_range();
             for anc in at_main_node.ancestors() {
-                let k = anc.kind();
-                match k {
+                match anc.kind() {
                     SyntaxKind::STMT_LIST if !hit_module => {
                         if stmt_list_has_scope_items(&anc, main_range) {
                             block_scopes.push((anc, main_range));
@@ -303,32 +280,13 @@ impl ResolveCtx<'_> {
                     }
                     SyntaxKind::MODULE => {
                         hit_module = true;
-                        if let Some(mod_name) = item_defined_name(&anc) {
+                        if let Some(mod_name) = ast_utils::child_name_ident(&anc) {
                             enclosing_module_chain.push(mod_name);
                         }
                     }
-                    SyntaxKind::FN
-                    | SyntaxKind::STRUCT
-                    | SyntaxKind::ENUM
-                    | SyntaxKind::UNION
-                    | SyntaxKind::TRAIT
-                    | SyntaxKind::TYPE_ALIAS
-                    | SyntaxKind::IMPL
-                    | SyntaxKind::CONST
-                    | SyntaxKind::FOR_BINDER
-                        if check_type_param
-                            && !shadowed_by_type_param
-                            && node_defines_generic_param(&anc, first) =>
-                    {
-                        shadowed_by_type_param = true;
-                    }
-                    SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED
-                        if check_type_param
-                            && !shadowed_by_type_param
-                            && anc
-                                .children()
-                                .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
-                                .is_some_and(|fb| node_defines_generic_param(&fb, first)) =>
+                    _ if check_type_param
+                        && !shadowed_by_type_param
+                        && anc_defines_generic_param(&anc, first) =>
                     {
                         shadowed_by_type_param = true;
                     }
@@ -376,10 +334,7 @@ impl ResolveCtx<'_> {
                 }
                 return self.finish_binding(binding, first, rest, &block_summary, 0, None);
             }
-            shadowed_by_block_glob |= block_summary.has_glob_other
-                || block_summary.has_glob_super
-                || !block_summary.local_globs.is_empty()
-                || !block_summary.bare_local_globs.is_empty()
+            shadowed_by_block_glob |= block_summary.has_any_glob()
                 || stmt_list_has_opaque_sibling_macro(
                     block,
                     *self_range,
@@ -412,31 +367,50 @@ impl ResolveCtx<'_> {
     }
 
     fn has_no_implicit_prelude(&self, mod_scope: &Arc<ModuleScopeSummary>) -> bool {
-        if self.file_ctx.inherited.no_implicit_prelude || mod_scope.has_no_implicit_prelude {
+        if self.file_ctx.inherited.no_implicit_prelude {
             return true;
         }
-        if mod_scope.inline_parent.is_none() && mod_scope.external_parent_key.is_none() {
-            return false;
-        }
-        let mut stack = Vec::new();
-        if let Some(ref inline_par) = mod_scope.inline_parent {
-            stack.push(Arc::clone(inline_par));
-        } else if let Some(ref ext_key) = mod_scope.external_parent_key {
-            stack.extend(self.parent_loader.load_parent_scopes(ext_key));
-        }
-        let mut seen: FxHashSet<String> = FxHashSet::default();
-        seen.insert(mod_scope.scope_key.clone());
-        while let Some(m) = stack.pop() {
-            if m.has_no_implicit_prelude {
+        // Fast zero-allocation walk up the finite inline-module parent chain.
+        let mut cur = mod_scope.as_ref();
+        loop {
+            if cur.has_no_implicit_prelude {
                 return true;
             }
-            if !seen.insert(m.scope_key.clone()) {
-                continue;
+            if let Some(ref inline_par) = cur.inline_parent {
+                cur = inline_par;
+            } else {
+                break;
             }
-            if let Some(ref inline_par) = m.inline_parent {
-                stack.push(Arc::clone(inline_par));
-            } else if let Some(ref ext_key) = m.external_parent_key {
-                stack.extend(self.parent_loader.load_parent_scopes(ext_key));
+        }
+        let Some(ref ext_key) = cur.external_parent_key else {
+            return false;
+        };
+        let mut stack = self.parent_loader.load_parent_scopes(ext_key);
+        if stack.is_empty() {
+            return false;
+        }
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        seen.insert(cur.scope_key.clone());
+        if cur.scope_key != mod_scope.scope_key {
+            seen.insert(mod_scope.scope_key.clone());
+        }
+        while let Some(m) = stack.pop() {
+            let mut walk = m.as_ref();
+            loop {
+                if walk.has_no_implicit_prelude {
+                    return true;
+                }
+                if !seen.insert(walk.scope_key.clone()) {
+                    break;
+                }
+                if let Some(ref inline_par) = walk.inline_parent {
+                    walk = inline_par;
+                } else {
+                    if let Some(ref next_ext_key) = walk.external_parent_key {
+                        stack.extend(self.parent_loader.load_parent_scopes(next_ext_key));
+                    }
+                    break;
+                }
             }
         }
         false
@@ -456,48 +430,13 @@ impl ResolveCtx<'_> {
                 self.effective_msrv,
             )
         {
-            let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
-            let mut full = String::with_capacity(prelude_path.len() + tail_len);
-            full.push_str(prelude_path);
-            for seg in rest {
-                full.push_str("::");
-                full.push_str(seg);
-            }
-            return Res::Path(full);
+            return Res::Path(join_path(prelude_path, rest));
         }
 
-        if matches!(
-            first,
-            "std"
-                | "core"
-                | "alloc"
-                | "u8"
-                | "u16"
-                | "u32"
-                | "u64"
-                | "u128"
-                | "usize"
-                | "i8"
-                | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "isize"
-                | "f32"
-                | "f64"
-                | "bool"
-                | "char"
-                | "str"
-        ) && !rest.is_empty()
+        if (matches!(first, "std" | "core" | "alloc") || is_primitive_type_name(first))
+            && !rest.is_empty()
         {
-            let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
-            let mut full = String::with_capacity(first.len() + tail_len);
-            full.push_str(first);
-            for seg in rest {
-                full.push_str("::");
-                full.push_str(seg);
-            }
-            return Res::Path(full);
+            return Res::Path(join_path(first, rest));
         }
 
         if self.file_ctx.edition >= RustEdition::Edition2018 && !rest.is_empty() {
@@ -700,8 +639,10 @@ impl ResolveCtx<'_> {
         let mut unconditional_super_hit: Option<Res> = None;
 
         for glob_prefix in &mod_scope.local_globs {
-            match self.lookup_via_glob_prefix(glob_prefix, segs, mod_scope, depth + 1, next_visited)
-            {
+            let res = with_small_strs::<8, _>(glob_prefix.iter().map(String::as_str), |prefix| {
+                self.lookup_via_glob_prefix(prefix, segs, mod_scope, depth + 1, next_visited)
+            });
+            match res {
                 Some(Res::Unknown) => unknown_glob = true,
                 Some(hit) => glob_hits.push(hit),
                 None => {}
@@ -716,10 +657,13 @@ impl ResolveCtx<'_> {
                 unknown_glob = true;
                 continue;
             }
-            let mut anchored = Vec::with_capacity(bare_prefix.len() + 1);
-            anchored.push("self".to_string());
-            anchored.extend(bare_prefix.iter().cloned());
-            match self.lookup_via_glob_prefix(&anchored, segs, mod_scope, depth + 1, next_visited) {
+            let res = with_small_strs::<8, _>(
+                std::iter::once("self").chain(bare_prefix.iter().map(String::as_str)),
+                |anchored| {
+                    self.lookup_via_glob_prefix(anchored, segs, mod_scope, depth + 1, next_visited)
+                },
+            );
+            match res {
                 Some(Res::Unknown) => unknown_glob = true,
                 Some(hit) => glob_hits.push(hit),
                 None => {}
@@ -813,7 +757,7 @@ impl ResolveCtx<'_> {
 
     fn lookup_via_glob_prefix(
         &self,
-        glob_prefix: &[String],
+        glob_prefix: &[&str],
         item_segs: &[&str],
         current_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
@@ -822,16 +766,7 @@ impl ResolveCtx<'_> {
         if depth > 12 || glob_prefix.is_empty() {
             return Some(Res::Unknown);
         }
-        let target_mods = if glob_prefix.len() <= 8 {
-            let mut buf = [""; 8];
-            for (i, s) in glob_prefix.iter().enumerate() {
-                buf[i] = s.as_str();
-            }
-            self.resolve_module_targets(&buf[..glob_prefix.len()], current_mod, depth)?
-        } else {
-            let v: Vec<&str> = glob_prefix.iter().map(String::as_str).collect();
-            self.resolve_module_targets(&v, current_mod, depth)?
-        };
+        let target_mods = self.resolve_module_targets(glob_prefix, current_mod, depth)?;
         if target_mods.is_empty() {
             return Some(Res::Unknown);
         }
@@ -885,48 +820,28 @@ impl ResolveCtx<'_> {
                         }
                     }
                     Some(ScopeBinding::Use(reexported)) => {
-                        let mut stack_buf = [""; 8];
-                        let mut spill: Vec<&str> = Vec::new();
-                        let mut len = 0usize;
-                        for part in reexported.split("::") {
-                            if spill.is_empty() && len < stack_buf.len() {
-                                stack_buf[len] = part;
-                                len += 1;
+                        let sub = with_small_strs::<8, _>(reexported.split("::"), |re_segs| {
+                            if matches!(re_segs.first().copied(), Some("crate" | "self" | "super"))
+                            {
+                                self.resolve_module_targets(re_segs, m, depth + 1)
+                            } else if let Some(&re_head) = re_segs.first()
+                                && !matches!(re_head, "std" | "core" | "alloc")
+                                && (m.bindings.get(re_head) == Some(&ScopeBinding::Module)
+                                    || m.out_of_line_mods.contains(re_head))
+                                && !self.is_known_dep_name(re_head)
+                            {
+                                with_small_strs::<8, _>(
+                                    std::iter::once("self").chain(re_segs.iter().copied()),
+                                    |anchored| self.resolve_module_targets(anchored, m, depth + 1),
+                                )
                             } else {
-                                if spill.is_empty() {
-                                    spill.extend_from_slice(&stack_buf[..len]);
-                                }
-                                spill.push(part);
+                                Some(Vec::new())
                             }
-                        }
-                        let re_segs: &[&str] = if spill.is_empty() {
-                            &stack_buf[..len]
-                        } else {
-                            &spill
-                        };
-                        if matches!(re_segs.first().copied(), Some("crate" | "self" | "super")) {
-                            let sub = self.resolve_module_targets(re_segs, m, depth + 1)?;
-                            if sub.is_empty() {
-                                return Some(Vec::new());
-                            }
-                            next.extend(sub);
-                        } else if let Some(&re_head) = re_segs.first()
-                            && !matches!(re_head, "std" | "core" | "alloc")
-                            && (m.bindings.get(re_head) == Some(&ScopeBinding::Module)
-                                || m.out_of_line_mods.contains(re_head))
-                            && !self.is_known_dep_name(re_head)
-                        {
-                            let mut anchored = Vec::with_capacity(re_segs.len() + 1);
-                            anchored.push("self");
-                            anchored.extend_from_slice(re_segs);
-                            let sub = self.resolve_module_targets(&anchored, m, depth + 1)?;
-                            if sub.is_empty() {
-                                return Some(Vec::new());
-                            }
-                            next.extend(sub);
-                        } else {
+                        })?;
+                        if sub.is_empty() {
                             return Some(Vec::new());
                         }
+                        next.extend(sub);
                     }
                     Some(ScopeBinding::LocalDef) => {
                         // E.g. `use crate::MyEnum::*;` — variants are local definitions.
@@ -939,11 +854,7 @@ impl ResolveCtx<'_> {
                                 return Some(Vec::new());
                             }
                             next.extend(cs);
-                        } else if m.has_glob_other
-                            || m.has_glob_super
-                            || !m.local_globs.is_empty()
-                            || !m.bare_local_globs.is_empty()
-                        {
+                        } else if m.has_any_glob() {
                             return Some(Vec::new());
                         } else {
                             return None;
@@ -994,84 +905,64 @@ impl ResolveCtx<'_> {
                     return Res::Local;
                 }
                 // Stack-collect `[head, base_segs..., rest...]` without String allocations.
-                let mut stack_buf = [""; 12];
-                let mut spill: Vec<&str> = Vec::new();
-                let mut len = 0usize;
-                for s in std::iter::once(head)
-                    .chain(base_segs)
-                    .chain(rest.iter().copied())
-                {
-                    if spill.is_empty() && len < stack_buf.len() {
-                        stack_buf[len] = s;
-                        len += 1;
-                    } else {
-                        if spill.is_empty() {
-                            spill.extend_from_slice(&stack_buf[..len]);
+                with_small_strs::<12, _>(
+                    std::iter::once(head)
+                        .chain(base_segs)
+                        .chain(rest.iter().copied()),
+                    |combined| {
+                        let tail = &combined[1..];
+                        if matches!(head, "crate" | "self" | "super") {
+                            return self.resolve_anchored_module_path(
+                                combined,
+                                defining_mod,
+                                depth + 1,
+                                visited,
+                            );
                         }
-                        spill.push(s);
-                    }
-                }
-                let combined: &[&str] = if spill.is_empty() {
-                    &stack_buf[..len]
-                } else {
-                    &spill
-                };
-                let tail = &combined[1..];
-
-                if matches!(head, "crate" | "self" | "super") {
-                    return self.resolve_anchored_module_path(
-                        combined,
-                        defining_mod,
-                        depth + 1,
-                        visited,
-                    );
-                }
-                // Local submodule re-export (`mod sub { ... } use sub::Item;`).
-                if !matches!(head, "std" | "core" | "alloc")
-                    && defining_mod.bindings.get(head) == Some(&ScopeBinding::Module)
-                {
-                    if self.is_known_dep_name(head) {
-                        return Res::Unknown;
-                    }
-                    return self.finish_binding(
-                        &ScopeBinding::Module,
-                        head,
-                        tail,
-                        defining_mod,
-                        depth + 1,
-                        visited,
-                    );
-                }
-                // `extern crate orig as alias; use alias::Item;`
-                if head != bound_ident
-                    && !matches!(head, "std" | "core" | "alloc")
-                    && let Some(ScopeBinding::Use(alias_target)) = defining_mod.bindings.get(head)
-                    && !alias_target.contains("::")
-                {
-                    return Res::Path(apply_dep_rename(alias_target, tail, self.dep_renames()));
-                }
-                Res::Path(apply_dep_rename(head, tail, self.dep_renames()))
+                        // Local submodule re-export (`mod sub { ... } use sub::Item;`).
+                        if !matches!(head, "std" | "core" | "alloc")
+                            && defining_mod.bindings.get(head) == Some(&ScopeBinding::Module)
+                        {
+                            if self.is_known_dep_name(head) {
+                                return Res::Unknown;
+                            }
+                            return self.finish_binding(
+                                &ScopeBinding::Module,
+                                head,
+                                tail,
+                                defining_mod,
+                                depth + 1,
+                                visited,
+                            );
+                        }
+                        // `extern crate orig as alias; use alias::Item;`
+                        if head != bound_ident
+                            && !matches!(head, "std" | "core" | "alloc")
+                            && let Some(ScopeBinding::Use(alias_target)) =
+                                defining_mod.bindings.get(head)
+                            && !alias_target.contains("::")
+                        {
+                            return Res::Path(apply_dep_rename(
+                                alias_target,
+                                tail,
+                                self.dep_renames(),
+                            ));
+                        }
+                        Res::Path(apply_dep_rename(head, tail, self.dep_renames()))
+                    },
+                )
             }
             ScopeBinding::TypeAlias(alias_segs) => {
                 if alias_segs.is_empty() {
                     return Res::Local;
                 }
-                let total = alias_segs.len() + rest.len();
-                if total <= 12 {
-                    let mut buf = [""; 12];
-                    for (i, s) in alias_segs.iter().enumerate() {
-                        buf[i] = s.as_str();
-                    }
-                    for (j, &s) in rest.iter().enumerate() {
-                        buf[alias_segs.len() + j] = s;
-                    }
-                    self.resolve_type_alias(&buf[..total], defining_mod, depth + 1, visited)
-                } else {
-                    let mut combined = Vec::with_capacity(total);
-                    combined.extend(alias_segs.iter().map(String::as_str));
-                    combined.extend(rest.iter().copied());
-                    self.resolve_type_alias(&combined, defining_mod, depth + 1, visited)
-                }
+                with_small_strs::<12, _>(
+                    alias_segs
+                        .iter()
+                        .map(String::as_str)
+                        .chain(rest.iter().copied()),
+                    |combined| self.resolve_type_alias(combined, defining_mod, depth + 1, visited),
+                )
             }
         }
     }
@@ -1121,15 +1012,9 @@ pub(crate) fn stmt_list_has_scope_items(
         | SyntaxKind::FN
         | SyntaxKind::MACRO_RULES
         | SyntaxKind::MACRO_DEF => true,
-        SyntaxKind::MACRO_CALL => {
-            !c.text_range().contains_range(self_range) && classify_scope_macro_call(&c).is_some()
-        }
-        SyntaxKind::EXPR_STMT => {
+        SyntaxKind::MACRO_CALL | SyntaxKind::EXPR_STMT => {
             !c.text_range().contains_range(self_range)
-                && c.children()
-                    .find(|e| e.kind() == SyntaxKind::MACRO_EXPR)
-                    .and_then(|me| me.children().find(|mc| mc.kind() == SyntaxKind::MACRO_CALL))
-                    .is_some_and(|mc| classify_scope_macro_call(&mc).is_some())
+                && stmt_macro_call(&c).is_some_and(|mc| classify_scope_macro_call(&mc).is_some())
         }
         _ => false,
     })
@@ -1145,15 +1030,7 @@ pub(crate) fn stmt_list_has_opaque_sibling_macro(
         if c.text_range().contains_range(self_range) {
             return false;
         }
-        let mc = match c.kind() {
-            SyntaxKind::MACRO_CALL => Some(c),
-            SyntaxKind::EXPR_STMT => c
-                .children()
-                .find(|e| e.kind() == SyntaxKind::MACRO_EXPR)
-                .and_then(|me| me.children().find(|m| m.kind() == SyntaxKind::MACRO_CALL)),
-            _ => None,
-        };
-        let Some(mc) = mc else {
+        let Some(mc) = stmt_macro_call(&c) else {
             return false;
         };
         match classify_scope_macro_call(&mc) {
@@ -1205,7 +1082,6 @@ pub(crate) fn apply_dep_rename(
     rest: &[&str],
     dep_renames: &BTreeMap<String, String>,
 ) -> String {
-    let tail_len: usize = rest.iter().map(|s| 2 + s.len()).sum();
     let mapped_head: Cow<'_, str> = if dep_renames.is_empty() && !first.contains('-') {
         Cow::Borrowed(first)
     } else {
@@ -1218,13 +1094,26 @@ pub(crate) fn apply_dep_rename(
             None => Cow::Owned(norm_first),
         }
     };
-    let mut out = String::with_capacity(mapped_head.len() + tail_len);
-    out.push_str(&mapped_head);
-    for seg in rest {
-        out.push_str("::");
-        out.push_str(seg);
+    join_path(&mapped_head, rest)
+}
+
+fn anc_defines_generic_param(anc: &SyntaxNode, ident: &str) -> bool {
+    match anc.kind() {
+        SyntaxKind::FN
+        | SyntaxKind::STRUCT
+        | SyntaxKind::ENUM
+        | SyntaxKind::UNION
+        | SyntaxKind::TRAIT
+        | SyntaxKind::TYPE_ALIAS
+        | SyntaxKind::IMPL
+        | SyntaxKind::CONST
+        | SyntaxKind::FOR_BINDER => node_defines_generic_param(anc, ident),
+        SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_TYPE | SyntaxKind::WHERE_PRED => anc
+            .children()
+            .find(|c| c.kind() == SyntaxKind::FOR_BINDER)
+            .is_some_and(|fb| node_defines_generic_param(&fb, ident)),
+        _ => false,
     }
-    out
 }
 
 fn node_defines_generic_param(anc: &SyntaxNode, ident: &str) -> bool {
@@ -1236,7 +1125,8 @@ fn node_defines_generic_param(anc: &SyntaxNode, ident: &str) -> bool {
             if matches!(
                 param.kind(),
                 SyntaxKind::TYPE_PARAM | SyntaxKind::CONST_PARAM
-            ) && item_defined_name(&param).as_deref() == Some(ident)
+            ) && ast_utils::child_name_token(&param)
+                .is_some_and(|t| strip_raw_ident(t.text()) == ident)
             {
                 return true;
             }
