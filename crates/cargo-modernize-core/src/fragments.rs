@@ -611,6 +611,17 @@ fn extract_from_attr(
     }
 }
 
+/// Attributes whose inner token trees hold cfg predicates, lint names, or derive trait paths
+/// rather than Rust expressions (excluded from attribute fragment extraction; `cfg_attr` is handled
+/// separately because its tail items are attributes).
+#[inline]
+pub(crate) fn is_skipped_fragment_attr_name(name: &str) -> bool {
+    matches!(
+        name,
+        "doc" | "cfg" | "derive" | "repr" | "allow" | "warn" | "deny" | "forbid" | "expect"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn extract_from_meta_node(
     attr_node: &SyntaxNode,
@@ -634,10 +645,7 @@ fn extract_from_meta_node(
 
     // Skip `#[doc = ...]` / `#[cfg(...)]` / `#[derive(...)]` where inner tokens are cfg predicates or trait names,
     // except `cfg_attr` (whose tail items ARE attributes!) and expression-carrying attributes (`#[default = ...]`, etc.).
-    if matches!(
-        scratch.path_buf.as_str(),
-        "doc" | "cfg" | "derive" | "repr" | "allow" | "warn" | "deny" | "forbid" | "expect"
-    ) {
+    if is_skipped_fragment_attr_name(scratch.path_buf.as_str()) {
         return;
     }
 
