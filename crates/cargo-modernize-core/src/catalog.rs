@@ -177,17 +177,10 @@ impl CatalogBundle {
     /// `Cargo.toml` manifest, and text rule tracks.
     pub(crate) fn find_rule<'a>(&'a self, query: &str) -> Option<ResolvedCatalogRule<'a>> {
         for r in &self.ast_rules {
-            if r.meta.id == query {
+            if let Some(matched_via_alias) = match_id_or_alias(query, &r.meta.id, &r.meta.aliases) {
                 return Some(ResolvedCatalogRule {
                     canonical_id: &r.meta.id,
-                    matched_via_alias: None,
-                    rule: CatalogRuleRef::Ast(r),
-                });
-            }
-            if let Some(alias) = r.meta.aliases.iter().find(|a| a.as_str() == query) {
-                return Some(ResolvedCatalogRule {
-                    canonical_id: &r.meta.id,
-                    matched_via_alias: Some(alias.as_str()),
+                    matched_via_alias,
                     rule: CatalogRuleRef::Ast(r),
                 });
             }
@@ -196,54 +189,51 @@ impl CatalogBundle {
             if e.track == RuleTrackKind::RustAst {
                 continue;
             }
-            if e.id == query {
+            if let Some(matched_via_alias) = match_id_or_alias(query, &e.id, &e.aliases) {
                 return Some(ResolvedCatalogRule {
                     canonical_id: &e.id,
-                    matched_via_alias: None,
-                    rule: CatalogRuleRef::Guideline(e.as_ref()),
-                });
-            }
-            if let Some(alias) = e.aliases.iter().find(|a| a.as_str() == query) {
-                return Some(ResolvedCatalogRule {
-                    canonical_id: &e.id,
-                    matched_via_alias: Some(alias.as_str()),
+                    matched_via_alias,
                     rule: CatalogRuleRef::Guideline(e.as_ref()),
                 });
             }
         }
         for m in &self.manifest_rules {
-            if m.id == query {
+            if let Some(matched_via_alias) = match_id_or_alias(query, &m.id, &m.aliases) {
                 return Some(ResolvedCatalogRule {
                     canonical_id: &m.id,
-                    matched_via_alias: None,
-                    rule: CatalogRuleRef::Manifest(m),
-                });
-            }
-            if let Some(alias) = m.aliases.iter().find(|a| a.as_str() == query) {
-                return Some(ResolvedCatalogRule {
-                    canonical_id: &m.id,
-                    matched_via_alias: Some(alias.as_str()),
+                    matched_via_alias,
                     rule: CatalogRuleRef::Manifest(m),
                 });
             }
         }
         for t in &self.text_rules {
-            if t.spec.id == query {
+            if let Some(matched_via_alias) = match_id_or_alias(query, &t.spec.id, &t.spec.aliases) {
                 return Some(ResolvedCatalogRule {
                     canonical_id: &t.spec.id,
-                    matched_via_alias: None,
-                    rule: CatalogRuleRef::Text(t),
-                });
-            }
-            if let Some(alias) = t.spec.aliases.iter().find(|a| a.as_str() == query) {
-                return Some(ResolvedCatalogRule {
-                    canonical_id: &t.spec.id,
-                    matched_via_alias: Some(alias.as_str()),
+                    matched_via_alias,
                     rule: CatalogRuleRef::Text(t),
                 });
             }
         }
         None
+    }
+}
+
+/// Matches `query` against canonical `id` or `aliases`, returning `Some(None)` on canonical hit
+/// and `Some(Some(matched_alias))` on alias hit.
+pub(crate) fn match_id_or_alias<'a, S: AsRef<str>>(
+    query: &str,
+    id: &str,
+    aliases: &'a [S],
+) -> Option<Option<&'a str>> {
+    if id == query {
+        Some(None)
+    } else {
+        aliases
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|&a| a == query)
+            .map(Some)
     }
 }
 

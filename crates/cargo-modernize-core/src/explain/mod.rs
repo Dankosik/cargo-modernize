@@ -6,13 +6,12 @@ mod why;
 
 pub use why::{WhyOptions, explain_why_not_matched};
 
-use crate::catalog::{CatalogBundle, CatalogRuleRef};
+use crate::catalog::{CatalogBundle, CatalogRuleRef, match_id_or_alias};
 use crate::context::TargetKind;
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{ManifestDetector, ManifestRuleSpec};
 use crate::rule::{
-    BehaviorSpec, ClippyRelation, Confidence, RuleDefault, RuleMeta, RuleStatus, SemverImpact,
-    VerifiedBy,
+    Applicability, BehaviorSpec, Confidence, RuleDefault, RuleMeta, RuleStatus, VerifiedBy,
 };
 use crate::text_rules::TextRuleSpec;
 use cargo_modernize_catalog::{
@@ -62,10 +61,10 @@ pub(crate) fn explain_rule(
     Ok(out)
 }
 
-/// Zero-bundle fast path for `cargo modernize explain <id1> [<id2> ...]`: resolves only the
-/// requested rule ID(s) directly in precompiled `&'static` catalog tables without materializing
-/// `CatalogBundle::builtin()`.
-pub fn explain_builtin_rules(queries: &[String]) -> Result<String, crate::error::ModernizeError> {
+fn join_explain_sections(
+    queries: &[String],
+    render_one: impl Fn(&str) -> Result<String, crate::error::ModernizeError>,
+) -> Result<String, crate::error::ModernizeError> {
     if queries.is_empty() {
         return Err(crate::error::ModernizeError::Usage(
             "`explain` requires at least one rule ID".to_string(),
@@ -73,9 +72,16 @@ pub fn explain_builtin_rules(queries: &[String]) -> Result<String, crate::error:
     }
     let mut sections = Vec::with_capacity(queries.len());
     for q in queries {
-        sections.push(explain_builtin_rule(q)?);
+        sections.push(render_one(q)?);
     }
     Ok(sections.join("\n---\n\n"))
+}
+
+/// Zero-bundle fast path for `cargo modernize explain <id1> [<id2> ...]`: resolves only the
+/// requested rule ID(s) directly in precompiled `&'static` catalog tables without materializing
+/// `CatalogBundle::builtin()`.
+pub fn explain_builtin_rules(queries: &[String]) -> Result<String, crate::error::ModernizeError> {
+    join_explain_sections(queries, explain_builtin_rule)
 }
 
 fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeError> {
@@ -83,12 +89,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
     let mut out = String::new();
 
     for pe in PRECOMPUTED_RULE_ENTRIES {
-        let matched_alias = if pe.id == trimmed {
-            Some(None)
-        } else {
-            pe.aliases.iter().copied().find(|&a| a == trimmed).map(Some)
-        };
-        if let Some(alias) = matched_alias {
+        if let Some(alias) = match_id_or_alias(trimmed, pe.id, pe.aliases) {
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pe.id);
             }
@@ -104,12 +105,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
     }
 
     for pm in PRECOMPUTED_MANIFEST_RULES {
-        let matched_alias = if pm.id == trimmed {
-            Some(None)
-        } else {
-            pm.aliases.iter().copied().find(|&a| a == trimmed).map(Some)
-        };
-        if let Some(alias) = matched_alias {
+        if let Some(alias) = match_id_or_alias(trimmed, pm.id, pm.aliases) {
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pm.id);
             }
@@ -125,12 +121,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
     }
 
     for pt in PRECOMPUTED_TEXT_RULES {
-        let matched_alias = if pt.id == trimmed {
-            Some(None)
-        } else {
-            pt.aliases.iter().copied().find(|&a| a == trimmed).map(Some)
-        };
-        if let Some(alias) = matched_alias {
+        if let Some(alias) = match_id_or_alias(trimmed, pt.id, pt.aliases) {
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pt.id);
             }
@@ -156,16 +147,34 @@ pub fn explain_rules(
     catalog: &CatalogBundle,
     queries: &[String],
 ) -> Result<String, crate::error::ModernizeError> {
-    if queries.is_empty() {
-        return Err(crate::error::ModernizeError::Usage(
-            "`explain` requires at least one rule ID".to_string(),
-        ));
+    join_explain_sections(queries, |q| explain_rule(catalog, q))
+}
+
+fn write_rule_aliases_and_status(
+    out: &mut String,
+    aliases: &[String],
+    status: RuleStatus,
+    default: RuleDefault,
+    confidence: Confidence,
+    earned: Option<Applicability>,
+) {
+    if !aliases.is_empty() {
+        let _ = writeln!(out, "Aliases: {}", aliases.join(", "));
     }
-    let mut sections = Vec::with_capacity(queries.len());
-    for q in queries {
-        sections.push(explain_rule(catalog, q)?);
-    }
-    Ok(sections.join("\n---\n\n"))
+    let _ = writeln!(
+        out,
+        "Status: {}, default = {}, confidence = {}{}",
+        status.as_str(),
+        default.as_str(),
+        confidence.as_str(),
+        earned.map_or_else(String::new, |ap| format!(", earned = {}", ap.as_str()))
+    );
+}
+
+enum ExampleTrack<'a> {
+    Rule(&'a RuleMeta),
+    Manifest(&'a ManifestRuleSpec),
+    Text(&'a TextRuleSpec),
 }
 
 fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &RuleMeta) {
@@ -177,17 +186,13 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
         meta.class.label(),
         meta.impact.as_str()
     );
-    if !meta.aliases.is_empty() {
-        let _ = writeln!(out, "Aliases: {}", meta.aliases.join(", "));
-    }
-    let _ = writeln!(
+    write_rule_aliases_and_status(
         out,
-        "Status: {}, default = {}, confidence = {}{}",
-        status_str(meta.status),
-        default_str(meta.default),
-        confidence_str(meta.confidence),
-        meta.earned
-            .map_or_else(String::new, |ap| format!(", earned = {}", ap.as_str()))
+        &meta.aliases,
+        meta.status,
+        meta.default,
+        meta.confidence,
+        meta.earned,
     );
     let _ = writeln!(out, "Summary: {}", meta.message);
 
@@ -225,13 +230,13 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
     }
 
     // Before / After examples from paired fixtures or declarative passport
-    render_examples_section(out, fixtures, &meta.id, Some(meta), None, None);
+    render_examples_section(out, fixtures, &meta.id, ExampleTrack::Rule(meta));
 
     // Behavioral differences
     render_behavior_section(out, &meta.behavior);
 
     // SemVer impact
-    let _ = writeln!(out, "\nSemVer impact: {}", semver_str(meta.semver));
+    let _ = writeln!(out, "\nSemVer impact: {}", meta.semver.as_str());
 
     // Keep-when & Check
     let _ = writeln!(
@@ -249,13 +254,7 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
         let specs: Vec<String> = meta
             .clippy_lints
             .iter()
-            .map(|cl| {
-                let rel = match cl.relation {
-                    ClippyRelation::SameFix => "same-fix",
-                    ClippyRelation::Risk => "risk",
-                };
-                format!("{} ({rel})", cl.name)
-            })
+            .map(|cl| format!("{} ({})", cl.name, cl.relation.as_str()))
             .collect();
         let _ = writeln!(out, "Clippy lints: {}", specs.join(", "));
     }
@@ -269,17 +268,13 @@ fn render_manifest_rule_explain(
     rule: &ManifestRuleSpec,
 ) {
     let _ = writeln!(out, "Rule: {} (track: cargo-toml)", rule.id);
-    if !rule.aliases.is_empty() {
-        let _ = writeln!(out, "Aliases: {}", rule.aliases.join(", "));
-    }
-    let _ = writeln!(
+    write_rule_aliases_and_status(
         out,
-        "Status: {}, default = {}, confidence = {}{}",
-        status_str(rule.status),
-        default_str(rule.default),
-        confidence_str(rule.confidence),
-        rule.earned
-            .map_or_else(String::new, |ap| format!(", earned = {}", ap.as_str()))
+        &rule.aliases,
+        rule.status,
+        rule.default,
+        rule.confidence,
+        rule.earned,
     );
     let _ = writeln!(out, "Summary: {}", rule.summary);
     if let Some(ref expl) = rule.explanation {
@@ -297,9 +292,9 @@ fn render_manifest_rule_explain(
     }
     let _ = writeln!(out, "  Target files: Cargo.toml");
 
-    render_examples_section(out, fixtures, &rule.id, None, Some(rule), None);
+    render_examples_section(out, fixtures, &rule.id, ExampleTrack::Manifest(rule));
     render_behavior_section(out, &rule.behavior);
-    let _ = writeln!(out, "\nSemVer impact: {}", semver_str(rule.semver));
+    let _ = writeln!(out, "\nSemVer impact: {}", rule.semver.as_str());
     let _ = writeln!(
         out,
         "When to keep old form: {}",
@@ -311,15 +306,13 @@ fn render_manifest_rule_explain(
 
 fn render_text_rule_explain(out: &mut String, fixtures: &[(&str, &str)], spec: &TextRuleSpec) {
     let _ = writeln!(out, "Rule: {} (track: text)", spec.id);
-    if !spec.aliases.is_empty() {
-        let _ = writeln!(out, "Aliases: {}", spec.aliases.join(", "));
-    }
-    let _ = writeln!(
+    write_rule_aliases_and_status(
         out,
-        "Status: {}, default = {}, confidence = {}",
-        status_str(spec.status),
-        default_str(spec.default),
-        confidence_str(spec.confidence)
+        &spec.aliases,
+        spec.status,
+        spec.default,
+        spec.confidence,
+        None,
     );
     let _ = writeln!(out, "Summary: {}", spec.summary);
     if let Some(ref expl) = spec.explanation {
@@ -337,7 +330,7 @@ fn render_text_rule_explain(out: &mut String, fixtures: &[(&str, &str)], spec: &
         let _ = writeln!(out, "  Excluded globs: {}", spec.exclude_files.join(", "));
     }
 
-    render_examples_section(out, fixtures, &spec.id, None, None, Some(spec));
+    render_examples_section(out, fixtures, &spec.id, ExampleTrack::Text(spec));
     render_behavior_section(out, &spec.behavior);
     let _ = writeln!(out, "\nSemVer impact: none (non-Rust project text file)");
     let _ = writeln!(
@@ -360,14 +353,12 @@ fn render_examples_section(
     out: &mut String,
     fixtures: &[(&str, &str)],
     rule_id: &str,
-    meta: Option<&RuleMeta>,
-    manifest_rule: Option<&ManifestRuleSpec>,
-    text_rule: Option<&TextRuleSpec>,
+    track: ExampleTrack<'_>,
 ) {
     let _ = writeln!(out, "\nBefore / After:");
 
     // 1. Prefer declarative `before_example` / `after_example` from `RuleMeta` when present.
-    if let Some(m) = meta
+    if let ExampleTrack::Rule(m) = track
         && (m.before_example.is_some() || m.after_example.is_some())
     {
         if let Some(ref b) = m.before_example {
@@ -425,72 +416,51 @@ fn render_examples_section(
         return;
     }
 
-    if let Some(mrule) = manifest_rule {
-        match &mrule.detector {
-            ManifestDetector::RedundantResolverV2 => {
-                let _ = writeln!(
-                    out,
-                    "  Before: `resolver = \"2\"` (in Edition 2021 `[package]`)"
-                );
-                let _ = writeln!(
-                    out,
-                    "  After:  (removed; Resolver v2 is the default in Edition 2021)"
-                );
-            }
-            ManifestDetector::RedundantResolverV3 => {
-                let _ = writeln!(
-                    out,
-                    "  Before: `resolver = \"3\"` (in Edition 2024 `[package]`)"
-                );
-                let _ = writeln!(
-                    out,
-                    "  After:  (removed; Resolver v3 is the default in Edition 2024)"
-                );
-            }
-            ManifestDetector::WorkspaceDependencyInheritance => {
-                let _ = writeln!(
-                    out,
-                    "  Before: `serde = \"1.0\"` (matching `[workspace.dependencies.serde]`)"
-                );
-                let _ = writeln!(out, "  After:  `serde = {{ workspace = true }}`");
-            }
-            ManifestDetector::WorkspacePackageInheritance => {
-                let _ = writeln!(
-                    out,
-                    "  Before: `edition = \"2021\"` (matching `[workspace.package]`)"
-                );
-                let _ = writeln!(out, "  After:  `edition.workspace = true`");
-            }
-            ManifestDetector::CrateLintsTable => {
-                let _ = writeln!(
-                    out,
-                    "  Before: `#![warn(...)]` in `src/lib.rs` / `src/main.rs`"
-                );
-                let _ = writeln!(out, "  After:  `[lints]` table in `Cargo.toml`");
-            }
-            ManifestDetector::DeprecatedUnderscoreKeys => {
-                let _ = writeln!(
-                    out,
-                    "  Before: `[project]`, `dev_dependencies`, `default_features`, `crate_type`, `proc_macro`"
-                );
-                let _ = writeln!(
-                    out,
-                    "  After:  `[package]`, `dev-dependencies`, `default-features`, `crate-type`, `proc-macro`"
-                );
-            }
+    match track {
+        ExampleTrack::Manifest(mrule) => {
+            let (before, after) = match &mrule.detector {
+                ManifestDetector::RedundantResolverV2 => (
+                    "`resolver = \"2\"` (in Edition 2021 `[package]`)",
+                    "(removed; Resolver v2 is the default in Edition 2021)",
+                ),
+                ManifestDetector::RedundantResolverV3 => (
+                    "`resolver = \"3\"` (in Edition 2024 `[package]`)",
+                    "(removed; Resolver v3 is the default in Edition 2024)",
+                ),
+                ManifestDetector::WorkspaceDependencyInheritance => (
+                    "`serde = \"1.0\"` (matching `[workspace.dependencies.serde]`)",
+                    "`serde = { workspace = true }`",
+                ),
+                ManifestDetector::WorkspacePackageInheritance => (
+                    "`edition = \"2021\"` (matching `[workspace.package]`)",
+                    "`edition.workspace = true`",
+                ),
+                ManifestDetector::CrateLintsTable => (
+                    "`#![warn(...)]` in `src/lib.rs` / `src/main.rs`",
+                    "`[lints]` table in `Cargo.toml`",
+                ),
+                ManifestDetector::DeprecatedUnderscoreKeys => (
+                    "`[project]`, `dev_dependencies`, `default_features`, `crate_type`, `proc_macro`",
+                    "`[package]`, `dev-dependencies`, `default-features`, `crate-type`, `proc-macro`",
+                ),
+            };
+            let _ = writeln!(out, "  Before: {before}");
+            let _ = writeln!(out, "  After:  {after}");
         }
-    } else if let Some(trule) = text_rule {
-        let _ = writeln!(out, "  Pattern:     `{}`", trule.pattern);
-        let _ = writeln!(
-            out,
-            "  Replacement: {}",
-            trule
-                .replacement
-                .as_deref()
-                .map_or_else(|| "(diagnostic-only)".to_string(), |r| format!("`{r}`"))
-        );
-    } else {
-        let _ = writeln!(out, "  (see API documentation below)");
+        ExampleTrack::Text(trule) => {
+            let _ = writeln!(out, "  Pattern:     `{}`", trule.pattern);
+            let _ = writeln!(
+                out,
+                "  Replacement: {}",
+                trule
+                    .replacement
+                    .as_deref()
+                    .map_or_else(|| "(diagnostic-only)".to_string(), |r| format!("`{r}`"))
+            );
+        }
+        ExampleTrack::Rule(_) => {
+            let _ = writeln!(out, "  (see API documentation below)");
+        }
     }
 }
 
@@ -581,17 +551,13 @@ fn render_check_section(
 ) {
     match (check_msg, verified_by) {
         (Some(msg), Some(vb)) => {
-            let _ = writeln!(
-                out,
-                "What to check: {msg} (verified-by = {})",
-                verified_by_str(vb)
-            );
+            let _ = writeln!(out, "What to check: {msg} (verified-by = {})", vb.as_str());
         }
         (Some(msg), None) => {
             let _ = writeln!(out, "What to check: {msg}");
         }
         (None, Some(vb)) => {
-            let _ = writeln!(out, "What to check: verified-by = {}", verified_by_str(vb));
+            let _ = writeln!(out, "What to check: verified-by = {}", vb.as_str());
         }
         (None, None) => {
             let _ = writeln!(out, "What to check: none");
@@ -680,42 +646,6 @@ fn render_single_precomputed_entry(out: &mut String, entry: &PrecomputedInventor
         && let Some(pr) = entry.pr_url
     {
         let _ = writeln!(out, "    reference: {pr}");
-    }
-}
-
-fn status_str(s: RuleStatus) -> &'static str {
-    match s {
-        RuleStatus::Preview => "preview",
-        RuleStatus::Stable => "stable",
-    }
-}
-
-fn default_str(d: RuleDefault) -> &'static str {
-    match d {
-        RuleDefault::On => "on",
-        RuleDefault::Off => "off",
-    }
-}
-
-fn confidence_str(c: Confidence) -> &'static str {
-    match c {
-        Confidence::Exact => "exact",
-        Confidence::Check => "check",
-    }
-}
-
-fn semver_str(s: SemverImpact) -> &'static str {
-    match s {
-        SemverImpact::None => "none",
-        SemverImpact::Breaking => "breaking",
-        SemverImpact::Commitment => "commitment",
-    }
-}
-
-fn verified_by_str(v: VerifiedBy) -> &'static str {
-    match v {
-        VerifiedBy::Build => "build",
-        VerifiedBy::Reading => "reading",
     }
 }
 

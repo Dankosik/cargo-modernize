@@ -3,7 +3,7 @@
 
 use crate::catalog::CatalogBundle;
 use crate::inventory::RustMinorVersion;
-use crate::rule::{RuleClass, RuleDefault, RuleImpact, RuleStatus, RuleTrackKind};
+use crate::rule::{RuleClass, RuleImpact, RuleStatus, RuleTrackKind};
 use crate::syntax_adapter::RustEdition;
 use cargo_modernize_catalog::{
     PRECOMPUTED_MANIFEST_RULES, PRECOMPUTED_RULE_ENTRIES, PRECOMPUTED_TEXT_RULES,
@@ -101,130 +101,56 @@ fn guideline_matches_filters(
     true
 }
 
-/// Zero-bundle fast path for `cargo modernize guidelines list`: reads precompiled `&'static`
-/// catalog tables directly without materializing `CatalogBundle::builtin()`.
-pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
-    let mut rows: Vec<(RustMinorVersion, RuleImpact, GuidelineRow)> = Vec::new();
+struct GuidelineRowInput<'a> {
+    id: &'a str,
+    since: RustMinorVersion,
+    edition: Option<RustEdition>,
+    class: RuleClass,
+    impact: RuleImpact,
+    track: &'a str,
+    status: RuleStatus,
+    default: &'a str,
+    summary: &'a str,
+}
 
-    for pe in PRECOMPUTED_RULE_ENTRIES {
-        let since = RustMinorVersion::new(pe.derived_since.0, pe.derived_since.1);
-        let edition = pe
-            .derived_edition
-            .and_then(|s| s.parse::<RustEdition>().ok());
-        let Ok(class) = pe.class.parse::<RuleClass>() else {
-            continue;
-        };
-        let Ok(impact) = pe.impact.parse::<RuleImpact>() else {
-            continue;
-        };
-        let Ok(status) = pe.status.parse::<RuleStatus>() else {
-            continue;
-        };
-        if !guideline_matches_filters(filter, since, edition, class, impact, status) {
-            continue;
-        }
-        rows.push((
-            since,
-            impact,
-            GuidelineRow {
-                id: pe.id.to_string(),
-                since: since.to_string(),
-                edition: edition.map(|ed| ed.as_str().to_string()),
-                class: class.label().to_string(),
-                impact: impact.as_str().to_string(),
-                track: pe.track.to_string(),
-                status: match status {
-                    RuleStatus::Stable => "stable",
-                    RuleStatus::Preview => "preview",
-                }
-                .to_string(),
-                default: pe.default.to_string(),
-                summary: pe.summary.to_string(),
-                clippy_lints: pe
-                    .clippy_lints
-                    .iter()
-                    .map(|cl| cl.name.to_string())
-                    .collect(),
-            },
-        ));
+fn push_matching_row(
+    rows: &mut Vec<(RustMinorVersion, RuleImpact, GuidelineRow)>,
+    filter: &GuidelinesFilter,
+    input: GuidelineRowInput<'_>,
+    clippy_lints: impl FnOnce() -> Vec<String>,
+) {
+    if !guideline_matches_filters(
+        filter,
+        input.since,
+        input.edition,
+        input.class,
+        input.impact,
+        input.status,
+    ) {
+        return;
     }
+    rows.push((
+        input.since,
+        input.impact,
+        GuidelineRow {
+            id: input.id.to_string(),
+            since: input.since.to_string(),
+            edition: input.edition.map(|ed| ed.as_str().to_string()),
+            class: input.class.label().to_string(),
+            impact: input.impact.as_str().to_string(),
+            track: input.track.to_string(),
+            status: input.status.as_str().to_string(),
+            default: input.default.to_string(),
+            summary: input.summary.to_string(),
+            clippy_lints: clippy_lints(),
+        },
+    ));
+}
 
-    for pm in PRECOMPUTED_MANIFEST_RULES {
-        let since = RustMinorVersion::new(pm.since.0, pm.since.1);
-        let edition = pm.edition.and_then(|s| s.parse::<RustEdition>().ok());
-        let Ok(status) = pm.status.parse::<RuleStatus>() else {
-            continue;
-        };
-        if !guideline_matches_filters(
-            filter,
-            since,
-            edition,
-            RuleClass::C1,
-            RuleImpact::Medium,
-            status,
-        ) {
-            continue;
-        }
-        rows.push((
-            since,
-            RuleImpact::Medium,
-            GuidelineRow {
-                id: pm.id.to_string(),
-                since: since.to_string(),
-                edition: edition.map(|ed| ed.as_str().to_string()),
-                class: RuleClass::C1.label().to_string(),
-                impact: RuleImpact::Medium.as_str().to_string(),
-                track: RuleTrackKind::Manifest.as_str().to_string(),
-                status: match status {
-                    RuleStatus::Stable => "stable",
-                    RuleStatus::Preview => "preview",
-                }
-                .to_string(),
-                default: pm.default.to_string(),
-                summary: pm.summary.to_string(),
-                clippy_lints: Vec::new(),
-            },
-        ));
-    }
-
-    for pt in PRECOMPUTED_TEXT_RULES {
-        let since = RustMinorVersion::new(pt.since.0, pt.since.1);
-        let edition = pt.edition.and_then(|s| s.parse::<RustEdition>().ok());
-        let Ok(status) = pt.status.parse::<RuleStatus>() else {
-            continue;
-        };
-        if !guideline_matches_filters(
-            filter,
-            since,
-            edition,
-            RuleClass::C1,
-            RuleImpact::Medium,
-            status,
-        ) {
-            continue;
-        }
-        rows.push((
-            since,
-            RuleImpact::Medium,
-            GuidelineRow {
-                id: pt.id.to_string(),
-                since: since.to_string(),
-                edition: edition.map(|ed| ed.as_str().to_string()),
-                class: RuleClass::C1.label().to_string(),
-                impact: RuleImpact::Medium.as_str().to_string(),
-                track: RuleTrackKind::Text.as_str().to_string(),
-                status: match status {
-                    RuleStatus::Stable => "stable",
-                    RuleStatus::Preview => "preview",
-                }
-                .to_string(),
-                default: pt.default.to_string(),
-                summary: pt.summary.to_string(),
-                clippy_lints: Vec::new(),
-            },
-        ));
-    }
-
+fn sort_guideline_rows(
+    mut rows: Vec<(RustMinorVersion, RuleImpact, GuidelineRow)>,
+) -> Vec<GuidelineRow> {
+    // Sort newest first, then highest impact, then alphabetically by ID (optimal for AI agent scanning).
     rows.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| b.1.cmp(&a.1))
@@ -233,122 +159,156 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
     rows.into_iter().map(|(_, _, r)| r).collect()
 }
 
+/// Zero-bundle fast path for `cargo modernize guidelines list`: reads precompiled `&'static`
+/// catalog tables directly without materializing `CatalogBundle::builtin()`.
+pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
+    let mut rows = Vec::new();
+
+    for pe in PRECOMPUTED_RULE_ENTRIES {
+        let since = RustMinorVersion::new(pe.derived_since.0, pe.derived_since.1);
+        let edition = pe
+            .derived_edition
+            .and_then(|s| s.parse::<RustEdition>().ok());
+        let (Ok(class), Ok(impact), Ok(status)) = (
+            pe.class.parse::<RuleClass>(),
+            pe.impact.parse::<RuleImpact>(),
+            pe.status.parse::<RuleStatus>(),
+        ) else {
+            continue;
+        };
+        push_matching_row(
+            &mut rows,
+            filter,
+            GuidelineRowInput {
+                id: pe.id,
+                since,
+                edition,
+                class,
+                impact,
+                track: pe.track,
+                status,
+                default: pe.default,
+                summary: pe.summary,
+            },
+            || {
+                pe.clippy_lints
+                    .iter()
+                    .map(|cl| cl.name.to_string())
+                    .collect()
+            },
+        );
+    }
+
+    for pm in PRECOMPUTED_MANIFEST_RULES {
+        let Ok(status) = pm.status.parse::<RuleStatus>() else {
+            continue;
+        };
+        push_matching_row(
+            &mut rows,
+            filter,
+            GuidelineRowInput {
+                id: pm.id,
+                since: RustMinorVersion::new(pm.since.0, pm.since.1),
+                edition: pm.edition.and_then(|s| s.parse::<RustEdition>().ok()),
+                class: RuleClass::C1,
+                impact: RuleImpact::Medium,
+                track: RuleTrackKind::Manifest.as_str(),
+                status,
+                default: pm.default,
+                summary: pm.summary,
+            },
+            Vec::new,
+        );
+    }
+
+    for pt in PRECOMPUTED_TEXT_RULES {
+        let Ok(status) = pt.status.parse::<RuleStatus>() else {
+            continue;
+        };
+        push_matching_row(
+            &mut rows,
+            filter,
+            GuidelineRowInput {
+                id: pt.id,
+                since: RustMinorVersion::new(pt.since.0, pt.since.1),
+                edition: pt.edition.and_then(|s| s.parse::<RustEdition>().ok()),
+                class: RuleClass::C1,
+                impact: RuleImpact::Medium,
+                track: RuleTrackKind::Text.as_str(),
+                status,
+                default: pt.default,
+                summary: pt.summary,
+            },
+            Vec::new,
+        );
+    }
+
+    sort_guideline_rows(rows)
+}
+
 /// Collects and deterministically sorts all matching guidelines across Rust (`C1 + C3 + C4`),
 /// `Cargo.toml` manifest, and text rule tracks.
 pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
-    let mut rows: Vec<(RustMinorVersion, RuleImpact, GuidelineRow)> = Vec::new();
+    let mut rows = Vec::new();
 
     for e in &catalog.entries {
-        if !guideline_matches_filters(filter, e.since, e.edition, e.class, e.impact, e.status) {
-            continue;
-        }
-        rows.push((
-            e.since,
-            e.impact,
-            GuidelineRow {
-                id: e.id.clone(),
-                since: e.since.to_string(),
-                edition: e.edition.map(|ed| ed.as_str().to_string()),
-                class: e.class.label().to_string(),
-                impact: e.impact.as_str().to_string(),
-                track: e.track.as_str().to_string(),
-                status: match e.status {
-                    RuleStatus::Stable => "stable",
-                    RuleStatus::Preview => "preview",
-                }
-                .to_string(),
-                default: match e.default {
-                    RuleDefault::On => "on",
-                    RuleDefault::Off => "off",
-                }
-                .to_string(),
-                summary: e.summary.clone(),
-                clippy_lints: e.clippy_lints.iter().map(|cl| cl.name.clone()).collect(),
+        push_matching_row(
+            &mut rows,
+            filter,
+            GuidelineRowInput {
+                id: &e.id,
+                since: e.since,
+                edition: e.edition,
+                class: e.class,
+                impact: e.impact,
+                track: e.track.as_str(),
+                status: e.status,
+                default: e.default.as_str(),
+                summary: &e.summary,
             },
-        ));
+            || e.clippy_lints.iter().map(|cl| cl.name.clone()).collect(),
+        );
     }
 
     for m in &catalog.manifest_rules {
-        if !guideline_matches_filters(
+        push_matching_row(
+            &mut rows,
             filter,
-            m.since,
-            m.edition,
-            RuleClass::C1,
-            RuleImpact::Medium,
-            m.status,
-        ) {
-            continue;
-        }
-        rows.push((
-            m.since,
-            RuleImpact::Medium,
-            GuidelineRow {
-                id: m.id.clone(),
-                since: m.since.to_string(),
-                edition: m.edition.map(|ed| ed.as_str().to_string()),
-                class: RuleClass::C1.label().to_string(),
-                impact: RuleImpact::Medium.as_str().to_string(),
-                track: RuleTrackKind::Manifest.as_str().to_string(),
-                status: match m.status {
-                    RuleStatus::Stable => "stable",
-                    RuleStatus::Preview => "preview",
-                }
-                .to_string(),
-                default: match m.default {
-                    RuleDefault::On => "on",
-                    RuleDefault::Off => "off",
-                }
-                .to_string(),
-                summary: m.summary.clone(),
-                clippy_lints: Vec::new(),
+            GuidelineRowInput {
+                id: &m.id,
+                since: m.since,
+                edition: m.edition,
+                class: RuleClass::C1,
+                impact: RuleImpact::Medium,
+                track: RuleTrackKind::Manifest.as_str(),
+                status: m.status,
+                default: m.default.as_str(),
+                summary: &m.summary,
             },
-        ));
+            Vec::new,
+        );
     }
 
     for t in &catalog.text_rules {
-        if !guideline_matches_filters(
+        push_matching_row(
+            &mut rows,
             filter,
-            t.spec.since,
-            t.spec.edition,
-            RuleClass::C1,
-            RuleImpact::Medium,
-            t.spec.status,
-        ) {
-            continue;
-        }
-        rows.push((
-            t.spec.since,
-            RuleImpact::Medium,
-            GuidelineRow {
-                id: t.spec.id.clone(),
-                since: t.spec.since.to_string(),
-                edition: t.spec.edition.map(|ed| ed.as_str().to_string()),
-                class: RuleClass::C1.label().to_string(),
-                impact: RuleImpact::Medium.as_str().to_string(),
-                track: RuleTrackKind::Text.as_str().to_string(),
-                status: match t.spec.status {
-                    RuleStatus::Stable => "stable",
-                    RuleStatus::Preview => "preview",
-                }
-                .to_string(),
-                default: match t.spec.default {
-                    RuleDefault::On => "on",
-                    RuleDefault::Off => "off",
-                }
-                .to_string(),
-                summary: t.spec.summary.clone(),
-                clippy_lints: Vec::new(),
+            GuidelineRowInput {
+                id: &t.spec.id,
+                since: t.spec.since,
+                edition: t.spec.edition,
+                class: RuleClass::C1,
+                impact: RuleImpact::Medium,
+                track: RuleTrackKind::Text.as_str(),
+                status: t.spec.status,
+                default: t.spec.default.as_str(),
+                summary: &t.spec.summary,
             },
-        ));
+            Vec::new,
+        );
     }
 
-    // Sort newest first, then highest impact, then alphabetically by ID (optimal for AI agent scanning).
-    rows.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.id.cmp(&b.2.id))
-    });
-    rows.into_iter().map(|(_, _, r)| r).collect()
+    sort_guideline_rows(rows)
 }
 
 /// Renders an ultra-compact 1-line-per-rule index for tight AI agent context budgets.

@@ -190,6 +190,15 @@ pub enum Confidence {
     Check,
 }
 
+impl Confidence {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Check => "check",
+        }
+    }
+}
+
 impl FromStr for Confidence {
     type Err = String;
 
@@ -207,6 +216,15 @@ impl FromStr for Confidence {
 pub enum RuleStatus {
     Preview,
     Stable,
+}
+
+impl RuleStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Preview => "preview",
+            Self::Stable => "stable",
+        }
+    }
 }
 
 impl FromStr for RuleStatus {
@@ -229,6 +247,15 @@ pub enum RuleDefault {
     #[default]
     On,
     Off,
+}
+
+impl RuleDefault {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
 }
 
 impl FromStr for RuleDefault {
@@ -254,6 +281,16 @@ pub enum SemverImpact {
     Commitment,
 }
 
+impl SemverImpact {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Breaking => "breaking",
+            Self::Commitment => "commitment",
+        }
+    }
+}
+
 impl FromStr for SemverImpact {
     type Err = String;
 
@@ -274,6 +311,15 @@ pub enum VerifiedBy {
     Reading,
 }
 
+impl VerifiedBy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Reading => "reading",
+        }
+    }
+}
+
 impl FromStr for VerifiedBy {
     type Err = String;
 
@@ -291,6 +337,15 @@ impl FromStr for VerifiedBy {
 pub enum ClippyRelation {
     SameFix,
     Risk,
+}
+
+impl ClippyRelation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SameFix => "same-fix",
+            Self::Risk => "risk",
+        }
+    }
 }
 
 impl FromStr for ClippyRelation {
