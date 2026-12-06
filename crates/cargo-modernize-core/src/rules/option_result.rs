@@ -2,10 +2,10 @@
 
 use super::{DispatchHints, KindGreenGate};
 use crate::engine::subtree_has_escaping_control_flow;
-use crate::preds::{Tri, extract_binding_ident_str, same_pure_expr};
+use crate::preds::{Tri, extract_binding_ident_str};
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, is_option_variant_path,
+    DetectorFilter, RuleCtx, RuleSpec, check_conditional_pop_or_take, is_option_variant_path,
     is_option_variant_path_syntactic, is_result_variant_path, pat_introduces_ident,
 };
 use crate::scope::extract_path_segments;
@@ -628,31 +628,44 @@ fn classify_default_supplier(
     None
 }
 
-fn is_unambiguous_empty_str_or_slice(arg: &SyntaxNode) -> bool {
-    let a = ast_utils::peel_parens(arg);
-    // Check string literals via their unescaped value so `" "` (single space) is NEVER treated as `""`!
-    if let Some(s) = crate::syntax_adapter::parse_string_literal_value(&a) {
-        return s.is_empty();
-    }
-    // Check `&[]` and `&[][..]` structurally without stripping whitespace inside literals.
-    if a.kind() == SyntaxKind::REF_EXPR
-        && !a
+fn is_empty_array_expr(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::ARRAY_EXPR
+        && !node
             .children_with_tokens()
-            .any(|e| matches!(e.kind(), SyntaxKind::MUT_KW | SyntaxKind::RAW_KW))
-        && let Some(inner) = a.last_child()
-    {
-        let inner = ast_utils::peel_parens(&inner);
-        if is_empty_array_expr(&inner) {
-            return true;
+            .any(|el| el.kind() == SyntaxKind::SEMICOLON)
+        && node.children().all(|c| !ast::Expr::can_cast(c.kind()))
+}
+
+fn is_empty_slice_ref(e: &SyntaxNode, want_mut: bool) -> bool {
+    if e.kind() != SyntaxKind::REF_EXPR {
+        return false;
+    }
+    let mut has_mut = false;
+    for el in e.children_with_tokens() {
+        match el.kind() {
+            SyntaxKind::RAW_KW => return false,
+            SyntaxKind::MUT_KW => has_mut = true,
+            _ => {}
         }
-        if inner.kind() == SyntaxKind::INDEX_EXPR {
-            let mut exprs = inner.children().filter(|c| ast::Expr::can_cast(c.kind()));
-            if let (Some(base), Some(idx)) = (exprs.next(), exprs.next())
-                && is_empty_array_expr(&ast_utils::peel_parens(&base))
-                && ast_utils::peel_parens(&idx).kind() == SyntaxKind::RANGE_EXPR
-                && ast_utils::peel_parens(&idx)
-                    .children()
-                    .all(|c| !ast::Expr::can_cast(c.kind()))
+    }
+    if has_mut != want_mut {
+        return false;
+    }
+    let Some(inner) = e.last_child() else {
+        return false;
+    };
+    let inner = ast_utils::peel_parens(&inner);
+    if is_empty_array_expr(&inner) {
+        return true;
+    }
+    if inner.kind() == SyntaxKind::INDEX_EXPR {
+        let mut exprs = inner.children().filter(|c| ast::Expr::can_cast(c.kind()));
+        if let (Some(base), Some(idx)) = (exprs.next(), exprs.next())
+            && is_empty_array_expr(&ast_utils::peel_parens(&base))
+        {
+            let idx = ast_utils::peel_parens(&idx);
+            if idx.kind() == SyntaxKind::RANGE_EXPR
+                && idx.children().all(|c| !ast::Expr::can_cast(c.kind()))
             {
                 return true;
             }
@@ -661,8 +674,64 @@ fn is_unambiguous_empty_str_or_slice(arg: &SyntaxNode) -> bool {
     false
 }
 
-fn is_empty_array_expr(node: &SyntaxNode) -> bool {
-    node.kind() == SyntaxKind::ARRAY_EXPR && node.children().all(|c| !ast::Expr::can_cast(c.kind()))
+fn is_unambiguous_empty_str_or_slice(arg: &SyntaxNode) -> bool {
+    let a = ast_utils::peel_parens(arg);
+    // Check string literals via their unescaped value so `" "` (single space) is NEVER treated as `""`!
+    if let Some(s) = crate::syntax_adapter::parse_string_literal_value(&a) {
+        return s.is_empty();
+    }
+    is_empty_slice_ref(&a, false)
+}
+
+fn emit_map_or_default(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    recv: &SyntaxNode,
+    mapper: &SyntaxNode,
+    via_ufcs: bool,
+    downgrade_note: Option<&'static str>,
+) {
+    let target_indent = ctx.line_indent(n);
+    let repl = format!(
+        "{}.map_or_default({})",
+        sugg::recv(recv),
+        sugg::reindent_node(mapper, target_indent, ctx)
+    );
+    let mut em = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .via_ufcs(via_ufcs)
+        .preserved_holes(vec![recv.text_range(), mapper.text_range()]);
+    if let Some(note) = downgrade_note {
+        em = em.downgrade_to_check(note);
+    }
+    let _ = em;
+}
+
+impl DefaultSupplierKind {
+    const fn map_or_default_note(self) -> Option<&'static str> {
+        match self {
+            Self::TraitDefault => None,
+            Self::TypeQualifiedDefault => Some(
+                "verify `<T>::default` delegates to `Default::default` and return type remains inferred",
+            ),
+            Self::StdEmptyNew => {
+                Some("verify return type inference does not rely on explicit empty constructor")
+            }
+        }
+    }
+
+    const fn get_or_insert_default_note(self) -> Option<&'static str> {
+        match self {
+            Self::TraitDefault => None,
+            Self::TypeQualifiedDefault => Some(
+                "verify `<T>::default` delegates to `Default::default` and receiver is `Option<T>`",
+            ),
+            Self::StdEmptyNew => Some(
+                "verify receiver is `Option<T>` and type inference does not rely on explicit empty constructor",
+            ),
+        }
+    }
 }
 
 fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -679,16 +748,7 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if map_args.len() != 1 {
             return;
         }
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.map_or_default({})",
-            sugg::recv(&inner_recv),
-            sugg::reindent_node(&map_args[0], target_indent, ctx)
-        );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .via_ufcs(via_ufcs)
-            .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
+        emit_map_or_default(n, ctx, &inner_recv, &map_args[0], via_ufcs, None);
     } else if m_name == "unwrap_or_else" && args.len() == 1 {
         let Some(kind) = classify_default_supplier(&args[0], ctx, true) else {
             return;
@@ -701,31 +761,14 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if map_args.len() != 1 {
             return;
         }
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.map_or_default({})",
-            sugg::recv(&inner_recv),
-            sugg::reindent_node(&map_args[0], target_indent, ctx)
+        emit_map_or_default(
+            n,
+            ctx,
+            &inner_recv,
+            &map_args[0],
+            via_ufcs,
+            kind.map_or_default_note(),
         );
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .via_ufcs(via_ufcs)
-            .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
-        match kind {
-            DefaultSupplierKind::TraitDefault => {}
-            DefaultSupplierKind::TypeQualifiedDefault => {
-                em = em.downgrade_to_check(
-                    "verify `<T>::default` delegates to `Default::default` and return type remains inferred",
-                );
-            }
-            DefaultSupplierKind::StdEmptyNew => {
-                em = em.downgrade_to_check(
-                    "verify return type inference does not rely on explicit empty constructor",
-                );
-            }
-        }
-        let _ = em;
     } else if m_name == "map_or_else" && args.len() == 2 {
         let Some(kind) = classify_default_supplier(&args[0], ctx, true) else {
             ctx.reject(
@@ -734,30 +777,7 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             );
             return;
         };
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.map_or_default({})",
-            sugg::recv(&recv),
-            sugg::reindent_node(&args[1], target_indent, ctx)
-        );
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
-        match kind {
-            DefaultSupplierKind::TraitDefault => {}
-            DefaultSupplierKind::TypeQualifiedDefault => {
-                em = em.downgrade_to_check(
-                    "verify `<T>::default` delegates to `Default::default` and return type remains inferred",
-                );
-            }
-            DefaultSupplierKind::StdEmptyNew => {
-                em = em.downgrade_to_check(
-                    "verify return type inference does not rely on explicit empty constructor",
-                );
-            }
-        }
-        let _ = em;
+        emit_map_or_default(n, ctx, &recv, &args[1], false, kind.map_or_default_note());
     } else if m_name == "map_or" && args.len() == 2 && is_unambiguous_empty_str_or_slice(&args[0]) {
         // Avoid overlapping with `option-as-slice` (`opt.as_ref().map_or(&[][..], core::slice::from_ref)`).
         if ast_utils::peel_parens(&args[1])
@@ -767,18 +787,14 @@ fn check_map_or_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         {
             return;
         }
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.map_or_default({})",
-            sugg::recv(&recv),
-            sugg::reindent_node(&args[1], target_indent, ctx)
+        emit_map_or_default(
+            n,
+            ctx,
+            &recv,
+            &args[1],
+            false,
+            Some("verify receiver is `Option`/`Result` and return type implements `Default`"),
         );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .downgrade_to_check(
-                "verify receiver is `Option`/`Result` and return type implements `Default`",
-            )
-            .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
     }
 }
 
@@ -798,87 +814,7 @@ pub(crate) const OPTION_TAKE_IF: RuleSpec = RuleSpec {
 };
 
 fn check_option_take_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
-        return;
-    };
-    if super::is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
-    let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
-        if_expr.condition(),
-        if_expr.then_branch(),
-        if_expr.else_branch(),
-    ) else {
-        return;
-    };
-    let Some((as_ref_call, _, c_args)) =
-        ast_utils::match_method_call_if_name(cond.syntax(), &["is_some_and"])
-    else {
-        return;
-    };
-    if c_args.len() != 1 {
-        return;
-    }
-    let Some((opt_recv, _, a_args)) =
-        ast_utils::match_method_call_if_name(&as_ref_call, &["as_ref"])
-    else {
-        return;
-    };
-    if !a_args.is_empty() {
-        return;
-    }
-    let then_inner = ast_utils::peel_blocks_and_parens(then_b.syntax());
-    let Some((take_recv, _, t_args)) = ast_utils::match_method_call_if_name(&then_inner, &["take"])
-    else {
-        return;
-    };
-    if !t_args.is_empty() || !same_pure_expr(&opt_recv, &take_recv) {
-        return;
-    }
-    if !ast_utils::path_eq_segments(
-        &ast_utils::peel_blocks_and_parens(else_b.syntax()),
-        &["None"],
-    ) {
-        return;
-    }
-    if ctx.is_unshadowed_prelude("None", n) == Tri::No {
-        return;
-    }
-    if crate::rules::pred_captures_receiver_ident(&c_args[0], &opt_recv) {
-        ctx.reject(
-            n,
-            "predicate captures the receiver, which would cause a conflicting mutable borrow (E0502) in `Option::take_if`",
-        );
-        return;
-    }
-    let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
-        ctx.reject(
-            n,
-            "predicate pattern/type expects `&T` and is incompatible with `Option::take_if`'s `&mut T` parameter",
-        );
-        return;
-    };
-    if adapted_pred.may_change_ref_dispatch {
-        ctx.emit(ast_utils::non_attr_range(n), None)
-            .downgrade_to_check(
-                "predicate parameter changes from `&T` to `&mut T`; verify no distinct `&mut T` trait impl changes dispatch before rewriting to `Option::take_if`",
-            )
-            .verified_by(VerifiedBy::Reading)
-            .preserved_holes(vec![opt_recv.text_range(), c_args[0].text_range()]);
-        return;
-    }
-    let repl = format!(
-        "{}.take_if({})",
-        sugg::recv(&opt_recv),
-        adapted_pred.rendered
-    );
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-        .verified_by(VerifiedBy::Build)
-        .preserved_holes(vec![opt_recv.text_range(), c_args[0].text_range()]);
+    check_conditional_pop_or_take(n, ctx, &[("as_ref", "take", "take_if")], "Option");
 }
 
 // ============================================================================
@@ -896,72 +832,64 @@ pub(crate) const OPTION_IS_NONE_OR: RuleSpec = RuleSpec {
     check: check_option_is_none_or,
 };
 
+/// Matches either `recv.map_or(<bool_lit>, pred)` or `recv.map(pred).unwrap_or(<bool_lit>)`
+/// (including UFCS `Option::map(recv, pred).unwrap_or(<bool_lit>)`).
+fn match_map_or_bool_combinator(
+    n: &SyntaxNode,
+    bool_lit: &str,
+    peel_blocks: bool,
+) -> Option<(SyntaxNode, SyntaxNode, bool)> {
+    let (recv, m, args) = ast_utils::match_method_call(n)?;
+    let matches_bool = |arg: &SyntaxNode| {
+        let peeled = if peel_blocks {
+            ast_utils::peel_blocks_and_parens(arg)
+        } else {
+            ast_utils::peel_parens(arg)
+        };
+        peeled.text() == bool_lit
+    };
+    match strip_raw_ident(m.text()) {
+        "map_or" if args.len() == 2 && matches_bool(&args[0]) => {
+            Some((recv, args.into_iter().nth(1)?, false))
+        }
+        "unwrap_or" if args.len() == 1 && matches_bool(&args[0]) => {
+            let (inner_recv, map_args, via_ufcs, _) =
+                ast_utils::match_method_or_ufcs(&recv, "map")?;
+            if map_args.len() != 1 {
+                return None;
+            }
+            Some((inner_recv, map_args.into_iter().next()?, via_ufcs))
+        }
+        _ => None,
+    }
+}
+
 fn check_option_is_none_or(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+    let Some((target_recv, pred, via_ufcs)) = match_map_or_bool_combinator(n, "true", true) else {
         return;
     };
-    let m_name = strip_raw_ident(m.text());
-    if m_name == "map_or"
-        && args.len() == 2
-        && ast_utils::peel_blocks_and_parens(&args[0]).text() == "true"
-    {
-        if is_known_std_result_expr(&recv, ctx) {
-            ctx.reject(
-                n,
-                "receiver appears to be `Result<T, E>`, which has no `is_err_or` equivalent in std",
-            );
-            return;
-        }
-        let is_opt = is_known_std_option_expr(&recv, ctx);
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.is_none_or({})",
-            sugg::recv(&recv),
-            sugg::reindent_node(&args[1], target_indent, ctx)
+    if is_known_std_result_expr(&target_recv, ctx) {
+        ctx.reject(
+            n,
+            "receiver appears to be `Result<T, E>`, which has no `is_err_or` equivalent in std",
         );
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
-        if !is_opt {
-            em = em.downgrade_to_check(
-                "receiver type is unknown without rustc: verify it is `Option<T>` (`Result<T, E>` has no `is_none_or` equivalent in std)",
-            );
-        }
-        let _ = em;
-    } else if m_name == "unwrap_or"
-        && args.len() == 1
-        && ast_utils::peel_blocks_and_parens(&args[0]).text() == "true"
-        && let Some((inner_recv, map_args, via_ufcs, _)) =
-            ast_utils::match_method_or_ufcs(&recv, "map")
-        && map_args.len() == 1
-    {
-        if is_known_std_result_expr(&inner_recv, ctx) {
-            ctx.reject(
-                n,
-                "receiver appears to be `Result<T, E>`, which has no `is_err_or` equivalent in std",
-            );
-            return;
-        }
-        let is_opt = is_known_std_option_expr(&inner_recv, ctx);
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.is_none_or({})",
-            sugg::recv(&inner_recv),
-            sugg::reindent_node(&map_args[0], target_indent, ctx)
-        );
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .via_ufcs(via_ufcs)
-            .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
-        if !is_opt {
-            em = em.downgrade_to_check(
-                "receiver type is unknown without rustc: verify it is `Option<T>` (`Result<T, E>` has no `is_none_or` equivalent in std)",
-            );
-        }
-        let _ = em;
+        return;
     }
+    let is_opt = is_known_std_option_expr(&target_recv, ctx);
+    let target_indent = ctx.line_indent(n);
+    let repl = format!(
+        "{}.is_none_or({})",
+        sugg::recv(&target_recv),
+        sugg::reindent_node(&pred, target_indent, ctx)
+    );
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .via_ufcs(via_ufcs)
+        .preserved_holes(vec![target_recv.text_range(), pred.text_range()])
+        .downgrade_if(
+            !is_opt,
+            "receiver type is unknown without rustc: verify it is `Option<T>` (`Result<T, E>` has no `is_none_or` equivalent in std)",
+        );
 }
 
 // ============================================================================
@@ -980,62 +908,37 @@ pub(crate) const OPTION_IS_SOME_AND: RuleSpec = RuleSpec {
 };
 
 fn check_option_is_some_and(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+    let Some((target_recv, pred, via_ufcs)) = match_map_or_bool_combinator(n, "false", false)
+    else {
         return;
     };
-    let m_name = strip_raw_ident(m.text());
-    if m_name == "map_or" && args.len() == 2 && ast_utils::peel_parens(&args[0]).text() == "false" {
-        let is_res = is_known_std_result_expr(&recv, ctx);
-        let is_opt = !is_res && is_known_std_option_expr(&recv, ctx);
-        let method = if is_res { "is_ok_and" } else { "is_some_and" };
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.{method}({})",
-            sugg::recv(&recv),
-            sugg::reindent_node(&args[1], target_indent, ctx)
-        );
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![recv.text_range(), args[1].text_range()]);
-        if is_res {
-            em = em.downgrade_to_check("verify receiver is `Result<T, E>` for `is_ok_and`");
-        } else if !is_opt {
-            em = em.downgrade_to_check(
-                "receiver type is unknown without rustc: verify it is `Option<T>` (use `Result::is_ok_and` for `Result<T, E>`)",
-            );
-        }
-        let _ = em;
-    } else if m_name == "unwrap_or"
-        && args.len() == 1
-        && ast_utils::peel_parens(&args[0]).text() == "false"
-        && let Some((inner_recv, map_args, via_ufcs, _)) =
-            ast_utils::match_method_or_ufcs(&recv, "map")
-        && map_args.len() == 1
-    {
-        let is_res = is_known_std_result_expr(&inner_recv, ctx);
-        let is_opt = !is_res && is_known_std_option_expr(&inner_recv, ctx);
-        let method = if is_res { "is_ok_and" } else { "is_some_and" };
-        let target_indent = ctx.line_indent(n);
-        let repl = format!(
-            "{}.{method}({})",
-            sugg::recv(&inner_recv),
-            sugg::reindent_node(&map_args[0], target_indent, ctx)
-        );
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .via_ufcs(via_ufcs)
-            .preserved_holes(vec![inner_recv.text_range(), map_args[0].text_range()]);
-        if is_res {
-            em = em.downgrade_to_check("verify receiver is `Result<T, E>` for `is_ok_and`");
-        } else if !is_opt {
-            em = em.downgrade_to_check(
-                "receiver type is unknown without rustc: verify it is `Option<T>` (use `Result::is_ok_and` for `Result<T, E>`)",
-            );
-        }
-        let _ = em;
+    let is_res = is_known_std_result_expr(&target_recv, ctx);
+    let is_opt = !is_res && is_known_std_option_expr(&target_recv, ctx);
+    let method = if is_res { "is_ok_and" } else { "is_some_and" };
+    let target_indent = ctx.line_indent(n);
+    let repl = format!(
+        "{}.{method}({})",
+        sugg::recv(&target_recv),
+        sugg::reindent_node(&pred, target_indent, ctx)
+    );
+    let note = if is_res {
+        Some("verify receiver is `Result<T, E>` for `is_ok_and`")
+    } else if !is_opt {
+        Some(
+            "receiver type is unknown without rustc: verify it is `Option<T>` (use `Result::is_ok_and` for `Result<T, E>`)",
+        )
+    } else {
+        None
+    };
+    let mut em = ctx
+        .emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .via_ufcs(via_ufcs)
+        .preserved_holes(vec![target_recv.text_range(), pred.text_range()]);
+    if let Some(note) = note {
+        em = em.downgrade_to_check(note);
     }
+    let _ = em;
 }
 
 // ============================================================================
@@ -1072,18 +975,8 @@ fn check_option_get_or_insert_default(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![recv.text_range()]);
-    match kind {
-        DefaultSupplierKind::TraitDefault => {}
-        DefaultSupplierKind::TypeQualifiedDefault => {
-            em = em.downgrade_to_check(
-                "verify `<T>::default` delegates to `Default::default` and receiver is `Option<T>`",
-            );
-        }
-        DefaultSupplierKind::StdEmptyNew => {
-            em = em.downgrade_to_check(
-                "verify receiver is `Option<T>` and type inference does not rely on explicit empty constructor",
-            );
-        }
+    if let Some(note) = kind.get_or_insert_default_note() {
+        em = em.downgrade_to_check(note);
     }
     let _ = em;
 }
@@ -1115,40 +1008,7 @@ fn slice_from_fn_kind(node: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<bool> {
 }
 
 fn is_empty_slice_expr(expr: &SyntaxNode, want_mut: bool) -> bool {
-    let e = ast_utils::peel_blocks_and_parens(expr);
-    if e.kind() != SyntaxKind::REF_EXPR {
-        return false;
-    }
-    let has_mut = e
-        .children_with_tokens()
-        .any(|el| el.kind() == SyntaxKind::MUT_KW);
-    if has_mut != want_mut {
-        return false;
-    }
-    let Some(inner) = e.last_child() else {
-        return false;
-    };
-    let inner = ast_utils::peel_parens(&inner);
-    let is_empty_array = |arr: &SyntaxNode| -> bool {
-        arr.kind() == SyntaxKind::ARRAY_EXPR
-            && !arr
-                .children_with_tokens()
-                .any(|el| el.kind() == SyntaxKind::SEMICOLON)
-            && !arr.children().any(|c| ast::Expr::can_cast(c.kind()))
-    };
-    if is_empty_array(&inner) {
-        return true;
-    }
-    if inner.kind() == SyntaxKind::INDEX_EXPR
-        && let Some(arr) = inner.first_child()
-        && let Some(idx) = inner.last_child()
-        && is_empty_array(&arr)
-        && idx.kind() == SyntaxKind::RANGE_EXPR
-        && !idx.children().any(|c| ast::Expr::can_cast(c.kind()))
-    {
-        return true;
-    }
-    false
+    is_empty_slice_ref(&ast_utils::peel_blocks_and_parens(expr), want_mut)
 }
 
 fn is_slice_from_mapper(arg: &SyntaxNode, want_mut: bool, ctx: &RuleCtx<'_>) -> bool {

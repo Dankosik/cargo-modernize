@@ -6,7 +6,8 @@ use crate::inventory::RustMinorVersion;
 use crate::preds::{Tri, is_place_expr, is_pure_value_expr, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused, removed_import_from_path,
+    DetectorFilter, ModuleReexportMigration, RuleCtx, RuleSpec, check_module_reexport_migration,
+    import_may_become_unused, removed_import_from_path,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
@@ -991,118 +992,22 @@ const C_FFI_TYPE_NAMES: &[&str] = &[
 ];
 
 fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some(ffi_prefix) = sugg::qualify_core_prefer(ctx, n, "core::ffi", "std::ffi") else {
+    let Some(target_prefix) = sugg::qualify_core_prefer(ctx, n, "core::ffi", "std::ffi") else {
         return;
     };
-    let match_prefix = |p: &ast::Path| -> Option<(bool, SyntaxNode, TextRange, Option<String>)> {
-        let (leading, segs) = extract_path_segments(p.syntax())?;
-        match segs.as_slice() {
-            [a, b, c] if a == "std" && b == "os" && c == "raw" => {
-                Some((leading, p.syntax().clone(), p.syntax().text_range(), None))
-            }
-            [a, b, c, item] if a == "std" && b == "os" && c == "raw" => {
-                let q = p.qualifier()?;
-                Some((
-                    leading,
-                    q.syntax().clone(),
-                    q.syntax().text_range(),
-                    Some(item.clone()),
-                ))
-            }
-            _ => None,
-        }
-    };
-
-    if let Some(path) = ast::Path::cast(n.clone()) {
-        if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
-            return;
-        }
-        if let Some((_leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
-            && C_FFI_TYPE_NAMES.contains(&item.as_str())
-        {
-            let source_res = ctx.resolves_to(&prefix_node, &["std::os::raw"]);
-            if source_res == Tri::No {
-                ctx.reject(n, "`std::os::raw` is shadowed in scope");
-                return;
-            }
-            let mut eb = ctx
-                .emit(qual_range, Some(ffi_prefix))
-                .replacement_kind(ReplacementKind::Path);
-            if source_res != Tri::Yes {
-                eb = eb
-                    .downgrade_to_check(
-                        "opaque glob import in scope; verify `std::os::raw` is not shadowed",
-                    )
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
-        }
-        return;
-    }
-
-    let Some(ut) = ast::UseTree::cast(n.clone()) else {
-        return;
-    };
-    let Some(path) = ut.path() else { return };
-    let Some((_leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
-        return;
-    };
-    let source_res = ctx.resolves_to(&prefix_node, &["std::os::raw"]);
-    if source_res == Tri::No {
-        ctx.reject(n, "`std::os::raw` is shadowed in scope");
-        return;
-    }
-
-    if let Some(leaf) = leaf_opt {
-        if ut.use_tree_list().is_none()
-            && ut.star_token().is_none()
-            && C_FFI_TYPE_NAMES.contains(&leaf.as_str())
-        {
-            let mut eb = ctx
-                .emit(prefix_range, Some(ffi_prefix))
-                .replacement_kind(ReplacementKind::Path);
-            if source_res != Tri::Yes {
-                eb = eb
-                    .downgrade_to_check(
-                        "opaque glob import in scope; verify `std::os::raw` is not shadowed",
-                    )
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
-        }
-    } else if let Some(list) = ut.use_tree_list() {
-        let mut saw_any = false;
-        let all_valid = list.use_trees().all(|sub| {
-            saw_any = true;
-            sub.use_tree_list().is_none()
-                && sub.star_token().is_none()
-                && sub
-                    .path()
-                    .and_then(|sp| extract_path_segments(sp.syntax()))
-                    .is_some_and(|(lc, s)| {
-                        !lc && s.len() == 1 && C_FFI_TYPE_NAMES.contains(&s[0].as_str())
-                    })
-        });
-        if saw_any && all_valid {
-            let mut eb = ctx
-                .emit(prefix_range, Some(ffi_prefix))
-                .replacement_kind(ReplacementKind::Path);
-            if source_res != Tri::Yes {
-                eb = eb
-                    .downgrade_to_check(
-                        "opaque glob import in scope; verify `std::os::raw` is not shadowed",
-                    )
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
-        }
-    } else if ut.star_token().is_some() {
-        ctx.emit(prefix_range, Some(ffi_prefix))
-            .replacement_kind(ReplacementKind::Path)
-            .downgrade_to_check(
+    check_module_reexport_migration(
+        n,
+        ctx,
+        &ModuleReexportMigration {
+            source_segs: ["std", "os", "raw"],
+            source_path: "std::os::raw",
+            target_prefix,
+            items: C_FFI_TYPE_NAMES,
+            glob_downgrade_note: Some(
                 "`core::ffi::*` also exports `CStr`/`FromBytesWithNulError`; check for name clashes",
-            );
-    }
+            ),
+        },
+    );
 }
 
 // ============================================================================

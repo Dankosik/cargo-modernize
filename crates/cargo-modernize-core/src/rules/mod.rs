@@ -19,14 +19,16 @@ mod tests;
 
 use crate::context::{FileContext, NodeEffectiveContext, TargetKind};
 use crate::engine::CoordMapper;
-use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node, extract_binding_ident_str};
+use crate::preds::{
+    PredEvalContext, Tri, eval_resolves_to_node, extract_binding_ident_str, same_pure_expr,
+};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
     ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, lookup_prelude_item,
     summarize_source_file_scopes,
 };
-use crate::sugg::ReplacementKind;
+use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
@@ -1679,6 +1681,222 @@ pub(crate) fn is_result_variant_path(path: &SyntaxNode, variant: &str, ctx: &Rul
     }
     ast_utils::path_eq_segments(path, &["core", "result", "Result", variant])
         || ast_utils::path_eq_segments(path, &["std", "result", "Result", variant])
+}
+
+/// Specification for migrating paths and `use` trees from a deprecated stdlib module prefix
+/// (e.g. `std::os::raw` -> `core::ffi`, `std::collections::hash_map` -> `std::hash`).
+pub(crate) struct ModuleReexportMigration<'a> {
+    pub source_segs: [&'a str; 3],
+    pub source_path: &'a str,
+    pub target_prefix: String,
+    pub items: &'a [&'a str],
+    pub glob_downgrade_note: Option<&'static str>,
+}
+
+/// Shared detector for migrating 3-segment module paths and `use` trees (`core-ffi-c-types` and
+/// `std-hash-exports`).
+pub(crate) fn check_module_reexport_migration(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    spec: &ModuleReexportMigration<'_>,
+) {
+    let match_prefix = |p: &ast::Path| -> Option<(SyntaxNode, TextRange, Option<String>)> {
+        let (_leading, segs) = extract_path_segments(p.syntax())?;
+        match segs.as_slice() {
+            [a, b, c]
+                if a == spec.source_segs[0]
+                    && b == spec.source_segs[1]
+                    && c == spec.source_segs[2] =>
+            {
+                Some((p.syntax().clone(), p.syntax().text_range(), None))
+            }
+            [a, b, c, item]
+                if a == spec.source_segs[0]
+                    && b == spec.source_segs[1]
+                    && c == spec.source_segs[2] =>
+            {
+                let q = p.qualifier()?;
+                Some((
+                    q.syntax().clone(),
+                    q.syntax().text_range(),
+                    Some(item.clone()),
+                ))
+            }
+            _ => None,
+        }
+    };
+    let emit_migrated = |ctx: &mut RuleCtx<'_>, range: TextRange, source_res: Tri| {
+        let mut eb = ctx
+            .emit(range, Some(spec.target_prefix.clone()))
+            .replacement_kind(ReplacementKind::Path);
+        if source_res != Tri::Yes {
+            eb = eb
+                .downgrade_to_check(format!(
+                    "opaque glob import in scope; verify `{}` is not shadowed",
+                    spec.source_path
+                ))
+                .verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
+    };
+
+    if let Some(path) = ast::Path::cast(n.clone()) {
+        if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
+            return;
+        }
+        if let Some((prefix_node, qual_range, Some(item))) = match_prefix(&path)
+            && spec.items.contains(&item.as_str())
+        {
+            let source_res = ctx.resolves_to(&prefix_node, &[spec.source_path]);
+            if source_res == Tri::No {
+                ctx.reject(n, format!("`{}` is shadowed in scope", spec.source_path));
+                return;
+            }
+            emit_migrated(ctx, qual_range, source_res);
+        }
+        return;
+    }
+
+    let Some(ut) = ast::UseTree::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = ut.path() else { return };
+    let Some((prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
+        return;
+    };
+    let source_res = ctx.resolves_to(&prefix_node, &[spec.source_path]);
+    if source_res == Tri::No {
+        ctx.reject(n, format!("`{}` is shadowed in scope", spec.source_path));
+        return;
+    }
+
+    if let Some(leaf) = leaf_opt {
+        if ut.use_tree_list().is_none()
+            && ut.star_token().is_none()
+            && spec.items.contains(&leaf.as_str())
+        {
+            emit_migrated(ctx, prefix_range, source_res);
+        }
+    } else if let Some(list) = ut.use_tree_list() {
+        let mut saw_any = false;
+        let all_valid = list.use_trees().all(|sub| {
+            saw_any = true;
+            sub.use_tree_list().is_none()
+                && sub.star_token().is_none()
+                && sub
+                    .path()
+                    .and_then(|sp| extract_path_segments(sp.syntax()))
+                    .is_some_and(|(lc, s)| {
+                        !lc && s.len() == 1 && spec.items.contains(&s[0].as_str())
+                    })
+        });
+        if saw_any && all_valid {
+            emit_migrated(ctx, prefix_range, source_res);
+        }
+    } else if ut.star_token().is_some()
+        && let Some(glob_note) = spec.glob_downgrade_note
+    {
+        ctx.emit(prefix_range, Some(spec.target_prefix.clone()))
+            .replacement_kind(ReplacementKind::Path)
+            .downgrade_to_check(glob_note);
+    }
+}
+
+/// Shared detector for `if recv.<peek>().is_some_and(pred) { recv.<pop>() } else { None }`
+/// (`option-take-if`, `vec-pop-if`, and `vec-deque-pop-if`).
+pub(crate) fn check_conditional_pop_or_take(
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+    variants: &[(&str, &str, &str)],
+    type_label: &str,
+) {
+    let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
+        return;
+    };
+    if is_else_if_branch(n) {
+        ctx.reject(
+            n,
+            "cannot replace an `else if` branch with a bare expression",
+        );
+        return;
+    }
+    let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
+        if_expr.condition(),
+        if_expr.then_branch(),
+        if_expr.else_branch(),
+    ) else {
+        return;
+    };
+    let Some((peek_call, _, c_args)) =
+        ast_utils::match_method_call_if_name(cond.syntax(), &["is_some_and"])
+    else {
+        return;
+    };
+    if c_args.len() != 1 {
+        return;
+    }
+    let Some((v_recv, lm, l_args)) = ast_utils::match_method_call(&peek_call) else {
+        return;
+    };
+    if !l_args.is_empty() {
+        return;
+    }
+    let peek_name = strip_raw_ident(lm.text());
+    let then_inner = ast_utils::peel_blocks_and_parens(then_b.syntax());
+    let Some((pop_recv, pm, p_args)) = ast_utils::match_method_call(&then_inner) else {
+        return;
+    };
+    if !p_args.is_empty() || !same_pure_expr(&v_recv, &pop_recv) {
+        return;
+    }
+    let pop_name = strip_raw_ident(pm.text());
+    let Some((_, _, target_method)) = variants
+        .iter()
+        .find(|&&(pk, pp, _)| pk == peek_name && pp == pop_name)
+    else {
+        return;
+    };
+    let else_inner = ast_utils::peel_blocks_and_parens(else_b.syntax());
+    if !ast_utils::path_eq_segments(&else_inner, &["None"])
+        || ctx.is_unshadowed_prelude("None", n) == Tri::No
+    {
+        return;
+    }
+    if pred_captures_receiver_ident(&c_args[0], &v_recv) {
+        ctx.reject(
+            n,
+            format!(
+                "predicate captures the receiver, which would cause a conflicting mutable borrow (E0502) in `{type_label}::{target_method}`"
+            ),
+        );
+        return;
+    }
+    let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
+        ctx.reject(
+            n,
+            format!(
+                "predicate pattern/type expects `&T` and is incompatible with `{type_label}::{target_method}`'s `&mut T` parameter"
+            ),
+        );
+        return;
+    };
+    if adapted_pred.may_change_ref_dispatch {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .downgrade_to_check(format!(
+                "predicate parameter changes from `&T` to `&mut T`; verify no distinct `&mut T` trait impl changes dispatch before rewriting to `{type_label}::{target_method}`"
+            ))
+            .verified_by(VerifiedBy::Reading)
+            .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
+        return;
+    }
+    let repl = format!(
+        "{}.{target_method}({})",
+        sugg::recv(&v_recv),
+        adapted_pred.rendered
+    );
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
 }
 
 /// Looks up an executable `RuleSpec` by its canonical kebab-case rule ID.

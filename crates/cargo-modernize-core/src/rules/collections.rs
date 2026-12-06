@@ -2,11 +2,12 @@
 
 use super::{DispatchHints, KindGreenGate};
 use crate::engine::subtree_has_escaping_control_flow;
-use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, same_pure_expr};
+use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice};
 use crate::rule::VerifiedBy;
 use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, adapt_ref_pred_for_mut_ref, import_may_become_unused,
-    pat_introduces_ident, removed_import_from_path,
+    DetectorFilter, ModuleReexportMigration, RuleCtx, RuleSpec, check_conditional_pop_or_take,
+    check_module_reexport_migration, import_may_become_unused, pat_introduces_ident,
+    removed_import_from_path,
 };
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
@@ -442,106 +443,12 @@ pub(crate) const VEC_DEQUE_POP_IF: RuleSpec = RuleSpec {
     check: check_vec_deque_pop_if,
 };
 
-fn check_collection_pop_if(
-    n: &SyntaxNode,
-    ctx: &mut RuleCtx<'_>,
-    variants: &[(&str, &str, &str)],
-    type_label: &str,
-) {
-    let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
-        return;
-    };
-    if super::is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
-    let (Some(cond), Some(then_b)) = (if_expr.condition(), if_expr.then_branch()) else {
-        return;
-    };
-    let Some((peek_call, _, c_args)) =
-        ast_utils::match_method_call_if_name(cond.syntax(), &["is_some_and"])
-    else {
-        return;
-    };
-    if c_args.len() != 1 {
-        return;
-    }
-    let Some((v_recv, lm, l_args)) = ast_utils::match_method_call(&peek_call) else {
-        return;
-    };
-    if !l_args.is_empty() {
-        return;
-    }
-    let peek_name = strip_raw_ident(lm.text());
-    let then_inner = ast_utils::peel_blocks_and_parens(then_b.syntax());
-    let Some((pop_recv, pm, p_args)) = ast_utils::match_method_call(&then_inner) else {
-        return;
-    };
-    if !p_args.is_empty() || !same_pure_expr(&v_recv, &pop_recv) {
-        return;
-    }
-    let pop_name = strip_raw_ident(pm.text());
-    let Some((_, _, target_method)) = variants
-        .iter()
-        .find(|&&(pk, pp, _)| pk == peek_name && pp == pop_name)
-    else {
-        return;
-    };
-    if let Some(ast::ElseBranch::Block(else_b)) = if_expr.else_branch() {
-        let else_inner = ast_utils::peel_blocks_and_parens(else_b.syntax());
-        if !ast_utils::path_eq_segments(&else_inner, &["None"]) {
-            return;
-        }
-        if ctx.is_unshadowed_prelude("None", n) == Tri::No {
-            return;
-        }
-        if crate::rules::pred_captures_receiver_ident(&c_args[0], &v_recv) {
-            ctx.reject(
-                n,
-                format!(
-                    "predicate captures the receiver, which would cause a conflicting mutable borrow (E0502) in `{type_label}::{target_method}`"
-                ),
-            );
-            return;
-        }
-        let Some(adapted_pred) = adapt_ref_pred_for_mut_ref(&c_args[0]) else {
-            ctx.reject(
-                n,
-                format!(
-                    "predicate pattern/type expects `&T` and is incompatible with `{type_label}::{target_method}`'s `&mut T` parameter"
-                ),
-            );
-            return;
-        };
-        if adapted_pred.may_change_ref_dispatch {
-            ctx.emit(ast_utils::non_attr_range(n), None)
-                .downgrade_to_check(format!(
-                    "predicate parameter changes from `&T` to `&mut T`; verify no distinct `&mut T` trait impl changes dispatch before rewriting to `{type_label}::{target_method}`"
-                ))
-                .verified_by(VerifiedBy::Reading)
-                .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
-            return;
-        }
-        let repl = format!(
-            "{}.{target_method}({})",
-            sugg::recv(&v_recv),
-            adapted_pred.rendered
-        );
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![v_recv.text_range(), c_args[0].text_range()]);
-    }
-}
-
 fn check_vec_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    check_collection_pop_if(n, ctx, &[("last", "pop", "pop_if")], "Vec");
+    check_conditional_pop_or_take(n, ctx, &[("last", "pop", "pop_if")], "Vec");
 }
 
 fn check_vec_deque_pop_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    check_collection_pop_if(
+    check_conditional_pop_or_take(
         n,
         ctx,
         &[
@@ -1230,112 +1137,20 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    let Some(std_hash) = sugg::qualify_root_mod(ctx, n, "std::hash", "std::hash") else {
+    let Some(target_prefix) = sugg::qualify_root_mod(ctx, n, "std::hash", "std::hash") else {
         return;
     };
-    let match_prefix = |p: &ast::Path| -> Option<(bool, SyntaxNode, TextRange, Option<String>)> {
-        let (leading, segs) = extract_path_segments(p.syntax())?;
-        match segs.as_slice() {
-            [a, b, c] if a == "std" && b == "collections" && c == "hash_map" => {
-                Some((leading, p.syntax().clone(), p.syntax().text_range(), None))
-            }
-            [a, b, c, item] if a == "std" && b == "collections" && c == "hash_map" => {
-                let q = p.qualifier()?;
-                Some((
-                    leading,
-                    q.syntax().clone(),
-                    q.syntax().text_range(),
-                    Some(item.clone()),
-                ))
-            }
-            _ => None,
-        }
-    };
-
-    if let Some(path) = ast::Path::cast(n.clone()) {
-        if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
-            return;
-        }
-        if let Some((_leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
-            && STD_HASH_REEXPORT_NAMES.contains(&item.as_str())
-        {
-            let source_res = ctx.resolves_to(&prefix_node, &["std::collections::hash_map"]);
-            if source_res == Tri::No {
-                ctx.reject(n, "`std::collections::hash_map` is shadowed in scope");
-                return;
-            }
-            let mut eb = ctx
-                .emit(qual_range, Some(std_hash))
-                .replacement_kind(ReplacementKind::Path);
-            if source_res != Tri::Yes {
-                eb = eb
-                    .downgrade_to_check(
-                        "opaque glob import in scope; verify `std::collections::hash_map` is not shadowed",
-                    )
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
-        }
-        return;
-    }
-
-    let Some(ut) = ast::UseTree::cast(n.clone()) else {
-        return;
-    };
-    let Some(path) = ut.path() else { return };
-    let Some((_leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
-        return;
-    };
-    let source_res = ctx.resolves_to(&prefix_node, &["std::collections::hash_map"]);
-    if source_res == Tri::No {
-        ctx.reject(n, "`std::collections::hash_map` is shadowed in scope");
-        return;
-    }
-
-    if let Some(leaf) = leaf_opt {
-        if ut.use_tree_list().is_none()
-            && ut.star_token().is_none()
-            && STD_HASH_REEXPORT_NAMES.contains(&leaf.as_str())
-        {
-            let mut eb = ctx
-                .emit(prefix_range, Some(std_hash))
-                .replacement_kind(ReplacementKind::Path);
-            if source_res != Tri::Yes {
-                eb = eb
-                    .downgrade_to_check(
-                        "opaque glob import in scope; verify `std::collections::hash_map` is not shadowed",
-                    )
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
-        }
-    } else if let Some(list) = ut.use_tree_list() {
-        let mut saw_any = false;
-        let all_valid = list.use_trees().all(|sub| {
-            saw_any = true;
-            sub.use_tree_list().is_none()
-                && sub.star_token().is_none()
-                && sub
-                    .path()
-                    .and_then(|sp| extract_path_segments(sp.syntax()))
-                    .is_some_and(|(lc, s)| {
-                        !lc && s.len() == 1 && STD_HASH_REEXPORT_NAMES.contains(&s[0].as_str())
-                    })
-        });
-        if saw_any && all_valid {
-            let mut eb = ctx
-                .emit(prefix_range, Some(std_hash))
-                .replacement_kind(ReplacementKind::Path);
-            if source_res != Tri::Yes {
-                eb = eb
-                    .downgrade_to_check(
-                        "opaque glob import in scope; verify `std::collections::hash_map` is not shadowed",
-                    )
-                    .verified_by(VerifiedBy::Build);
-            }
-            let _ = eb;
-        }
-    }
+    check_module_reexport_migration(
+        n,
+        ctx,
+        &ModuleReexportMigration {
+            source_segs: ["std", "collections", "hash_map"],
+            source_path: "std::collections::hash_map",
+            target_prefix,
+            items: STD_HASH_REEXPORT_NAMES,
+            glob_downgrade_note: None,
+        },
+    );
 }
 
 // ============================================================================
