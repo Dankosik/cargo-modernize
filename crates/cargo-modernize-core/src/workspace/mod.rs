@@ -16,6 +16,7 @@ use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{WorkspaceManifestContext, normalize_toml_value};
 use crate::syntax_adapter::{RustEdition, Utf8BomText};
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -196,11 +197,33 @@ impl WorkspaceExcludeMatcher {
         if rel_unix.is_empty() {
             return false;
         }
-        self.prefixes
-            .iter()
-            .any(|p| rel_unix == p || rel_unix.starts_with(&format!("{p}/")))
-            || self.globs.is_match(rel_unix)
+        self.prefixes.iter().any(|p| {
+            rel_unix
+                .strip_prefix(p.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) || self.globs.is_match(rel_unix)
     }
+
+    pub(crate) fn is_excluded_under(&self, ws_root: &Path, abs_path: &Path) -> bool {
+        let Ok(rel) = abs_path.strip_prefix(ws_root) else {
+            return false;
+        };
+        let rel_unix = rel.to_string_lossy().replace('\\', "/");
+        self.is_excluded_rel_unix(&rel_unix)
+    }
+}
+
+/// Finds the item whose directory is the deepest path prefix of `path` (most path components).
+pub(crate) fn find_deepest_prefix<'a, T>(
+    items: &'a [T],
+    path: &Path,
+    dir_of: impl Fn(&'a T) -> &'a Path,
+) -> Option<(usize, &'a T)> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| path.starts_with(dir_of(item)))
+        .max_by_key(|(_, item)| dir_of(item).components().count())
 }
 
 /// Complete resolved workspace model.
@@ -225,11 +248,8 @@ pub type GuidelineMemberBound = (Option<RustMinorVersion>, Option<RustEdition>);
 impl WorkspaceModel {
     /// Checks whether `abs_path` falls under a `[workspace].exclude` prefix or glob.
     pub(crate) fn is_excluded_path(&self, abs_path: &Path) -> bool {
-        let Ok(rel) = abs_path.strip_prefix(&self.workspace_root) else {
-            return false;
-        };
-        let rel_unix = rel.to_string_lossy().replace('\\', "/");
-        self.exclude_matcher.is_excluded_rel_unix(&rel_unix)
+        self.exclude_matcher
+            .is_excluded_under(&self.workspace_root, abs_path)
     }
 
     /// Fast member-aware `(msrv, edition)` pair discovery for `guidelines list` without spawning
@@ -290,16 +310,8 @@ impl WorkspaceModel {
                 .filter(|p| selected_packages.iter().any(|req| req == &p.name))
                 .collect()
         } else if packages.len() > 1 && canon_cwd != canon_ws_root {
-            let mut best: Option<(usize, &static_manifest::StaticGuidelinePkg)> = None;
-            for pkg in &packages {
-                if canon_cwd.starts_with(&pkg.pkg_dir) {
-                    let depth = pkg.pkg_dir.components().count();
-                    if best.is_none_or(|(d, _)| depth > d) {
-                        best = Some((depth, pkg));
-                    }
-                }
-            }
-            best.map(|(_, p)| vec![p])
+            find_deepest_prefix(&packages, &canon_cwd, |pkg| pkg.pkg_dir.as_path())
+                .map(|(_, p)| vec![p])
                 .unwrap_or_else(|| packages.iter().collect())
         } else {
             packages.iter().collect()
@@ -355,13 +367,13 @@ impl WorkspaceModel {
         let ceiling = search_ceiling(&workspace_root, vcs_root.as_deref());
         let mut cached_rustc = None;
         let mut warnings = Vec::new();
-        let mut ctx = DiscoveryCtx {
-            workspace_root: &workspace_root,
-            ceiling: &ceiling,
+        let mut ctx = DiscoveryCtx::new(
+            &workspace_root,
+            &ceiling,
             opts,
-            cached_rustc: &mut cached_rustc,
-            warnings: &mut warnings,
-        };
+            &mut cached_rustc,
+            &mut warnings,
+        );
         let mut pairs = BTreeSet::new();
         for pkg in &pkgs {
             let msrv = ctx
@@ -462,6 +474,28 @@ pub(super) struct DiscoveryCtx<'a> {
     pub(super) opts: &'a DiscoveryOptions,
     pub(super) cached_rustc: &'a mut Option<Result<(RustMinorVersion, String), String>>,
     pub(super) warnings: &'a mut Vec<String>,
+    pub(super) clippy_dir_cache: FxHashMap<PathBuf, Option<(RustMinorVersion, PathBuf)>>,
+    pub(super) toolchain_dir_cache: FxHashMap<PathBuf, Option<toolchain::ToolchainSpec>>,
+}
+
+impl<'a> DiscoveryCtx<'a> {
+    pub(super) fn new(
+        workspace_root: &'a Path,
+        ceiling: &'a Path,
+        opts: &'a DiscoveryOptions,
+        cached_rustc: &'a mut Option<Result<(RustMinorVersion, String), String>>,
+        warnings: &'a mut Vec<String>,
+    ) -> Self {
+        Self {
+            workspace_root,
+            ceiling,
+            opts,
+            cached_rustc,
+            warnings,
+            clippy_dir_cache: FxHashMap::default(),
+            toolchain_dir_cache: FxHashMap::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -619,13 +653,7 @@ fn build_from_cargo_metadata(
             .and_then(|w| w.get("lints")),
     );
 
-    let mut ctx = DiscoveryCtx {
-        workspace_root: &workspace_root,
-        ceiling: &ceiling,
-        opts,
-        cached_rustc,
-        warnings,
-    };
+    let mut ctx = DiscoveryCtx::new(&workspace_root, &ceiling, opts, cached_rustc, warnings);
 
     let member_ids: BTreeSet<_> = meta.workspace_members.iter().cloned().collect();
     let mut packages = Vec::new();

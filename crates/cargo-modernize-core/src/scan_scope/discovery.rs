@@ -18,7 +18,7 @@ use crate::scope::ModuleScopeSummary;
 use crate::scope_cache::ParentAttachment;
 use crate::syntax_adapter::RustEdition;
 use crate::text_rules::{CompiledTextRule, is_hard_excluded_from_text_rules};
-use crate::workspace::{PackageModel, TargetModel, WorkspaceModel};
+use crate::workspace::{PackageModel, TargetModel, WorkspaceModel, find_deepest_prefix};
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
@@ -223,55 +223,518 @@ fn prefetch_discovery_batch(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn plan_workspace_files(
+fn build_attachment_instance(
+    target: &TargetModel,
+    ti_idx: usize,
+    ti: &TargetEnvInfo,
+    is_target_root: bool,
+    edge_attrs_top_down: &[String],
+) -> FileAttachmentInstance {
+    // On the crate root itself, `compute_node_effective_context` walks its own `#![...]`
+    // inner attributes directly; only target-level `required-features` come from `inherited`.
+    let (root_attrs, edge_attrs): (&[String], &[String]) = if is_target_root {
+        (&[], &[])
+    } else {
+        (&ti.root_inner_attrs, edge_attrs_top_down)
+    };
+    FileAttachmentInstance {
+        target_info_idx: ti_idx,
+        inherited: build_inherited_mod_context(
+            target,
+            &ti.env_tier,
+            &ti.std_implying_features,
+            root_attrs,
+            edge_attrs,
+        ),
+    }
+}
+
+fn maybe_push_text_task(
     ws: &WorkspaceModel,
-    active_packages: &[&PackageModel],
-    config: &EffectiveConfig,
     text_rules: &[CompiledTextRule],
-    explicit_paths: &[PathBuf],
-    paths_are_exhaustive: bool,
-    stats: &mut WorkspaceScanStats,
-    mut pool: Option<&mut LazyWorkerPool>,
-) -> ScanPlan {
-    let mut parse_cache: HashMap<PathBuf, ParsedDiscoveryFile> = HashMap::new();
-    let mut parent_attachments: HashMap<String, Vec<ParentAttachment>> = HashMap::new();
-    let mut all_known_mod_files: HashMap<String, (PathBuf, RustEdition)> = HashMap::new();
-    let mut target_infos: Vec<TargetEnvInfo> = Vec::new();
-    let mut target_info_map: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut file_targets: BTreeMap<PathBuf, Vec<FileAttachmentInstance>> = BTreeMap::new();
-    let mut included_files: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut plan_warnings: Vec<String> = Vec::new();
-    let mut warned_external_paths: BTreeSet<PathBuf> = BTreeSet::new();
-    let canon_ws_root = ws
-        .workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| ws.workspace_root.clone());
+    file_path: &Path,
+    fname: &str,
+    owning: Option<&PackageModel>,
+    text_files: &mut Vec<PlannedTextFile>,
+) {
+    if text_rules.is_empty() || is_hard_excluded_from_text_rules(fname) {
+        return;
+    }
+    let rel_path = to_ws_rel_unix(&ws.workspace_root, file_path);
+    if text_rules.iter().any(|r| r.matches_rel_path(&rel_path)) {
+        text_files.push(make_text_task_with_rel(ws, file_path, rel_path, owning));
+    }
+}
 
-    let all_packages: Vec<&PackageModel> = ws.packages.iter().collect();
-    let active_manifests: FxHashSet<&Path> = active_packages
-        .iter()
-        .map(|p| p.manifest_path.as_path())
-        .collect();
-    let active_pkg_indices: FxHashSet<usize> = all_packages
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| active_manifests.contains(p.manifest_path.as_path()))
-        .map(|(i, _)| i)
-        .collect();
+pub(super) struct PlanScope<'a> {
+    pub(super) active_packages: &'a [&'a PackageModel],
+    pub(super) explicit_paths: &'a [PathBuf],
+    pub(super) paths_are_exhaustive: bool,
+}
 
-    // Always register target crate roots in `all_known_mod_files` so `crate::...` resolution
-    // works even in restricted (`--diff` / single-file) mode.
-    for pkg in &all_packages {
-        for t in &pkg.targets {
-            if t.src_path.is_file() {
-                let disp = to_ws_rel_unix(&ws.workspace_root, &t.src_path);
-                all_known_mod_files
-                    .entry(disp)
-                    .or_insert_with(|| (t.src_path.clone(), t.edition));
+struct DiscoveryPlanner<'a> {
+    ws: &'a WorkspaceModel,
+    all_packages: Vec<&'a PackageModel>,
+    active_manifests: FxHashSet<&'a Path>,
+    active_pkg_indices: FxHashSet<usize>,
+    config: &'a EffectiveConfig,
+    canon_ws_root: PathBuf,
+    parse_cache: HashMap<PathBuf, ParsedDiscoveryFile>,
+    parent_attachments: HashMap<String, Vec<ParentAttachment>>,
+    all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
+    target_infos: Vec<TargetEnvInfo>,
+    target_info_map: HashMap<(usize, usize), usize>,
+    file_targets: BTreeMap<PathBuf, Vec<FileAttachmentInstance>>,
+    included_files: BTreeSet<PathBuf>,
+    plan_warnings: Vec<String>,
+    warned_external_paths: BTreeSet<PathBuf>,
+    pkg_rs_index_cache: HashMap<usize, Vec<PathBuf>>,
+    stats: &'a mut WorkspaceScanStats,
+    pool: Option<&'a mut LazyWorkerPool>,
+}
+
+impl<'a> DiscoveryPlanner<'a> {
+    fn new(
+        ws: &'a WorkspaceModel,
+        active_packages: &'a [&'a PackageModel],
+        config: &'a EffectiveConfig,
+        stats: &'a mut WorkspaceScanStats,
+        pool: Option<&'a mut LazyWorkerPool>,
+    ) -> Self {
+        let canon_ws_root = ws
+            .workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| ws.workspace_root.clone());
+        let all_packages: Vec<&'a PackageModel> = ws.packages.iter().collect();
+        let active_manifests: FxHashSet<&'a Path> = active_packages
+            .iter()
+            .map(|p| p.manifest_path.as_path())
+            .collect();
+        let active_pkg_indices: FxHashSet<usize> = all_packages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| active_manifests.contains(p.manifest_path.as_path()))
+            .map(|(i, _)| i)
+            .collect();
+
+        // Always register target crate roots in `all_known_mod_files` so `crate::...` resolution
+        // works even in restricted (`--diff` / single-file) mode.
+        let mut all_known_mod_files: HashMap<String, (PathBuf, RustEdition)> = HashMap::new();
+        for pkg in &all_packages {
+            for t in &pkg.targets {
+                if t.src_path.is_file() {
+                    let disp = to_ws_rel_unix(&ws.workspace_root, &t.src_path);
+                    all_known_mod_files
+                        .entry(disp)
+                        .or_insert_with(|| (t.src_path.clone(), t.edition));
+                }
             }
         }
+
+        Self {
+            ws,
+            all_packages,
+            active_manifests,
+            active_pkg_indices,
+            config,
+            canon_ws_root,
+            parse_cache: HashMap::new(),
+            parent_attachments: HashMap::new(),
+            all_known_mod_files,
+            target_infos: Vec::new(),
+            target_info_map: HashMap::new(),
+            file_targets: BTreeMap::new(),
+            included_files: BTreeSet::new(),
+            plan_warnings: Vec::new(),
+            warned_external_paths: BTreeSet::new(),
+            pkg_rs_index_cache: HashMap::new(),
+            stats,
+            pool,
+        }
     }
+
+    fn get_or_inspect_target_root(&mut self, pkg_idx: usize, target_idx: usize) -> usize {
+        if let Some(&idx) = self.target_info_map.get(&(pkg_idx, target_idx)) {
+            return idx;
+        }
+        let pkg = self.all_packages[pkg_idx];
+        let target = &pkg.targets[target_idx];
+        let info = inspect_target_root(
+            self.ws,
+            pkg_idx,
+            target_idx,
+            pkg,
+            target,
+            &mut self.parse_cache,
+            self.stats,
+        );
+        let idx = self.target_infos.len();
+        self.target_infos.push(info);
+        self.target_info_map.insert((pkg_idx, target_idx), idx);
+        idx
+    }
+
+    /// Unified wave-parallel BFS over a subset of `all_packages`.
+    /// When `restrict_to_selected` is `Some(selected)`, traverses unselected sibling packages
+    /// solely to intersect constraints (`MSRV`, `edition`, `env_tier`, `file_manifests`) on
+    /// shared source files (e.g. `[lib] path = "../shared.rs"` or cross-crate `#[path]`)
+    /// without adding unrelated files or warnings.
+    fn run_package_wave(
+        &mut self,
+        pkg_indices: &[usize],
+        restrict_to_selected: Option<&FxHashSet<PathBuf>>,
+    ) {
+        let root_reqs: Vec<(PathBuf, RustEdition, bool)> = pkg_indices
+            .iter()
+            .flat_map(|&idx| self.all_packages[idx].targets.iter())
+            .filter(|t| t.src_path.is_file())
+            .map(|t| (t.src_path.clone(), t.edition, true))
+            .collect();
+        prefetch_discovery_batch(
+            self.ws,
+            &root_reqs,
+            &mut self.parse_cache,
+            self.stats,
+            self.pool.as_deref_mut(),
+        );
+
+        let mut wave: Vec<(usize, PathBuf, Vec<String>, Vec<PathBuf>)> = Vec::new();
+        let mut visited: FxHashSet<(usize, PathBuf, Vec<String>)> = FxHashSet::default();
+        let mut variant_counts: HashMap<(usize, PathBuf), usize> = HashMap::new();
+        for &pkg_idx in pkg_indices {
+            let targets_len = self.all_packages[pkg_idx].targets.len();
+            for target_idx in 0..targets_len {
+                let target = &self.all_packages[pkg_idx].targets[target_idx];
+                if !target.src_path.is_file() {
+                    continue;
+                }
+                let root_can = target.src_path.clone();
+                if !root_can.starts_with(&self.canon_ws_root) {
+                    if restrict_to_selected.is_none()
+                        && self.warned_external_paths.insert(root_can.clone())
+                    {
+                        self.plan_warnings.push(format!(
+                            "skipped target `{}` because canonical path `{}` escapes workspace root `{}`",
+                            target.src_path.display(),
+                            root_can.display(),
+                            self.canon_ws_root.display()
+                        ));
+                    }
+                    continue;
+                }
+                let ti_idx = self.get_or_inspect_target_root(pkg_idx, target_idx);
+                if visited.insert((ti_idx, root_can.clone(), Vec::new())) {
+                    *variant_counts
+                        .entry((ti_idx, root_can.clone()))
+                        .or_insert(0) += 1;
+                    wave.push((ti_idx, root_can.clone(), Vec::new(), vec![root_can]));
+                }
+            }
+        }
+
+        while !wave.is_empty() {
+            let wave_reqs: Vec<(PathBuf, RustEdition, bool)> = wave
+                .iter()
+                .filter_map(|&(ti_idx, ref p, _, _)| {
+                    let ti = &self.target_infos[ti_idx];
+                    let target = &self.all_packages[ti.pkg_idx].targets[ti.target_idx];
+                    let is_root = p == &target.src_path;
+                    match self.parse_cache.get(p) {
+                        None => Some((p.clone(), target.edition, is_root)),
+                        Some(d) if is_root && !d.parsed_as_crate_root => {
+                            Some((p.clone(), target.edition, true))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            if !wave_reqs.is_empty() {
+                prefetch_discovery_batch(
+                    self.ws,
+                    &wave_reqs,
+                    &mut self.parse_cache,
+                    self.stats,
+                    self.pool.as_deref_mut(),
+                );
+            }
+
+            let mut next_wave: Vec<(usize, PathBuf, Vec<String>, Vec<PathBuf>)> = Vec::new();
+            for (ti_idx, curr_path, edge_attrs, ancestors) in wave {
+                let (pkg_idx, target_idx) = {
+                    let ti = &self.target_infos[ti_idx];
+                    (ti.pkg_idx, ti.target_idx)
+                };
+                let pkg = self.all_packages[pkg_idx];
+                let target = &pkg.targets[target_idx];
+                let is_root = curr_path == target.src_path;
+                let curr_disp = to_ws_rel_unix(&self.ws.workspace_root, &curr_path);
+                self.all_known_mod_files
+                    .entry(curr_disp.clone())
+                    .or_insert_with(|| (curr_path.clone(), target.edition));
+
+                let record_attachment = match restrict_to_selected {
+                    None => !self.config.is_path_excluded(&curr_path, Some(&pkg.pkg_dir)),
+                    Some(sel) => sel.contains(&curr_path),
+                };
+                if record_attachment {
+                    let ti = &self.target_infos[ti_idx];
+                    self.file_targets
+                        .entry(curr_path.clone())
+                        .or_default()
+                        .push(build_attachment_instance(
+                            target,
+                            ti_idx,
+                            ti,
+                            is_root,
+                            &edge_attrs,
+                        ));
+                }
+
+                let Some(disc) = get_or_parse_discovery_file(
+                    &curr_path,
+                    &curr_disp,
+                    target.edition,
+                    is_root,
+                    &mut self.parse_cache,
+                    self.stats,
+                ) else {
+                    continue;
+                };
+
+                if restrict_to_selected.is_none() {
+                    for inc in &disc.included_paths {
+                        self.included_files.insert(inc.clone());
+                    }
+                }
+                for edge in &disc.mod_edges {
+                    for cand in &edge.child_candidates {
+                        if cand.is_file() {
+                            let child_can = cand.canonicalize().unwrap_or_else(|_| cand.clone());
+                            if !child_can.starts_with(&self.canon_ws_root) {
+                                if restrict_to_selected.is_none()
+                                    && self.warned_external_paths.insert(child_can.clone())
+                                {
+                                    self.plan_warnings.push(format!(
+                                        "skipped module `{}` referenced from `{curr_disp}` because canonical path `{}` escapes workspace root `{}`",
+                                        cand.display(),
+                                        child_can.display(),
+                                        self.canon_ws_root.display()
+                                    ));
+                                }
+                                break;
+                            }
+                            if ancestors.contains(&child_can)
+                                || ancestors.len() >= MAX_MOD_DISCOVERY_DEPTH
+                            {
+                                break;
+                            }
+                            let child_disp = to_ws_rel_unix(&self.ws.workspace_root, &child_can);
+                            push_parent_attachment(
+                                &mut self.parent_attachments,
+                                child_disp,
+                                ParentAttachment {
+                                    parent_display_path: curr_disp.clone(),
+                                    inline_module_chain: edge.inline_chain.clone(),
+                                    child_mod_name: edge.mod_name.clone(),
+                                },
+                            );
+                            let mut next_attrs = edge_attrs.clone();
+                            push_unique_attrs(&mut next_attrs, &edge.attr_compacts);
+                            let vcount = variant_counts
+                                .entry((ti_idx, child_can.clone()))
+                                .or_insert(0);
+                            if *vcount < MAX_MOD_ATTR_VARIANTS_PER_FILE
+                                && visited.insert((ti_idx, child_can.clone(), next_attrs.clone()))
+                            {
+                                *vcount += 1;
+                                let mut next_ancestors = ancestors.clone();
+                                next_ancestors.push(child_can.clone());
+                                next_wave.push((ti_idx, child_can, next_attrs, next_ancestors));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            wave = next_wave;
+        }
+    }
+
+    /// Upward O(depth) attachment of a single `.rs` file `cand_file` to all matching `Target`s of `pkg`
+    /// without parsing unrelated sibling modules.
+    fn attach_file_bottom_up(
+        &mut self,
+        pkg_idx: usize,
+        cand_file: &Path,
+    ) -> Vec<FileAttachmentInstance> {
+        let pkg = self.all_packages[pkg_idx];
+        let mut matched_targets: Vec<FileAttachmentInstance> = Vec::new();
+        let mut visited_upward: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
+        let mut variant_counts: HashMap<PathBuf, usize> = HashMap::new();
+        // Queue carries `(curr_path, suffix_edge_attrs_top_down_from_curr_to_cand, upward_chain)`.
+        let mut queue: VecDeque<(PathBuf, Vec<String>, Vec<PathBuf>)> = VecDeque::new();
+        queue.push_back((
+            cand_file.to_path_buf(),
+            Vec::new(),
+            vec![cand_file.to_path_buf()],
+        ));
+        visited_upward.insert((cand_file.to_path_buf(), Vec::new()));
+        *variant_counts.entry(cand_file.to_path_buf()).or_insert(0) += 1;
+
+        while let Some((curr, suffix_attrs, upward_chain)) = queue.pop_front() {
+            let curr_disp = to_ws_rel_unix(&self.ws.workspace_root, &curr);
+            self.all_known_mod_files
+                .entry(curr_disp.clone())
+                .or_insert_with(|| (curr.clone(), pkg.edition));
+
+            // 1. Check if `curr` itself is one or more `Target.src_path` roots in `pkg`!
+            let mut is_any_root = false;
+            for (t_idx, t) in pkg.targets.iter().enumerate() {
+                if t.src_path == curr {
+                    is_any_root = true;
+                    let ti_idx = self.get_or_inspect_target_root(pkg_idx, t_idx);
+                    let ti = &self.target_infos[ti_idx];
+                    matched_targets.push(build_attachment_instance(
+                        t,
+                        ti_idx,
+                        ti,
+                        curr == cand_file,
+                        &suffix_attrs,
+                    ));
+                }
+            }
+            if is_any_root && curr == cand_file {
+                continue;
+            }
+
+            let ws = self.ws;
+            let parse_cache = &mut self.parse_cache;
+            let included_files = &mut self.included_files;
+            let parent_attachments = &mut self.parent_attachments;
+            let stats = &mut *self.stats;
+            let mut attach_from_parent = |par_can: &Path| -> bool {
+                let par_is_root = pkg.targets.iter().any(|t| t.src_path == par_can);
+                let par_disp = to_ws_rel_unix(&ws.workspace_root, par_can);
+                let Some(disc) = get_or_parse_discovery_file(
+                    par_can,
+                    &par_disp,
+                    pkg.edition,
+                    par_is_root,
+                    parse_cache,
+                    stats,
+                ) else {
+                    return false;
+                };
+                for inc in &disc.included_paths {
+                    included_files.insert(inc.clone());
+                }
+                if included_files.contains(&curr) {
+                    return true;
+                }
+                let mut attached = false;
+                for matched_edge in disc_claiming_edges(disc, &curr) {
+                    attached = true;
+                    push_parent_attachment(
+                        parent_attachments,
+                        curr_disp.clone(),
+                        ParentAttachment {
+                            parent_display_path: par_disp.clone(),
+                            inline_module_chain: matched_edge.inline_chain.clone(),
+                            child_mod_name: matched_edge.mod_name.clone(),
+                        },
+                    );
+                    if upward_chain.iter().any(|p| p == par_can)
+                        || upward_chain.len() >= MAX_MOD_DISCOVERY_DEPTH
+                    {
+                        continue;
+                    }
+                    let mut combined = Vec::new();
+                    push_unique_attrs(&mut combined, &matched_edge.attr_compacts);
+                    push_unique_attrs(&mut combined, &suffix_attrs);
+                    let vcount = variant_counts.entry(par_can.to_path_buf()).or_insert(0);
+                    if *vcount < MAX_MOD_ATTR_VARIANTS_PER_FILE
+                        && visited_upward.insert((par_can.to_path_buf(), combined.clone()))
+                    {
+                        *vcount += 1;
+                        let mut next_chain = upward_chain.clone();
+                        next_chain.push(par_can.to_path_buf());
+                        queue.push_back((par_can.to_path_buf(), combined, next_chain));
+                    }
+                }
+                attached
+            };
+
+            // 2. Enumerate standard O(1) parent module file candidates along the directory chain.
+            let mut std_parents = standard_parent_candidates(&curr, pkg);
+            std_parents.retain(|p| p.is_file() && p != &curr);
+
+            let mut attached_curr = false;
+            for par_cand in &std_parents {
+                let par_can = par_cand.canonicalize().unwrap_or_else(|_| par_cand.clone());
+                attached_curr |= attach_from_parent(&par_can);
+            }
+
+            // 3. Fast byte-prefilter fallback for non-standard `#[path = "../other/foo.rs"]` or `include!("...")`:
+            // only executed when `curr` is not a target root and standard parent candidates did not attach it.
+            if !attached_curr && !is_any_root {
+                let needle_fname = curr
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec();
+                if !needle_fname.is_empty() {
+                    let all_pkg_rs = self
+                        .pkg_rs_index_cache
+                        .entry(pkg_idx)
+                        .or_insert_with(|| walk_package_rs_files(&pkg.pkg_dir))
+                        .clone();
+                    for other_rs in all_pkg_rs {
+                        if other_rs == curr {
+                            continue;
+                        }
+                        let Ok(raw_bytes) = read_bounded_bytes(&other_rs, MAX_FILE_BYTES) else {
+                            continue;
+                        };
+                        let has_path_or_inc = contains_subslice(&raw_bytes, b"path")
+                            || contains_subslice(&raw_bytes, b"include");
+                        if !has_path_or_inc || !contains_subslice(&raw_bytes, &needle_fname) {
+                            continue;
+                        }
+                        let _ = attach_from_parent(&other_rs);
+                    }
+                }
+            }
+        }
+
+        // Merge duplicate `(pkg_idx, target_idx)` paths by intersecting their `InheritedModContext`.
+        let mut merged: BTreeMap<(usize, usize), FileAttachmentInstance> = BTreeMap::new();
+        for inst in matched_targets {
+            let ti = &self.target_infos[inst.target_info_idx];
+            let key = (ti.pkg_idx, ti.target_idx);
+            merged
+                .entry(key)
+                .and_modify(|prev| prev.inherited = prev.inherited.intersect(&inst.inherited))
+                .or_insert(inst);
+        }
+        merged.into_values().collect()
+    }
+}
+
+pub(super) fn plan_workspace_files(
+    ws: &WorkspaceModel,
+    scope: PlanScope<'_>,
+    config: &EffectiveConfig,
+    text_rules: &[CompiledTextRule],
+    stats: &mut WorkspaceScanStats,
+    pool: Option<&mut LazyWorkerPool>,
+) -> ScanPlan {
+    let PlanScope {
+        active_packages,
+        explicit_paths,
+        paths_are_exhaustive,
+    } = scope;
+    let mut planner = DiscoveryPlanner::new(ws, active_packages, config, stats, pool);
 
     let restricted_mode = paths_are_exhaustive || !explicit_paths.is_empty();
     let explicit_candidates = if restricted_mode {
@@ -281,282 +744,25 @@ pub(super) fn plan_workspace_files(
     };
 
     if !restricted_mode {
-        // Helper: run unified wave-parallel BFS over a subset of `all_packages`.
-        // When `restrict_to_selected` is `Some(selected)`, traverse unselected sibling packages
-        // solely to intersect constraints (`MSRV`, `edition`, `env_tier`, `file_manifests`) on
-        // shared source files (e.g. `[lib] path = "../shared.rs"` or cross-crate `#[path]`)
-        // without adding unrelated files or warnings.
-        let run_package_wave =
-            |pkg_indices: &[usize],
-             restrict_to_selected: Option<&FxHashSet<PathBuf>>,
-             target_infos: &mut Vec<TargetEnvInfo>,
-             target_info_map: &mut HashMap<(usize, usize), usize>,
-             parse_cache: &mut HashMap<PathBuf, ParsedDiscoveryFile>,
-             parent_attachments: &mut HashMap<String, Vec<ParentAttachment>>,
-             all_known_mod_files: &mut HashMap<String, (PathBuf, RustEdition)>,
-             file_targets: &mut BTreeMap<PathBuf, Vec<FileAttachmentInstance>>,
-             included_files: &mut BTreeSet<PathBuf>,
-             plan_warnings: &mut Vec<String>,
-             warned_external_paths: &mut BTreeSet<PathBuf>,
-             stats: &mut WorkspaceScanStats,
-             pool: &mut Option<&mut LazyWorkerPool>| {
-                let root_reqs: Vec<(PathBuf, RustEdition, bool)> = pkg_indices
-                    .iter()
-                    .flat_map(|&idx| all_packages[idx].targets.iter())
-                    .filter(|t| t.src_path.is_file())
-                    .map(|t| (t.src_path.clone(), t.edition, true))
-                    .collect();
-                prefetch_discovery_batch(ws, &root_reqs, parse_cache, stats, pool.as_deref_mut());
-
-                let mut wave: Vec<(usize, PathBuf, Vec<String>, Vec<PathBuf>)> = Vec::new();
-                let mut visited: FxHashSet<(usize, PathBuf, Vec<String>)> = FxHashSet::default();
-                let mut variant_counts: HashMap<(usize, PathBuf), usize> = HashMap::new();
-                for &pkg_idx in pkg_indices {
-                    let pkg = all_packages[pkg_idx];
-                    for (target_idx, target) in pkg.targets.iter().enumerate() {
-                        if !target.src_path.is_file() {
-                            continue;
-                        }
-                        let root_can = target
-                            .src_path
-                            .canonicalize()
-                            .unwrap_or_else(|_| target.src_path.clone());
-                        if !root_can.starts_with(&canon_ws_root) {
-                            if restrict_to_selected.is_none()
-                                && warned_external_paths.insert(root_can.clone())
-                            {
-                                plan_warnings.push(format!(
-                                "skipped target `{}` because canonical path `{}` escapes workspace root `{}`",
-                                target.src_path.display(),
-                                root_can.display(),
-                                canon_ws_root.display()
-                            ));
-                            }
-                            continue;
-                        }
-                        let ti_idx = get_or_inspect_target_root(
-                            ws,
-                            pkg_idx,
-                            target_idx,
-                            pkg,
-                            target,
-                            target_infos,
-                            target_info_map,
-                            parse_cache,
-                            stats,
-                        );
-                        if visited.insert((ti_idx, root_can.clone(), Vec::new())) {
-                            *variant_counts
-                                .entry((ti_idx, root_can.clone()))
-                                .or_insert(0) += 1;
-                            wave.push((ti_idx, root_can.clone(), Vec::new(), vec![root_can]));
-                        }
-                    }
-                }
-
-                while !wave.is_empty() {
-                    let wave_reqs: Vec<(PathBuf, RustEdition, bool)> = wave
-                        .iter()
-                        .filter_map(|&(ti_idx, ref p, _, _)| {
-                            let ti = &target_infos[ti_idx];
-                            let target = &all_packages[ti.pkg_idx].targets[ti.target_idx];
-                            let is_root = p == &target.src_path;
-                            match parse_cache.get(p) {
-                                None => Some((p.clone(), target.edition, is_root)),
-                                Some(d) if is_root && !d.parsed_as_crate_root => {
-                                    Some((p.clone(), target.edition, true))
-                                }
-                                _ => None,
-                            }
-                        })
-                        .collect();
-                    if !wave_reqs.is_empty() {
-                        prefetch_discovery_batch(
-                            ws,
-                            &wave_reqs,
-                            parse_cache,
-                            stats,
-                            pool.as_deref_mut(),
-                        );
-                    }
-
-                    let mut next_wave: Vec<(usize, PathBuf, Vec<String>, Vec<PathBuf>)> =
-                        Vec::new();
-                    for (ti_idx, curr_path, edge_attrs, ancestors) in wave {
-                        let (pkg_idx, target_idx) = {
-                            let ti = &target_infos[ti_idx];
-                            (ti.pkg_idx, ti.target_idx)
-                        };
-                        let pkg = all_packages[pkg_idx];
-                        let target = &pkg.targets[target_idx];
-                        let is_root = curr_path == target.src_path;
-                        let curr_disp = to_ws_rel_unix(&ws.workspace_root, &curr_path);
-                        all_known_mod_files
-                            .entry(curr_disp.clone())
-                            .or_insert_with(|| (curr_path.clone(), target.edition));
-
-                        let record_attachment = match restrict_to_selected {
-                            None => !config.is_path_excluded(&curr_path, Some(&pkg.pkg_dir)),
-                            Some(sel) => sel.contains(&curr_path),
-                        };
-                        if record_attachment {
-                            let ti = &target_infos[ti_idx];
-                            let inherited = if is_root {
-                                // On the crate root itself, `compute_node_effective_context` walks its own `#![...]`
-                                // inner attributes directly; only target-level `required-features` come from `inherited`.
-                                build_inherited_mod_context(
-                                    target,
-                                    &ti.env_tier,
-                                    &ti.std_implying_features,
-                                    &[],
-                                    &[],
-                                )
-                            } else {
-                                build_inherited_mod_context(
-                                    target,
-                                    &ti.env_tier,
-                                    &ti.std_implying_features,
-                                    &ti.root_inner_attrs,
-                                    &edge_attrs,
-                                )
-                            };
-                            file_targets.entry(curr_path.clone()).or_default().push(
-                                FileAttachmentInstance {
-                                    target_info_idx: ti_idx,
-                                    inherited,
-                                },
-                            );
-                        }
-
-                        let Some(disc) = get_or_parse_discovery_file(
-                            &curr_path,
-                            &curr_disp,
-                            target.edition,
-                            is_root,
-                            parse_cache,
-                            stats,
-                        ) else {
-                            continue;
-                        };
-
-                        if restrict_to_selected.is_none() {
-                            for inc in &disc.included_paths {
-                                included_files.insert(inc.clone());
-                            }
-                        }
-                        for edge in &disc.mod_edges {
-                            for cand in &edge.child_candidates {
-                                if cand.is_file() {
-                                    let child_can =
-                                        cand.canonicalize().unwrap_or_else(|_| cand.clone());
-                                    if !child_can.starts_with(&canon_ws_root) {
-                                        if restrict_to_selected.is_none()
-                                            && warned_external_paths.insert(child_can.clone())
-                                        {
-                                            plan_warnings.push(format!(
-                                            "skipped module `{}` referenced from `{curr_disp}` because canonical path `{}` escapes workspace root `{}`",
-                                            cand.display(),
-                                            child_can.display(),
-                                            canon_ws_root.display()
-                                        ));
-                                        }
-                                        break;
-                                    }
-                                    if ancestors.contains(&child_can)
-                                        || ancestors.len() >= MAX_MOD_DISCOVERY_DEPTH
-                                    {
-                                        break;
-                                    }
-                                    let child_disp = to_ws_rel_unix(&ws.workspace_root, &child_can);
-                                    push_parent_attachment(
-                                        parent_attachments,
-                                        child_disp,
-                                        ParentAttachment {
-                                            parent_display_path: curr_disp.clone(),
-                                            inline_module_chain: edge.inline_chain.clone(),
-                                            child_mod_name: edge.mod_name.clone(),
-                                        },
-                                    );
-                                    let mut next_attrs = edge_attrs.clone();
-                                    push_unique_attrs(&mut next_attrs, &edge.attr_compacts);
-                                    let vcount = variant_counts
-                                        .entry((ti_idx, child_can.clone()))
-                                        .or_insert(0);
-                                    if *vcount < MAX_MOD_ATTR_VARIANTS_PER_FILE
-                                        && visited.insert((
-                                            ti_idx,
-                                            child_can.clone(),
-                                            next_attrs.clone(),
-                                        ))
-                                    {
-                                        *vcount += 1;
-                                        let mut next_ancestors = ancestors.clone();
-                                        next_ancestors.push(child_can.clone());
-                                        next_wave.push((
-                                            ti_idx,
-                                            child_can,
-                                            next_attrs,
-                                            next_ancestors,
-                                        ));
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    wave = next_wave;
-                }
-            };
-
-        let active_idx_list: Vec<usize> = (0..all_packages.len())
-            .filter(|i| active_pkg_indices.contains(i))
+        let active_idx_list: Vec<usize> = (0..planner.all_packages.len())
+            .filter(|i| planner.active_pkg_indices.contains(i))
             .collect();
-        run_package_wave(
-            &active_idx_list,
-            None,
-            &mut target_infos,
-            &mut target_info_map,
-            &mut parse_cache,
-            &mut parent_attachments,
-            &mut all_known_mod_files,
-            &mut file_targets,
-            &mut included_files,
-            &mut plan_warnings,
-            &mut warned_external_paths,
-            stats,
-            &mut pool,
-        );
+        planner.run_package_wave(&active_idx_list, None);
 
         // When `-p <pkg>` narrowed the scan, also intersect target constraints from any unselected
         // sibling workspace packages that share a source file (e.g. `[lib] path = "../shared.rs"`
         // or cross-crate `#[path = "..."]`) so `--fix` never breaks a lower-MSRV sibling crate.
-        if active_idx_list.len() < all_packages.len() && !file_targets.is_empty() {
-            let selected_files: FxHashSet<PathBuf> = file_targets.keys().cloned().collect();
-            let sibling_idx_list: Vec<usize> = (0..all_packages.len())
-                .filter(|i| !active_pkg_indices.contains(i))
+        if active_idx_list.len() < planner.all_packages.len() && !planner.file_targets.is_empty() {
+            let selected_files: FxHashSet<PathBuf> = planner.file_targets.keys().cloned().collect();
+            let sibling_idx_list: Vec<usize> = (0..planner.all_packages.len())
+                .filter(|i| !planner.active_pkg_indices.contains(i))
                 .collect();
-            run_package_wave(
-                &sibling_idx_list,
-                Some(&selected_files),
-                &mut target_infos,
-                &mut target_info_map,
-                &mut parse_cache,
-                &mut parent_attachments,
-                &mut all_known_mod_files,
-                &mut file_targets,
-                &mut included_files,
-                &mut plan_warnings,
-                &mut warned_external_paths,
-                stats,
-                &mut pool,
-            );
+            planner.run_package_wave(&sibling_idx_list, Some(&selected_files));
         }
     } else {
         // Restricted mode (`--diff` or positional `<paths>`):
         // Attach candidate `.rs` files bottom-up in O(depth), also intersecting sibling workspace
         // packages that share the same source file.
-        let mut pkg_rs_index_cache: HashMap<usize, Vec<PathBuf>> = HashMap::new();
-
         for cand_file in &explicit_candidates {
             if cand_file.extension().and_then(|s| s.to_str()) != Some("rs") {
                 continue;
@@ -564,7 +770,8 @@ pub(super) fn plan_workspace_files(
             if is_vendored_or_ws_excluded_file(ws, active_packages, cand_file) {
                 continue;
             }
-            let cand_in_any_pkg_dir = all_packages
+            let cand_in_any_pkg_dir = planner
+                .all_packages
                 .iter()
                 .any(|p| cand_file.starts_with(&p.pkg_dir));
 
@@ -572,20 +779,16 @@ pub(super) fn plan_workspace_files(
             // directly targeting `cand_file` (e.g. `[lib] path = "../shared.rs"`), or all packages
             // when `cand_file` sits outside every package directory (e.g. workspace-root `shared.rs`).
             let mut candidate_pkg_indices: Vec<usize> = Vec::new();
-            if let Some((owner_idx, _)) = find_owning_active_package(&all_packages, cand_file) {
+            if let Some((owner_idx, _)) =
+                find_owning_active_package(&planner.all_packages, cand_file)
+            {
                 candidate_pkg_indices.push(owner_idx);
             }
-            for (idx, pkg) in all_packages.iter().enumerate() {
+            for (idx, pkg) in planner.all_packages.iter().enumerate() {
                 if candidate_pkg_indices.contains(&idx) {
                     continue;
                 }
-                let direct_target = pkg.targets.iter().any(|t| {
-                    t.src_path == *cand_file
-                        || t.src_path
-                            .canonicalize()
-                            .ok()
-                            .is_some_and(|tc| tc == *cand_file)
-                });
+                let direct_target = pkg.targets.iter().any(|t| t.src_path == *cand_file);
                 if direct_target || !cand_in_any_pkg_dir {
                     candidate_pkg_indices.push(idx);
                 }
@@ -593,68 +796,58 @@ pub(super) fn plan_workspace_files(
 
             let has_any_active_candidate = candidate_pkg_indices
                 .iter()
-                .any(|idx| active_pkg_indices.contains(idx));
+                .any(|idx| planner.active_pkg_indices.contains(idx));
             if !has_any_active_candidate {
                 if !config.is_path_excluded(cand_file, None) {
-                    record_outside_module_tree(&ws.workspace_root, cand_file, stats);
+                    record_outside_module_tree(&ws.workspace_root, cand_file, planner.stats);
                 }
                 continue;
             }
             let active_excluded = candidate_pkg_indices
                 .iter()
-                .filter(|idx| active_pkg_indices.contains(idx))
-                .all(|&idx| config.is_path_excluded(cand_file, Some(&all_packages[idx].pkg_dir)));
+                .filter(|idx| planner.active_pkg_indices.contains(idx))
+                .all(|&idx| {
+                    config.is_path_excluded(cand_file, Some(&planner.all_packages[idx].pkg_dir))
+                });
             if active_excluded {
                 continue;
             }
 
             let mut attached: Vec<FileAttachmentInstance> = Vec::new();
             for pkg_idx in candidate_pkg_indices {
-                let pkg = all_packages[pkg_idx];
-                let part = attach_file_bottom_up(
-                    ws,
-                    pkg_idx,
-                    pkg,
-                    cand_file,
-                    &mut target_infos,
-                    &mut target_info_map,
-                    &mut parse_cache,
-                    &mut pkg_rs_index_cache,
-                    &mut parent_attachments,
-                    &mut all_known_mod_files,
-                    &mut included_files,
-                    stats,
-                );
-                attached.extend(part);
+                attached.extend(planner.attach_file_bottom_up(pkg_idx, cand_file));
             }
-            if included_files.contains(cand_file) {
+            if planner.included_files.contains(cand_file) {
                 continue;
             }
             let attached_to_active = attached.iter().any(|inst| {
-                active_pkg_indices.contains(&target_infos[inst.target_info_idx].pkg_idx)
+                planner
+                    .active_pkg_indices
+                    .contains(&planner.target_infos[inst.target_info_idx].pkg_idx)
             });
             if attached.is_empty() || !attached_to_active {
-                record_outside_module_tree(&ws.workspace_root, cand_file, stats);
+                record_outside_module_tree(&ws.workspace_root, cand_file, planner.stats);
             } else {
-                file_targets.insert(cand_file.clone(), attached);
+                planner.file_targets.insert(cand_file.clone(), attached);
             }
         }
     }
 
     // Remove any `include!("...")` file from standalone `file_targets` (unless it is literally a target root)
     // and count it in `stats.included_via_include_files`.
-    for inc_path in &included_files {
-        let is_any_target_root = all_packages
+    for inc_path in &planner.included_files {
+        let is_any_target_root = planner
+            .all_packages
             .iter()
             .any(|p| p.targets.iter().any(|t| &t.src_path == inc_path));
         if !is_any_target_root {
-            file_targets.remove(inc_path);
+            planner.file_targets.remove(inc_path);
             if !restricted_mode
                 || explicit_paths
                     .iter()
                     .any(|ep| inc_path.starts_with(ep) || ep == inc_path)
             {
-                stats.included_via_include_files += 1;
+                planner.stats.included_via_include_files += 1;
             }
         }
     }
@@ -715,14 +908,10 @@ pub(super) fn plan_workspace_files(
             let all_pkg_dirs_c = all_pkg_dirs.clone();
             let walked = walk_non_ignored_files_with_dir_filter(&wroot, move |dir, name| {
                 let has_active_inside = active_pkg_dirs_c.iter().any(|ap| ap.starts_with(dir));
-                if name == "vendor" && !has_active_inside && is_cargo_vendor_dir(dir, &ws_root_c) {
+                if is_unowned_cargo_vendor_dir(dir, name, &ws_root_c, has_active_inside) {
                     return false;
                 }
-                let is_ws_excluded = dir.strip_prefix(&ws_root_c).ok().is_some_and(|rel| {
-                    let rel_unix = rel.to_string_lossy().replace('\\', "/");
-                    exclude_matcher_c.is_excluded_rel_unix(&rel_unix)
-                });
-                if is_ws_excluded {
+                if exclude_matcher_c.is_excluded_under(&ws_root_c, dir) {
                     let owned_or_contains_nested = active_nested_dirs_c
                         .iter()
                         .any(|np| dir.starts_with(np) || np.starts_with(dir));
@@ -731,11 +920,8 @@ pub(super) fn plan_workspace_files(
                     }
                 }
                 if !has_active_inside {
-                    let owning_dir = all_pkg_dirs_c
-                        .iter()
-                        .filter(|pd| dir.starts_with(pd.as_path()))
-                        .max_by_key(|pd| pd.components().count())
-                        .map(PathBuf::as_path);
+                    let owning_dir = find_deepest_prefix(&all_pkg_dirs_c, dir, PathBuf::as_path)
+                        .map(|(_, pd)| pd.as_path());
                     if config_c.is_path_excluded(dir, owning_dir) {
                         return false;
                     }
@@ -749,52 +935,39 @@ pub(super) fn plan_workspace_files(
                 let owning = find_owning_any_package(&ws.packages, &file_path);
                 // Respect `[workspace].exclude` globs (`examples/*`, `fuzz`), unless an active standalone
                 // nested package (`pkg_dir != ws.workspace_root`) explicitly owns `file_path`.
-                let owned_by_nested_active = owning.is_some_and(|op| {
-                    op.pkg_dir != ws.workspace_root
-                        && active_packages
-                            .iter()
-                            .any(|ap| ap.manifest_path == op.manifest_path)
+                let is_active_owning = owning.is_some_and(|op| {
+                    planner
+                        .active_manifests
+                        .contains(op.manifest_path.as_path())
                 });
+                let owned_by_nested_active =
+                    is_active_owning && owning.is_some_and(|op| op.pkg_dir != ws.workspace_root);
                 if ws.is_excluded_path(&file_path) && !owned_by_nested_active {
                     continue;
                 }
-                let pkg_dir = owning.map(|p| p.pkg_dir.as_path());
-                if config.is_path_excluded(&file_path, pkg_dir) {
+                if config.is_path_excluded(&file_path, owning.map(|p| p.pkg_dir.as_path())) {
                     continue;
                 }
                 // If `-p <pkg>` was passed, skip files belonging to non-active packages.
-                if let Some(op) = owning
-                    && !active_packages
-                        .iter()
-                        .any(|ap| ap.manifest_path == op.manifest_path)
-                {
+                if owning.is_some() && !is_active_owning {
                     continue;
                 }
 
                 let ext = file_path.extension().and_then(|s| s.to_str());
                 if ext == Some("rs") {
-                    if !file_targets.contains_key(&file_path)
-                        && !included_files.contains(&file_path)
+                    if !planner.file_targets.contains_key(&file_path)
+                        && !planner.included_files.contains(&file_path)
                     {
-                        record_outside_module_tree(&ws.workspace_root, &file_path, stats);
+                        record_outside_module_tree(&ws.workspace_root, &file_path, planner.stats);
                     }
                     // NEVER pass `.rs` files to `text_rules`!
-                    continue;
-                }
-                if text_rules.is_empty() {
                     continue;
                 }
                 let fname = file_path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or_default();
-                if is_hard_excluded_from_text_rules(fname) {
-                    continue;
-                }
-                let rel_path = to_ws_rel_unix(&ws.workspace_root, &file_path);
-                if text_rules.iter().any(|r| r.matches_rel_path(&rel_path)) {
-                    text_files.push(make_text_task_with_rel(ws, &file_path, rel_path, owning));
-                }
+                maybe_push_text_task(ws, text_rules, &file_path, fname, owning, &mut text_files);
             }
         }
     } else {
@@ -803,8 +976,7 @@ pub(super) fn plan_workspace_files(
                 continue;
             }
             let owning = find_owning_any_package(&ws.packages, cand_file);
-            let pkg_dir = owning.map(|p| p.pkg_dir.as_path());
-            if config.is_path_excluded(cand_file, pkg_dir) {
+            if config.is_path_excluded(cand_file, owning.map(|p| p.pkg_dir.as_path())) {
                 continue;
             }
             let fname = cand_file
@@ -820,19 +992,13 @@ pub(super) fn plan_workspace_files(
             if cand_file.extension().and_then(|s| s.to_str()) == Some("rs") {
                 continue;
             }
-            if text_rules.is_empty() || is_hard_excluded_from_text_rules(fname) {
-                continue;
-            }
-            let rel_path = to_ws_rel_unix(&ws.workspace_root, cand_file);
-            if text_rules.iter().any(|r| r.matches_rel_path(&rel_path)) {
-                text_files.push(make_text_task_with_rel(ws, cand_file, rel_path, owning));
-            }
+            maybe_push_text_task(ws, text_rules, cand_file, fname, owning, &mut text_files);
         }
     }
 
     let mut generated_paths: FxHashSet<PathBuf> = FxHashSet::default();
     let mut precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>> = HashMap::new();
-    for (p, d) in parse_cache {
+    for (p, d) in planner.parse_cache {
         if d.is_generated {
             generated_paths.insert(p.clone());
         }
@@ -844,26 +1010,28 @@ pub(super) fn plan_workspace_files(
     // Intersect target constraints for every discovered Rust module file shared across targets.
     // Skip constructing `PlannedRustFile` + `FileContext` for files already confirmed `@generated` during discovery.
     let mut file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
-    let mut rust_files =
-        Vec::with_capacity(file_targets.len().saturating_sub(generated_paths.len()));
-    for (disk_path, t_infos) in file_targets {
+    let mut rust_files = Vec::with_capacity(
+        planner
+            .file_targets
+            .len()
+            .saturating_sub(generated_paths.len()),
+    );
+    for (disk_path, t_infos) in planner.file_targets {
         if !restricted_mode && generated_paths.contains(&disk_path) {
-            stats.skipped_generated_files += 1;
+            planner.stats.skipped_generated_files += 1;
             continue;
         }
-        let canon_key = disk_path
-            .canonicalize()
-            .unwrap_or_else(|_| disk_path.clone());
-        let manifests_entry = file_manifests.entry(canon_key).or_default();
+        // `file_targets` keys are already canonical (target roots, walked children, or explicit paths).
+        let manifests_entry = file_manifests.entry(disk_path.clone()).or_default();
         for inst in &t_infos {
-            let pkg = all_packages[target_infos[inst.target_info_idx].pkg_idx];
+            let pkg = planner.all_packages[planner.target_infos[inst.target_info_idx].pkg_idx];
             manifests_entry.insert(pkg.manifest_path.clone());
         }
         if let Some(mut planned) = intersect_target_envs_for_file(
             ws,
-            &all_packages,
-            &active_pkg_indices,
-            &target_infos,
+            &planner.all_packages,
+            &planner.active_pkg_indices,
+            &planner.target_infos,
             disk_path,
             &t_infos,
         ) {
@@ -882,12 +1050,9 @@ pub(super) fn plan_workspace_files(
             .insert(mf.disk_path.clone());
     }
     for tf in &text_files {
-        let canon_key = tf
-            .disk_path
-            .canonicalize()
-            .unwrap_or_else(|_| tf.disk_path.clone());
+        // `text_files` paths come from canonicalized walks or explicit paths.
         file_manifests
-            .entry(canon_key)
+            .entry(tf.disk_path.clone())
             .or_default()
             .insert(tf.manifest_path.clone());
     }
@@ -896,11 +1061,11 @@ pub(super) fn plan_workspace_files(
         rust_files,
         manifest_files,
         text_files,
-        all_known_mod_files,
-        parent_attachments,
+        all_known_mod_files: planner.all_known_mod_files,
+        parent_attachments: planner.parent_attachments,
         precomputed_scopes,
         file_manifests,
-        warnings: plan_warnings,
+        warnings: planner.plan_warnings,
     }
 }
 
@@ -1233,28 +1398,6 @@ fn intersect_target_envs_for_file(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn get_or_inspect_target_root(
-    ws: &WorkspaceModel,
-    pkg_idx: usize,
-    target_idx: usize,
-    pkg: &PackageModel,
-    target: &TargetModel,
-    target_infos: &mut Vec<TargetEnvInfo>,
-    target_info_map: &mut HashMap<(usize, usize), usize>,
-    parse_cache: &mut HashMap<PathBuf, ParsedDiscoveryFile>,
-    stats: &mut WorkspaceScanStats,
-) -> usize {
-    if let Some(&idx) = target_info_map.get(&(pkg_idx, target_idx)) {
-        return idx;
-    }
-    let info = inspect_target_root(ws, pkg_idx, target_idx, pkg, target, parse_cache, stats);
-    let idx = target_infos.len();
-    target_infos.push(info);
-    target_info_map.insert((pkg_idx, target_idx), idx);
-    idx
-}
-
 fn inspect_target_root(
     ws: &WorkspaceModel,
     pkg_idx: usize,
@@ -1323,195 +1466,6 @@ fn inspect_target_root(
     }
 }
 
-/// Upward O(depth) attachment of a single `.rs` file `cand_file` to all matching `Target`s of `pkg`
-/// without parsing unrelated sibling modules.
-#[allow(clippy::too_many_arguments)]
-fn attach_file_bottom_up(
-    ws: &WorkspaceModel,
-    pkg_idx: usize,
-    pkg: &PackageModel,
-    cand_file: &Path,
-    target_infos: &mut Vec<TargetEnvInfo>,
-    target_info_map: &mut HashMap<(usize, usize), usize>,
-    parse_cache: &mut HashMap<PathBuf, ParsedDiscoveryFile>,
-    pkg_rs_index_cache: &mut HashMap<usize, Vec<PathBuf>>,
-    parent_attachments: &mut HashMap<String, Vec<ParentAttachment>>,
-    all_known_mod_files: &mut HashMap<String, (PathBuf, RustEdition)>,
-    included_files: &mut BTreeSet<PathBuf>,
-    stats: &mut WorkspaceScanStats,
-) -> Vec<FileAttachmentInstance> {
-    let mut matched_targets: Vec<FileAttachmentInstance> = Vec::new();
-    let mut visited_upward: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
-    let mut variant_counts: HashMap<PathBuf, usize> = HashMap::new();
-    // Queue carries `(curr_path, suffix_edge_attrs_top_down_from_curr_to_cand, upward_chain)`.
-    let mut queue: VecDeque<(PathBuf, Vec<String>, Vec<PathBuf>)> = VecDeque::new();
-    queue.push_back((
-        cand_file.to_path_buf(),
-        Vec::new(),
-        vec![cand_file.to_path_buf()],
-    ));
-    visited_upward.insert((cand_file.to_path_buf(), Vec::new()));
-    *variant_counts.entry(cand_file.to_path_buf()).or_insert(0) += 1;
-
-    while let Some((curr, suffix_attrs, upward_chain)) = queue.pop_front() {
-        let curr_disp = to_ws_rel_unix(&ws.workspace_root, &curr);
-        all_known_mod_files
-            .entry(curr_disp.clone())
-            .or_insert_with(|| (curr.clone(), pkg.edition));
-
-        // 1. Check if `curr` itself is one or more `Target.src_path` roots in `pkg`!
-        let mut is_any_root = false;
-        for (t_idx, t) in pkg.targets.iter().enumerate() {
-            let is_match =
-                t.src_path == curr || t.src_path.canonicalize().ok().is_some_and(|tc| tc == curr);
-            if is_match {
-                is_any_root = true;
-                let ti_idx = get_or_inspect_target_root(
-                    ws,
-                    pkg_idx,
-                    t_idx,
-                    pkg,
-                    t,
-                    target_infos,
-                    target_info_map,
-                    parse_cache,
-                    stats,
-                );
-                let ti = &target_infos[ti_idx];
-                let inherited = if curr == cand_file {
-                    build_inherited_mod_context(
-                        t,
-                        &ti.env_tier,
-                        &ti.std_implying_features,
-                        &[],
-                        &[],
-                    )
-                } else {
-                    build_inherited_mod_context(
-                        t,
-                        &ti.env_tier,
-                        &ti.std_implying_features,
-                        &ti.root_inner_attrs,
-                        &suffix_attrs,
-                    )
-                };
-                matched_targets.push(FileAttachmentInstance {
-                    target_info_idx: ti_idx,
-                    inherited,
-                });
-            }
-        }
-        if is_any_root && curr == cand_file {
-            continue;
-        }
-
-        let mut attach_from_parent = |par_can: &Path| -> bool {
-            let par_is_root = pkg.targets.iter().any(|t| t.src_path == par_can);
-            let par_disp = to_ws_rel_unix(&ws.workspace_root, par_can);
-            let Some(disc) = get_or_parse_discovery_file(
-                par_can,
-                &par_disp,
-                pkg.edition,
-                par_is_root,
-                parse_cache,
-                stats,
-            ) else {
-                return false;
-            };
-            for inc in &disc.included_paths {
-                included_files.insert(inc.clone());
-            }
-            if included_files.contains(&curr) {
-                return true;
-            }
-            let mut attached = false;
-            for matched_edge in disc_claiming_edges(disc, &curr) {
-                attached = true;
-                push_parent_attachment(
-                    parent_attachments,
-                    curr_disp.clone(),
-                    ParentAttachment {
-                        parent_display_path: par_disp.clone(),
-                        inline_module_chain: matched_edge.inline_chain.clone(),
-                        child_mod_name: matched_edge.mod_name.clone(),
-                    },
-                );
-                if upward_chain.iter().any(|p| p == par_can)
-                    || upward_chain.len() >= MAX_MOD_DISCOVERY_DEPTH
-                {
-                    continue;
-                }
-                let mut combined = Vec::new();
-                push_unique_attrs(&mut combined, &matched_edge.attr_compacts);
-                push_unique_attrs(&mut combined, &suffix_attrs);
-                let vcount = variant_counts.entry(par_can.to_path_buf()).or_insert(0);
-                if *vcount < MAX_MOD_ATTR_VARIANTS_PER_FILE
-                    && visited_upward.insert((par_can.to_path_buf(), combined.clone()))
-                {
-                    *vcount += 1;
-                    let mut next_chain = upward_chain.clone();
-                    next_chain.push(par_can.to_path_buf());
-                    queue.push_back((par_can.to_path_buf(), combined, next_chain));
-                }
-            }
-            attached
-        };
-
-        // 2. Enumerate standard O(1) parent module file candidates along the directory chain.
-        let mut std_parents = standard_parent_candidates(&curr, pkg);
-        std_parents.retain(|p| p.is_file() && p != &curr);
-
-        let mut attached_curr = false;
-        for par_cand in &std_parents {
-            let par_can = par_cand.canonicalize().unwrap_or_else(|_| par_cand.clone());
-            attached_curr |= attach_from_parent(&par_can);
-        }
-
-        // 3. Fast byte-prefilter fallback for non-standard `#[path = "../other/foo.rs"]` or `include!("...")`:
-        // only executed when `curr` is not a target root and standard parent candidates did not attach it.
-        if !attached_curr && !is_any_root {
-            let needle_fname = curr
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .as_bytes()
-                .to_vec();
-            if !needle_fname.is_empty() {
-                let all_pkg_rs = pkg_rs_index_cache
-                    .entry(pkg_idx)
-                    .or_insert_with(|| walk_package_rs_files(&pkg.pkg_dir))
-                    .clone();
-                for other_rs in all_pkg_rs {
-                    if other_rs == curr {
-                        continue;
-                    }
-                    let Ok(raw_bytes) = read_bounded_bytes(&other_rs, MAX_FILE_BYTES) else {
-                        continue;
-                    };
-                    let has_path_or_inc = contains_subslice(&raw_bytes, b"path")
-                        || contains_subslice(&raw_bytes, b"include");
-                    if !has_path_or_inc || !contains_subslice(&raw_bytes, &needle_fname) {
-                        continue;
-                    }
-                    let _ = attach_from_parent(&other_rs);
-                }
-            }
-        }
-    }
-
-    // Merge duplicate `(pkg_idx, target_idx)` paths by intersecting their `InheritedModContext`.
-    let mut merged: BTreeMap<(usize, usize), FileAttachmentInstance> = BTreeMap::new();
-    for inst in matched_targets {
-        let ti = &target_infos[inst.target_info_idx];
-        let key = (ti.pkg_idx, ti.target_idx);
-        merged
-            .entry(key)
-            .and_modify(|prev| prev.inherited = prev.inherited.intersect(&inst.inherited))
-            .or_insert(inst);
-    }
-    merged.into_values().collect()
-}
-
 fn standard_parent_candidates(curr: &Path, pkg: &PackageModel) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Some(dir) = curr.parent() else {
@@ -1565,22 +1519,14 @@ fn find_owning_active_package<'a>(
     file: &Path,
 ) -> Option<(usize, &'a PackageModel)> {
     // Deepest matching `pkg_dir` wins (handles nested crates inside workspace root!).
-    active_packages
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| file.starts_with(&p.pkg_dir))
-        .max_by_key(|(_, p)| p.pkg_dir.components().count())
-        .map(|(i, p)| (i, *p))
+    find_deepest_prefix(active_packages, file, |p| p.pkg_dir.as_path()).map(|(i, p)| (i, *p))
 }
 
 pub(super) fn find_owning_any_package<'a>(
     packages: &'a [PackageModel],
     file: &Path,
 ) -> Option<&'a PackageModel> {
-    packages
-        .iter()
-        .filter(|p| file.starts_with(&p.pkg_dir))
-        .max_by_key(|p| p.pkg_dir.components().count())
+    find_deepest_prefix(packages, file, |p| p.pkg_dir.as_path()).map(|(_, p)| p)
 }
 
 fn record_outside_module_tree(ws_root: &Path, file: &Path, stats: &mut WorkspaceScanStats) {
@@ -1613,6 +1559,15 @@ fn collect_explicit_candidate_files(
     out.into_iter().collect()
 }
 
+fn is_unowned_cargo_vendor_dir(
+    dir: &Path,
+    name: &str,
+    ws_root: &Path,
+    has_active_inside: bool,
+) -> bool {
+    name == "vendor" && !has_active_inside && is_cargo_vendor_dir(dir, ws_root)
+}
+
 /// Returns `true` when `path` lies inside a Cargo vendored-dependency directory (`vendor/`)
 /// or a `[workspace].exclude` directory without belonging to any active workspace package inside it.
 fn is_vendored_or_ws_excluded_file(
@@ -1620,16 +1575,15 @@ fn is_vendored_or_ws_excluded_file(
     active_packages: &[&PackageModel],
     path: &Path,
 ) -> bool {
-    let Ok(rel) = path.strip_prefix(&ws.workspace_root) else {
+    if !path.starts_with(&ws.workspace_root) {
         return false;
-    };
+    }
     let is_nested_active_pkg = |p: &Path| {
         active_packages
             .iter()
             .any(|ap| ap.pkg_dir != ws.workspace_root && p.starts_with(&ap.pkg_dir))
     };
-    let rel_unix = rel.to_string_lossy().replace('\\', "/");
-    if ws.exclude_matcher.is_excluded_rel_unix(&rel_unix) && !is_nested_active_pkg(path) {
+    if ws.is_excluded_path(path) && !is_nested_active_pkg(path) {
         return true;
     }
     let mut cur = path.parent();
@@ -1637,17 +1591,13 @@ fn is_vendored_or_ws_excluded_file(
         if !dir.starts_with(&ws.workspace_root) || dir == ws.workspace_root {
             break;
         }
-        if dir.file_name().and_then(|n| n.to_str()) == Some("vendor")
-            && !active_packages.iter().any(|ap| ap.pkg_dir.starts_with(dir))
-            && is_cargo_vendor_dir(dir, &ws.workspace_root)
-        {
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let has_active_inside = active_packages.iter().any(|ap| ap.pkg_dir.starts_with(dir));
+        if is_unowned_cargo_vendor_dir(dir, name, &ws.workspace_root, has_active_inside) {
             return true;
         }
-        if let Ok(drel) = dir.strip_prefix(&ws.workspace_root) {
-            let drel_unix = drel.to_string_lossy().replace('\\', "/");
-            if ws.exclude_matcher.is_excluded_rel_unix(&drel_unix) && !is_nested_active_pkg(path) {
-                return true;
-            }
+        if ws.is_excluded_path(dir) && !is_nested_active_pkg(path) {
+            return true;
         }
         cur = dir.parent();
     }

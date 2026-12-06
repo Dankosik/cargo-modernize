@@ -149,13 +149,7 @@ pub(super) fn build_from_static_manifests(
     );
 
     let ws_inherit = StaticWorkspaceInherit::from_doc(&root_doc);
-    let mut ctx = DiscoveryCtx {
-        workspace_root: &workspace_root,
-        ceiling: &ceiling,
-        opts,
-        cached_rustc,
-        warnings,
-    };
+    let mut ctx = DiscoveryCtx::new(&workspace_root, &ceiling, opts, cached_rustc, warnings);
 
     let mut packages = Vec::new();
     for mem_manifest in member_manifests {

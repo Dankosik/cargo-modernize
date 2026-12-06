@@ -6,7 +6,7 @@ mod mod_tree;
 mod runner;
 
 use self::discovery::{
-    find_owning_any_package, make_manifest_task, make_text_task, plan_workspace_files,
+    PlanScope, find_owning_any_package, make_manifest_task, make_text_task, plan_workspace_files,
     to_ws_rel_unix,
 };
 use self::mod_tree::get_or_parse_discovery_file;
@@ -300,13 +300,10 @@ pub fn scan_workspace(
                 return explicit_paths.iter().any(|ep| {
                     ep.starts_with(&pkg.pkg_dir)
                         || pkg.pkg_dir.starts_with(ep)
-                        || pkg.targets.iter().any(|t| {
-                            let tc = t
-                                .src_path
-                                .canonicalize()
-                                .unwrap_or_else(|_| t.src_path.clone());
-                            tc == *ep || tc.starts_with(ep)
-                        })
+                        || pkg
+                            .targets
+                            .iter()
+                            .any(|t| t.src_path == *ep || t.src_path.starts_with(ep))
                 });
             }
             true
@@ -349,11 +346,13 @@ pub fn scan_workspace(
     // 3. Plan Rust module files, manifests, and text files!
     let plan = plan_workspace_files(
         ws,
-        &active_packages,
+        PlanScope {
+            active_packages: &active_packages,
+            explicit_paths: &explicit_paths,
+            paths_are_exhaustive: scope.paths_are_exhaustive,
+        },
         config,
         &catalog.text_rules,
-        &explicit_paths,
-        scope.paths_are_exhaustive,
         &mut stats,
         (!is_restricted && !active_packages.is_empty()).then_some(&mut shared_pool),
     );
@@ -636,11 +635,13 @@ pub(crate) fn attach_single_file_in_workspace(
         let explicit = vec![canon_file.to_path_buf()];
         let plan = plan_workspace_files(
             ws,
-            &active_packages,
+            PlanScope {
+                active_packages: &active_packages,
+                explicit_paths: &explicit,
+                paths_are_exhaustive: true,
+            },
             &unexcluded,
             &[],
-            &explicit,
-            true,
             &mut stats,
             None,
         );

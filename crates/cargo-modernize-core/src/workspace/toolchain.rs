@@ -4,6 +4,7 @@
 use super::{DiscoveryCtx, VersionBasis, first_non_empty_line};
 use crate::context::{compact_attr_tokens, parse_clippy_msrv_attr};
 use crate::inventory::RustMinorVersion;
+use crate::scan_scope::{BoundedRead, MAX_FILE_BYTES, read_bounded_utf8};
 use crate::syntax_adapter::{RustEdition, SyntaxKind, Utf8BomText, parse_source_file};
 use std::env;
 use std::fs;
@@ -47,30 +48,18 @@ pub(crate) struct ToolchainSpec {
 // `rust-toolchain[.toml]`, `clippy.toml`, and `rustc --version` resolution
 // ============================================================================
 
-/// Parses `rust-toolchain.toml` or `rust-toolchain` searching upward from `start_dir` up to `ceiling`
-/// before any `rustc --version` subprocess is spawned.
-pub(crate) fn find_and_parse_rust_toolchain(
-    start_dir: &Path,
-    ceiling: &Path,
-) -> Option<ToolchainSpec> {
-    let mut cur = Some(start_dir);
-    while let Some(d) = cur {
-        for fname in ["rust-toolchain.toml", "rust-toolchain"] {
-            let p = d.join(fname);
-            if p.is_file()
-                && let Ok(raw) = fs::read_to_string(&p)
-                && let Some(channel) = parse_rust_toolchain_str(&raw)
-            {
-                return Some(ToolchainSpec {
-                    file_path: p,
-                    channel,
-                });
-            }
+fn read_rust_toolchain_in_dir(dir: &Path) -> Option<ToolchainSpec> {
+    for fname in ["rust-toolchain.toml", "rust-toolchain"] {
+        let p = dir.join(fname);
+        if p.is_file()
+            && let Ok(raw) = fs::read_to_string(&p)
+            && let Some(channel) = parse_rust_toolchain_str(&raw)
+        {
+            return Some(ToolchainSpec {
+                file_path: p,
+                channel,
+            });
         }
-        if d == ceiling {
-            break;
-        }
-        cur = d.parent();
     }
     None
 }
@@ -174,31 +163,6 @@ pub(crate) fn classify_toolchain_channel(raw_channel: &str) -> Option<ToolchainC
     None
 }
 
-fn find_clippy_msrv(
-    pkg_dir: &Path,
-    ceiling: &Path,
-    ignore_clippy_conf_dir: bool,
-) -> Option<(RustMinorVersion, PathBuf)> {
-    if !ignore_clippy_conf_dir && let Some(conf_dir) = env::var_os("CLIPPY_CONF_DIR") {
-        let dir = PathBuf::from(conf_dir);
-        if let Some(found) = read_clippy_msrv_in_dir(&dir) {
-            return Some(found);
-        }
-    }
-
-    let mut cur = Some(pkg_dir);
-    while let Some(d) = cur {
-        if let Some(found) = read_clippy_msrv_in_dir(d) {
-            return Some(found);
-        }
-        if d == ceiling {
-            break;
-        }
-        cur = d.parent();
-    }
-    None
-}
-
 /// Parses `msrv` (e.g. `msrv = "1.75.0"`) from `clippy.toml` / `.clippy.toml` contents.
 pub(crate) fn parse_clippy_msrv_str(raw: &str) -> Option<RustMinorVersion> {
     let bom = Utf8BomText::new(raw);
@@ -237,6 +201,64 @@ pub(crate) fn parse_rustc_version_output(stdout: &str) -> Option<(RustMinorVersi
 }
 
 impl DiscoveryCtx<'_> {
+    fn read_clippy_msrv_in_dir_cached(
+        &mut self,
+        dir: &Path,
+    ) -> Option<(RustMinorVersion, PathBuf)> {
+        if let Some(cached) = self.clippy_dir_cache.get(dir) {
+            return cached.clone();
+        }
+        let found = read_clippy_msrv_in_dir(dir);
+        self.clippy_dir_cache
+            .insert(dir.to_path_buf(), found.clone());
+        found
+    }
+
+    fn find_clippy_msrv_cached(&mut self, pkg_dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
+        if !self.opts.ignore_clippy_conf_dir
+            && let Some(conf_dir) = env::var_os("CLIPPY_CONF_DIR")
+        {
+            let dir = PathBuf::from(conf_dir);
+            if let Some(found) = self.read_clippy_msrv_in_dir_cached(&dir) {
+                return Some(found);
+            }
+        }
+
+        let mut cur = Some(pkg_dir);
+        while let Some(d) = cur {
+            if let Some(found) = self.read_clippy_msrv_in_dir_cached(d) {
+                return Some(found);
+            }
+            if d == self.ceiling {
+                break;
+            }
+            cur = d.parent();
+        }
+        None
+    }
+
+    fn find_rust_toolchain_cached(&mut self, start_dir: &Path) -> Option<ToolchainSpec> {
+        let mut cur = Some(start_dir);
+        while let Some(d) = cur {
+            let found = if let Some(cached) = self.toolchain_dir_cache.get(d) {
+                cached.clone()
+            } else {
+                let spec = read_rust_toolchain_in_dir(d);
+                self.toolchain_dir_cache
+                    .insert(d.to_path_buf(), spec.clone());
+                spec
+            };
+            if found.is_some() {
+                return found;
+            }
+            if d == self.ceiling {
+                break;
+            }
+            cur = d.parent();
+        }
+        None
+    }
+
     fn query_active_rustc(&mut self) -> Result<(RustMinorVersion, String), String> {
         if let Some(res) = self.cached_rustc {
             return res.clone();
@@ -288,9 +310,10 @@ impl DiscoveryCtx<'_> {
             });
         }
 
-        let clippy_msrv = find_clippy_msrv(pkg_dir, self.ceiling, self.opts.ignore_clippy_conf_dir)
+        let clippy_msrv = self
+            .find_clippy_msrv_cached(pkg_dir)
             .or_else(|| find_crate_root_clippy_msrv_attr(pkg_dir));
-        let toolchain = find_and_parse_rust_toolchain(pkg_dir, self.ceiling);
+        let toolchain = self.find_rust_toolchain_cached(pkg_dir);
 
         // 1. Explicit `rust-version` and/or `clippy.toml:msrv`.
         if pkg_rust_version.is_some() || clippy_msrv.is_some() {
@@ -434,26 +457,20 @@ impl DiscoveryCtx<'_> {
 }
 
 /// Inspects crate-root inner attributes (`#![clippy::msrv = "1.NN"]`) in `src/lib.rs` / `src/main.rs`
-/// when `Cargo.toml` `rust-version` and `clippy.toml` `msrv` are both absent.
+/// when no `clippy.toml` `msrv` is found.
 fn find_crate_root_clippy_msrv_attr(pkg_dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
     for rel in ["src/lib.rs", "src/main.rs"] {
         let p = pkg_dir.join(rel);
         if !p.is_file() {
             continue;
         }
-        let Ok(bytes) = fs::read(&p) else {
-            continue;
-        };
-        if bytes.len() > 2 * 1024 * 1024 {
-            continue;
-        }
-        let Ok(raw) = std::str::from_utf8(&bytes) else {
+        let BoundedRead::Ok(raw) = read_bounded_utf8(&p, MAX_FILE_BYTES) else {
             continue;
         };
         if !raw.contains("clippy::msrv") {
             continue;
         }
-        let bom = Utf8BomText::new(raw);
+        let bom = Utf8BomText::new(&raw);
         let parsed = parse_source_file(bom.body, RustEdition::Edition2024);
         for child in parsed.root.children() {
             if child.kind() != SyntaxKind::ATTR {
