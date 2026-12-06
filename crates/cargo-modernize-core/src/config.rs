@@ -438,8 +438,12 @@ impl EffectiveConfig {
             set.contains(rule_id) || aliases.iter().any(|a| set.contains(a))
         };
 
-        // Explicit `--rule <id>` narrows solely to the named rule(s) (allowing both `off` and `preview`).
+        // Explicit `--rule <id>` narrows solely to the named rule(s) (allowing both `off` and `preview`),
+        // while still honoring an explicit CLI `--disable <id>` override.
         if !self.cli_only_rules.is_empty() {
+            if matches_name(&self.cli_disable) {
+                return (false, false);
+            }
             return (matches_name(&self.cli_only_rules), false);
         }
 

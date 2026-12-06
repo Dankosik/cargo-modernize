@@ -4,7 +4,10 @@ mod resolve;
 
 #[cfg(test)]
 use resolve::resolve_path_at;
-pub(crate) use resolve::{apply_dep_rename, resolve_path_at_in_context_with_prefix};
+pub(crate) use resolve::{
+    apply_dep_rename, resolve_path_at_in_context_with_prefix, stmt_list_has_opaque_sibling_macro,
+    stmt_list_has_scope_items,
+};
 
 use crate::context::EnvTier;
 use crate::inventory::RustMinorVersion;

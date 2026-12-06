@@ -237,6 +237,12 @@ pub(crate) fn write_github_report(
         w.write_all(b"\n")?;
     }
 
+    for loc in &report.stats.panicked_locations {
+        w.write_all(b"::error title=cargo-modernize::internal panic while scanning ")?;
+        write_escaped_github_data(w, loc)?;
+        w.write_all(b" (please file a bug report)\n")?;
+    }
+
     if !opts.summary_only {
         for f in displayed_findings {
             let app_label = ApplicabilityBucket::from_opt(f.applicability).label();
@@ -1353,5 +1359,67 @@ mod tests {
         assert_eq!(char_width("src/a.rs"), 8);
         assert_eq!(char_width("src/модуль.rs"), 13);
         assert_eq!("src/модуль.rs".len(), 19);
+    }
+
+    #[test]
+    fn github_report_emits_error_annotation_for_caught_panics() {
+        use cargo_modernize_core::{
+            CatalogBundle, DiscoveryOptions, EffectiveConfig, ScanScope, TEST_PANIC_RULE_ID,
+            WorkspaceModel, scan_workspace,
+        };
+        let td = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            td.path().join("Cargo.toml"),
+            "[package]\nname = \"panic_gh\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(td.path().join("src")).unwrap();
+        std::fs::write(
+            td.path().join("src/lib.rs"),
+            "pub fn trigger_modernize_test_panic() {}\n",
+        )
+        .unwrap();
+        let panic_cat = CatalogBundle::builtin()
+            .unwrap()
+            .clone_with_test_panic_rule();
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(td.path().to_path_buf()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut enabled = std::collections::BTreeSet::new();
+        enabled.insert(TEST_PANIC_RULE_ID.to_string());
+        let cfg = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[ws.packages[0].pkg_dir.clone()],
+            "0.3.6",
+            enabled,
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        let report = scan_workspace(&ws, &panic_cat, &cfg, &ScanScope::default()).unwrap();
+        assert_eq!(report.stats.panicked_locations.len(), 1);
+        let mut buf = Vec::new();
+        write_github_report(
+            &report,
+            &[],
+            ReportRenderOptions {
+                summary_only: false,
+                is_narrowed: false,
+                is_check_mode: true,
+                clippy_messages_supplied: false,
+            },
+            &mut buf,
+        )
+        .unwrap();
+        let rendered = String::from_utf8(buf).unwrap();
+        assert!(
+            rendered.contains("::error title=cargo-modernize::internal panic while scanning ")
+                && rendered.contains("src/lib.rs"),
+            "expected GitHub ::error annotation for caught panic:\n{rendered}"
+        );
     }
 }

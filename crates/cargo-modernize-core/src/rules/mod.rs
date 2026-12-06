@@ -1489,6 +1489,12 @@ pub(crate) fn import_may_become_unused_in_scope(
         if tok.parent_ancestors().any(|a| a.kind() == SyntaxKind::USE) {
             continue;
         }
+        // Uses inside nested `mod` items (own item scope, e.g. `#[cfg(test)] mod tests`) or
+        // inside conditionally compiled (`#[cfg(...)]` / `#[rustversion::...]`) items/blocks
+        // below `scope_root` do not reliably keep an outer `use` alive across all builds.
+        if token_under_nested_mod_or_cfg(&tok, scope_root) {
+            continue;
+        }
         let Some(nr) = tok.parent().filter(|p| p.kind() == SyntaxKind::NAME_REF) else {
             // Skip declaration `NAME` nodes (`let ptr = ...`, `fn ptr(...)`) and raw tokens.
             if !tok
@@ -1552,6 +1558,40 @@ pub(crate) fn import_may_become_unused_in_scope(
         return false;
     }
     true
+}
+
+fn token_under_nested_mod_or_cfg(
+    tok: &crate::syntax_adapter::SyntaxToken,
+    scope_root: &SyntaxNode,
+) -> bool {
+    for anc in tok.parent_ancestors() {
+        if &anc == scope_root {
+            break;
+        }
+        if anc.kind() == SyntaxKind::MODULE {
+            return true;
+        }
+        let has_conditional_cfg =
+            anc.children()
+                .filter(|c| c.kind() == SyntaxKind::ATTR)
+                .any(|attr| {
+                    let compact = crate::context::compact_attr_tokens(&attr);
+                    if let Some(inner) = compact
+                        .strip_prefix("#[cfg(")
+                        .or_else(|| compact.strip_prefix("#![cfg("))
+                        .and_then(|s| s.strip_suffix(")]"))
+                    {
+                        !matches!(inner.trim(), "all()" | "true")
+                    } else {
+                        compact.starts_with("#[rustversion::")
+                            || compact.starts_with("#![rustversion::")
+                    }
+                });
+        if has_conditional_cfg {
+            return true;
+        }
+    }
+    false
 }
 
 fn use_tree_binds_ident(ut: &ast::UseTree, parent_last_seg: Option<&str>, ident: &str) -> bool {
@@ -3402,6 +3442,391 @@ pub fn f(cond: bool) -> String {
             !ncf_out.findings.iter().any(|f| f.rule_id == "bool-ok-or"),
             "unknown nested macro inside allowlisted format! must block closure lifting: {:?}",
             ncf_out.findings
+        );
+    }
+
+    #[test]
+    fn v036_audit_soundness_and_precision_regressions() {
+        use crate::rule::Applicability;
+        let cat = crate::CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        // 1. B1: Glob imports & opaque item macros must force `::core` / `::std` qualification
+        //    and downgrade `std::vec!` macro arguments from MachineApplicable.
+        let glob_src = r#"
+mod fake {
+    pub mod core { pub mod ffi { pub type c_int = i64; } }
+    pub mod std {
+        pub mod hash {}
+        #[macro_export]
+        macro_rules! vec { ($($t:tt)*) => { 0u8 }; }
+        pub use vec;
+    }
+}
+pub mod m {
+    use super::fake::*;
+    pub type Wire = ::std::os::raw::c_int;
+    pub type Hasher = ::std::collections::hash_map::DefaultHasher;
+    pub fn mac() {
+        let _ = std::vec![::std::time::Duration::from_secs(60)];
+    }
+}
+"#;
+        let glob_out = scan_file_default(glob_src, &fc, &cat.ast_rules);
+        let ffi_hit = glob_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "core-ffi-c-types")
+            .expect("expected core-ffi-c-types finding");
+        assert_eq!(
+            ffi_hit.suggested_replacement.as_deref(),
+            Some("::core::ffi"),
+            "glob import must force leading `::core::ffi` to prevent ABI corruption: {ffi_hit:?}"
+        );
+        let hash_hit = glob_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "std-hash-exports")
+            .expect("expected std-hash-exports finding");
+        assert_eq!(
+            hash_hit.suggested_replacement.as_deref(),
+            Some("::std::hash"),
+            "glob import must force leading `::std::hash`: {hash_hit:?}"
+        );
+        let mac_hit = glob_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "duration-units")
+            .expect("expected duration-units finding inside std::vec!");
+        assert_eq!(
+            mac_hit.applicability,
+            Some(Applicability::MaybeIncorrect),
+            "glob import must downgrade std::vec! from MachineApplicable: {mac_hit:?}"
+        );
+
+        // 2. B2: Edition 2015 `#![no_std]` crate defining `pub mod std` at crate root must NOT
+        //    rewrite `::std::os::raw::c_int` to `core::ffi::c_int`.
+        let mut fc_2015_nostd =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 85), RustEdition::Edition2015);
+        fc_2015_nostd.env_tier = crate::context::EnvTier::NoStd { alloc: false };
+        let ed15_src = r#"
+#![no_std]
+pub mod std {
+    pub mod os {
+        pub mod raw {
+            pub type c_int = i64;
+        }
+    }
+}
+pub type Wire = ::std::os::raw::c_int;
+"#;
+        let ed15_out = scan_file_default(ed15_src, &fc_2015_nostd, &cat.ast_rules);
+        assert!(
+            !ed15_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "core-ffi-c-types"),
+            "Edition 2015 crate-root `pub mod std` must suppress core-ffi-c-types: {:?}",
+            ed15_out.findings
+        );
+
+        // 3. S4 + M1: Statement-position `match` without semicolon in `task-ready` Form 1 and
+        //    `const-option-unwrap` must append `;`, while tail and already-semicoloned forms do not.
+        let semi_src = r#"
+use core::task::Poll;
+pub fn poll_stmt(p: Poll<()>) -> Poll<()> {
+    match p {
+        Poll::Ready(t) => t,
+        Poll::Pending => return Poll::Pending,
+    }
+    let _ = 1;
+    Poll::Ready(())
+}
+pub fn poll_tail(p: Poll<u32>) -> Poll<u32> {
+    let v = match p {
+        Poll::Ready(t) => t,
+        Poll::Pending => return Poll::Pending,
+    };
+    Poll::Ready(v)
+}
+pub const fn unwrap_stmt(o: Option<()>) {
+    match o {
+        Some(v) => v,
+        None => panic!("boom"),
+    }
+    let _ = 1;
+}
+"#;
+        let semi_out = scan_file_default(semi_src, &fc, &cat.ast_rules);
+        let ready_hits: Vec<_> = semi_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "task-ready")
+            .collect();
+        assert_eq!(
+            ready_hits.len(),
+            2,
+            "expected 2 task-ready hits: {ready_hits:?}"
+        );
+        assert_eq!(
+            ready_hits[0].suggested_replacement.as_deref(),
+            Some("std::task::ready!(p);"),
+            "semicolonless statement match must emit trailing `;`"
+        );
+        assert_eq!(
+            ready_hits[1].suggested_replacement.as_deref(),
+            Some("std::task::ready!(p)"),
+            "value-position match must NOT emit trailing `;`"
+        );
+        let unwrap_hit = semi_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "const-option-unwrap")
+            .expect("expected const-option-unwrap hit");
+        assert_eq!(
+            unwrap_hit.suggested_replacement.as_deref(),
+            Some("o.expect(\"boom\");"),
+            "semicolonless statement const-option-unwrap must emit trailing `;`"
+        );
+
+        // 4. S5: `#![no_implicit_prelude]` must qualify root paths with leading `::`.
+        let nip_src = r#"
+#![no_implicit_prelude]
+pub type Wire = ::std::os::raw::c_int;
+pub type Hasher = ::std::collections::hash_map::DefaultHasher;
+pub fn exists(p: &::std::path::Path) -> ::core::result::Result<bool, ::std::io::Error> {
+    ::std::path::Path::try_exists(p)
+}
+"#;
+        let nip_out = scan_file_default(nip_src, &fc, &cat.ast_rules);
+        let nip_ffi = nip_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "core-ffi-c-types")
+            .expect("expected core-ffi-c-types under no_implicit_prelude");
+        assert_eq!(
+            nip_ffi.suggested_replacement.as_deref(),
+            Some("::core::ffi")
+        );
+        let nip_hash = nip_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "std-hash-exports")
+            .expect("expected std-hash-exports under no_implicit_prelude");
+        assert_eq!(
+            nip_hash.suggested_replacement.as_deref(),
+            Some("::std::hash")
+        );
+
+        // 5. S6: `build-script-cargo-directives` rejects inline `#[macro_use]` shadowing and
+        //    downgrades external `#[macro_use] extern crate` / glob-shadowed `std::println!`.
+        let mut fc_build = fc.clone();
+        fc_build.target_kind = crate::context::TargetKind::CustomBuild;
+        let macro_use_shadow = r#"
+#[macro_use]
+mod local {
+    macro_rules! println {
+        ("cargo:rerun-if-changed=x") => { () };
+    }
+}
+fn main() {
+    println!("cargo:rerun-if-changed=x");
+}
+"#;
+        let mu_out = scan_file_default(macro_use_shadow, &fc_build, &cat.ast_rules);
+        assert!(
+            !mu_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "build-script-cargo-directives"),
+            "#[macro_use] mod defining println! must suppress build-script-cargo-directives: {:?}",
+            mu_out.findings
+        );
+        let macro_use_ext = r#"
+#[macro_use]
+extern crate other;
+fn main() {
+    println!("cargo:rerun-if-changed=x");
+}
+"#;
+        let mue_out = scan_file_default(macro_use_ext, &fc_build, &cat.ast_rules);
+        let mue_hit = mue_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "build-script-cargo-directives")
+            .expect("expected downgraded finding");
+        assert_eq!(mue_hit.applicability, Some(Applicability::MaybeIncorrect));
+
+        // 6. S7: `#[expect(unsafe_attr_outside_unsafe)]`, `#[expect(missing_unsafe_on_extern)]`,
+        //    and `#![expect(rust_2024_compatibility)]` downgrade `unsafe-attributes` / `unsafe-extern`.
+        let fc_2021 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 98), RustEdition::Edition2021);
+        let exp_2024_src = r#"
+#[expect(unsafe_attr_outside_unsafe)]
+#[no_mangle]
+pub extern "C" fn sym_a() {}
+
+#[expect(missing_unsafe_on_extern)]
+extern "C" {
+    fn ext_a();
+}
+"#;
+        let exp_out = scan_file_default(exp_2024_src, &fc_2021, &cat.ast_rules);
+        let attr_hit = exp_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "unsafe-attributes")
+            .expect("expected unsafe-attributes hit");
+        assert_eq!(attr_hit.applicability, Some(Applicability::MaybeIncorrect));
+        let ext_hit = exp_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "unsafe-extern")
+            .expect("expected unsafe-extern hit");
+        assert_eq!(ext_hit.applicability, Some(Applicability::MaybeIncorrect));
+
+        let crate_exp_src = r#"
+#![expect(rust_2024_compatibility)]
+#[no_mangle]
+pub extern "C" fn sym_b() {}
+extern "C" { fn ext_b(); }
+"#;
+        let cexp_out = scan_file_default(crate_exp_src, &fc_2021, &cat.ast_rules);
+        for hit in cexp_out
+            .findings
+            .iter()
+            .filter(|f| matches!(f.rule_id.as_str(), "unsafe-attributes" | "unsafe-extern"))
+        {
+            assert_eq!(
+                hit.applicability,
+                Some(Applicability::MaybeIncorrect),
+                "crate-level rust_2024_compatibility expect must downgrade: {hit:?}"
+            );
+        }
+
+        // 7. S8: `import_may_become_unused_in_scope` must ignore uses inside `#[cfg(test)] mod tests`.
+        let cfg_test_imp = r#"
+use std::task::Poll;
+pub fn run(p: Poll<u32>) -> Poll<u32> {
+    let v = match p {
+        Poll::Ready(x) => x,
+        Poll::Pending => return Poll::Pending,
+    };
+    Poll::Ready(v)
+}
+pub fn run2(p: Poll<u32>) -> Poll<u32> {
+    match p {
+        Poll::Ready(x) => Poll::Ready(x),
+        Poll::Pending => return Poll::Pending,
+    }
+}
+"#;
+        let _ = cfg_test_imp;
+        let cfg_test_only = r#"
+use std::task::Poll;
+pub fn run(p: std::task::Poll<u32>) -> std::task::Poll<u32> {
+    let v = match p {
+        Poll::Ready(x) => x,
+        Poll::Pending => return Poll::Pending,
+    };
+    std::task::Poll::Ready(v)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn t(p: Poll<u32>) -> Poll<u32> { p }
+}
+"#;
+        let cto_out = scan_file_default(cfg_test_only, &fc, &cat.ast_rules);
+        let cto_hit = cto_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "task-ready")
+            .expect("expected task-ready hit");
+        assert_eq!(
+            cto_hit.applicability,
+            Some(Applicability::MaybeIncorrect),
+            "Poll usage inside #[cfg(test)] mod tests must NOT keep outer `use std::task::Poll` MachineApplicable: {cto_hit:?}"
+        );
+
+        // 8. S9: `#[cfg_attr(false/any(), allow(clippy::...))]` must NOT suppress findings.
+        let cfg_false_allow = r#"
+use std::time::Duration;
+#[cfg_attr(false, allow(clippy::duration_suboptimal_units))]
+pub fn f() -> Duration { Duration::from_secs(60) }
+#[cfg_attr(any(), allow(clippy::duration_suboptimal_units))]
+pub fn g() -> Duration { Duration::from_secs(120) }
+#[cfg_attr(true, allow(clippy::duration_suboptimal_units))]
+pub fn h() -> Duration { Duration::from_secs(180) }
+"#;
+        let cfa_out = scan_file_default(cfg_false_allow, &fc, &cat.ast_rules);
+        let dur_hits: Vec<_> = cfa_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "duration-units")
+            .collect();
+        assert_eq!(
+            dur_hits.len(),
+            3,
+            "all 3 sites emit findings, with only h() carrying allowed_clippy_lints: {dur_hits:?}"
+        );
+        assert!(
+            dur_hits[0].allowed_clippy_lints.is_empty(),
+            "cfg_attr(false, allow(...)) must not record allowed clippy lint: {:?}",
+            dur_hits[0]
+        );
+        assert!(
+            dur_hits[1].allowed_clippy_lints.is_empty(),
+            "cfg_attr(any(), allow(...)) must not record allowed clippy lint: {:?}",
+            dur_hits[1]
+        );
+        assert!(
+            dur_hits[2]
+                .allowed_clippy_lints
+                .contains("clippy::duration_suboptimal_units"),
+            "cfg_attr(true, allow(...)) must record allowed clippy lint: {:?}",
+            dur_hits[2]
+        );
+
+        // 9. S12: `slice-as-array` preserves whitespace inside string literals in const length.
+        let arr_ws_src = r#"
+pub fn f(s: &[u8]) -> Option<&[u8; { "a b".len() }]> {
+    <&[u8; { "a b".len() }]>::try_from(s).ok()
+}
+"#;
+        let arr_out = scan_file_default(arr_ws_src, &fc, &cat.ast_rules);
+        let arr_hit = arr_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "slice-as-array")
+            .expect("expected slice-as-array hit");
+        assert_eq!(
+            arr_hit.suggested_replacement.as_deref(),
+            Some("s.as_array::<{ \"a b\".len() }>()")
+        );
+
+        // 10. M2 + M3: `OR_PAT` match guard & `{buf :?}` format capture block `from-utf8-lossy-owned`.
+        let move_src = r#"
+pub fn or_guard(x: Option<u8>, buf: Vec<u8>) -> bool {
+    match x {
+        Some(1 | 2) if String::from_utf8_lossy(&buf).into_owned().len() > 0 => true,
+        _ => false,
+    }
+}
+pub fn fmt_space(buf: Vec<u8>) {
+    let _s = String::from_utf8_lossy(&buf).into_owned();
+    println!("{buf :?}");
+}
+"#;
+        let mv_out = scan_file_default(move_src, &fc, &cat.ast_rules);
+        assert!(
+            !mv_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "OR_PAT guard and `{{buf :?}}` format capture must suppress move: {:?}",
+            mv_out.findings
         );
     }
 }

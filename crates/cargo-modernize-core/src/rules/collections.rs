@@ -816,39 +816,65 @@ fn check_slice_as_array(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if c_args.len() != 1 {
         return;
     }
-    let callee_txt: String = callee
-        .text()
-        .to_string()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
     // Matches `<&[T; N]>::try_from(s).ok()` or `<&mut [T; N]>::try_from(s).ok()`
-    if !callee_txt.ends_with(">::try_from") {
-        return;
-    }
-    let Some(inner) = callee_txt
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix(">::try_from"))
-    else {
+    // via typed AST inspection so string-literal whitespace inside const generics (e.g. `{"a b".len()}`) is preserved.
+    let callee_peeled = ast_utils::peel_parens(&callee);
+    let Some(path_expr) = ast::PathExpr::cast(callee_peeled) else {
         return;
     };
-    let (method, arr_part) = if let Some(rest) = inner.strip_prefix("&mut[") {
-        ("as_mut_array", rest)
-    } else if let Some(rest) = inner.strip_prefix("&[") {
-        ("as_array", rest)
+    let Some(path) = path_expr.path() else {
+        return;
+    };
+    let Some(seg) = path.segment() else { return };
+    let is_try_from = seg
+        .name_ref()
+        .and_then(|nr| nr.ident_token())
+        .is_some_and(|t| strip_raw_ident(t.text()) == "try_from")
+        && seg.generic_arg_list().is_none();
+    if !is_try_from {
+        return;
+    }
+    let Some(qual) = path.qualifier() else { return };
+    if qual.qualifier().is_some() {
+        return;
+    }
+    let Some(anchor) = qual.segment().and_then(|qs| qs.type_anchor()) else {
+        return;
+    };
+    // Reject `<&[T; N] as CustomTrait>::try_from(s).ok()` (only match inherent/blanket `<&[T; N]>::try_from`).
+    if anchor.as_token().is_some() {
+        return;
+    }
+    let Some(ast::Type::RefType(ref_ty)) = anchor.ty() else {
+        return;
+    };
+    if ref_ty.lifetime().is_some() {
+        return;
+    }
+    let method = if ref_ty.mut_token().is_some() {
+        "as_mut_array"
     } else {
+        "as_array"
+    };
+    let Some(ast::Type::ArrayType(arr_ty)) = ref_ty.ty() else {
         return;
     };
-    let Some(body) = arr_part.strip_suffix(']') else {
+    let Some(const_arg) = arr_ty.const_arg() else {
         return;
     };
-    let Some((_ty, len_str)) = body.rsplit_once(';') else {
-        return;
-    };
-    if len_str.is_empty() {
+    let raw_len = const_arg.syntax().text().to_string();
+    let len_trimmed = raw_len.trim();
+    if len_trimmed.is_empty() {
         return;
     }
-    let repl = format!("{}.{method}::<{len_str}>()", sugg::recv(&c_args[0]));
+    let len_turbofish = match const_arg.expr() {
+        Some(ast::Expr::BlockExpr(_) | ast::Expr::Literal(_) | ast::Expr::PathExpr(_)) => {
+            len_trimmed.to_string()
+        }
+        Some(_) => format!("{{ {len_trimmed} }}"),
+        None => len_trimmed.to_string(),
+    };
+    let repl = format!("{}.{method}::<{len_turbofish}>()", sugg::recv(&c_args[0]));
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![c_args[0].text_range()]);
@@ -1240,14 +1266,10 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
             return;
         }
-        if let Some((leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
+        if let Some((_leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
             && STD_HASH_REEXPORT_NAMES.contains(&item.as_str())
         {
-            let source_res = if leading {
-                Tri::Yes
-            } else {
-                ctx.resolves_to(&prefix_node, &["std::collections::hash_map"])
-            };
+            let source_res = ctx.resolves_to(&prefix_node, &["std::collections::hash_map"]);
             if source_res == Tri::No {
                 ctx.reject(n, "`std::collections::hash_map` is shadowed in scope");
                 return;
@@ -1271,14 +1293,10 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = ut.path() else { return };
-    let Some((leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
+    let Some((_leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
         return;
     };
-    let source_res = if leading {
-        Tri::Yes
-    } else {
-        ctx.resolves_to(&prefix_node, &["std::collections::hash_map"])
-    };
+    let source_res = ctx.resolves_to(&prefix_node, &["std::collections::hash_map"]);
     if source_res == Tri::No {
         ctx.reject(n, "`std::collections::hash_map` is shadowed in scope");
         return;

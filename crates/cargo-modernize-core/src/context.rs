@@ -170,6 +170,8 @@ pub struct InheritedModContext {
     pub enclosing_clippy_expects: BTreeSet<String>,
     pub enclosing_rustdoc_expect: bool,
     pub enclosing_unsafe_expect: bool,
+    pub enclosing_unsafe_attr_expect: bool,
+    pub enclosing_unsafe_extern_expect: bool,
     pub forbids_unsafe_code: bool,
     pub denies_unsafe_code: bool,
     pub no_implicit_prelude: bool,
@@ -215,6 +217,10 @@ impl InheritedModContext {
             enclosing_rustdoc_expect: self.enclosing_rustdoc_expect
                 || other.enclosing_rustdoc_expect,
             enclosing_unsafe_expect: self.enclosing_unsafe_expect || other.enclosing_unsafe_expect,
+            enclosing_unsafe_attr_expect: self.enclosing_unsafe_attr_expect
+                || other.enclosing_unsafe_attr_expect,
+            enclosing_unsafe_extern_expect: self.enclosing_unsafe_extern_expect
+                || other.enclosing_unsafe_extern_expect,
             forbids_unsafe_code: self.forbids_unsafe_code || other.forbids_unsafe_code,
             denies_unsafe_code: self.denies_unsafe_code || other.denies_unsafe_code,
             no_implicit_prelude: self.no_implicit_prelude || other.no_implicit_prelude,
@@ -386,17 +392,22 @@ impl FileContext {
                 && let Some((pred, rest)) = split_top_level_comma_once(inner)
             {
                 let items = split_top_level_commas(rest);
-                if pred == "all()" {
-                    for item in items {
-                        let synth = format!("#[{item}]");
-                        collect_max_msrv(&synth, hi);
-                    }
-                } else if pred == "clippy" {
-                    for item in items {
-                        if let Some(v) = parse_clippy_msrv_meta_item(item) {
-                            *hi = (*hi).max(v);
+                match classify_cfg_pred(pred) {
+                    ConstCfgPred::AlwaysTrue => {
+                        for item in items {
+                            let synth = format!("#[{item}]");
+                            collect_max_msrv(&synth, hi);
                         }
                     }
+                    ConstCfgPred::AlwaysFalse => {}
+                    ConstCfgPred::Dynamic if pred.trim() == "clippy" => {
+                        for item in items {
+                            if let Some(v) = parse_clippy_msrv_meta_item(item) {
+                                *hi = (*hi).max(v);
+                            }
+                        }
+                    }
+                    ConstCfgPred::Dynamic => {}
                 }
             }
         }
@@ -441,8 +452,14 @@ pub(crate) struct NodeEffectiveContext {
     pub enclosing_rustdoc_expect: bool,
     /// True when node is under an active `#[expect(unsafe_code)]` or `#[expect(unused_unsafe)]`.
     pub enclosing_unsafe_expect: bool,
+    /// True when node is under an active `#[expect(unsafe_attr_outside_unsafe)]` or `#[expect(rust_2024_compatibility)]`.
+    pub enclosing_unsafe_attr_expect: bool,
+    /// True when node is under an active `#[expect(missing_unsafe_on_extern)]` or `#[expect(rust_2024_compatibility)]`.
+    pub enclosing_unsafe_extern_expect: bool,
     /// True when `unsafe_code` is actively forbidden or denied (cannot safely add `unsafe extern` in Ed <= 2021).
     pub forbids_or_denies_unsafe_code: bool,
+    /// True when `#[no_implicit_prelude]` / `#![no_implicit_prelude]` is active at this node.
+    pub no_implicit_prelude: bool,
     /// True when node lies inside an item carrying an external proc-macro attribute.
     pub under_proc_macro_attr: bool,
     /// True when an external proc-macro attribute is gated via `#[cfg_attr(pred, attr)]`.
@@ -676,7 +693,7 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
         .or_else(|| compact.strip_prefix("#![cfg("))
         .and_then(|s| s.strip_suffix(")]"))
     {
-        if inner != "all()" {
+        if classify_cfg_pred(inner) != ConstCfgPred::AlwaysTrue {
             ctx.cfg_guarded = true;
         }
         for conj in top_level_cfg_conjuncts(inner) {
@@ -704,39 +721,77 @@ pub(crate) fn apply_compact_attr_to_mod_ctx(
         && let Some((pred, rest)) = split_top_level_comma_once(inner)
     {
         let items = split_top_level_commas(rest);
-        if pred == "all()" {
-            for item in items {
-                let synth = format!("#[{item}]");
-                apply_compact_attr_to_mod_ctx(&synth, expected_std_cfg, std_implying_features, ctx);
+        match classify_cfg_pred(pred) {
+            ConstCfgPred::AlwaysFalse => {}
+            ConstCfgPred::AlwaysTrue => {
+                for item in items {
+                    let synth = format!("#[{item}]");
+                    apply_compact_attr_to_mod_ctx(
+                        &synth,
+                        expected_std_cfg,
+                        std_implying_features,
+                        ctx,
+                    );
+                }
             }
-        } else {
-            for item in items {
-                if pred == "clippy"
-                    && let Some(ver) = parse_clippy_msrv_meta_item(item)
-                {
-                    ctx.clippy_msrv = Some(ver);
-                }
-                if item.starts_with("cfg(") || item.starts_with("rustversion::") {
-                    ctx.cfg_guarded = true;
-                    let synth = format!("#[{item}]");
-                    if let Some(cap) = parse_rustversion_ceiling(&synth) {
-                        ctx.rustversion_ceiling =
-                            Some(ctx.rustversion_ceiling.map_or(cap, |p| p.min(cap)));
+            ConstCfgPred::Dynamic => {
+                for item in items {
+                    if pred.trim() == "clippy"
+                        && let Some(ver) = parse_clippy_msrv_meta_item(item)
+                    {
+                        ctx.clippy_msrv = Some(ver);
                     }
-                    // Do NOT raise `rustversion_floor` from a conditional `#[cfg_attr(pred, rustversion::since(...))]`:
-                    // when `pred` is false the item still compiles without the `since` gate on the package's older MSRV.
+                    if item.starts_with("cfg(") || item.starts_with("rustversion::") {
+                        ctx.cfg_guarded = true;
+                        let synth = format!("#[{item}]");
+                        if let Some(cap) = parse_rustversion_ceiling(&synth) {
+                            ctx.rustversion_ceiling =
+                                Some(ctx.rustversion_ceiling.map_or(cap, |p| p.min(cap)));
+                        }
+                        // Do NOT raise `rustversion_floor` from a conditional `#[cfg_attr(pred, rustversion::since(...))]`:
+                        // when `pred` is false the item still compiles without the `since` gate on the package's older MSRV.
+                    }
+                    if item.starts_with("expect(") {
+                        let synth = format!("#[{item}]");
+                        record_expect_tool_namespaces(&synth, ctx);
+                    }
+                    if item.starts_with("forbid(") || item.starts_with("deny(") {
+                        let synth = format!("#[{item}]");
+                        record_unsafe_code_lint_attr(&synth, ctx);
+                    }
+                    if item == "no_implicit_prelude" {
+                        ctx.no_implicit_prelude = true;
+                    }
                 }
-                if item.starts_with("expect(") {
-                    let synth = format!("#[{item}]");
-                    record_expect_tool_namespaces(&synth, ctx);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConstCfgPred {
+    AlwaysTrue,
+    AlwaysFalse,
+    Dynamic,
+}
+
+fn classify_cfg_pred(pred: &str) -> ConstCfgPred {
+    let trimmed = pred.trim();
+    match trimmed {
+        "all()" | "true" => ConstCfgPred::AlwaysTrue,
+        "any()" | "false" => ConstCfgPred::AlwaysFalse,
+        _ => {
+            if let Some(inner) = trimmed
+                .strip_prefix("not(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                match classify_cfg_pred(inner) {
+                    ConstCfgPred::AlwaysTrue => ConstCfgPred::AlwaysFalse,
+                    ConstCfgPred::AlwaysFalse => ConstCfgPred::AlwaysTrue,
+                    ConstCfgPred::Dynamic => ConstCfgPred::Dynamic,
                 }
-                if item.starts_with("forbid(") || item.starts_with("deny(") {
-                    let synth = format!("#[{item}]");
-                    record_unsafe_code_lint_attr(&synth, ctx);
-                }
-                if item == "no_implicit_prelude" {
-                    ctx.no_implicit_prelude = true;
-                }
+            } else {
+                ConstCfgPred::Dynamic
             }
         }
     }
@@ -767,11 +822,25 @@ fn record_expect_tool_namespaces(compact: &str, ctx: &mut InheritedModContext) {
                 .insert(normalize_clippy_lint_name(lint_tail));
         } else if item.starts_with("rustdoc::") {
             ctx.enclosing_rustdoc_expect = true;
-        } else if matches!(
-            item,
-            "unsafe_code" | "unused_unsafe" | "rust::unsafe_code" | "rust::unused_unsafe"
-        ) {
-            ctx.enclosing_unsafe_expect = true;
+        } else {
+            let bare = item.strip_prefix("rust::").unwrap_or(item);
+            let norm = bare.replace('-', "_");
+            match norm.as_str() {
+                "unsafe_code" | "unused_unsafe" => {
+                    ctx.enclosing_unsafe_expect = true;
+                }
+                "unsafe_attr_outside_unsafe" => {
+                    ctx.enclosing_unsafe_attr_expect = true;
+                }
+                "missing_unsafe_on_extern" => {
+                    ctx.enclosing_unsafe_extern_expect = true;
+                }
+                "rust_2024_compatibility" => {
+                    ctx.enclosing_unsafe_attr_expect = true;
+                    ctx.enclosing_unsafe_extern_expect = true;
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -931,7 +1000,10 @@ pub(crate) fn compute_node_effective_context_with_extras(
         enclosing_clippy_expects: ctx.enclosing_clippy_expects,
         enclosing_rustdoc_expect: ctx.enclosing_rustdoc_expect,
         enclosing_unsafe_expect: ctx.enclosing_unsafe_expect,
+        enclosing_unsafe_attr_expect: ctx.enclosing_unsafe_attr_expect,
+        enclosing_unsafe_extern_expect: ctx.enclosing_unsafe_extern_expect,
         forbids_or_denies_unsafe_code: ctx.forbids_unsafe_code || ctx.denies_unsafe_code,
+        no_implicit_prelude: ctx.no_implicit_prelude,
         under_proc_macro_attr,
         under_cfg_proc_macro_attr,
     }
@@ -949,6 +1021,10 @@ fn inspect_outer_proc_macro_attr(compact_attr: &str) -> (bool, bool) {
         .and_then(|s| s.strip_suffix(')'))
         && let Some((pred, rest)) = split_top_level_comma_once(inner)
     {
+        let pred_kind = classify_cfg_pred(pred);
+        if pred_kind == ConstCfgPred::AlwaysFalse {
+            return (false, false);
+        }
         let mut any_pm = false;
         for item in split_top_level_commas(rest) {
             if !is_builtin_or_standard_attr_meta(item) {
@@ -956,7 +1032,7 @@ fn inspect_outer_proc_macro_attr(compact_attr: &str) -> (bool, bool) {
             }
         }
         return if any_pm {
-            (true, pred != "all()")
+            (true, pred_kind != ConstCfgPred::AlwaysTrue)
         } else {
             (false, false)
         };
@@ -1321,14 +1397,20 @@ fn apply_lint_meta_body_to_allowed_clippy(
         .strip_prefix("cfg_attr(")
         .and_then(|s| s.strip_suffix(')'))
     {
-        if let Some((_pred, mut rest)) = split_top_level_comma_once(cfg_inner) {
-            while !rest.is_empty() {
-                let (meta_item, next) = match split_top_level_comma_once(rest) {
-                    Some((h, t)) => (h, t),
-                    None => (rest, ""),
-                };
-                rest = next;
-                apply_lint_meta_body_to_allowed_clippy(meta_item.trim(), allowed);
+        if let Some((pred, mut rest)) = split_top_level_comma_once(cfg_inner) {
+            let pred_kind = classify_cfg_pred(pred);
+            // Only unconditionally active predicates (`all()`, `true`, `not(false)`, `not(any())`)
+            // and `cfg_attr(clippy, ...)` unconditionally suppress Clippy lints; constant-false
+            // (`false`, `any()`) and conditional predicates must not silence active findings.
+            if pred_kind == ConstCfgPred::AlwaysTrue || pred.trim() == "clippy" {
+                while !rest.is_empty() {
+                    let (meta_item, next) = match split_top_level_comma_once(rest) {
+                        Some((h, t)) => (h, t),
+                        None => (rest, ""),
+                    };
+                    rest = next;
+                    apply_lint_meta_body_to_allowed_clippy(meta_item.trim(), allowed);
+                }
             }
         }
         return;

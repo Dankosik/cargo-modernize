@@ -1448,4 +1448,62 @@ rust-version = "1.98"
         "matching range stderr: {}",
         String::from_utf8_lossy(&matched.stderr)
     );
+
+    // 4. Malformed `@@` hunk headers on `--diff - --check` must exit 2 (never silently report 0 sites).
+    for bad_patch in [
+        "@@ broken\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ nonsense @@\n+pub fn x() {}\n",
+    ] {
+        let mut child = Command::new(cargo_modernize_bin())
+            .current_dir(&repo)
+            .args(["--diff", "-", "--check", "--ignore-clippy-conf-dir"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(bad_patch.as_bytes())
+            .unwrap();
+        let bad_out = child.wait_with_output().unwrap();
+        assert_eq!(
+            bad_out.status.code(),
+            Some(2),
+            "malformed hunk must exit 2 for patch={bad_patch:?}; stderr={}",
+            String::from_utf8_lossy(&bad_out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&bad_out.stderr).contains("malformed unified diff hunk header"),
+            "stderr: {}",
+            String::from_utf8_lossy(&bad_out.stderr)
+        );
+    }
+
+    // 5. `--rule X --disable X` must honor `--disable X` and produce 0 findings.
+    write_file_all(
+        &repo.join("src/lib.rs"),
+        "pub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
+    );
+    let dis_out = Command::new(cargo_modernize_bin())
+        .current_dir(&repo)
+        .args([
+            "--rule",
+            "duration-units",
+            "--disable",
+            "duration-units",
+            "--check",
+            "--ignore-clippy-conf-dir",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dis_out.status.code(),
+        Some(0),
+        "--rule X --disable X must disable X; stdout={}\nstderr={}",
+        String::from_utf8_lossy(&dis_out.stdout),
+        String::from_utf8_lossy(&dis_out.stderr)
+    );
 }

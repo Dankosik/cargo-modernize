@@ -4733,13 +4733,75 @@ pub(crate) mod ast_utils {
                 }
                 return true;
             }
-            if tok.kind() == SyntaxKind::STRING && tok.text().contains('{') {
-                let exact = format!("{{{ident}}}");
-                let fmt = format!("{{{ident}:");
-                if tok.text().contains(&exact) || tok.text().contains(&fmt) {
+            if tok.kind() == SyntaxKind::STRING
+                && tok.text().contains('{')
+                && format_string_captures_ident(tok.text(), ident)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` when a Rust format string literal may capture `ident` inline
+    /// (`{ident}`, `{ident:?}`, `{ident :?}`, `{:ident$}`, `{:.ident$}`), ignoring escaped `{{`.
+    fn format_string_captures_ident(raw: &str, ident: &str) -> bool {
+        let bytes = raw.as_bytes();
+        let ident_bytes = ident.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'{' {
+                i += 1;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                i += 2;
+                continue;
+            }
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b'}' {
+                end += 1;
+            }
+            let inner = &bytes[start..end];
+            // 1. Leading captured argument identifier (allowing whitespace before `:` / `}` as rustc accepts `{buf :?}`).
+            let mut p = 0;
+            while p < inner.len() && inner[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            let id_start = p;
+            while p < inner.len() && (inner[p].is_ascii_alphanumeric() || inner[p] == b'_') {
+                p += 1;
+            }
+            if p > id_start && &inner[id_start..p] == ident_bytes {
+                let mut q = p;
+                while q < inner.len() && inner[q].is_ascii_whitespace() {
+                    q += 1;
+                }
+                if q == inner.len() || inner[q] == b':' {
                     return true;
                 }
             }
+            // 2. Width / precision parameter capture inside format spec (`{:width$}`, `{:.prec$}`).
+            if let Some(colon) = inner.iter().position(|&b| b == b':') {
+                let spec = &inner[colon + 1..];
+                let mut k = 0;
+                while k < spec.len() {
+                    if spec[k].is_ascii_alphabetic() || spec[k] == b'_' {
+                        let s0 = k;
+                        while k < spec.len() && (spec[k].is_ascii_alphanumeric() || spec[k] == b'_')
+                        {
+                            k += 1;
+                        }
+                        if k < spec.len() && spec[k] == b'$' && &spec[s0..k] == ident_bytes {
+                            return true;
+                        }
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+            i = if end < bytes.len() { end + 1 } else { end };
         }
         false
     }

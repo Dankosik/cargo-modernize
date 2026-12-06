@@ -399,7 +399,8 @@ pub(crate) fn qualify(
 }
 
 /// Safely qualifies a root crate module path (`core::ffi` vs `std::ffi`), guarding against local
-/// shadowing (`mod core {}` -> `::core::ffi`) and Edition 2015 without `extern crate core;`.
+/// shadowing (`mod core {}`, glob imports, opaque macros -> `::core::ffi`), `#[no_implicit_prelude]`,
+/// and Edition 2015 without `extern crate core;` or with crate-root shadowing.
 pub(crate) fn qualify_root_mod(
     ctx: &RuleCtx<'_>,
     at: &SyntaxNode,
@@ -415,51 +416,94 @@ pub(crate) fn qualify_root_mod(
         EnvTier::NoStd { .. } | EnvTier::ConditionalNoStd { .. } => core_mod,
     };
     let root_crate = preferred.split("::").next().unwrap_or("core");
-
     let file_scope = ctx.file_scope();
-    if ctx.edition() == RustEdition::Edition2015 && root_crate == "core" {
-        // In Edition 2015, `#![no_std]` crates (`EnvTier::NoStd`) inject `core` implicitly (and
-        // `extern crate core;` is actually rejected as a duplicate `E0259`), whereas `Std` /
-        // `ConditionalNoStd` crates require an explicit `extern crate core;`.
-        let core_available = matches!(nctx.effective_env_tier, EnvTier::NoStd { .. })
-            || matches!(
-                file_scope.bindings.get("core"),
-                Some(ScopeBinding::Use(p)) if p == "core"
-            );
-        if core_available {
-            let shadowed = is_root_crate_shadowed_with_prefix(
-                anchor,
-                frag_node,
-                inter_hosts,
-                file_scope,
-                "core",
-            );
-            return Some(if shadowed {
-                format!("::{preferred}")
+
+    let is_crate_root_file = ctx.file_ctx.crate_root_keys.is_empty()
+        || ctx
+            .file_ctx
+            .crate_root_keys
+            .iter()
+            .any(|k| k == &ctx.file_ctx.display_path);
+    if ctx.edition() == RustEdition::Edition2015 {
+        let crate_root_shadows = |crate_name: &str| {
+            if is_crate_root_file {
+                scope_may_shadow_root_crate(file_scope, crate_name)
             } else {
-                preferred.to_string()
-            });
-        }
-        return (nctx.effective_env_tier == EnvTier::Std && std_mod.starts_with("std")).then(
-            || {
-                if is_root_crate_shadowed_with_prefix(
+                ctx.file_ctx.crate_root_keys.iter().any(|k| {
+                    ctx.parent_loader
+                        .load_crate_root_scope(k)
+                        .is_none_or(|root| scope_may_shadow_root_crate(&root, crate_name))
+                })
+            }
+        };
+        if root_crate == "core" {
+            // In Edition 2015, `#![no_std]` crates (`EnvTier::NoStd`) inject `core` implicitly (and
+            // `extern crate core;` is actually rejected as a duplicate `E0259`), whereas `Std` /
+            // `ConditionalNoStd` crates require an explicit `extern crate core;`.
+            let core_available = matches!(nctx.effective_env_tier, EnvTier::NoStd { .. })
+                || scope_explicitly_imports_root_crate(file_scope, "core");
+            if core_available && !crate_root_shadows("core") {
+                let needs_cc = root_crate_needs_leading_coloncolon(
                     anchor,
                     frag_node,
                     inter_hosts,
                     file_scope,
+                    nctx.no_implicit_prelude,
+                    "core",
+                );
+                return Some(if needs_cc {
+                    format!("::{preferred}")
+                } else {
+                    preferred.to_string()
+                });
+            }
+            if nctx.effective_env_tier == EnvTier::Std
+                && std_mod.starts_with("std")
+                && !crate_root_shadows("std")
+            {
+                let needs_cc = root_crate_needs_leading_coloncolon(
+                    anchor,
+                    frag_node,
+                    inter_hosts,
+                    file_scope,
+                    nctx.no_implicit_prelude,
                     "std",
-                ) {
+                );
+                return Some(if needs_cc {
                     format!("::{std_mod}")
                 } else {
                     std_mod.to_string()
-                }
-            },
+                });
+            }
+            return None;
+        }
+        if crate_root_shadows(root_crate) {
+            return None;
+        }
+        let needs_cc = root_crate_needs_leading_coloncolon(
+            anchor,
+            frag_node,
+            inter_hosts,
+            file_scope,
+            nctx.no_implicit_prelude,
+            root_crate,
         );
+        return Some(if needs_cc {
+            format!("::{preferred}")
+        } else {
+            preferred.to_string()
+        });
     }
 
-    let shadowed =
-        is_root_crate_shadowed_with_prefix(anchor, frag_node, inter_hosts, file_scope, root_crate);
-    if shadowed {
+    let needs_cc = root_crate_needs_leading_coloncolon(
+        anchor,
+        frag_node,
+        inter_hosts,
+        file_scope,
+        nctx.no_implicit_prelude,
+        root_crate,
+    );
+    if needs_cc {
         Some(format!("::{preferred}"))
     } else {
         Some(preferred.to_string())
@@ -470,117 +514,201 @@ fn binding_shadows_root_crate(binding: &ScopeBinding, root_crate: &str) -> bool 
     !matches!(binding, ScopeBinding::Use(p) if p == root_crate)
 }
 
-fn is_root_crate_shadowed_with_prefix(
+fn scope_explicitly_imports_root_crate(
+    scope: &crate::scope::ModuleScopeSummary,
+    root_crate: &str,
+) -> bool {
+    matches!(
+        scope.bindings.get(root_crate),
+        Some(ScopeBinding::Use(p)) if p == root_crate
+    ) && !scope.cfg_guarded_bindings.contains(root_crate)
+}
+
+fn scope_has_any_glob(scope: &crate::scope::ModuleScopeSummary) -> bool {
+    scope.has_glob_other
+        || scope.has_glob_super
+        || !scope.local_globs.is_empty()
+        || !scope.bare_local_globs.is_empty()
+}
+
+fn scope_may_shadow_root_crate(scope: &crate::scope::ModuleScopeSummary, root_crate: &str) -> bool {
+    if let Some(binding) = scope.bindings.get(root_crate) {
+        return binding_shadows_root_crate(binding, root_crate)
+            || scope.cfg_guarded_bindings.contains(root_crate);
+    }
+    scope_has_any_glob(scope) || scope.has_opaque_item_macro
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootCrateState {
+    /// Definitely shadowed or potentially shadowed by globs/opaque macros/unindexed inline `mod`.
+    MayBeShadowed,
+    /// Explicitly and unconditionally bound (`extern crate core;` / `use ::core;`) with no shadowing.
+    ExplicitlyImported,
+    /// Not shadowed and not explicitly imported; relies on implicit extern prelude.
+    ImplicitPrelude,
+}
+
+fn classify_root_crate_with_prefix(
     anchor: &SyntaxNode,
     fragment_node: Option<&SyntaxNode>,
     intermediate_hosts: &[SyntaxNode],
     file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
     root_crate: &str,
-) -> bool {
+) -> RootCrateState {
+    let mod_info = resolve_enclosing_module_for_root(anchor, file_scope, root_crate);
+    let current_mod = match mod_info {
+        Ok(m) => m,
+        Err(()) => return RootCrateState::MayBeShadowed,
+    };
+
+    let mut explicitly_imported = false;
+
+    // Inspect fragment-local and intermediate-host blocks (innermost to outermost).
     let prefix_nodes = fragment_node
         .into_iter()
         .chain(intermediate_hosts.iter().rev());
     for frag_start in prefix_nodes {
+        let self_range = frag_start.text_range();
         for anc in frag_start.ancestors() {
             match anc.kind() {
                 SyntaxKind::STMT_LIST => {
-                    let block_scope =
-                        crate::scope::summarize_source_file_scopes(&anc, "__frag_block", None);
-                    if block_scope
-                        .bindings
-                        .get(root_crate)
-                        .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
-                    {
-                        return true;
+                    if crate::scope::stmt_list_has_scope_items(&anc, self_range) {
+                        let block_scope =
+                            crate::scope::summarize_source_file_scopes(&anc, "__frag_block", None);
+                        if let Some(b) = block_scope.bindings.get(root_crate) {
+                            if binding_shadows_root_crate(b, root_crate)
+                                || block_scope.cfg_guarded_bindings.contains(root_crate)
+                            {
+                                return RootCrateState::MayBeShadowed;
+                            }
+                            explicitly_imported = true;
+                        } else if scope_has_any_glob(&block_scope)
+                            || crate::scope::stmt_list_has_opaque_sibling_macro(
+                                &anc,
+                                self_range,
+                                &block_scope,
+                                &current_mod,
+                            )
+                        {
+                            return RootCrateState::MayBeShadowed;
+                        }
                     }
                 }
-                SyntaxKind::MODULE => return true,
+                SyntaxKind::MODULE => return RootCrateState::MayBeShadowed,
                 _ => {}
             }
         }
     }
-    is_root_crate_shadowed(anchor, file_scope, root_crate)
-}
 
-fn is_root_crate_shadowed(
-    anchor: &SyntaxNode,
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
-    root_crate: &str,
-) -> bool {
-    use crate::syntax_adapter::ast::HasName;
-    let mut chain = Vec::new();
-    let mut hit_module = false;
+    // Inspect enclosing blocks inside `current_mod` in the host file.
+    let anchor_range = anchor.text_range();
     for anc in anchor.ancestors() {
         match anc.kind() {
-            SyntaxKind::STMT_LIST if !hit_module => {
-                // Check block-local items/renames (`mod std {}`, `use foo as std;`, `struct std;`, etc.)
-                // using the same scope collector as `scope/resolve.rs` so `use std::iter::repeat;` does
-                // not falsely appear to shadow `std`.
-                let has_scope_items = anc.children().any(|c| {
-                    matches!(
-                        c.kind(),
-                        SyntaxKind::USE
-                            | SyntaxKind::EXTERN_CRATE
-                            | SyntaxKind::MODULE
-                            | SyntaxKind::STRUCT
-                            | SyntaxKind::ENUM
-                            | SyntaxKind::UNION
-                            | SyntaxKind::TRAIT
-                            | SyntaxKind::TYPE_ALIAS
-                            | SyntaxKind::FN
-                            | SyntaxKind::CONST
-                            | SyntaxKind::STATIC
-                    )
-                });
-                if has_scope_items {
+            SyntaxKind::STMT_LIST => {
+                if crate::scope::stmt_list_has_scope_items(&anc, anchor_range) {
                     let block_scope =
                         crate::scope::summarize_source_file_scopes(&anc, "__block", None);
-                    if block_scope
-                        .bindings
-                        .get(root_crate)
-                        .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+                    if let Some(b) = block_scope.bindings.get(root_crate) {
+                        if binding_shadows_root_crate(b, root_crate)
+                            || block_scope.cfg_guarded_bindings.contains(root_crate)
+                        {
+                            return RootCrateState::MayBeShadowed;
+                        }
+                        explicitly_imported = true;
+                    } else if scope_has_any_glob(&block_scope)
+                        || crate::scope::stmt_list_has_opaque_sibling_macro(
+                            &anc,
+                            anchor_range,
+                            &block_scope,
+                            &current_mod,
+                        )
                     {
-                        return true;
+                        return RootCrateState::MayBeShadowed;
                     }
                 }
             }
-            SyntaxKind::MODULE => {
-                hit_module = true;
-                if let Some(m) = ast::Module::cast(anc)
-                    && let Some(nm) = m.name().and_then(|n| n.ident_token())
-                {
-                    chain.push(crate::syntax_adapter::strip_raw_ident(nm.text()).to_string());
-                }
-            }
+            SyntaxKind::MODULE => break,
             _ => {}
+        }
+    }
+
+    if explicitly_imported {
+        return RootCrateState::ExplicitlyImported;
+    }
+    if scope_explicitly_imports_root_crate(&current_mod, root_crate) {
+        return RootCrateState::ExplicitlyImported;
+    }
+    if scope_may_shadow_root_crate(&current_mod, root_crate) {
+        return RootCrateState::MayBeShadowed;
+    }
+    RootCrateState::ImplicitPrelude
+}
+
+fn resolve_enclosing_module_for_root(
+    anchor: &SyntaxNode,
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    root_crate: &str,
+) -> Result<std::sync::Arc<crate::scope::ModuleScopeSummary>, ()> {
+    use crate::syntax_adapter::ast::HasName;
+    let mut chain = Vec::new();
+    for anc in anchor.ancestors() {
+        if anc.kind() == SyntaxKind::MODULE
+            && let Some(m) = ast::Module::cast(anc)
+            && let Some(nm) = m.name().and_then(|n| n.ident_token())
+        {
+            chain.push(crate::syntax_adapter::strip_raw_ident(nm.text()).to_string());
         }
     }
     chain.reverse();
     let mut cur = std::sync::Arc::clone(file_scope);
-    if cur
-        .bindings
-        .get(root_crate)
-        .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+    if !chain.is_empty()
+        && cur
+            .bindings
+            .get(root_crate)
+            .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
     {
-        return true;
+        return Err(());
     }
-    for seg in &chain {
+    for (idx, seg) in chain.iter().enumerate() {
         if let Some(child) = cur.inline_children.get(seg) {
             cur = std::sync::Arc::clone(child);
-            if cur
-                .bindings
-                .get(root_crate)
-                .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
+            if idx + 1 < chain.len()
+                && cur
+                    .bindings
+                    .get(root_crate)
+                    .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
             {
-                return true;
+                return Err(());
             }
         } else {
             // Inline `mod` inside a function body is not indexed in `inline_children`:
             // conservatively treat the root crate as potentially shadowed so callers use `::root`.
-            return true;
+            return Err(());
         }
     }
-    false
+    Ok(cur)
+}
+
+fn root_crate_needs_leading_coloncolon(
+    anchor: &SyntaxNode,
+    fragment_node: Option<&SyntaxNode>,
+    intermediate_hosts: &[SyntaxNode],
+    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    no_implicit_prelude: bool,
+    root_crate: &str,
+) -> bool {
+    match classify_root_crate_with_prefix(
+        anchor,
+        fragment_node,
+        intermediate_hosts,
+        file_scope,
+        root_crate,
+    ) {
+        RootCrateState::MayBeShadowed => true,
+        RootCrateState::ExplicitlyImported => false,
+        RootCrateState::ImplicitPrelude => no_implicit_prelude,
+    }
 }
 
 /// Returns `true` when a qualified stdlib macro path (`std::vec`, `::core::assert_eq`, `alloc::vec`)
@@ -589,22 +717,48 @@ pub(crate) fn is_macro_root_unshadowed(
     macro_path: &str,
     anchor: &SyntaxNode,
     file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    edition: RustEdition,
+    no_implicit_prelude: bool,
+    is_crate_root_file: bool,
 ) -> bool {
-    is_macro_root_unshadowed_with_prefix(macro_path, anchor, None, &[], file_scope)
+    is_macro_root_unshadowed_with_prefix(
+        macro_path,
+        anchor,
+        None,
+        &[],
+        file_scope,
+        edition,
+        no_implicit_prelude,
+        is_crate_root_file,
+    )
 }
 
 /// Like [`is_macro_root_unshadowed`], also checking fragment-local and intermediate-host scopes
 /// for nested macro invocations (e.g. `core::assert_eq!({ use shadow as std; std::vec![...] })`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn is_macro_root_unshadowed_with_prefix(
     macro_path: &str,
     anchor: &SyntaxNode,
     fragment_node: Option<&SyntaxNode>,
     intermediate_hosts: &[SyntaxNode],
     file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    edition: RustEdition,
+    no_implicit_prelude: bool,
+    is_crate_root_file: bool,
 ) -> bool {
     let trimmed = macro_path.trim();
-    if trimmed.starts_with("::") {
-        return true;
+    if let Some(after_cc) = trimmed.strip_prefix("::") {
+        let Some(root) = after_cc.split("::").next().map(str::trim) else {
+            return false;
+        };
+        let root = crate::syntax_adapter::strip_raw_ident(root);
+        if !matches!(root, "std" | "core" | "alloc") {
+            return false;
+        }
+        if edition >= RustEdition::Edition2018 {
+            return true;
+        }
+        return is_crate_root_file && !scope_may_shadow_root_crate(file_scope, root);
     }
     let Some(root) = trimmed.split("::").next().map(str::trim) else {
         return false;
@@ -613,7 +767,14 @@ pub(crate) fn is_macro_root_unshadowed_with_prefix(
     if !matches!(root, "std" | "core" | "alloc") {
         return false;
     }
-    !is_root_crate_shadowed_with_prefix(anchor, fragment_node, intermediate_hosts, file_scope, root)
+    !root_crate_needs_leading_coloncolon(
+        anchor,
+        fragment_node,
+        intermediate_hosts,
+        file_scope,
+        no_implicit_prelude,
+        root,
+    )
 }
 
 /// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:

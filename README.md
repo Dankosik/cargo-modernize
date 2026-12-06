@@ -182,7 +182,7 @@ cargo binstall cargo-modernize
 
 #### Prebuilt binary via shell installer (macOS / Linux)
 
-Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.3.5`):
+Downloads the latest GitHub Release archive, verifies its SHA-256 checksum, and installs `cargo-modernize` into `${CARGO_HOME:-$HOME/.cargo}/bin` (override with `INSTALL_DIR` or `VERSION=v0.3.6`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Dankosik/cargo-modernize/main/install.sh | sh
@@ -299,7 +299,7 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 2. **Progressive-Disclosure AI Agent Workflow** — Compact index (`guidelines list`) + on-demand multi-ID deep dive (`explain`) + diff verification (`--diff`), keeping context lean while covering 100% of `C1 + C3 + C4` idioms.
 3. **Fast Read-Only-by-Default Workspace Scanner & Transactional `--fix`** — Respects per-package `rust-version`, `clippy.toml` `msrv`, `rust-toolchain.toml`, `#![no_std]` (`core` / `alloc` / `std`), `const` contexts, `#[rustversion::since]`, `#[allow]` / `#[expect]` / `[lints.clippy]`, and public SemVer boundaries.
    - Zero working-tree or `.git/index` mutation by default (`--write-keep` and `--fix` are strictly opt-in).
-   - Opt-in `--fix` applies non-overlapping `MachineApplicable` replacements in place (with `--dry-run`, `--allow-maybe-incorrect`, `--allow-dirty`, Git clean-tree guard, canonical workspace-root containment, and transactional `--verify` rollback on `cargo check` failure).
+   - Opt-in `--fix` applies non-overlapping `MachineApplicable` replacements in place (with `--dry-run`, `--allow-maybe-incorrect`, `--allow-dirty`, Git clean-tree guard, canonical workspace-root containment, and transactional `--verify` rollback of fixer-modified files on `cargo check` failure).
    - Diff-scoped scanning (`--diff [rev]` for Git `merge-base`, Jujutsu `fork_point`, or unified patch via `--diff -`), `--since <1.NN>`, `--clippy-messages <path|->`, and `--check` CI exit codes (`0` clean, `1` findings, `2` error).
    - Reports in `text`, `compact`, `github` (GitHub Actions annotations), and `json` (`cargo_metadata::Message` / `rustfix`-compatible JSONL).
 

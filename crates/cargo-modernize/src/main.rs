@@ -425,7 +425,9 @@ fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
         .flush()
         .map_err(|e| ModernizeError::io("failed to flush stdout", e))?;
 
-    if args.check && !scan_report.findings.is_empty() {
+    if args.check && !scan_report.stats.panicked_locations.is_empty() {
+        Ok(ExitCode::from(2))
+    } else if args.check && !scan_report.findings.is_empty() {
         Ok(ExitCode::from(1))
     } else {
         Ok(ExitCode::SUCCESS)

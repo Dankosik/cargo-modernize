@@ -847,12 +847,27 @@ fn trace_ast_rule_why(
                 let ends_ok = f.end.line > loc.line || c <= f.end.column;
                 starts_ok && ends_ok
             })
-        })
-        .or_else(|| {
-            scan.findings
-                .iter()
-                .find(|f| f.start.line <= loc.line && loc.line <= f.end.line)
         });
+    if matching_hit.is_none()
+        && let Some(req_col) = loc.col
+        && let Some(other) = scan
+            .findings
+            .iter()
+            .find(|f| f.start.line <= loc.line && loc.line <= f.end.line)
+    {
+        let _ = writeln!(
+            out,
+            "Result: rule `{}` did NOT match at {}:{req_col} (a finding for this rule exists on line {} at {}:{}..{}:{}).",
+            meta.id,
+            loc.line,
+            loc.line,
+            other.start.line,
+            other.start.column,
+            other.end.line,
+            other.end.column
+        );
+        return;
+    }
     if let Some(hit) = matching_hit {
         if inline_keeps.suppresses_finding(
             &meta.id,

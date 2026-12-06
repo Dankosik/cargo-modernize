@@ -173,6 +173,10 @@ impl ParsedFileDiff {
 /// Parses a unified diff (`git diff`, `jj diff --git`, or standard unified patch) into per-file
 /// changed line sets, excluding unchanged context lines and pure deletions (`+c,0`).
 fn parse_unified_diff(diff_text: &str) -> Vec<ParsedFileDiff> {
+    parse_unified_diff_checked(diff_text).unwrap_or_default()
+}
+
+fn parse_unified_diff_checked(diff_text: &str) -> Result<Vec<ParsedFileDiff>, String> {
     let mut files: Vec<ParsedFileDiff> = Vec::new();
     let mut current: Option<ParsedFileDiff> = None;
 
@@ -266,9 +270,14 @@ fn parse_unified_diff(diff_text: &str) -> Vec<ParsedFileDiff> {
             continue;
         }
 
-        if line.starts_with("@@ ")
-            && let Some((_old_start, old_count, new_start, new_count)) = parse_hunk_header(line)
-        {
+        if line.starts_with("@@ ") {
+            let Some((_old_start, old_count, new_start, new_count)) = parse_hunk_header(line)
+            else {
+                return Err(format!(
+                    "malformed unified diff hunk header on line {}: `{line}`",
+                    i + 1
+                ));
+            };
             let cur = current.get_or_insert_with(ParsedFileDiff::default);
             cur.has_hunks = true;
             let mut rem_old = old_count;
@@ -333,7 +342,7 @@ fn parse_unified_diff(diff_text: &str) -> Vec<ParsedFileDiff> {
         files.push(prev);
     }
 
-    files
+    Ok(files)
 }
 
 /// Parses `@@ -a[,b] +c[,d] @@ ...` into `(old_start, old_count, new_start, new_count)`.
@@ -578,7 +587,7 @@ fn resolve_diff_inner(
 
     match spec {
         DiffSpec::Stdin(raw_patch) => {
-            let parsed_files = parse_unified_diff(raw_patch);
+            let parsed_files = parse_unified_diff_checked(raw_patch)?;
             if !raw_patch.trim().is_empty()
                 && parsed_files.is_empty()
                 && !looks_like_unified_diff(raw_patch)
@@ -809,7 +818,7 @@ fn looks_like_unified_diff(raw_patch: &str) -> bool {
         line.starts_with("diff --git ")
             || line.starts_with("--- ")
             || line.starts_with("+++ ")
-            || line.starts_with("@@ ")
+            || (line.starts_with("@@ ") && parse_hunk_header(line).is_some())
             || line.starts_with("Binary files ")
     })
 }

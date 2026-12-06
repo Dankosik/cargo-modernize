@@ -189,6 +189,41 @@ impl ResolveCtx<'_> {
         if leading_coloncolon && self.file_ctx.edition >= RustEdition::Edition2018 {
             return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
         }
+        // In Edition 2015, `::path::...` (and non-`self`/`super`/`crate` `use` paths) resolve
+        // from the crate root rather than local blocks or the current submodule.
+        let is_2015_crate_root_path = self.file_ctx.edition == RustEdition::Edition2015
+            && (leading_coloncolon
+                || (!matches!(first, "self" | "super" | "crate")
+                    && at_main_node
+                        .ancestors()
+                        .any(|a| a.kind() == SyntaxKind::USE_TREE)));
+        if is_2015_crate_root_path {
+            let roots = self.resolve_crate_root_scopes(self.file_scope);
+            let roots = if roots.is_empty() && self.file_ctx.crate_root_keys.is_empty() {
+                // Standalone single-file scan (no workspace discovery): check `file_scope` itself.
+                vec![Arc::clone(self.file_scope)]
+            } else {
+                roots
+            };
+            if roots.is_empty() {
+                return Res::Unknown;
+            }
+            let mut root_results = Vec::with_capacity(roots.len());
+            for root in &roots {
+                if let Some(found) = self.lookup_in_module(segs, root, 0, None) {
+                    root_results.push(found);
+                } else if root.has_opaque_item_macro {
+                    root_results.push(Res::Unknown);
+                } else if (first == "std" && *self.effective_env_tier == EnvTier::Std)
+                    || (first == "core" && matches!(self.effective_env_tier, EnvTier::NoStd { .. }))
+                {
+                    root_results.push(Res::Path(apply_dep_rename(first, rest, self.dep_renames())));
+                } else {
+                    root_results.push(Res::Local);
+                }
+            }
+            return merge_branch_resolutions(&root_results);
+        }
 
         let is_anchored_rel = !leading_coloncolon && matches!(first, "crate" | "self" | "super");
         let check_type_param = !is_anchored_rel && segs.len() <= 2;
@@ -1068,7 +1103,7 @@ impl ResolveCtx<'_> {
     }
 }
 
-fn stmt_list_has_scope_items(
+pub(crate) fn stmt_list_has_scope_items(
     block: &SyntaxNode,
     self_range: crate::syntax_adapter::TextRange,
 ) -> bool {
@@ -1100,7 +1135,7 @@ fn stmt_list_has_scope_items(
     })
 }
 
-fn stmt_list_has_opaque_sibling_macro(
+pub(crate) fn stmt_list_has_opaque_sibling_macro(
     block: &SyntaxNode,
     self_range: crate::syntax_adapter::TextRange,
     block_summary: &ModuleScopeSummary,

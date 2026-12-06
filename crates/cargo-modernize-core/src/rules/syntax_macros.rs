@@ -445,17 +445,28 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_println && !is_writeln {
         return;
     }
-    // Reject locally shadowed `macro_rules! println` / `macro_rules! writeln` or `mod std {}`.
+    // Reject locally shadowed `macro_rules! println` / `macro_rules! writeln` or `mod std {}`,
+    // and downgrade to `MaybeIncorrect` when `#[macro_use]`, globs, or opaque macros prevent
+    // proving the macro resolves to stdlib `println!` / `writeln!`.
+    let mut downgrade_reason: Option<&'static str> = None;
     if ast_utils::path_eq_segments(&path, &["std", "println"])
         || ast_utils::path_eq_segments(&path, &["std", "writeln"])
     {
-        if ctx.resolves_to(&path, &["std::println", "std::writeln"]) == Tri::No {
-            return;
+        match ctx.resolves_to(&path, &["std::println", "std::writeln"]) {
+            Tri::No => return,
+            Tri::Yes => {}
+            Tri::Unknown => {
+                downgrade_reason = Some(
+                    "glob import or opaque macro in scope; verify `std::println!` / `std::writeln!` is not shadowed",
+                );
+            }
         }
     } else {
         let leaf = if is_println { "println" } else { "writeln" };
-        if macro_ident_is_locally_shadowed(n, leaf, ctx) {
-            return;
+        match bare_std_macro_shadow_state(n, leaf, ctx) {
+            BareMacroState::Shadowed => return,
+            BareMacroState::Ambiguous(reason) => downgrade_reason = Some(reason),
+            BareMacroState::Unshadowed => {}
         }
     }
 
@@ -491,8 +502,13 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     if let Some(rewritten) = rewrite_cargo_literal_token_text(fmt_tok.text(), is_links_metadata) {
-        ctx.emit(fmt_tok.text_range(), Some(rewritten))
+        let mut eb = ctx
+            .emit(fmt_tok.text_range(), Some(rewritten))
             .replacement_kind(ReplacementKind::Expr);
+        if let Some(reason) = downgrade_reason {
+            eb = eb.downgrade_to_check(reason).verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
     }
 }
 
@@ -548,15 +564,86 @@ fn scope_binding_shadows_std_macro(binding: &crate::scope::ScopeBinding, ident: 
     )
 }
 
-fn macro_ident_is_locally_shadowed(site: &SyntaxNode, ident: &str, ctx: &RuleCtx<'_>) -> bool {
-    if ctx
-        .file_scope()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BareMacroState {
+    Unshadowed,
+    Shadowed,
+    Ambiguous(&'static str),
+}
+
+fn attr_is_macro_use(attr: &SyntaxNode) -> bool {
+    let compact = crate::context::compact_attr_tokens(attr);
+    if matches!(compact.as_str(), "#[macro_use]" | "#![macro_use]")
+        || compact.starts_with("#[macro_use(")
+        || compact.starts_with("#![macro_use(")
+    {
+        return true;
+    }
+    if let Some(inner) = compact
+        .strip_prefix("#[cfg_attr(")
+        .or_else(|| compact.strip_prefix("#![cfg_attr("))
+        .and_then(|s| s.strip_suffix(")]"))
+        && let Some((pred, rest)) = inner.split_once(',')
+        && !matches!(pred.trim(), "false" | "any()")
+    {
+        return rest.split(',').any(|it| {
+            let t = it.trim();
+            t == "macro_use" || t.starts_with("macro_use(")
+        });
+    }
+    false
+}
+
+fn inline_macro_use_mod_defines(module: &SyntaxNode, ident: &str) -> bool {
+    let Some(item_list) = module
+        .children()
+        .find(|c| c.kind() == SyntaxKind::ITEM_LIST)
+    else {
+        return false;
+    };
+    let scope = crate::scope::summarize_source_file_scopes(&item_list, "__macro_use_mod", None);
+    if scope
         .bindings
         .get(ident)
         .is_some_and(|b| scope_binding_shadows_std_macro(b, ident))
     {
         return true;
     }
+    // Recurse into nested `#[macro_use] mod` inside this inline module.
+    for child in item_list.children() {
+        if child.kind() == SyntaxKind::MODULE
+            && child
+                .children()
+                .filter(|c| c.kind() == SyntaxKind::ATTR)
+                .any(|a| attr_is_macro_use(&a))
+            && inline_macro_use_mod_defines(&child, ident)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn bare_std_macro_shadow_state(
+    site: &SyntaxNode,
+    ident: &str,
+    ctx: &RuleCtx<'_>,
+) -> BareMacroState {
+    let file_scope = ctx.file_scope();
+    let mut explicitly_imported_std = matches!(
+        file_scope.bindings.get(ident),
+        Some(crate::scope::ScopeBinding::Use(p))
+            if p == &format!("std::{ident}") || p == &format!("core::{ident}")
+    ) && !file_scope.cfg_guarded_bindings.contains(ident);
+
+    if file_scope
+        .bindings
+        .get(ident)
+        .is_some_and(|b| scope_binding_shadows_std_macro(b, ident))
+    {
+        return BareMacroState::Shadowed;
+    }
+
     let anchor = ctx.scope_anchor_for(site);
     let nodes = ctx
         .coord
@@ -564,7 +651,10 @@ fn macro_ident_is_locally_shadowed(site: &SyntaxNode, ident: &str, ctx: &RuleCtx
         .into_iter()
         .chain(ctx.coord.intermediate_hosts().iter().rev())
         .chain(std::iter::once(anchor));
+    let mut ambiguous: Option<&'static str> = None;
+
     for start in nodes {
+        let self_range = start.text_range();
         for anc in start.ancestors() {
             if matches!(anc.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST) {
                 let has_shadow_decls = anc.children().any(|c| {
@@ -574,30 +664,89 @@ fn macro_ident_is_locally_shadowed(site: &SyntaxNode, ident: &str, ctx: &RuleCtx
                             | SyntaxKind::EXTERN_CRATE
                             | SyntaxKind::MACRO_RULES
                             | SyntaxKind::MACRO_DEF
+                            | SyntaxKind::MACRO_CALL
+                            | SyntaxKind::EXPR_STMT
                     )
                 });
                 if has_shadow_decls {
                     let scope =
                         crate::scope::summarize_source_file_scopes(&anc, "__macro_blk", None);
-                    if scope
-                        .bindings
-                        .get(ident)
-                        .is_some_and(|b| scope_binding_shadows_std_macro(b, ident))
-                    {
-                        return true;
+                    if let Some(b) = scope.bindings.get(ident) {
+                        if scope_binding_shadows_std_macro(b, ident) {
+                            return BareMacroState::Shadowed;
+                        }
+                        if !scope.cfg_guarded_bindings.contains(ident) {
+                            explicitly_imported_std = true;
+                        }
                     }
                     if scope.has_glob_other
                         || scope.has_glob_super
                         || !scope.local_globs.is_empty()
                         || !scope.bare_local_globs.is_empty()
+                        || (anc.kind() == SyntaxKind::STMT_LIST
+                            && crate::scope::stmt_list_has_opaque_sibling_macro(
+                                &anc, self_range, &scope, file_scope,
+                            ))
+                        || (anc.kind() == SyntaxKind::ITEM_LIST && scope.has_opaque_item_macro)
                     {
-                        return true;
+                        ambiguous.get_or_insert(
+                            "glob import or opaque macro in scope; verify `println!` / `writeln!` is not shadowed",
+                        );
                     }
                 }
             }
         }
     }
-    false
+
+    // Inspect the enclosing source file for `#[macro_use]` on any `mod` or `extern crate`.
+    if let Some(source_root) = anchor.ancestors().last() {
+        for item in source_root.descendants() {
+            if matches!(item.kind(), SyntaxKind::MODULE | SyntaxKind::EXTERN_CRATE)
+                && item
+                    .children()
+                    .filter(|c| c.kind() == SyntaxKind::ATTR)
+                    .any(|a| attr_is_macro_use(&a))
+            {
+                if item.kind() == SyntaxKind::MODULE && inline_macro_use_mod_defines(&item, ident) {
+                    return BareMacroState::Shadowed;
+                }
+                ambiguous.get_or_insert(
+                    "`#[macro_use]` in build script may shadow `println!` / `writeln!`",
+                );
+            }
+        }
+    }
+
+    if let Some(reason) = ambiguous {
+        return BareMacroState::Ambiguous(reason);
+    }
+    let is_out_of_line_submodule = !ctx.file_ctx.crate_root_keys.is_empty()
+        && !ctx
+            .file_ctx
+            .crate_root_keys
+            .iter()
+            .any(|k| k == &ctx.file_ctx.display_path);
+    if is_out_of_line_submodule {
+        return BareMacroState::Ambiguous(
+            "out-of-line build-script submodule may inherit shadowed `println!` / `writeln!` macros",
+        );
+    }
+    if file_scope.has_glob_other
+        || file_scope.has_glob_super
+        || !file_scope.local_globs.is_empty()
+        || !file_scope.bare_local_globs.is_empty()
+        || file_scope.has_opaque_item_macro
+    {
+        return BareMacroState::Ambiguous(
+            "glob import or opaque macro in build script; verify `println!` / `writeln!` is not shadowed",
+        );
+    }
+    if ctx.node_ctx(site).no_implicit_prelude && !explicitly_imported_std {
+        return BareMacroState::Ambiguous(
+            "`#[no_implicit_prelude]` in scope; verify `println!` / `writeln!` resolves to std",
+        );
+    }
+    BareMacroState::Unshadowed
 }
 
 /// Returns `true` only when `writer` refers to `std::io::stdout()` (optionally `&mut`, `.lock()`,
@@ -968,16 +1117,27 @@ fn check_unsafe_extern(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(extern_tok) = eb.abi().and_then(|a| a.extern_token()) else {
         return;
     };
+    let nctx = ctx.node_ctx(n);
     let forbids_unsafe =
-        ctx.edition() < RustEdition::Edition2024 && ctx.node_ctx(n).forbids_or_denies_unsafe_code;
+        ctx.edition() < RustEdition::Edition2024 && nctx.forbids_or_denies_unsafe_code;
+    let expect_extern = nctx.enclosing_unsafe_extern_expect;
     let mut eb = ctx
         .emit(extern_tok.text_range(), Some("unsafe extern".to_string()))
         .replacement_kind(ReplacementKind::RawTokens);
-    if forbids_unsafe {
-        eb = eb
-            .downgrade_to_check(
+    if forbids_unsafe || expect_extern {
+        let mut notes = Vec::new();
+        if forbids_unsafe {
+            notes.push(
                 "adding `unsafe` to `extern` block triggers `unsafe_code` lint (forbidden/denied in this crate)",
-            )
+            );
+        }
+        if expect_extern {
+            notes.push(
+                "under enclosing `#[expect(missing_unsafe_on_extern)]` / `#[expect(rust_2024_compatibility)]`: verify rewriting does not leave an unfulfilled lint expectation",
+            );
+        }
+        eb = eb
+            .downgrade_to_check(notes.join("; "))
             .verified_by(VerifiedBy::Build);
     }
     let _ = eb;
@@ -1170,10 +1330,20 @@ fn check_unsafe_attributes(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     if let Some(rewritten) = rewrite_unsafe_attr_item(inner, ctx.edition()) {
-        ctx.emit(
-            TextRange::new(span_start, span_end),
-            Some(format!("#[{rewritten}]")),
-        )
-        .replacement_kind(ReplacementKind::Attr);
+        let expect_attr = ctx.node_ctx(n).enclosing_unsafe_attr_expect;
+        let mut eb = ctx
+            .emit(
+                TextRange::new(span_start, span_end),
+                Some(format!("#[{rewritten}]")),
+            )
+            .replacement_kind(ReplacementKind::Attr);
+        if expect_attr {
+            eb = eb
+                .downgrade_to_check(
+                    "under enclosing `#[expect(unsafe_attr_outside_unsafe)]` / `#[expect(rust_2024_compatibility)]`: verify rewriting does not leave an unfulfilled lint expectation",
+                )
+                .verified_by(VerifiedBy::Build);
+        }
+        let _ = eb;
     }
 }

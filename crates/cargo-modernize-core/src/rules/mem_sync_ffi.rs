@@ -1026,14 +1026,10 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
             return;
         }
-        if let Some((leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
+        if let Some((_leading, prefix_node, qual_range, Some(item))) = match_prefix(&path)
             && C_FFI_TYPE_NAMES.contains(&item.as_str())
         {
-            let source_res = if leading {
-                Tri::Yes
-            } else {
-                ctx.resolves_to(&prefix_node, &["std::os::raw"])
-            };
+            let source_res = ctx.resolves_to(&prefix_node, &["std::os::raw"]);
             if source_res == Tri::No {
                 ctx.reject(n, "`std::os::raw` is shadowed in scope");
                 return;
@@ -1057,14 +1053,10 @@ fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(path) = ut.path() else { return };
-    let Some((leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
+    let Some((_leading, prefix_node, prefix_range, leaf_opt)) = match_prefix(&path) else {
         return;
     };
-    let source_res = if leading {
-        Tri::Yes
-    } else {
-        ctx.resolves_to(&prefix_node, &["std::os::raw"])
-    };
+    let source_res = ctx.resolves_to(&prefix_node, &["std::os::raw"]);
     if source_res == Tri::No {
         ctx.reject(n, "`std::os::raw` is shadowed in scope");
         return;

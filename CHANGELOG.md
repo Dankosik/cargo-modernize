@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-06
+
+### Fixed
+
+- **Soundness fixes for `MachineApplicable` (`--fix`) root qualification, Edition 2015, and multi-package shared files**:
+  - Glob & opaque-macro root-crate shadowing (`sugg.rs`, `engine/eval.rs`, `scope/resolve.rs`): checks `local_globs`, `bare_local_globs`, `has_glob_super`, `has_glob_other`, and opaque item/block sibling macros in `qualify_root_mod` and `is_macro_root_unshadowed*`, emitting leading `::` (e.g. `::core::ffi`, `::std::hash`) when glob shadowing is possible (preventing silent C ABI type corruption when a glob exports a custom `core::ffi::c_int`) and downgrading glob-shadowed `std::vec!` macro arguments from `MachineApplicable`.
+  - `#![no_implicit_prelude]` / `#[no_implicit_prelude]` qualification (`context.rs`, `sugg.rs`, `engine/eval.rs`): propagates `no_implicit_prelude` into `NodeEffectiveContext` so `qualify_root_mod` emits leading `::` (`::core::ffi`, `::std::hash`, `::std::fs`, `::std::task::ready`) whenever the extern prelude is disabled without an explicit root-crate import.
+  - Edition 2015 `::` crate-root resolution (`scope/resolve.rs`, `rules/mem_sync_ffi.rs`, `rules/collections.rs`, `sugg.rs`): routes leading-`::` paths in `core-ffi-c-types` and `std-hash-exports` through edition-aware `ctx.resolves_to`, resolving `::...` from the crate root in Edition 2015 so `#![no_std]` crates defining `pub mod std` at crate root are never rewritten to `core::ffi`.
+  - Shared-file MSRV/edition/env intersection under `-p <pkg>` & restricted scans (`scan_scope/mod.rs`, `scan_scope/discovery.rs`): intersects target constraints (`MSRV`, `edition`, `env_tier`, `file_manifests`) across every workspace package attaching a scanned file (e.g. `[lib] path = "../shared.rs"` or cross-crate `#[path]`) even when `-p <pkg>`, `--diff`, or positional `<paths>` narrow reporting to a single crate.
+- **`MachineApplicable` precision, strict builds (`-D warnings`), and CI safety**:
+  - Statement-position semicolons (`rules/control_flow.rs`): appends trailing `;` (`ReplacementKind::Stmts`) when replacing a semicolonless statement-position `match` in `task-ready` Form 1 and `const-option-unwrap`.
+  - `build-script-cargo-directives` (`rules/syntax_macros.rs`): rejects bare `println!`/`writeln!` shadowed by inline `#[macro_use] mod`, and downgrades to `MaybeIncorrect` when external `#[macro_use]`, globs, opaque macros, `#[no_implicit_prelude]`, or out-of-line build-script submodules prevent proving stdlib macro identity (and checks `Tri::Yes` on qualified `std::println!`/`std::writeln!`).
+  - Edition 2024 compatibility `#[expect(...)]` guards (`context.rs`, `rules/syntax_macros.rs`): tracks `#[expect(unsafe_attr_outside_unsafe)]`, `#[expect(missing_unsafe_on_extern)]`, and crate-level `#![expect(rust_2024_compatibility)]` to downgrade `unsafe-attributes` and `unsafe-extern` to `MaybeIncorrect`.
+  - Unused-import liveness (`rules/mod.rs`): skips nested `MODULE` subtrees (e.g. `#[cfg(test)] mod tests`) and conditionally compiled `#[cfg(...)]`/`#[rustversion::...]` items below `scope_root` in `import_may_become_unused_in_scope` so non-test builds never hit `unused_imports` under `-D warnings`.
+  - Constant `cfg`/`cfg_attr` predicates (`context.rs`): recognizes `true`/`false`/`all()`/`any()`/`not(...)` so `#[cfg_attr(false, allow(clippy::...))]`, `#[cfg_attr(any(), allow(...))]`, and conditional `#[cfg_attr(feature = "...", allow(...))]` no longer falsely suppress findings.
+  - `--diff -` hunk validation (`vcs.rs`): rejects malformed `@@ ` hunk headers with `ModernizeError::Vcs` (`exit 2`) instead of silently reporting 0 findings.
+  - Caught worker panic CI visibility (`crates/cargo-modernize/src/report.rs`, `main.rs`): emits GitHub Actions `::error` annotations for `stats.panicked_locations` in `--format github` and exits `2` under `--check` whenever a worker panic occurred.
+- **Additional rule precision and CLI fixes**:
+  - `slice-as-array` (`rules/collections.rs`): extracts array const length directly from `ast::ArrayType::const_arg()` instead of stripping whitespace from the callee text (preserving string literals like `{"a b".len()}`).
+  - `from-utf8-lossy-owned` (`preds.rs`, `syntax_adapter.rs`): rejects moves inside `OR_PAT` match guards (`Some(A | B) if ...`) and detects whitespace-padded and width/precision inline format captures (`"{buf :?}"`, `"{:buf$}"`).
+  - `cargo-workspace-dep-inherit` (`manifest_rules.rs`): downgrades from `MachineApplicable` to `MaybeIncorrect` when rewriting a dependency inline table would strip inline `#` comments inside multiline `features = [...]`.
+  - `why` (`explain/why.rs`) & CLI precedence (`config.rs`, `cli.rs`): reports explicit `<file:line:col>` column misses accurately instead of silently returning another column on the same line, honors `--disable X` alongside `--rule X`, and clarifies `--verify` rollback scope in `--help`.
+
 ## [0.3.5] - 2026-12-06
 
 ### Fixed

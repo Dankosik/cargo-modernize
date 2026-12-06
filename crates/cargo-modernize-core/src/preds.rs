@@ -613,6 +613,14 @@ fn is_ident_unused_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
                         if arm_binds {
                             return false;
                         }
+                        // Or-patterns (`A | B if guard`) may evaluate the guard more than once (E0382 on move).
+                        if ma.pat().is_some_and(|p| {
+                            p.syntax()
+                                .descendants()
+                                .any(|d| d.kind() == SyntaxKind::OR_PAT)
+                        }) {
+                            return false;
+                        }
                         if ma
                             .expr()
                             .is_some_and(|e| ast_utils::mentions_ident(e.syntax(), var_ident))

@@ -468,8 +468,21 @@ fn evaluate_emission(
         }
     }
 
-    let macro_origin_allows_machine =
-        macro_chain_allows_machine(env.coord, node, &origin, env.file_scope.get());
+    let is_crate_root_file = env.file_ctx.crate_root_keys.is_empty()
+        || env
+            .file_ctx
+            .crate_root_keys
+            .iter()
+            .any(|k| k == &env.file_ctx.display_path);
+    let macro_origin_allows_machine = macro_chain_allows_machine(
+        env.coord,
+        node,
+        &origin,
+        env.file_scope.get(),
+        env.file_ctx.edition,
+        nctx.no_implicit_prelude,
+        is_crate_root_file,
+    );
 
     // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
     // rule with a replacement is downgraded by macro/attr/doc origins or `&`/UFCS.
@@ -685,6 +698,9 @@ fn macro_chain_allows_machine(
     node: &SyntaxNode,
     origin: &FindingOrigin,
     file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    edition: crate::syntax_adapter::RustEdition,
+    no_implicit_prelude: bool,
+    is_crate_root_file: bool,
 ) -> bool {
     let FindingOrigin::MacroArg {
         macro_name,
@@ -703,6 +719,9 @@ fn macro_chain_allows_machine(
             frag_node,
             inter_hosts,
             file_scope,
+            edition,
+            no_implicit_prelude,
+            is_crate_root_file,
         )
     {
         return false;
@@ -717,7 +736,14 @@ fn macro_chain_allows_machine(
         };
         if !crate::fragments::is_allowlisted_pure_macro(&outer_name)
             || !crate::fragments::is_qualified_machine_applicable_macro(&outer_name)
-            || !crate::sugg::is_macro_root_unshadowed(&outer_name, outer_host, file_scope)
+            || !crate::sugg::is_macro_root_unshadowed(
+                &outer_name,
+                outer_host,
+                file_scope,
+                edition,
+                no_implicit_prelude,
+                is_crate_root_file,
+            )
         {
             return false;
         }
@@ -735,6 +761,9 @@ fn macro_chain_allows_machine(
                     Some(ih),
                     &inter_hosts[..idx],
                     file_scope,
+                    edition,
+                    no_implicit_prelude,
+                    is_crate_root_file,
                 )
             {
                 return false;

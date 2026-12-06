@@ -183,7 +183,7 @@ pub(crate) struct CliArgs {
     #[arg(long = "allow-dirty")]
     pub allow_dirty: bool,
 
-    /// With `--fix`, run `cargo check --workspace --all-targets` after editing and roll back all changes on failure (does not compile doctests or non-default features).
+    /// With `--fix`, run `cargo check --workspace --all-targets` after editing and roll back fixer-modified files on failure (does not roll back `Cargo.lock` updates or compile doctests / non-default features).
     #[arg(long = "verify")]
     pub verify: bool,
 

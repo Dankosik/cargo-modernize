@@ -297,9 +297,17 @@ pub fn scan_workspace(
                 return false;
             }
             if scope.paths_are_exhaustive || !explicit_paths.is_empty() {
-                return explicit_paths
-                    .iter()
-                    .any(|ep| ep.starts_with(&pkg.pkg_dir) || pkg.pkg_dir.starts_with(ep));
+                return explicit_paths.iter().any(|ep| {
+                    ep.starts_with(&pkg.pkg_dir)
+                        || pkg.pkg_dir.starts_with(ep)
+                        || pkg.targets.iter().any(|t| {
+                            let tc = t
+                                .src_path
+                                .canonicalize()
+                                .unwrap_or_else(|_| t.src_path.clone());
+                            tc == *ep || tc.starts_with(ep)
+                        })
+                });
             }
             true
         })

@@ -245,6 +245,43 @@ impl EmitCtx<'_> {
         structural_sketch: String,
         extra_note: Option<String>,
     ) {
+        self.push_inner(
+            disk_range,
+            suggested_replacement,
+            scope_chain,
+            structural_sketch,
+            extra_note,
+            false,
+        );
+    }
+
+    fn push_downgraded_with_note(
+        &mut self,
+        disk_range: Range<usize>,
+        suggested_replacement: Option<String>,
+        scope_chain: String,
+        structural_sketch: String,
+        extra_note: String,
+    ) {
+        self.push_inner(
+            disk_range,
+            suggested_replacement,
+            scope_chain,
+            structural_sketch,
+            Some(extra_note),
+            true,
+        );
+    }
+
+    fn push_inner(
+        &mut self,
+        disk_range: Range<usize>,
+        suggested_replacement: Option<String>,
+        scope_chain: String,
+        structural_sketch: String,
+        extra_note: Option<String>,
+        force_maybe_incorrect: bool,
+    ) {
         if disk_range.start >= disk_range.end
             || disk_range.end > self.raw_manifest.len()
             || !self.raw_manifest.is_char_boundary(disk_range.start)
@@ -279,7 +316,8 @@ impl EmitCtx<'_> {
         }
 
         let applicability = suggested_replacement.as_ref().map(|_| {
-            if self.rule.confidence == Confidence::Exact
+            if !force_maybe_incorrect
+                && self.rule.confidence == Confidence::Exact
                 && self.rule.behavior.is_none()
                 && self.msrv_reliable
                 && self.rule.earned == Some(Applicability::MachineApplicable)
@@ -740,13 +778,60 @@ fn scan_dep_table_for_ws_inheritance(
         }
         rebuilt.fmt();
         let disk_range = ctx.bom.to_disk_range(val_span);
-        ctx.push(
-            disk_range,
-            Some(rebuilt.to_string()),
-            format!("{section}.{dep_name}"),
-            format!("{dep_name} = {{ version = \"{ver_str}\" }}"),
-        );
+        let original_has_comments = ctx
+            .raw_manifest
+            .get(disk_range.clone())
+            .is_some_and(toml_slice_has_comment);
+        if original_has_comments {
+            ctx.push_downgraded_with_note(
+                disk_range,
+                Some(rebuilt.to_string()),
+                format!("{section}.{dep_name}"),
+                format!("{dep_name} = {{ version = \"{ver_str}\" }}"),
+                "dependency specification contains inline comments that would be stripped; review diff before applying".to_string(),
+            );
+        } else {
+            ctx.push(
+                disk_range,
+                Some(rebuilt.to_string()),
+                format!("{section}.{dep_name}"),
+                format!("{dep_name} = {{ version = \"{ver_str}\" }}"),
+            );
+        }
     }
+}
+
+/// Returns `true` if a raw TOML slice contains a `#` comment outside string literals.
+fn toml_slice_has_comment(slice: &str) -> bool {
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    let mut in_basic = false;
+    let mut in_literal = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_basic {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if b == b'\'' {
+                in_literal = false;
+            }
+        } else {
+            match b {
+                b'#' => return true,
+                b'"' => in_basic = true,
+                b'\'' => in_literal = true,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 fn detect_workspace_pkg_inheritance(

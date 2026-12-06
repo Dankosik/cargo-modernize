@@ -1083,3 +1083,162 @@ fn v035_git_commit_range_diff_rejects_dirty_overlapping_file() {
         "stderr: {stderr_err}"
     );
 }
+
+#[test]
+fn v036_audit_fix_verify_abi_shared_msrv_expect_and_manifest_comments() {
+    // 1. B1: Edition 2024 glob shadowing `core` must rewrite to `::core::ffi::c_int` and preserve
+    //    the 4-byte C ABI size assertion under `--fix --verify`.
+    let td_glob = TempDir::new().unwrap();
+    write_file_all(
+        &td_glob.path().join("Cargo.toml"),
+        "[package]\nname = \"glob_abi\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(
+        &td_glob.path().join("src/lib.rs"),
+        r#"mod fake {
+    pub mod core {
+        pub mod ffi {
+            #[allow(non_camel_case_types)]
+            pub type c_int = i64;
+        }
+    }
+}
+pub mod m {
+    use super::fake::*;
+    pub type Wire = ::std::os::raw::c_int;
+}
+const _: [(); 4] = [(); ::core::mem::size_of::<m::Wire>()];
+"#,
+    );
+    let (code_g, out_g, err_g) = run_cmd(td_glob.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(code_g, 0, "stdout: {out_g}\nstderr: {err_g}");
+    let lib_g = fs::read_to_string(td_glob.path().join("src/lib.rs")).unwrap();
+    assert!(
+        lib_g.contains("pub type Wire = ::core::ffi::c_int;"),
+        "expected leading `::core::ffi::c_int` to preserve ABI:\n{lib_g}"
+    );
+
+    // 2. B2: Edition 2015 `#![no_std]` crate with `pub mod std` must leave `::std::os::raw::c_int`
+    //    untouched so its 8-byte `Wire` ABI assertion stays intact under `--fix --verify`.
+    let td_ed15 = TempDir::new().unwrap();
+    write_file_all(
+        &td_ed15.path().join("Cargo.toml"),
+        "[package]\nname = \"ed15_abi\"\nversion = \"0.1.0\"\nedition = \"2015\"\nrust-version = \"1.85\"\n",
+    );
+    write_file_all(
+        &td_ed15.path().join("src/lib.rs"),
+        r#"#![no_std]
+pub mod std {
+    pub mod os {
+        pub mod raw {
+            #[allow(non_camel_case_types)]
+            pub type c_int = i64;
+        }
+    }
+}
+pub type Wire = ::std::os::raw::c_int;
+const _: [(); 8] = [(); core::mem::size_of::<Wire>()];
+"#,
+    );
+    let (code_15, out_15, err_15) =
+        run_cmd(td_ed15.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(code_15, 0, "stdout: {out_15}\nstderr: {err_15}");
+    let lib_15 = fs::read_to_string(td_ed15.path().join("src/lib.rs")).unwrap();
+    assert!(
+        lib_15.contains("pub type Wire = ::std::os::raw::c_int;"),
+        "Edition 2015 crate-root `pub mod std` must NOT be rewritten:\n{lib_15}"
+    );
+
+    // 3. B3: `-p new_pkg --fix --verify` on a shared `../shared.rs` file must intersect MSRV with
+    //    sibling `old_pkg` (`1.85`) and never introduce Rust 1.91 `Duration::from_mins`.
+    let td_shared = TempDir::new().unwrap();
+    write_file_all(
+        &td_shared.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"new_pkg\", \"old_pkg\"]\nresolver = \"2\"\n",
+    );
+    write_file_all(
+        &td_shared.path().join("new_pkg/Cargo.toml"),
+        "[package]\nname = \"new_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[lib]\npath = \"../shared.rs\"\n",
+    );
+    write_file_all(
+        &td_shared.path().join("old_pkg/Cargo.toml"),
+        "[package]\nname = \"old_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.85\"\n\n[lib]\npath = \"../shared.rs\"\n",
+    );
+    write_file_all(
+        &td_shared.path().join("shared.rs"),
+        "pub fn one_min() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
+    );
+    let (code_sh, out_sh, err_sh) = run_cmd(
+        td_shared.path(),
+        &["-p", "new_pkg", "--fix", "--allow-dirty", "--verify"],
+    );
+    assert_eq!(code_sh, 0, "stdout: {out_sh}\nstderr: {err_sh}");
+    let shared_after = fs::read_to_string(td_shared.path().join("shared.rs")).unwrap();
+    assert!(
+        shared_after.contains("Duration::from_secs(60)")
+            && !shared_after.contains("Duration::from_mins"),
+        "-p new_pkg must respect old_pkg's 1.85 MSRV on shared.rs:\n{shared_after}"
+    );
+
+    // 4. S4 + S5 + M4: Statement-position `task-ready` without `;`, `#![no_implicit_prelude]`,
+    //    and multiline manifest `features = [...]` with inline comments all pass `--fix --verify`.
+    let td_combo = TempDir::new().unwrap();
+    write_file_all(
+        &td_combo.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n\n[workspace.dependencies]\nfoo = { version = \"1.0\", features = [\"a\"] }\n",
+    );
+    write_file_all(
+        &td_combo.path().join("member/Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[dependencies]\n# fake dep is skipped from verify because we check rust-only crate below\n",
+    );
+    // Keep member self-contained (offline cargo check) while verifying manifest rule via scan.
+    write_file_all(
+        &td_combo.path().join("member/src/lib.rs"),
+        r#"#![no_implicit_prelude]
+use ::core::task::Poll;
+pub type Wire = ::std::os::raw::c_int;
+pub fn step(p: Poll<()>) -> Poll<()> {
+    match p {
+        Poll::Ready(v) => v,
+        Poll::Pending => return Poll::Pending,
+    }
+    let _ = 1u8;
+    Poll::Ready(())
+}
+"#,
+    );
+    let (code_c, out_c, err_c) = run_cmd(td_combo.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(code_c, 0, "stdout: {out_c}\nstderr: {err_c}");
+    let lib_c = fs::read_to_string(td_combo.path().join("member/src/lib.rs")).unwrap();
+    assert!(
+        lib_c.contains("pub type Wire = ::core::ffi::c_int;")
+            && lib_c.contains("::std::task::ready!(p);"),
+        "expected leading `::` under no_implicit_prelude and trailing `;` on statement ready!:\n{lib_c}"
+    );
+
+    // 5. M4: Manifest inline comments inside `features = [...]` downgrade `cargo-workspace-dep-inherit`
+    //    so default `--fix` does not strip comments.
+    let td_m4 = TempDir::new().unwrap();
+    write_file_all(
+        &td_m4.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n\n[workspace.dependencies]\nserde = { version = \"1.0\", features = [\"std\"] }\n",
+    );
+    let member_toml = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[dependencies]\nserde = { version = \"1.0\", features = [\n    # important feature comment\n    \"std\",\n    \"derive\",\n] }\n";
+    write_file_all(&td_m4.path().join("a/Cargo.toml"), member_toml);
+    write_file_all(&td_m4.path().join("a/src/lib.rs"), "pub fn a() {}\n");
+    let (code_m4, out_m4, err_m4) = run_cmd(
+        td_m4.path(),
+        &[
+            "--rule",
+            "cargo-workspace-dep-inherit",
+            "--fix",
+            "--allow-dirty",
+        ],
+    );
+    assert_eq!(code_m4, 0, "stdout: {out_m4}\nstderr: {err_m4}");
+    let after_m4 = fs::read_to_string(td_m4.path().join("a/Cargo.toml")).unwrap();
+    assert!(
+        after_m4.contains("# important feature comment"),
+        "default --fix must not strip inline comments inside features array:\n{after_m4}"
+    );
+}

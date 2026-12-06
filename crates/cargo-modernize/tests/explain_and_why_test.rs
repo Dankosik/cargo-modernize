@@ -718,4 +718,37 @@ rust-version = "1.100"
         out_why.contains("inspected") && out_why.contains("line 11"),
         "expected Gate 8 to inspect the `if` inside `proptest!`:\n{out_why}"
     );
+
+    // 4. `why <id> <file:line:col>` with an explicit column outside a finding's span on that line
+    //    must report the column miss instead of silently returning the finding at another column.
+    let (ok_col, out_col, err_col) = run_modernize(
+        &ws,
+        &[
+            "--enable",
+            "bool-toggle",
+            "why",
+            "bool-toggle",
+            "app/src/lib.rs:2:1",
+        ],
+    );
+    assert!(ok_col, "stderr: {err_col}");
+    assert!(
+        out_col.contains("did NOT match at 2:1"),
+        "expected explicit column miss message:\n{out_col}"
+    );
+    let (ok_col_hit, out_col_hit, err_col_hit) = run_modernize(
+        &ws,
+        &[
+            "--enable",
+            "bool-toggle",
+            "why",
+            "bool-toggle",
+            "app/src/lib.rs:2:5",
+        ],
+    );
+    assert!(ok_col_hit, "stderr: {err_col_hit}");
+    assert!(
+        out_col_hit.contains("Result: rule `bool-toggle` MATCHED"),
+        "expected explicit column hit message:\n{out_col_hit}"
+    );
 }

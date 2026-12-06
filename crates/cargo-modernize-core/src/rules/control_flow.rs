@@ -743,10 +743,22 @@ fn check_task_ready(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             else {
                 return;
             };
-            let repl = format!("{qual}!({})", scrut.syntax().text());
+            let needs_semi = expr_needs_trailing_semi(n);
+            let (repl, repl_kind) = if needs_semi {
+                (
+                    format!("{qual}!({});", scrut.syntax().text()),
+                    ReplacementKind::Stmts,
+                )
+            } else {
+                (
+                    format!("{qual}!({})", scrut.syntax().text()),
+                    ReplacementKind::Expr,
+                )
+            };
             let emit_range = ast_utils::non_attr_range(n);
             let mut eb = ctx
                 .emit(emit_range, Some(repl))
+                .replacement_kind(repl_kind)
                 .preserved_holes(vec![scrut.syntax().text_range()]);
             eb = record_task_ready_removed_imports(eb, &arms);
             let mut notes = Vec::new();
@@ -1310,13 +1322,28 @@ fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let Some(msg) = msg_opt else { return };
     let recv = sugg::recv(scrut.syntax());
-    let repl = match msg {
+    let base_repl = match msg {
         None => format!("{recv}.unwrap()"),
         Some(m) => format!("{recv}.expect({m})"),
     };
+    let (repl, repl_kind) = if expr_needs_trailing_semi(n) {
+        (format!("{base_repl};"), ReplacementKind::Stmts)
+    } else {
+        (base_repl, ReplacementKind::Expr)
+    };
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .replacement_kind(repl_kind)
         .verified_by(VerifiedBy::Build)
         .preserved_holes(vec![scrut.syntax().text_range()]);
+}
+
+/// Returns `true` when a block-like expression (`match`/`if`) stands as a statement without a
+/// trailing semicolon (`EXPR_STMT` with no `;`), so replacing it with a non-block expression
+/// (`ready!(...)`, `opt.unwrap()`) must append `;` to stay syntactically valid.
+fn expr_needs_trailing_semi(n: &SyntaxNode) -> bool {
+    n.parent()
+        .and_then(ast::ExprStmt::cast)
+        .is_some_and(|es| es.semicolon_token().is_none())
 }
 
 // ============================================================================
