@@ -5,15 +5,15 @@
 mod static_manifest;
 mod toolchain;
 
-#[cfg(test)]
-pub(crate) use self::static_manifest::parse_workspace_dependencies_table as parse_ws_deps_for_test;
 use self::static_manifest::{
     build_from_static_manifests, discover_standalone_nested_packages,
-    load_static_guideline_packages, parse_workspace_dependencies_table,
+    load_static_guideline_packages,
 };
 use crate::context::TargetKind;
 use crate::inventory::RustMinorVersion;
-use crate::manifest_rules::{WorkspaceManifestContext, normalize_toml_value};
+use crate::manifest_rules::{
+    WorkspaceManifestContext, normalize_toml_value, parse_workspace_dependencies_table,
+};
 use crate::syntax_adapter::{RustEdition, Utf8BomText};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rustc_hash::FxHashMap;
@@ -93,31 +93,34 @@ pub struct PackageModel {
 }
 
 impl PackageModel {
+    fn dep_section_for(kind: TargetKind, under_cfg_test: bool) -> DepSectionKind {
+        match kind {
+            TargetKind::CustomBuild => DepSectionKind::Build,
+            TargetKind::Test | TargetKind::Example | TargetKind::Bench => DepSectionKind::Dev,
+            TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => {
+                if under_cfg_test {
+                    DepSectionKind::Dev
+                } else {
+                    DepSectionKind::Normal
+                }
+            }
+        }
+    }
+
     pub(crate) fn dep_renames_for(
         &self,
         kind: TargetKind,
         under_cfg_test: bool,
     ) -> &Arc<BTreeMap<String, String>> {
-        if under_cfg_test
-            && matches!(
-                kind,
-                TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
-            )
-        {
-            return &self.dev_dep_renames;
-        }
-        match kind {
-            TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_dep_renames,
-            TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_dep_renames,
-            TargetKind::CustomBuild => &self.build_dep_renames,
+        match Self::dep_section_for(kind, under_cfg_test) {
+            DepSectionKind::Normal => &self.normal_dep_renames,
+            DepSectionKind::Dev => &self.dev_dep_renames,
+            DepSectionKind::Build => &self.build_dep_renames,
         }
     }
 
     pub(crate) fn dev_dep_renames_for(&self, kind: TargetKind) -> &Arc<BTreeMap<String, String>> {
-        match kind {
-            TargetKind::CustomBuild => &self.build_dep_renames,
-            _ => &self.dev_dep_renames,
-        }
+        self.dep_renames_for(kind, true)
     }
 
     pub(crate) fn known_deps_for(
@@ -125,26 +128,15 @@ impl PackageModel {
         kind: TargetKind,
         under_cfg_test: bool,
     ) -> &Arc<BTreeSet<String>> {
-        if under_cfg_test
-            && matches!(
-                kind,
-                TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
-            )
-        {
-            return &self.dev_known_deps;
-        }
-        match kind {
-            TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin => &self.normal_known_deps,
-            TargetKind::Test | TargetKind::Example | TargetKind::Bench => &self.dev_known_deps,
-            TargetKind::CustomBuild => &self.build_known_deps,
+        match Self::dep_section_for(kind, under_cfg_test) {
+            DepSectionKind::Normal => &self.normal_known_deps,
+            DepSectionKind::Dev => &self.dev_known_deps,
+            DepSectionKind::Build => &self.build_known_deps,
         }
     }
 
     pub(crate) fn dev_known_deps_for(&self, kind: TargetKind) -> &Arc<BTreeSet<String>> {
-        match kind {
-            TargetKind::CustomBuild => &self.build_known_deps,
-            _ => &self.dev_known_deps,
-        }
+        self.known_deps_for(kind, true)
     }
 }
 
@@ -349,8 +341,6 @@ impl WorkspaceModel {
                 return Ok(pairs.into_iter().collect());
             }
             selected
-        } else if selected.is_empty() {
-            packages.iter().collect()
         } else {
             selected
         };
@@ -468,18 +458,18 @@ fn resolve_start_and_manifest(opts: &DiscoveryOptions) -> Result<(PathBuf, PathB
     Ok((start_dir, nearest_manifest))
 }
 
-pub(super) struct DiscoveryCtx<'a> {
-    pub(super) workspace_root: &'a Path,
-    pub(super) ceiling: &'a Path,
-    pub(super) opts: &'a DiscoveryOptions,
-    pub(super) cached_rustc: &'a mut Option<Result<(RustMinorVersion, String), String>>,
-    pub(super) warnings: &'a mut Vec<String>,
-    pub(super) clippy_dir_cache: FxHashMap<PathBuf, Option<(RustMinorVersion, PathBuf)>>,
-    pub(super) toolchain_dir_cache: FxHashMap<PathBuf, Option<toolchain::ToolchainSpec>>,
+struct DiscoveryCtx<'a> {
+    workspace_root: &'a Path,
+    ceiling: &'a Path,
+    opts: &'a DiscoveryOptions,
+    cached_rustc: &'a mut Option<Result<(RustMinorVersion, String), String>>,
+    warnings: &'a mut Vec<String>,
+    clippy_dir_cache: FxHashMap<PathBuf, Option<(RustMinorVersion, PathBuf)>>,
+    toolchain_dir_cache: FxHashMap<PathBuf, Option<toolchain::ToolchainSpec>>,
 }
 
 impl<'a> DiscoveryCtx<'a> {
-    pub(super) fn new(
+    fn new(
         workspace_root: &'a Path,
         ceiling: &'a Path,
         opts: &'a DiscoveryOptions,
@@ -645,7 +635,7 @@ fn build_from_cargo_metadata(
     let ceiling = search_ceiling(&workspace_root, vcs_root.as_deref());
 
     let root_doc = read_toml_doc(&root_manifest_path).ok();
-    let (ws_prefer_core, ws_allowed_clippy, ws_forbids_unsafe) = extract_lints_summary(
+    let ws_lints = extract_lints_summary(
         root_doc
             .as_ref()
             .and_then(|d| d.get("workspace"))
@@ -683,13 +673,7 @@ fn build_from_cargo_metadata(
         let basis = ctx.resolve_package_basis(&pkg.name, &pkg_dir, pkg_rv, publish_is_false)?;
 
         let pkg_doc = read_toml_doc(&manifest_path).ok();
-        let (prefer_core_prefix, manifest_allowed_clippy_lints, manifest_forbids_unsafe_code) =
-            resolve_pkg_lints(
-                pkg_doc.as_ref(),
-                ws_prefer_core,
-                &ws_allowed_clippy,
-                ws_forbids_unsafe,
-            );
+        let pkg_lints = resolve_pkg_lints(pkg_doc.as_ref(), &ws_lints);
 
         let mut deps = DepBuckets::default();
         for dep in &pkg.dependencies {
@@ -730,9 +714,9 @@ fn build_from_cargo_metadata(
             basis,
             publish_is_false,
             has_links,
-            prefer_core_prefix,
-            manifest_forbids_unsafe_code,
-            manifest_allowed_clippy_lints,
+            prefer_core_prefix: pkg_lints.prefer_core,
+            manifest_forbids_unsafe_code: pkg_lints.forbids_unsafe,
+            manifest_allowed_clippy_lints: pkg_lints.allowed_clippy,
             normal_dep_renames: Arc::new(deps.normal_renames),
             dev_dep_renames: Arc::new(deps.dev_renames),
             build_dep_renames: Arc::new(deps.build_renames),
@@ -754,7 +738,7 @@ fn build_from_cargo_metadata(
     )
 }
 
-pub(super) fn finalize_workspace_model(
+fn finalize_workspace_model(
     root_manifest_path: PathBuf,
     vcs_root: Option<PathBuf>,
     used_static_manifest: bool,
@@ -879,27 +863,27 @@ pub(super) fn item_requests_workspace_inheritance(item: &Item) -> bool {
 // `[lints]` and `WorkspaceManifestContext` helpers
 // ============================================================================
 
-pub(super) fn resolve_pkg_lints(
-    pkg_doc: Option<&DocumentMut>,
-    ws_prefer_core: bool,
-    ws_allowed_clippy: &BTreeSet<String>,
-    ws_forbids_unsafe: bool,
-) -> (bool, BTreeSet<String>, bool) {
+#[derive(Debug, Clone, Default)]
+struct LintsSummary {
+    prefer_core: bool,
+    allowed_clippy: BTreeSet<String>,
+    forbids_unsafe: bool,
+}
+
+fn resolve_pkg_lints(pkg_doc: Option<&DocumentMut>, ws_lints: &LintsSummary) -> LintsSummary {
     let Some(lints_item) = pkg_doc.and_then(|d| d.get("lints")) else {
-        return (false, BTreeSet::new(), false);
+        return LintsSummary::default();
     };
     if item_requests_workspace_inheritance(lints_item) {
-        return (ws_prefer_core, ws_allowed_clippy.clone(), ws_forbids_unsafe);
+        return ws_lints.clone();
     }
     extract_lints_summary(Some(lints_item))
 }
 
-pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSet<String>, bool) {
-    let mut prefer_core = false;
-    let mut allowed_clippy = BTreeSet::new();
-    let mut forbids_unsafe = false;
+fn extract_lints_summary(lints_item: Option<&Item>) -> LintsSummary {
+    let mut out = LintsSummary::default();
     let Some(lints_tbl) = lints_item.and_then(Item::as_table_like) else {
-        return (false, allowed_clippy, false);
+        return out;
     };
     if let Some(rust_tbl) = lints_tbl.get("rust").and_then(Item::as_table_like)
         && let Some(uc_val) = rust_tbl
@@ -913,11 +897,11 @@ pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSe
                 .and_then(Item::as_str)
         });
         if matches!(level, Some("forbid" | "deny")) {
-            forbids_unsafe = true;
+            out.forbids_unsafe = true;
         }
     }
     let Some(clippy_tbl) = lints_tbl.get("clippy").and_then(Item::as_table_like) else {
-        return (false, allowed_clippy, forbids_unsafe);
+        return out;
     };
     for (lint_name, val) in clippy_tbl.iter() {
         let level = val.as_str().or_else(|| {
@@ -928,18 +912,18 @@ pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> (bool, BTreeSe
         match level {
             Some("warn" | "deny" | "forbid") => {
                 if matches!(lint_name, "std_instead_of_core" | "alloc_instead_of_core") {
-                    prefer_core = true;
+                    out.prefer_core = true;
                 }
             }
             Some("allow" | "expect") => {
                 let norm = lint_name.replace('-', "_");
-                allowed_clippy.insert(norm.clone());
-                allowed_clippy.insert(format!("clippy::{norm}"));
+                out.allowed_clippy.insert(norm.clone());
+                out.allowed_clippy.insert(format!("clippy::{norm}"));
             }
             _ => {}
         }
     }
-    (prefer_core, allowed_clippy, forbids_unsafe)
+    out
 }
 
 fn build_workspace_manifest_ctx(

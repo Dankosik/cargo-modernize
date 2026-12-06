@@ -600,32 +600,8 @@ impl RuleMeta {
         pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
         inventory: &InventoryIndex,
     ) -> Result<Self, String> {
-        let behavior = match pe.behavior {
-            cargo_modernize_catalog::PrecomputedBehavior::None => {
-                BehaviorSpec::Keyword("none".to_string())
-            }
-            cargo_modernize_catalog::PrecomputedBehavior::Classes(c) => {
-                BehaviorSpec::Classes(BehaviorClasses {
-                    evaluation: c.evaluation.to_string(),
-                    drop_order: c.drop_order.to_string(),
-                    panic_overflow: c.panic_overflow.to_string(),
-                    evaluation_count: c.evaluation_count.to_string(),
-                    type_inference: c.type_inference.to_string(),
-                    const_eval: c.const_eval.to_string(),
-                })
-            }
-        };
-        let mut clippy_lints = Vec::with_capacity(pe.clippy_lints.len());
-        for cl in pe.clippy_lints {
-            clippy_lints.push(ClippyLintSpec {
-                name: cl.name.to_string(),
-                relation: cl.relation.parse()?,
-            });
-        }
-        let mut targets = Vec::with_capacity(pe.targets.len());
-        for t in pe.targets {
-            targets.push(parse_target_kind_str(t)?);
-        }
+        let behavior = BehaviorSpec::from_precomputed(pe.behavior);
+        let (clippy_lints, targets) = parse_precomputed_clippy_and_targets(pe)?;
         let raw = RawRuleEntry {
             id: pe.id.to_string(),
             aliases: pe.aliases.iter().map(|s| (*s).to_string()).collect(),
@@ -664,17 +640,7 @@ impl RuleMeta {
         pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
     ) -> Result<Self, String> {
         let behavior = BehaviorSpec::from_precomputed(pe.behavior);
-        let mut clippy_lints = Vec::with_capacity(pe.clippy_lints.len());
-        for cl in pe.clippy_lints {
-            clippy_lints.push(ClippyLintSpec {
-                name: cl.name.to_string(),
-                relation: cl.relation.parse()?,
-            });
-        }
-        let mut targets = Vec::with_capacity(pe.targets.len());
-        for t in pe.targets {
-            targets.push(parse_target_kind_str(t)?);
-        }
+        let (clippy_lints, targets) = parse_precomputed_clippy_and_targets(pe)?;
         let crate_tier = parse_crate_tier_str(pe.derived_crate_tier).ok_or_else(|| {
             format!(
                 "invalid derived crate tier `{}` for rule `{}`",
@@ -1077,16 +1043,21 @@ fn parse_crate_tier_str(s: &str) -> Option<CrateTier> {
     }
 }
 
-fn parse_target_kind_str(s: &str) -> Result<TargetKind, String> {
-    match s.trim() {
-        "lib" => Ok(TargetKind::Lib),
-        "bin" => Ok(TargetKind::Bin),
-        "test" => Ok(TargetKind::Test),
-        "bench" => Ok(TargetKind::Bench),
-        "example" => Ok(TargetKind::Example),
-        "custom-build" => Ok(TargetKind::CustomBuild),
-        other => Err(format!("invalid Cargo target kind `{other}`")),
+fn parse_precomputed_clippy_and_targets(
+    pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
+) -> Result<(Vec<ClippyLintSpec>, Vec<TargetKind>), String> {
+    let mut clippy_lints = Vec::with_capacity(pe.clippy_lints.len());
+    for cl in pe.clippy_lints {
+        clippy_lints.push(ClippyLintSpec {
+            name: cl.name.to_string(),
+            relation: cl.relation.parse()?,
+        });
     }
+    let mut targets = Vec::with_capacity(pe.targets.len());
+    for t in pe.targets {
+        targets.push(t.parse()?);
+    }
+    Ok((clippy_lints, targets))
 }
 
 fn parse_triage_hint_str(s: &str) -> Option<TriageHint> {
@@ -1289,13 +1260,11 @@ fn derive_metadata_from_requires(
 }
 
 fn infer_path_tier(path: &str, fallback: Option<CrateTier>) -> CrateTier {
-    match path.split("::").next().unwrap_or_default() {
-        "core" => CrateTier::Core,
-        "alloc" => CrateTier::Alloc,
-        "std" => CrateTier::Std,
-        "proc_macro" => CrateTier::ProcMacro,
-        _ => fallback.unwrap_or(CrateTier::Core),
-    }
+    path.split("::")
+        .next()
+        .and_then(parse_crate_tier_str)
+        .or(fallback)
+        .unwrap_or(CrateTier::Core)
 }
 
 fn extract_ident_set(src: &str) -> BTreeSet<String> {

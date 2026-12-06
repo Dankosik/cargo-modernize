@@ -516,47 +516,28 @@ fn discover_vcs_backend(start_dir: &Path, opts: &VcsOptions) -> Result<VcsBacken
     let canon_start = start_dir
         .canonicalize()
         .unwrap_or_else(|_| start_dir.to_path_buf());
-    let mut cur: Option<&Path> = Some(canon_start.as_path());
+    let Some(vcs_root) = crate::workspace::find_vcs_root(&canon_start) else {
+        return Err(format!(
+            "`--diff` requires a Git or Jujutsu repository in `{}` or a parent directory (or use `--diff -` to read from stdin)",
+            start_dir.display()
+        ));
+    };
 
-    while let Some(d) = cur {
-        let has_jj = d.join(".jj").is_dir();
-        // `.git` is a regular file in `git worktree` and submodules, so check `.exists()`.
-        let has_git = d.join(".git").exists();
-
-        if has_jj {
-            if is_jj_runnable(&jj_bin) {
-                return Ok(VcsBackend::Jujutsu {
-                    vcs_root: d.to_path_buf(),
-                    jj_bin,
-                });
-            }
-            if has_git {
-                return Ok(VcsBackend::Git {
-                    vcs_root: d.to_path_buf(),
-                    git_bin,
-                });
-            }
-            return Err(format!(
-                "Jujutsu repository detected at `{}`, but `{}` binary is not available",
-                d.display(),
-                jj_bin.display()
-            ));
+    if vcs_root.join(".jj").is_dir() {
+        if is_jj_runnable(&jj_bin) {
+            return Ok(VcsBackend::Jujutsu { vcs_root, jj_bin });
         }
-
-        if has_git {
-            return Ok(VcsBackend::Git {
-                vcs_root: d.to_path_buf(),
-                git_bin,
-            });
+        if vcs_root.join(".git").exists() {
+            return Ok(VcsBackend::Git { vcs_root, git_bin });
         }
-
-        cur = d.parent();
+        return Err(format!(
+            "Jujutsu repository detected at `{}`, but `{}` binary is not available",
+            vcs_root.display(),
+            jj_bin.display()
+        ));
     }
 
-    Err(format!(
-        "`--diff` requires a Git or Jujutsu repository in `{}` or a parent directory (or use `--diff -` to read from stdin)",
-        start_dir.display()
-    ))
+    Ok(VcsBackend::Git { vcs_root, git_bin })
 }
 
 fn is_jj_runnable(jj_bin: &Path) -> bool {
@@ -657,8 +638,15 @@ fn resolve_git_diff(
         .canonicalize()
         .unwrap_or_else(|_| vcs_root.to_path_buf());
 
-    let (diff_target, include_untracked, commit_range_left) = if let Some((left, right)) =
-        rev.split_once("...")
+    let range_parts = rev
+        .split_once("...")
+        .map(|(l, r)| (l, r, true))
+        .or_else(|| rev.split_once("..").map(|(l, r)| (l, r, false)));
+    let (diff_target, include_untracked, commit_range_left) = if let Some((
+        left,
+        right,
+        is_triple_dot,
+    )) = range_parts
     {
         let left_ref = if left.is_empty() { "HEAD" } else { left };
         let right_ref = if right.is_empty() { "HEAD" } else { right };
@@ -672,20 +660,8 @@ fn resolve_git_diff(
                 &head_oid[..head_oid.len().min(12)],
             ));
         }
-        compute_git_merge_base(&vcs_root_canon, git_bin, left_ref, right_ref)?;
-        (rev.to_string(), false, Some(left_ref.to_string()))
-    } else if let Some((left, right)) = rev.split_once("..") {
-        let left_ref = if left.is_empty() { "HEAD" } else { left };
-        let right_ref = if right.is_empty() { "HEAD" } else { right };
-        verify_git_commit(&vcs_root_canon, git_bin, left_ref)?;
-        let right_oid = verify_git_commit(&vcs_root_canon, git_bin, right_ref)?;
-        let head_oid = verify_git_commit(&vcs_root_canon, git_bin, "HEAD")?;
-        if right_oid != head_oid {
-            return Err(format!(
-                "`--diff {rev}` right-hand revision `{right_ref}` ({}) does not match checked-out `HEAD` ({}); `--diff` scans files in the current working tree, so check out `{right_ref}` first or pass a base revision like `--diff {left_ref}`",
-                &right_oid[..right_oid.len().min(12)],
-                &head_oid[..head_oid.len().min(12)],
-            ));
+        if is_triple_dot {
+            compute_git_merge_base(&vcs_root_canon, git_bin, left_ref, right_ref)?;
         }
         (rev.to_string(), false, Some(left_ref.to_string()))
     } else if rev == "HEAD" {
@@ -973,15 +949,24 @@ fn assemble_resolved_diff(
     let mut changed_lines_by_rel_path: BTreeMap<String, ChangedLines> = BTreeMap::new();
     let mut changed_disk_set: BTreeSet<PathBuf> = BTreeSet::new();
 
+    let resolve_in_ws = |rel_raw: &str| -> Option<(PathBuf, String)> {
+        let raw_abs = resolve_path(rel_raw);
+        let abs = raw_abs.canonicalize().unwrap_or(raw_abs);
+        let ws_rel = abs.strip_prefix(ws_root_canon).ok()?;
+        let ws_rel_unix = normalize_pkg_rel_path_unix(&ws_rel.to_string_lossy());
+        Some((abs, ws_rel_unix))
+    };
+
     for pf in parsed_files {
         let Some(rel_raw) = pf.effective_path() else {
             continue;
         };
-        let raw_abs = resolve_path(rel_raw);
-        let abs = raw_abs.canonicalize().unwrap_or(raw_abs);
-        if pf.is_deleted_file || !abs.starts_with(ws_root_canon) {
+        if pf.is_deleted_file {
             continue;
         }
+        let Some((abs, ws_rel_unix)) = resolve_in_ws(rel_raw) else {
+            continue;
+        };
         let file_changes = if pf.is_new_file && !pf.has_hunks {
             ChangedLines::All
         } else {
@@ -990,29 +975,24 @@ fn assemble_resolved_diff(
         if file_changes.is_empty() {
             continue;
         }
-        if let Ok(ws_rel) = abs.strip_prefix(ws_root_canon) {
-            let ws_rel_unix = normalize_pkg_rel_path_unix(&ws_rel.to_string_lossy());
-            changed_lines_by_rel_path
-                .entry(ws_rel_unix)
-                .and_modify(|e| e.merge_from(&file_changes))
-                .or_insert(file_changes);
-            if abs.is_file() {
-                changed_disk_set.insert(abs);
-            }
+        changed_lines_by_rel_path
+            .entry(ws_rel_unix)
+            .and_modify(|e| e.merge_from(&file_changes))
+            .or_insert(file_changes);
+        if abs.is_file() {
+            changed_disk_set.insert(abs);
         }
     }
 
     for unt_rel in untracked_rel_paths {
-        let raw_abs = resolve_path(unt_rel);
-        let abs = raw_abs.canonicalize().unwrap_or(raw_abs);
-        if !abs.starts_with(ws_root_canon) || !abs.is_file() {
+        let Some((abs, ws_rel_unix)) = resolve_in_ws(unt_rel) else {
+            continue;
+        };
+        if !abs.is_file() {
             continue;
         }
-        if let Ok(ws_rel) = abs.strip_prefix(ws_root_canon) {
-            let ws_rel_unix = normalize_pkg_rel_path_unix(&ws_rel.to_string_lossy());
-            changed_lines_by_rel_path.insert(ws_rel_unix, ChangedLines::All);
-            changed_disk_set.insert(abs);
-        }
+        changed_lines_by_rel_path.insert(ws_rel_unix, ChangedLines::All);
+        changed_disk_set.insert(abs);
     }
 
     ResolvedDiff {

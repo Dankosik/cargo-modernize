@@ -14,7 +14,7 @@ use toml_edit::{DocumentMut, Item};
 
 /// Parsed `rust-toolchain.toml` or `rust-toolchain` channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ToolchainChannel {
+pub(super) enum ToolchainChannel {
     /// Pin like `"1.85.0"` or `"1.75.0-x86_64-unknown-linux-gnu"`.
     Numeric {
         version: RustMinorVersion,
@@ -39,9 +39,9 @@ pub(crate) enum ToolchainChannel {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ToolchainSpec {
-    pub file_path: PathBuf,
-    pub channel: ToolchainChannel,
+pub(super) struct ToolchainSpec {
+    pub(super) file_path: PathBuf,
+    pub(super) channel: ToolchainChannel,
 }
 
 // ============================================================================
@@ -64,7 +64,7 @@ fn read_rust_toolchain_in_dir(dir: &Path) -> Option<ToolchainSpec> {
     None
 }
 
-pub(crate) fn parse_rust_toolchain_str(raw: &str) -> Option<ToolchainChannel> {
+pub(super) fn parse_rust_toolchain_str(raw: &str) -> Option<ToolchainChannel> {
     let bom = Utf8BomText::new(raw);
     let trimmed = bom.body.trim();
     if trimmed.is_empty() {
@@ -91,7 +91,7 @@ pub(crate) fn parse_rust_toolchain_str(raw: &str) -> Option<ToolchainChannel> {
     classify_toolchain_channel(&channel_str)
 }
 
-pub(crate) fn classify_toolchain_channel(raw_channel: &str) -> Option<ToolchainChannel> {
+fn classify_toolchain_channel(raw_channel: &str) -> Option<ToolchainChannel> {
     let ch = raw_channel.trim();
     if ch.is_empty() {
         return None;
@@ -164,7 +164,7 @@ pub(crate) fn classify_toolchain_channel(raw_channel: &str) -> Option<ToolchainC
 }
 
 /// Parses `msrv` (e.g. `msrv = "1.75.0"`) from `clippy.toml` / `.clippy.toml` contents.
-pub(crate) fn parse_clippy_msrv_str(raw: &str) -> Option<RustMinorVersion> {
+fn parse_clippy_msrv_str(raw: &str) -> Option<RustMinorVersion> {
     let bom = Utf8BomText::new(raw);
     let doc = bom.body.parse::<DocumentMut>().ok()?;
     let msrv_str = doc.get("msrv").and_then(Item::as_str)?;
@@ -185,7 +185,7 @@ fn read_clippy_msrv_in_dir(dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
 }
 
 /// Parses `rustc --version` output (`rustc 1.102.0-nightly ...` -> `1.101`, `1.99.0-beta.2` -> `1.99`).
-pub(crate) fn parse_rustc_version_output(stdout: &str) -> Option<(RustMinorVersion, String)> {
+pub(super) fn parse_rustc_version_output(stdout: &str) -> Option<(RustMinorVersion, String)> {
     let line = stdout.lines().next()?.trim();
     let ver_tok = line.strip_prefix("rustc ")?.split_whitespace().next()?;
     let ch = classify_toolchain_channel(ver_tok)?;

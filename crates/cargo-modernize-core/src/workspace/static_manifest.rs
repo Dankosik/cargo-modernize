@@ -1,14 +1,14 @@
 //! Pure static `toml_edit` workspace, target, dependency, and standalone nested crate discovery.
 
 use super::{
-    DepBuckets, DepSectionKind, DiscoveryCtx, DiscoveryOptions, PackageModel, TargetModel,
-    WorkspaceExcludeMatcher, WorkspaceModel, extract_lints_summary, finalize_workspace_model,
-    find_vcs_root, item_requests_workspace_inheritance, read_toml_doc, resolve_pkg_lints,
-    search_ceiling,
+    DepBuckets, DepSectionKind, DiscoveryCtx, DiscoveryOptions, LintsSummary, PackageModel,
+    TargetModel, WorkspaceExcludeMatcher, WorkspaceModel, extract_lints_summary,
+    finalize_workspace_model, find_vcs_root, item_requests_workspace_inheritance, read_toml_doc,
+    resolve_pkg_lints, search_ceiling,
 };
 use crate::context::TargetKind;
 use crate::inventory::RustMinorVersion;
-use crate::manifest_rules::WorkspaceDepEntry;
+use crate::manifest_rules::{WorkspaceDepEntry, parse_workspace_dependencies_table};
 use crate::syntax_adapter::RustEdition;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,9 +20,7 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 struct StaticWorkspaceInherit<'a> {
     pkg_tbl: Option<&'a dyn TableLike>,
     deps: BTreeMap<String, WorkspaceDepEntry>,
-    prefer_core: bool,
-    allowed_clippy: BTreeSet<String>,
-    forbids_unsafe: bool,
+    lints: LintsSummary,
 }
 
 impl<'a> StaticWorkspaceInherit<'a> {
@@ -35,15 +33,59 @@ impl<'a> StaticWorkspaceInherit<'a> {
             ws.and_then(|w| w.get("dependencies"))
                 .and_then(Item::as_table_like),
         );
-        let (prefer_core, allowed_clippy, forbids_unsafe) =
-            extract_lints_summary(ws.and_then(|w| w.get("lints")));
+        let lints = extract_lints_summary(ws.and_then(|w| w.get("lints")));
         Self {
             pkg_tbl,
             deps,
-            prefer_core,
-            allowed_clippy,
-            forbids_unsafe,
+            lints,
         }
+    }
+}
+
+fn package_table(doc: &DocumentMut) -> Option<&dyn TableLike> {
+    doc.get("package")
+        .or_else(|| doc.get("project"))
+        .and_then(Item::as_table_like)
+}
+
+fn toml_string_array(item: &Item) -> Vec<String> {
+    item.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+struct StaticPackageHeader {
+    name: String,
+    edition: RustEdition,
+    pkg_rv: Option<RustMinorVersion>,
+    publish_is_false: bool,
+}
+
+fn extract_static_package_header(
+    pkg_tbl: &dyn TableLike,
+    ws_pkg_tbl: Option<&dyn TableLike>,
+) -> StaticPackageHeader {
+    let name = pkg_tbl
+        .get("name")
+        .and_then(Item::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let edition = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "edition")
+        .and_then(|s| s.parse::<RustEdition>().ok())
+        .unwrap_or(RustEdition::Edition2015);
+    let pkg_rv = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "rust-version")
+        .and_then(|s| RustMinorVersion::parse_relaxed(&s));
+    let publish_is_false = resolve_publish_is_false(pkg_tbl, ws_pkg_tbl);
+    StaticPackageHeader {
+        name,
+        edition,
+        pkg_rv,
+        publish_is_false,
     }
 }
 
@@ -90,11 +132,7 @@ pub(super) fn load_static_guideline_packages(
         } else {
             read_toml_doc(&mem_manifest)?
         };
-        let Some(pkg_tbl) = doc
-            .get("package")
-            .or_else(|| doc.get("project"))
-            .and_then(Item::as_table_like)
-        else {
+        let Some(pkg_tbl) = package_table(&doc) else {
             continue;
         };
         let pkg_dir = mem_manifest
@@ -102,23 +140,13 @@ pub(super) fn load_static_guideline_packages(
             .unwrap_or(&workspace_root)
             .to_path_buf();
         let pkg_dir = pkg_dir.canonicalize().unwrap_or(pkg_dir);
-        let name = pkg_tbl
-            .get("name")
-            .and_then(Item::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        let edition = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "edition")
-            .and_then(|s| s.parse::<RustEdition>().ok())
-            .unwrap_or(RustEdition::Edition2015);
-        let pkg_rv = resolve_inherited_str(pkg_tbl, ws_pkg_tbl, "rust-version")
-            .and_then(|s| RustMinorVersion::parse_relaxed(&s));
-        let publish_is_false = resolve_publish_is_false(pkg_tbl, ws_pkg_tbl);
+        let header = extract_static_package_header(pkg_tbl, ws_pkg_tbl);
         packages.push(StaticGuidelinePkg {
-            name,
+            name: header.name,
             pkg_dir,
-            edition,
-            pkg_rv,
-            publish_is_false,
+            edition: header.edition,
+            pkg_rv: header.pkg_rv,
+            publish_is_false: header.publish_is_false,
         });
     }
     Ok((workspace_root, packages))
@@ -405,59 +433,48 @@ fn build_static_package_model(
     ws_inherit: &StaticWorkspaceInherit<'_>,
     ctx: &mut DiscoveryCtx<'_>,
 ) -> Result<Option<PackageModel>, String> {
-    let Some(pkg_tbl) = doc
-        .get("package")
-        .or_else(|| doc.get("project"))
-        .and_then(Item::as_table_like)
-    else {
+    let Some(pkg_tbl) = package_table(doc) else {
         return Ok(None);
     };
 
-    let name = pkg_tbl
-        .get("name")
-        .and_then(Item::as_str)
-        .unwrap_or("unknown")
-        .to_string();
+    let header = extract_static_package_header(pkg_tbl, ws_inherit.pkg_tbl);
     let version = resolve_inherited_str(pkg_tbl, ws_inherit.pkg_tbl, "version")
         .unwrap_or_else(|| "0.0.0".to_string());
-    let edition = resolve_inherited_str(pkg_tbl, ws_inherit.pkg_tbl, "edition")
-        .and_then(|s| s.parse::<RustEdition>().ok())
-        .unwrap_or(RustEdition::Edition2015);
-    let pkg_rv = resolve_inherited_str(pkg_tbl, ws_inherit.pkg_tbl, "rust-version")
-        .and_then(|s| RustMinorVersion::parse_relaxed(&s));
-    let publish_is_false = resolve_publish_is_false(pkg_tbl, ws_inherit.pkg_tbl);
     let has_links = pkg_tbl
         .get("links")
         .and_then(Item::as_str)
         .is_some_and(|s| !s.is_empty());
 
-    let basis = ctx.resolve_package_basis(&name, &pkg_dir, pkg_rv, publish_is_false)?;
+    let basis = ctx.resolve_package_basis(
+        &header.name,
+        &pkg_dir,
+        header.pkg_rv,
+        header.publish_is_false,
+    )?;
 
-    let (prefer_core_prefix, manifest_allowed_clippy_lints, manifest_forbids_unsafe_code) =
-        resolve_pkg_lints(
-            Some(doc),
-            ws_inherit.prefer_core,
-            &ws_inherit.allowed_clippy,
-            ws_inherit.forbids_unsafe,
-        );
+    let pkg_lints = resolve_pkg_lints(Some(doc), &ws_inherit.lints);
 
     let deps = collect_static_deps_from_doc(doc, &ws_inherit.deps);
     let features = collect_static_features_from_doc(doc);
-    let targets = discover_static_targets(doc, pkg_tbl, &pkg_dir, &name, edition);
+    let targets = discover_static_targets(doc, pkg_tbl, &pkg_dir, &header.name, header.edition);
 
     Ok(Some(PackageModel {
-        id: format!("path+file://{}#{name}@{version}", pkg_dir.display()),
-        name,
+        id: format!(
+            "path+file://{}#{}@{version}",
+            pkg_dir.display(),
+            header.name
+        ),
+        name: header.name,
         manifest_path,
         pkg_dir,
         is_workspace_member,
-        edition,
+        edition: header.edition,
         basis,
-        publish_is_false,
+        publish_is_false: header.publish_is_false,
         has_links,
-        prefer_core_prefix,
-        manifest_forbids_unsafe_code,
-        manifest_allowed_clippy_lints,
+        prefer_core_prefix: pkg_lints.prefer_core,
+        manifest_forbids_unsafe_code: pkg_lints.forbids_unsafe,
+        manifest_allowed_clippy_lints: pkg_lints.allowed_clippy,
         normal_dep_renames: Arc::new(deps.normal_renames),
         dev_dep_renames: Arc::new(deps.dev_renames),
         build_dep_renames: Arc::new(deps.build_renames),
@@ -475,83 +492,17 @@ fn collect_static_features_from_doc(doc: &DocumentMut) -> BTreeMap<String, Vec<S
         return out;
     };
     for (feat, item) in tbl.iter() {
-        let vals = item
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.insert(feat.to_string(), vals);
+        out.insert(feat.to_string(), toml_string_array(item));
     }
     out
 }
 
 fn is_cargo_fuzz_manifest(doc: &DocumentMut) -> bool {
-    doc.get("package")
-        .or_else(|| doc.get("project"))
+    package_table(doc)
         .and_then(|p| p.get("metadata"))
         .and_then(|m| m.get("cargo-fuzz"))
         .and_then(Item::as_bool)
         == Some(true)
-}
-
-pub(crate) fn parse_workspace_dependencies_table(
-    ws_deps: Option<&dyn TableLike>,
-) -> BTreeMap<String, WorkspaceDepEntry> {
-    let mut out = BTreeMap::new();
-    let Some(tbl) = ws_deps else {
-        return out;
-    };
-    for (dep_key, item) in tbl.iter() {
-        if let Some(ver) = item.as_str() {
-            out.insert(
-                dep_key.to_string(),
-                WorkspaceDepEntry {
-                    version: Some(ver.to_string()),
-                    package_rename: None,
-                    default_features: true,
-                    features: BTreeSet::new(),
-                    has_custom_source: false,
-                },
-            );
-        } else if let Some(tl) = item.as_table_like() {
-            let version = tl.get("version").and_then(Item::as_str).map(str::to_string);
-            let package_rename = tl.get("package").and_then(Item::as_str).map(str::to_string);
-            let default_features = tl
-                .get("default-features")
-                .or_else(|| tl.get("default_features"))
-                .and_then(Item::as_bool)
-                .unwrap_or(true);
-            let features = tl
-                .get("features")
-                .and_then(Item::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let has_custom_source = tl.contains_key("path")
-                || tl.contains_key("git")
-                || tl.contains_key("registry")
-                || tl.contains_key("registry-index");
-            out.insert(
-                dep_key.to_string(),
-                WorkspaceDepEntry {
-                    version,
-                    package_rename,
-                    default_features,
-                    features,
-                    has_custom_source,
-                },
-            );
-        }
-    }
-    out
 }
 
 fn collect_static_deps_from_doc(
@@ -818,13 +769,7 @@ fn discover_static_targets(
 fn extract_required_features(tbl: &dyn TableLike) -> Vec<String> {
     tbl.get("required-features")
         .or_else(|| tbl.get("required_features"))
-        .and_then(Item::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
+        .map(toml_string_array)
         .unwrap_or_default()
 }
 
