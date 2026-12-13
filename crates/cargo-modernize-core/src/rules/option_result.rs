@@ -1,8 +1,8 @@
 //! `Option` and `Result` combinator modernization rules.
 
 use super::{
-    Arg0Shape, DetectorFilter, DispatchHints, KindGate, KindGreenGate, MethodDispatch, MethodShape,
-    RecvShape, RuleCtx, RuleSpec, check_conditional_pop_or_take, is_option_variant_path,
+    Arg0Shape, DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, RecvShape,
+    RuleCtx, RuleSpec, check_conditional_pop_or_take, is_option_variant_path,
     is_option_variant_path_syntactic, is_result_variant_path, pat_introduces_ident,
 };
 use crate::engine::subtree_has_escaping_control_flow;
@@ -1236,7 +1236,6 @@ const RESULT_OPTION_INSPECT: RuleSpec = RuleSpec {
                 shape: MethodShape::args(1).with_arg0(Arg0Shape::ClosureBlockBody),
             },
         ],
-        kind_gate: KindGreenGate::Inspect,
         ..DispatchHints::DEFAULT
     },
     check: check_result_option_inspect,
@@ -1739,50 +1738,16 @@ mod tests {
     use crate::engine::scan_file_default;
     use crate::inventory::RustMinorVersion;
     use crate::rule::Applicability;
-    use crate::rules::{MacroNames, legacy_method_shape_for_rule};
     use crate::syntax_adapter::{RustEdition, parse_source_file};
 
     #[test]
-    fn rules_declare_wave1_dispatch_hints_matching_legacy_shims() {
+    fn rules_declare_declarative_dispatch_hints() {
         for spec in RULES {
-            let d = spec.dispatch;
-            assert!(
-                d.method_names.is_empty(),
-                "`{}` must use declarative `methods` instead of legacy `method_names`",
-                spec.id
-            );
-            assert_eq!(
-                d.macro_names,
-                MacroNames::Wildcard,
-                "`{}` must use declarative `macros` instead of legacy `macro_names`",
-                spec.id
-            );
-            let expected_kind_gate = if spec.id == "result-option-inspect" {
-                KindGreenGate::Inspect
-            } else {
-                KindGreenGate::None
-            };
-            assert_eq!(
-                d.kind_gate, expected_kind_gate,
-                "`{}` must use declarative `kind_gates` instead of legacy `kind_gate`",
-                spec.id
-            );
-            assert!(
-                d.dep_gate.is_none(),
-                "`{}` must use declarative `deps` instead of legacy `dep_gate`",
-                spec.id
-            );
-            assert_eq!(d.attr_mask, green_masks::WILDCARD);
-            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
-            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
-            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
-            for md in d.methods {
-                assert_eq!(
-                    md.shape,
-                    legacy_method_shape_for_rule(spec.id, md.name),
-                    "method shape drift for `{}`.`{}`",
-                    spec.id,
-                    md.name
+            if spec.root_kinds.contains(&SyntaxKind::METHOD_CALL_EXPR) {
+                assert!(
+                    !spec.dispatch.methods.is_empty(),
+                    "`{}` must declare `dispatch.methods`",
+                    spec.id
                 );
             }
         }

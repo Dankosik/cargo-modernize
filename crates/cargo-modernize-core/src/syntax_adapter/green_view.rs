@@ -1,14 +1,17 @@
 use super::{
-    AstNode, GreenTokenSummaryData, SmallStack, SyntaxKind, SyntaxNode, TextRange, ast,
-    green_masks, has_doc_fence_marker, is_ident_like, is_matching_delim_pair, is_noise_kind,
-    strip_raw_ident,
+    AstNode, SmallStack, SyntaxKind, SyntaxNode, ast, green_masks, is_ident_like,
+    is_matching_delim_pair, is_noise_kind, strip_raw_ident,
 };
+#[cfg(test)]
+use super::{GreenTokenSummaryData, TextRange, has_doc_fence_marker};
+#[cfg(test)]
 use crate::ident_table::CompiledIdentTable;
 use std::ops::Range;
 
 /// Walks `root.green()` iteratively with zero red-tree `SyntaxNode`/`SyntaxToken` allocations and
 /// zero identifier `String` allocations, populating token-kind bits, filter-ident bits, doc/macro
 /// presence flags, and optional string-literal byte ranges.
+#[cfg(test)]
 pub(crate) fn scan_green_tree_summary(
     root: &SyntaxNode,
     collect_string_ranges: bool,

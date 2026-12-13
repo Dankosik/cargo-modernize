@@ -197,6 +197,7 @@ mod tests {
 
         let contained_root = root.contain(Path::new(".")).expect("root itself");
         assert_eq!(contained_root.as_path(), root.as_path());
+        assert_eq!(root.clone().into_path_buf(), contained_root.as_path());
     }
 
     #[test]

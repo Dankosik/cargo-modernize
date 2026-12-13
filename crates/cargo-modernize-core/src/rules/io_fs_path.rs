@@ -1524,9 +1524,6 @@ mod tests {
     use crate::engine::scan_file_default;
     use crate::inventory::RustMinorVersion;
     use crate::rule::{Applicability, Confidence};
-    use crate::rules::{
-        KindGreenGate, MacroNames, legacy_macro_tt_ident_for_rule, legacy_method_shape_for_rule,
-    };
     use crate::syntax_adapter::RustEdition;
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -1541,51 +1538,13 @@ mod tests {
     }
 
     #[test]
-    fn rules_declare_wave1_dispatch_hints_matching_legacy_shims() {
+    fn rules_declare_declarative_dispatch_hints() {
         for spec in RULES {
-            let d = spec.dispatch;
-            assert!(
-                d.method_names.is_empty(),
-                "`{}` must use declarative `methods` instead of legacy `method_names`",
-                spec.id
-            );
-            assert_eq!(
-                d.macro_names,
-                MacroNames::Wildcard,
-                "`{}` must use declarative `macros` instead of legacy `macro_names`",
-                spec.id
-            );
-            assert_eq!(
-                d.kind_gate,
-                KindGreenGate::None,
-                "`{}` must use declarative `kind_gates` instead of legacy `kind_gate`",
-                spec.id
-            );
-            assert!(
-                d.dep_gate.is_none(),
-                "`{}` must use declarative `deps` instead of legacy `dep_gate`",
-                spec.id
-            );
-            assert_eq!(d.attr_mask, green_masks::WILDCARD);
-            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
-            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
-            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
-            for md in d.methods {
-                assert_eq!(
-                    md.shape,
-                    legacy_method_shape_for_rule(spec.id, md.name),
-                    "method shape drift for `{}`.`{}`",
-                    spec.id,
-                    md.name
-                );
-            }
-            for md in d.macros {
-                assert_eq!(
-                    md.required_tt_ident,
-                    legacy_macro_tt_ident_for_rule(spec.id, md.name),
-                    "macro tt ident drift for `{}`.`{}`",
-                    spec.id,
-                    md.name
+            if spec.root_kinds.contains(&SyntaxKind::METHOD_CALL_EXPR) {
+                assert!(
+                    !spec.dispatch.methods.is_empty(),
+                    "`{}` must declare `dispatch.methods`",
+                    spec.id
                 );
             }
         }

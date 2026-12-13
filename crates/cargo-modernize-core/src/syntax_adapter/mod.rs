@@ -23,10 +23,11 @@ mod parse;
 mod tests;
 
 pub(crate) use green_builder::FragmentNodeCache;
+#[cfg(test)]
+pub(crate) use green_view::scan_green_tree_summary;
 pub(crate) use green_view::{
     GreenNodeView, call_expr_qualified_leaf_name_fast, collect_path_name_into,
     macro_call_leaf_name_fast, method_call_name_fast, pat_green_introduces_ident,
-    scan_green_tree_summary,
 };
 pub(crate) use green_walk::{
     GreenDecision, for_each_fenced_doc_group_green_in_spans, walk_green_matching,

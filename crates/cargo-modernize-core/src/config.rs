@@ -6,7 +6,7 @@
 
 use crate::error::ModernizeError;
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
-use crate::path_util::{CanonicalRoot, normalize_rel_path_unix};
+use crate::path_util::{CanonicalRoot, PathContainmentError, normalize_rel_path_unix};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -266,6 +266,7 @@ pub(crate) struct ConfigLayer {
 impl ConfigLayer {
     pub(crate) fn load_if_exists(
         dir: &Path,
+        workspace_root: &Path,
         current_tool_version: &str,
     ) -> Result<Option<Self>, ModernizeError> {
         let cfg_path = dir.join(CONFIG_FILE_NAME);
@@ -279,7 +280,32 @@ impl ConfigLayer {
                 ));
             }
         }
-        let raw_str = read_bounded_utf8(&cfg_path, MAX_FILE_BYTES)
+        let canon_root = CanonicalRoot::try_new(workspace_root).map_err(|source| {
+            ModernizeError::path_containment(
+                format!(
+                    "failed to canonicalize workspace root `{}` while loading `{}`",
+                    workspace_root.display(),
+                    cfg_path.display()
+                ),
+                source,
+            )
+        })?;
+        let contained = canon_root.contain(&cfg_path).map_err(|source| {
+            let context = match &source {
+                PathContainmentError::EscapesRoot { .. } => format!(
+                    "refusing to read config `{}` because it escapes workspace root `{}`",
+                    cfg_path.display(),
+                    canon_root.as_path().display()
+                ),
+                _ => format!(
+                    "refusing to read config `{}` within workspace root `{}`",
+                    cfg_path.display(),
+                    canon_root.as_path().display()
+                ),
+            };
+            ModernizeError::path_containment(context, source)
+        })?;
+        let raw_str = read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES)
             .map_err(|source| ModernizeError::bounded_read(&cfg_path, source))?;
         Self::from_toml_str(
             strip_utf8_bom(&raw_str),
@@ -624,13 +650,16 @@ impl EffectiveConfig {
         cli_only_rules: BTreeSet<String>,
         cli_preview: bool,
     ) -> Result<Self, ModernizeError> {
-        let workspace_layer = ConfigLayer::load_if_exists(workspace_root, current_tool_version)?;
+        let workspace_layer =
+            ConfigLayer::load_if_exists(workspace_root, workspace_root, current_tool_version)?;
         let mut package_layers = BTreeMap::new();
         for pkg_dir in package_dirs {
             if pkg_dir == workspace_root {
                 continue;
             }
-            if let Some(layer) = ConfigLayer::load_if_exists(pkg_dir, current_tool_version)? {
+            if let Some(layer) =
+                ConfigLayer::load_if_exists(pkg_dir, workspace_root, current_tool_version)?
+            {
                 package_layers.insert(pkg_dir.clone(), layer);
             }
         }
@@ -1429,12 +1458,93 @@ reason = "explicit"
         .expect_err("dangling symlink .cargo-modernize.toml must fail closed on load");
         assert!(matches!(
             load_dangling_err,
-            ModernizeError::BoundedRead {
-                source: BoundedReadError::Io(_),
+            ModernizeError::PathContainment {
+                source: crate::path_util::PathContainmentError::CanonicalizeCandidate { .. },
                 ..
             }
         ));
         assert!(load_dangling_err.source().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_if_exists_rejects_escaping_symlink_configs_at_workspace_and_package_roots() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws = outer.path().join("ws");
+        let pkg = ws.join("crates/sub");
+        fs::create_dir_all(&pkg).expect("mkdir pkg");
+        let outside_cfg = outer.path().join("outside-modernize.toml");
+        fs::write(&outside_cfg, "disable = [\"bool-ok-or\"]\n").expect("write outside config");
+
+        let ws_link = ws.join(CONFIG_FILE_NAME);
+        symlink(&outside_cfg, &ws_link).expect("create escaping workspace config symlink");
+        let ws_err = EffectiveConfig::load(
+            &ws,
+            std::slice::from_ref(&pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("escaping workspace .cargo-modernize.toml symlink must fail closed");
+        assert!(
+            matches!(
+                ws_err,
+                ModernizeError::PathContainment {
+                    source: crate::path_util::PathContainmentError::EscapesRoot { .. },
+                    ..
+                }
+            ),
+            "expected PathContainment(EscapesRoot), got: {ws_err:?}"
+        );
+        fs::remove_file(&ws_link).expect("remove escaping workspace symlink");
+
+        let pkg_link = pkg.join(CONFIG_FILE_NAME);
+        symlink(&outside_cfg, &pkg_link).expect("create escaping package config symlink");
+        let pkg_err = EffectiveConfig::load(
+            &ws,
+            std::slice::from_ref(&pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("escaping package .cargo-modernize.toml symlink must fail closed");
+        assert!(
+            matches!(
+                pkg_err,
+                ModernizeError::PathContainment {
+                    source: crate::path_util::PathContainmentError::EscapesRoot { .. },
+                    ..
+                }
+            ),
+            "expected PathContainment(EscapesRoot) for package config, got: {pkg_err:?}"
+        );
+        fs::remove_file(&pkg_link).expect("remove escaping package symlink");
+
+        let inside_shared = ws.join("shared-modernize.toml");
+        fs::write(&inside_shared, "disable = [\"bool-ok-or\"]\n").expect("write inside config");
+        symlink(&inside_shared, &pkg_link).expect("create intra-workspace package config symlink");
+        let loaded = EffectiveConfig::load(
+            &ws,
+            std::slice::from_ref(&pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("intra-workspace symlink config must remain allowed");
+        assert!(
+            loaded
+                .package_layers
+                .get(&pkg)
+                .is_some_and(|layer| layer.disable.contains("bool-ok-or"))
+        );
     }
 
     #[cfg(unix)]

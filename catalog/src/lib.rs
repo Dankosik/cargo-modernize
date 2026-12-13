@@ -1,6 +1,17 @@
 //! Self-contained embedded release inventories, precomputed static inventory & rule passport tables,
 //! re-export mappings, triage records, manifest/text rules, and fixtures for `cargo-modernize`.
 #![no_std]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+    )
+)]
 
 use core::fmt;
 

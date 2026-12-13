@@ -16,10 +16,6 @@ fn applicability_enforces_verified_by_dbg_clippy_expect_proc_macro_and_rustversi
     let dur_rule = builtin_rule("duration-units");
     let unsafe_ext_rule = builtin_rule("unsafe-extern");
 
-    // 1. Pure exact C1 rule with resolved `Duration` -> `MachineApplicable` in normal code,
-    //    inside allowlisted std macros (`assert_eq!`), and under UNRELATED `#[expect(clippy::...)]`,
-    //    while downgrading to `MaybeIncorrect` inside `dbg!(...)`, custom macros, and RELATED
-    //    `#[expect(clippy::duration_suboptimal_units)]` / broad `#[expect(clippy::all)]`.
     let src = r#"
 use std::time::Duration;
 
@@ -80,7 +76,6 @@ pub fn custom_macro_site() {
             .as_deref()
             .is_some_and(|c| c.contains("clippy::duration_suboptimal_units"))
     );
-    // `expect_unrelated_site`: both qualified `core::assert_eq!` arg and body call stay `MachineApplicable`!
     assert_eq!(
         out.findings[3].applicability,
         Some(Applicability::MachineApplicable),
@@ -95,13 +90,11 @@ pub fn custom_macro_site() {
         out.findings[4]
     );
     assert!(!out.findings[4].needs_clippy);
-    // `#[expect(clippy::all)]`: broad group still downgrades!
     assert_eq!(
         out.findings[5].applicability,
         Some(Applicability::MaybeIncorrect)
     );
     assert!(out.findings[5].needs_clippy);
-    // Non-allowlisted custom macro downgrades with explicit reason!
     assert_eq!(
         out.findings[6].applicability,
         Some(Applicability::MaybeIncorrect)
@@ -115,7 +108,6 @@ pub fn custom_macro_site() {
         out.findings[6].check_condition
     );
 
-    // 2. Any rule with `verified-by = "reading"` or `"build"` MUST NOT be `MachineApplicable`.
     let let_else_rule = builtin_rule("let-else");
     let le_src = "pub fn f(o: Option<i32>) -> i32 { let x = match o { Some(x) => x, None => return 0 }; x }\n";
     let le_out = scan_file_default(le_src, &fc, std::slice::from_ref(&let_else_rule));
@@ -125,7 +117,6 @@ pub fn custom_macro_site() {
         Some(Applicability::MaybeIncorrect)
     );
 
-    // 3. `introduces_new_syntax` rule (`unsafe-extern`) under proc-macro attr downgrades to `MaybeIncorrect`.
     let pm_src = "#[my_proc_macro::attr]\nextern \"C\" { fn foo(); }\n";
     let pm_out = scan_file_default(pm_src, &fc, std::slice::from_ref(&unsafe_ext_rule));
     assert_eq!(pm_out.findings.len(), 1);
@@ -134,7 +125,6 @@ pub fn custom_macro_site() {
         Some(Applicability::MaybeIncorrect)
     );
 
-    // 4. `#[rustversion::since(1.91)]` unlocks `duration-units` inside a Rust 1.70 crate.
     let low_fc =
         FileContext::default_for_tests(RustMinorVersion::new(1, 70), RustEdition::Edition2021);
     let rv_src = r#"
@@ -197,8 +187,6 @@ pub fn f(valid: bool) -> Result<(), Duration> {
 }
 "#;
     let out = scan_file_default(src, &fc, &rules);
-    // `Duration::from_secs(120)` sits inside a preserved hole (`err_expr`) of `bool-ok-or`,
-    // so both findings survive file-level conflict resolution!
     let ids: Vec<&str> = out.findings.iter().map(|f| f.rule_id.as_str()).collect();
     assert!(ids.contains(&"bool-ok-or"), "ids={ids:?}");
     assert!(ids.contains(&"duration-units"), "ids={ids:?}");
@@ -214,8 +202,6 @@ fn stmt_list_and_attr_structural_sketches_are_scoped_and_non_empty() {
         builtin_rule("cfg-boolean-literals"),
     ];
 
-    // 1. `bool-ok-or` early-return pair (`STMT_LIST`-rooted) must ignore unrelated
-    // statements added earlier in the same function and survive local variable renames.
     let ret_before = r#"
 fn validate(ready: bool, err_code: u32) -> Result<(), u32> {
     if !ready {
@@ -249,8 +235,6 @@ fn validate(is_ok: bool, code: u32) -> Result<(), u32> {
             .contains("unrelated")
     );
 
-    // 2. `io-read-to-string` (`STMT_LIST`-rooted) must sketch only its matched 2-statement
-    // pair, surviving unrelated statements and distinguishing distinct reader expressions.
     let io_before = r#"
 use std::io::Read;
 fn load(mut reader: impl Read) -> std::io::Result<String> {
@@ -296,7 +280,6 @@ fn load_two(mut a: impl Read, mut b: impl Read) -> std::io::Result<(String, Stri
         "distinct io-read-to-string pairs in one function must produce distinct sketches"
     );
 
-    // 3. `cfg-boolean-literals` (`ATTR`-rooted) must produce non-empty distinct sketches.
     let cfg_src = r#"
 #[cfg(all())]
 fn always() {}
@@ -440,7 +423,6 @@ pub fn related_expect() -> NonZeroU32 {
 "#;
     let rules = vec![min_max, const_blk];
 
-    // At MSRV 1.75: only `nonzero-min-max` (1.70) fires; `nonzero-const-block` (1.83) is silent.
     let fc_175 =
         FileContext::default_for_tests(RustMinorVersion::new(1, 75), RustEdition::Edition2021);
     let out_175 = scan_file_default(src, &fc_175, &rules);
@@ -460,7 +442,6 @@ pub fn related_expect() -> NonZeroU32 {
             .all(|f| f.applicability == Some(Applicability::MachineApplicable))
     );
 
-    // At MSRV 1.83: both fire; literal/pure-arith are MachineApplicable, const-path/.ok_or/expect(unwrap_used) are MaybeIncorrect.
     let fc_183 =
         FileContext::default_for_tests(RustMinorVersion::new(1, 83), RustEdition::Edition2021);
     let out_183 = scan_file_default(src, &fc_183, &rules);
@@ -597,7 +578,6 @@ proptest! {
             .unwrap_or_else(|| panic!("missing finding on line {line}: {:?}", out.findings))
     };
 
-    // Line 6: `dbg!(vec![Duration::from_secs(60)])` must stay MaybeIncorrect with `dbg!` note.
     assert_eq!(
         by_line(6).applicability,
         Some(Applicability::MaybeIncorrect)
@@ -611,7 +591,6 @@ proptest! {
         by_line(6).check_condition
     );
 
-    // Line 7: `my_macro!(vec![Duration::from_secs(60)])` must stay MaybeIncorrect naming `my_macro!`.
     assert_eq!(
         by_line(7).applicability,
         Some(Applicability::MaybeIncorrect)
@@ -625,20 +604,16 @@ proptest! {
         by_line(7).check_condition
     );
 
-    // Line 8: `tracing::info!` is a third-party macro, NOT a std pure macro -> MaybeIncorrect.
     assert_eq!(
         by_line(8).applicability,
         Some(Applicability::MaybeIncorrect)
     );
 
-    // Line 9: nested qualified std pure macros `std::assert_eq!(std::vec![...], v)` remain MachineApplicable.
     assert_eq!(
         by_line(9).applicability,
         Some(Applicability::MachineApplicable)
     );
 
-    // Lines 10 & 11: qualified `std::vec![...]` and `core::assert_eq!(...)`
-    // in runtime `fn` match `nonzero-const-block` as MachineApplicable.
     assert_eq!(by_line(10).rule_id, "nonzero-const-block");
     assert_eq!(
         by_line(10).applicability,
@@ -650,8 +625,6 @@ proptest! {
         Some(Applicability::MachineApplicable)
     );
 
-    // Lines 12 & 13: unqualified `vec![...]` and `assert_eq!(std::vec![...])` downgrade to
-    // MaybeIncorrect because bare macro names can be shadowed by local `macro_rules!`.
     assert_eq!(
         by_line(12).applicability,
         Some(Applicability::MaybeIncorrect)
@@ -661,14 +634,12 @@ proptest! {
         Some(Applicability::MaybeIncorrect)
     );
 
-    // Line 14: `NonZeroU32::new(1).ok_or("bad")?` belongs to `nonzero-min-max` (Rust 1.70).
     assert_eq!(by_line(14).rule_id, "nonzero-min-max");
     assert_eq!(
         by_line(14).suggested_replacement.as_deref(),
         Some("NonZeroU32::MIN")
     );
 
-    // Lines 17 & 22: `assert!` inside `const fn` (direct and nested inside `proptest!`) must NOT fire `nonzero-const-block`.
     assert!(
         out.findings
             .iter()
@@ -756,28 +727,24 @@ pub fn infix_tail(x: NonZeroU32) -> bool {
 "#;
     let out = scan_file_default(src, &fc, &rules);
 
-    // 1. Line 7 (`my_macro!(if ok ...)` in `const fn`): NO `bool-ok-or`!
     assert!(
         out.findings.iter().all(|f| f.start.line != 7),
         "non-const bool-ok-or must not fire inside custom macro inside const fn: {:?}",
         out.findings
     );
 
-    // 2a. Line 17 (`let MAX_CAP = 5u32; vec![NonZeroU32::new(MAX_CAP).unwrap()]` inside `proptest!`): NO hit!
     assert!(
         out.findings.iter().all(|f| f.start.line != 17),
         "SCREAMING_SNAKE_CASE local inside outer proptest! must block nested vec! nonzero-const-block: {:?}",
         out.findings
     );
 
-    // 2b. Line 22 (`#[rustversion::before(1.80)]` inside `proptest!`): NO `duration-units` (1.91)!
     assert!(
         out.findings.iter().all(|f| f.start.line != 22),
         "#[rustversion::before(1.80)] inside proptest! must suppress 1.91 duration-units: {:?}",
         out.findings
     );
 
-    // 2c. Line 27 (`#[tokio::test]` inside `proptest!` -> nested `vec!`): MUST report proc-macro note!
     let f27 = out
         .findings
         .iter()
@@ -791,7 +758,6 @@ pub fn infix_tail(x: NonZeroU32) -> bool {
         f27.check_condition
     );
 
-    // 3. Line 34 (`if !ok` at byte 0 of `assert_eq!` fragment): continuation lines keep 8-space base indent!
     let f34 = out
         .findings
         .iter()
@@ -803,7 +769,6 @@ pub fn infix_tail(x: NonZeroU32) -> bool {
         "macro fragment line-0 reindent must preserve real 8-space host indent"
     );
 
-    // 4. Line 50 (`C3` `option-is-some-and` under `#[expect(clippy::unnecessary_map_or)]`):
     let f50 = out
         .findings
         .iter()
@@ -818,7 +783,6 @@ pub fn infix_tail(x: NonZeroU32) -> bool {
         f50.check_condition
     );
 
-    // 5. Line 55 (`NonZeroU32::new(16).unwrap() == x` as tail expr): parenthesized `(const { ... })`!
     let f55 = out
         .findings
         .iter()
@@ -905,9 +869,9 @@ fn lazy_float_split_preserves_exact_parse_error_counts_for_tuples_and_invalid_fl
 }
 
 #[test]
-fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
+fn synthetic_dispatch_rules_are_never_silently_dropped_by_shape_gates() {
     use crate::rules::{
-        DetectorFilter, DispatchHints, MacroDispatch, MacroNames, MethodDispatch, RuleCtx, RuleSpec,
+        DetectorFilter, DispatchHints, MacroDispatch, MethodDispatch, RuleCtx, RuleSpec,
     };
     use crate::syntax_adapter::{SyntaxKind, SyntaxNode};
 
@@ -915,18 +879,8 @@ fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
         let _ = ctx.emit(n.text_range(), None);
     }
 
-    static SYNTH_LEGACY_MAP: RuleSpec = RuleSpec {
-        id: "synthetic-legacy-map",
-        root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
-        filter: DetectorFilter::all_idents(&["map"]),
-        dispatch: DispatchHints {
-            method_names: &["map"],
-            ..DispatchHints::DEFAULT
-        },
-        check: emit_self,
-    };
-    static SYNTH_DECL_MAP: RuleSpec = RuleSpec {
-        id: "synthetic-decl-map",
+    static SYNTH_MAP: RuleSpec = RuleSpec {
+        id: "synthetic-map",
         root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
         filter: DetectorFilter::all_idents(&["map"]),
         dispatch: DispatchHints {
@@ -940,7 +894,7 @@ fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
         root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
         filter: DetectorFilter::all_idents(&["unwrap"]),
         dispatch: DispatchHints {
-            method_names: &["unwrap"],
+            methods: &[MethodDispatch::any("unwrap")],
             ..DispatchHints::DEFAULT
         },
         check: emit_self,
@@ -950,7 +904,7 @@ fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
         root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
         filter: DetectorFilter::all_idents(&["is_empty"]),
         dispatch: DispatchHints {
-            method_names: &["is_empty"],
+            methods: &[MethodDispatch::any("is_empty")],
             ..DispatchHints::DEFAULT
         },
         check: emit_self,
@@ -960,23 +914,13 @@ fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
         root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
         filter: DetectorFilter::all_idents(&["then"]),
         dispatch: DispatchHints {
-            method_names: &["then"],
+            methods: &[MethodDispatch::any("then")],
             ..DispatchHints::DEFAULT
         },
         check: emit_self,
     };
-    static SYNTH_LEGACY_ASSERT: RuleSpec = RuleSpec {
-        id: "synthetic-legacy-assert",
-        root_kinds: &[SyntaxKind::MACRO_CALL],
-        filter: DetectorFilter::all_idents(&["assert"]),
-        dispatch: DispatchHints {
-            macro_names: MacroNames::Static(&["assert"]),
-            ..DispatchHints::DEFAULT
-        },
-        check: emit_self,
-    };
-    static SYNTH_DECL_ASSERT: RuleSpec = RuleSpec {
-        id: "synthetic-decl-assert",
+    static SYNTH_ASSERT: RuleSpec = RuleSpec {
+        id: "synthetic-assert",
         root_kinds: &[SyntaxKind::MACRO_CALL],
         filter: DetectorFilter::all_idents(&["assert"]),
         dispatch: DispatchHints {
@@ -1004,7 +948,7 @@ fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
         }
     };
 
-    let builtin_rules = vec![
+    let mut rules = vec![
         builtin_rule("result-option-inspect"),
         builtin_rule("iter-repeat-n"),
         builtin_rule("nonzero-min-max"),
@@ -1014,6 +958,14 @@ fn synthetic_dispatch_rules_are_never_silently_dropped_by_legacy_gates() {
         builtin_rule("assert-matches"),
         builtin_rule("let-else"),
     ];
+    rules.extend([
+        synth(&SYNTH_MAP),
+        synth(&SYNTH_UNWRAP),
+        synth(&SYNTH_IS_EMPTY),
+        synth(&SYNTH_THEN),
+        synth(&SYNTH_ASSERT),
+        synth(&SYNTH_LET_STMT),
+    ]);
 
     let src = r#"
 pub fn f(x: Foo, ok: bool) {
@@ -1028,47 +980,20 @@ pub fn f(x: Foo, ok: bool) {
     let fc =
         FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
 
-    let mut legacy_rules = builtin_rules.clone();
-    legacy_rules.extend([
-        synth(&SYNTH_LEGACY_MAP),
-        synth(&SYNTH_UNWRAP),
-        synth(&SYNTH_IS_EMPTY),
-        synth(&SYNTH_THEN),
-        synth(&SYNTH_LEGACY_ASSERT),
-        synth(&SYNTH_LET_STMT),
-    ]);
-    let legacy_out = scan_file_default(src, &fc, &legacy_rules);
-    let legacy_hits: std::collections::BTreeSet<&str> = legacy_out
-        .findings
-        .iter()
-        .map(|f| f.rule_id.as_str())
-        .collect();
+    let out = scan_file_default(src, &fc, &rules);
+    let hits: std::collections::BTreeSet<&str> =
+        out.findings.iter().map(|f| f.rule_id.as_str()).collect();
     for expected in [
-        "synthetic-legacy-map",
+        "synthetic-map",
         "synthetic-unwrap",
         "synthetic-is-empty",
         "synthetic-then",
-        "synthetic-legacy-assert",
+        "synthetic-assert",
         "synthetic-let-stmt",
     ] {
         assert!(
-            legacy_hits.contains(expected),
-            "synthetic rule `{expected}` was silently dropped by green dispatch; hits={legacy_hits:?}"
-        );
-    }
-
-    let mut decl_rules = builtin_rules;
-    decl_rules.extend([synth(&SYNTH_DECL_MAP), synth(&SYNTH_DECL_ASSERT)]);
-    let decl_out = scan_file_default(src, &fc, &decl_rules);
-    let decl_hits: std::collections::BTreeSet<&str> = decl_out
-        .findings
-        .iter()
-        .map(|f| f.rule_id.as_str())
-        .collect();
-    for expected in ["synthetic-decl-map", "synthetic-decl-assert"] {
-        assert!(
-            decl_hits.contains(expected),
-            "declarative synthetic rule `{expected}` was silently dropped; hits={decl_hits:?}"
+            hits.contains(expected),
+            "declarative synthetic rule `{expected}` was silently dropped by green dispatch; hits={hits:?}"
         );
     }
 }

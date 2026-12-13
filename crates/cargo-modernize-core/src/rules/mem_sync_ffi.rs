@@ -136,7 +136,6 @@ const ARC_INTO_INNER: RuleSpec = RuleSpec {
             name: "ok",
             shape: MethodShape::args(0).with_recv(RecvShape::CallExpr),
         }],
-        method_names: &["ok"],
         ..DispatchHints::DEFAULT
     },
     check: check_arc_into_inner,

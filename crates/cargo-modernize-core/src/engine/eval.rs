@@ -18,7 +18,10 @@ use crate::rule::{
     VerifiedBy,
 };
 use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject, filter_ident_table};
-use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
+use crate::scope::{
+    FileRole, MacroRootQuery, ModuleScopeSummary, ParentScopeLoader, PreludeMode,
+    is_macro_root_unshadowed, summarize_source_file_scopes,
+};
 use crate::sugg::validate_replacement;
 use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
@@ -901,22 +904,24 @@ fn macro_chain_allows_machine(
             .crate_root_keys
             .iter()
             .any(|k| k == &env.file_ctx.display_path);
+    let file_role = FileRole::from_is_crate_root(is_crate_root_file);
+    let prelude_mode = PreludeMode::from_no_implicit_prelude(no_implicit_prelude);
     let file_scope = env.file_scope.get();
     let edition = env.file_ctx.edition;
     let anchor = env.coord.scope_anchor_for(node);
     let frag_node = env.coord.fragment_node_for(node);
     let inter_hosts = env.coord.intermediate_hosts();
     if !crate::fragments::is_qualified_machine_applicable_macro(macro_name)
-        || !crate::sugg::is_macro_root_unshadowed_with_prefix(
-            macro_name,
+        || !is_macro_root_unshadowed(&MacroRootQuery {
+            macro_path: macro_name,
             anchor,
-            frag_node,
-            inter_hosts,
+            fragment_node: frag_node,
+            intermediate_hosts: inter_hosts,
             file_scope,
             edition,
-            no_implicit_prelude,
-            is_crate_root_file,
-        )
+            prelude_mode,
+            file_role,
+        })
     {
         return false;
     }
@@ -926,14 +931,16 @@ fn macro_chain_allows_machine(
             return false;
         };
         if !crate::fragments::is_qualified_machine_applicable_macro(&outer_name)
-            || !crate::sugg::is_macro_root_unshadowed(
-                &outer_name,
-                outer_host,
+            || !is_macro_root_unshadowed(&MacroRootQuery {
+                macro_path: &outer_name,
+                anchor: outer_host,
+                fragment_node: None,
+                intermediate_hosts: &[],
                 file_scope,
                 edition,
-                no_implicit_prelude,
-                is_crate_root_file,
-            )
+                prelude_mode,
+                file_role,
+            })
         {
             return false;
         }
@@ -944,16 +951,16 @@ fn macro_chain_allows_machine(
                 return false;
             };
             if !crate::fragments::is_qualified_machine_applicable_macro(&mid_name)
-                || !crate::sugg::is_macro_root_unshadowed_with_prefix(
-                    &mid_name,
+                || !is_macro_root_unshadowed(&MacroRootQuery {
+                    macro_path: &mid_name,
                     anchor,
-                    Some(ih),
-                    &inter_hosts[..idx],
+                    fragment_node: Some(ih),
+                    intermediate_hosts: &inter_hosts[..idx],
                     file_scope,
                     edition,
-                    no_implicit_prelude,
-                    is_crate_root_file,
-                )
+                    prelude_mode,
+                    file_role,
+                })
             {
                 return false;
             }

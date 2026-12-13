@@ -29,13 +29,13 @@ use crate::rule::{
 };
 use crate::rules::{
     CompiledDetectorFilter, GreenMethodInfo, LazyFileScope, MethodShape, compiled_detector_filter,
-    filter_ident_table, legacy_macro_tt_ident_for_rule, legacy_method_shape_for_rule,
+    filter_ident_table,
 };
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::syntax_adapter::{
     FragmentFilter, GreenDecision, GreenNodeView, GreenTokenSummaryData, LineCol, LineIndex,
     MAX_AST_DEPTH, ParsedSource, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, TextRange,
-    Utf8BomText, green_masks, parse_source_file_lazy, scan_green_tree_summary, walk_green_matching,
+    Utf8BomText, green_masks, parse_source_file_lazy, walk_green_matching,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -1195,20 +1195,6 @@ pub(crate) struct FileTokenSummary {
 }
 
 impl FileTokenSummary {
-    #[allow(dead_code)] // Used in engine/rules tests and fallback helpers.
-    pub(crate) fn from_root(root: &SyntaxNode) -> Self {
-        Self::from_root_opts(root, true)
-    }
-
-    #[allow(dead_code)] // Used by from_root helper.
-    pub(crate) fn from_root_opts(root: &SyntaxNode, collect_string_ranges: bool) -> Self {
-        Self::from_green_data(scan_green_tree_summary(
-            root,
-            collect_string_ranges,
-            filter_ident_table(),
-        ))
-    }
-
     #[inline]
     pub(crate) fn from_green_data(g: GreenTokenSummaryData) -> Self {
         Self {
@@ -1488,19 +1474,13 @@ impl<'a> DispatchTable<'a> {
                 }
                 match rk {
                     SyntaxKind::METHOD_CALL_EXPR => {
-                        if !hints.methods.is_empty() {
+                        if hints.methods.is_empty() {
+                            method_wildcard.push(entry);
+                        } else {
                             for &md in hints.methods {
                                 method_pairs.push((entry, md.name));
                                 method_raw_shapes.push((md.name, md.shape));
                             }
-                        } else if !hints.method_names.is_empty() {
-                            for &name in hints.method_names {
-                                let shape = legacy_method_shape_for_rule(rule.spec.id, name);
-                                method_pairs.push((entry, name));
-                                method_raw_shapes.push((name, shape));
-                            }
-                        } else {
-                            method_wildcard.push(entry);
                         }
                         continue;
                     }
@@ -1514,21 +1494,14 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::MACRO_CALL => {
-                        if !hints.macros.is_empty() {
+                        if hints.macros.is_empty()
+                            || hints.deps.widens_macro_dispatch_for_file(file_ctx)
+                        {
+                            macro_wildcard.push(entry);
+                        } else {
                             for &md in hints.macros {
                                 macro_pairs.push((entry, md.name));
                                 macro_raw_tt.push((md.name, md.required_tt_ident));
-                            }
-                        } else {
-                            let names = hints.macro_names_for_file(file_ctx);
-                            if names.is_empty() {
-                                macro_wildcard.push(entry);
-                            } else {
-                                for &name in names {
-                                    let req = legacy_macro_tt_ident_for_rule(rule.spec.id, name);
-                                    macro_pairs.push((entry, name));
-                                    macro_raw_tt.push((name, req));
-                                }
                             }
                         }
                         continue;

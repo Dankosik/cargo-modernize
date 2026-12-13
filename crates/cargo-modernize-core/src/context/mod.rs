@@ -11,8 +11,9 @@ pub(crate) use attrs::{
     split_top_level_commas,
 };
 pub use env_tier::EnvTier;
-#[allow(unused_imports)] // Wave 2 / scan_scope re-export for typed std cfg helpers.
-pub(crate) use env_tier::{StdCfg, compute_std_implying_features, detect_crate_root_env_tier};
+#[cfg(test)]
+use env_tier::StdCfg;
+pub(crate) use env_tier::{compute_std_implying_features, detect_crate_root_env_tier};
 pub use semver::SemverPosition;
 pub(crate) use semver::{check_in_const, classify_semver_position};
 
@@ -260,13 +261,16 @@ impl FileContextBuilder {
         }
     }
 
-    #[allow(dead_code)] // Wave 1 builder API for scan_scope/discovery.rs Wave 2 migration.
     pub(crate) fn package_name(mut self, name: impl Into<String>) -> Self {
         self.inner.package_name = name.into();
         self
     }
 
-    #[allow(dead_code)] // Wave 1 builder API for scan_scope/discovery.rs Wave 2 migration.
+    pub(crate) fn msrv_reliable(mut self, reliable: bool) -> Self {
+        self.inner.is_msrv_reliable = reliable;
+        self
+    }
+
     pub(crate) fn target_kind(mut self, target_kind: TargetKind) -> Self {
         self.inner.target_kind = target_kind;
         self
@@ -278,19 +282,31 @@ impl FileContextBuilder {
         self
     }
 
-    #[allow(dead_code)] // Wave 1 builder API for scan_scope/discovery.rs Wave 2 migration.
     pub(crate) fn published_api_target(mut self, yes: bool) -> Self {
         self.inner.is_published_api_target = yes;
         self
     }
 
-    #[allow(dead_code)] // Wave 1 builder API for scan_scope/discovery.rs Wave 2 migration.
     pub(crate) fn has_links(mut self, yes: bool) -> Self {
         self.inner.has_links = yes;
         self
     }
 
-    #[allow(dead_code)] // Wave 1 builder API for scan_scope/discovery.rs Wave 2 migration.
+    pub(crate) fn prefer_core_prefix(mut self, yes: bool) -> Self {
+        self.inner.prefer_core_prefix = yes;
+        self
+    }
+
+    pub(crate) fn dep_renames(
+        mut self,
+        dep_renames: Arc<BTreeMap<String, String>>,
+        dev_dep_renames: Arc<BTreeMap<String, String>>,
+    ) -> Self {
+        self.inner.dep_renames = dep_renames;
+        self.inner.dev_dep_renames = dev_dep_renames;
+        self
+    }
+
     pub(crate) fn known_deps(
         mut self,
         known_deps: Option<Arc<BTreeSet<String>>>,
@@ -301,9 +317,23 @@ impl FileContextBuilder {
         self
     }
 
-    #[allow(dead_code)] // Wave 1 builder API for scan_scope/discovery.rs Wave 2 migration.
     pub(crate) fn crate_allowed_clippy_lints(mut self, lints: Arc<BTreeSet<String>>) -> Self {
         self.inner.crate_allowed_clippy_lints = lints;
+        self
+    }
+
+    pub(crate) fn std_implying_features(mut self, features: Arc<BTreeSet<String>>) -> Self {
+        self.inner.std_implying_features = features;
+        self
+    }
+
+    pub(crate) fn inherited(mut self, inherited: InheritedModContext) -> Self {
+        self.inner.inherited = inherited;
+        self
+    }
+
+    pub(crate) fn crate_root_keys(mut self, keys: Arc<Vec<String>>) -> Self {
+        self.inner.crate_root_keys = keys;
         self
     }
 
@@ -322,6 +352,17 @@ impl FileContextBuilder {
                 self.inner.dev_known_deps = Some(Arc::new(merged));
             }
             _ => {}
+        }
+        if !self.inner.inherited.allowed_clippy_lints.is_empty()
+            && !self
+                .inner
+                .inherited
+                .allowed_clippy_lints
+                .is_subset(&self.inner.crate_allowed_clippy_lints)
+        {
+            let mut merged = (*self.inner.crate_allowed_clippy_lints).clone();
+            merged.extend(self.inner.inherited.allowed_clippy_lints.iter().cloned());
+            self.inner.crate_allowed_clippy_lints = Arc::new(merged);
         }
         self.inner
     }
@@ -1106,6 +1147,59 @@ mod denied_mod {
                 .is_some_and(|d| d.contains("serde") && d.contains("tempfile")),
             "dev_known_deps must stay a superset of known_deps"
         );
+    }
+
+    #[test]
+    fn file_context_builder_inherited_merges_allowed_clippy_lints_order_independently() {
+        let base_lints = Arc::new(BTreeSet::from(["clippy::manual_let_else".to_string()]));
+        let mut inh = InheritedModContext::default();
+        inh.allowed_clippy_lints
+            .insert("clippy::unnecessary_map_or".to_string());
+
+        let inh_after = FileContext::builder(
+            "src/sub.rs",
+            RustMinorVersion::new(1, 98),
+            RustEdition::Edition2024,
+        )
+        .crate_allowed_clippy_lints(Arc::clone(&base_lints))
+        .inherited(inh.clone())
+        .build();
+        assert!(
+            inh_after
+                .crate_allowed_clippy_lints
+                .contains("clippy::manual_let_else")
+        );
+        assert!(
+            inh_after
+                .crate_allowed_clippy_lints
+                .contains("clippy::unnecessary_map_or")
+        );
+
+        let inh_before = FileContext::builder(
+            "src/sub.rs",
+            RustMinorVersion::new(1, 98),
+            RustEdition::Edition2024,
+        )
+        .inherited(inh)
+        .crate_allowed_clippy_lints(Arc::clone(&base_lints))
+        .build();
+        assert_eq!(
+            inh_before.crate_allowed_clippy_lints,
+            inh_after.crate_allowed_clippy_lints
+        );
+
+        let no_extra = FileContext::builder(
+            "src/sub.rs",
+            RustMinorVersion::new(1, 98),
+            RustEdition::Edition2024,
+        )
+        .crate_allowed_clippy_lints(Arc::clone(&base_lints))
+        .inherited(InheritedModContext::default())
+        .build();
+        assert!(Arc::ptr_eq(
+            &no_extra.crate_allowed_clippy_lints,
+            &base_lints
+        ));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
 use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, MacroNames, RuleCtx, RuleSpec,
+    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, RuleCtx, RuleSpec,
     pat_introduces_ident,
 };
 use crate::context::TargetKind;
@@ -37,7 +37,16 @@ const ASSERT_MATCHES: RuleSpec = RuleSpec {
         "debug_assert_matches",
     ]),
     dispatch: DispatchHints {
-        macro_names: MacroNames::AssertMatches,
+        macros: &[
+            MacroDispatch {
+                name: "assert",
+                required_tt_ident: Some("matches"),
+            },
+            MacroDispatch {
+                name: "debug_assert",
+                required_tt_ident: Some("matches"),
+            },
+        ],
         deps: DepGate::MacroDepOrIdent {
             dep: "assert_matches",
             fallback_ident: "matches",
@@ -1436,44 +1445,64 @@ mod tests {
     use crate::engine::scan_file_default;
     use crate::inventory::RustMinorVersion;
     use crate::rule::{Applicability, Confidence};
-    use crate::rules::{KindGreenGate, legacy_macro_tt_ident_for_rule};
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
     #[test]
-    fn rules_declare_wave1_dispatch_hints_matching_legacy_shims() {
+    fn rules_declare_declarative_dispatch_hints() {
         for spec in RULES {
-            let d = spec.dispatch;
-            assert!(d.method_names.is_empty());
-            assert!(d.methods.is_empty());
-            assert_eq!(d.kind_gate, KindGreenGate::None);
-            assert!(d.dep_gate.is_none());
-            assert_eq!(d.attr_mask, green_masks::WILDCARD);
-            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
-            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
-            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
-            if spec.id == "assert-matches" {
-                assert_eq!(d.macro_names, MacroNames::AssertMatches);
-                assert_eq!(
-                    d.deps,
-                    DepGate::MacroDepOrIdent {
-                        dep: "assert_matches",
-                        fallback_ident: "matches",
-                    }
-                );
-            } else {
-                assert_eq!(d.macro_names, MacroNames::Wildcard);
-            }
-            for md in d.macros {
-                assert_eq!(
-                    md.required_tt_ident,
-                    legacy_macro_tt_ident_for_rule(spec.id, md.name),
-                    "macro tt ident drift for `{}`.`{}`",
-                    spec.id,
-                    md.name
-                );
-            }
+            assert!(spec.dispatch.methods.is_empty());
         }
+        assert_eq!(
+            ASSERT_MATCHES.dispatch.macros,
+            &[
+                MacroDispatch {
+                    name: "assert",
+                    required_tt_ident: Some("matches"),
+                },
+                MacroDispatch {
+                    name: "debug_assert",
+                    required_tt_ident: Some("matches"),
+                },
+            ]
+        );
+        assert_eq!(
+            ASSERT_MATCHES.dispatch.deps,
+            DepGate::MacroDepOrIdent {
+                dep: "assert_matches",
+                fallback_ident: "matches",
+            }
+        );
+
+        let no_deps = FileContext::builder(
+            "src/lib.rs",
+            RustMinorVersion::new(1, 100),
+            RustEdition::Edition2024,
+        )
+        .known_deps(Some(Arc::new(BTreeSet::new())), None)
+        .build();
+        assert!(
+            !ASSERT_MATCHES
+                .dispatch
+                .deps
+                .widens_macro_dispatch_for_file(&no_deps)
+        );
+        let with_dep = FileContext::builder(
+            "src/lib.rs",
+            RustMinorVersion::new(1, 100),
+            RustEdition::Edition2024,
+        )
+        .known_deps(
+            Some(Arc::new(BTreeSet::from(["assert_matches".to_string()]))),
+            None,
+        )
+        .build();
+        assert!(
+            ASSERT_MATCHES
+                .dispatch
+                .deps
+                .widens_macro_dispatch_for_file(&with_dep)
+        );
 
         assert_eq!(
             CFG_BOOLEAN_LITERALS

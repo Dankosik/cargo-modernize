@@ -32,18 +32,18 @@ const MAX_CLIPPY_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CLIPPY_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LineTriviaKind {
+enum LineTriviaKind {
     Blank,
     CommentOrAttr,
     Code,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct InlineKeepEntry {
-    pub line_no: usize,
-    pub rule_selectors: Vec<String>,
+struct InlineKeepEntry {
+    line_no: usize,
+    rule_selectors: Vec<String>,
     #[cfg(test)]
-    pub reason: String,
+    reason: String,
 }
 
 impl InlineKeepEntry {
@@ -75,9 +75,9 @@ impl InlineKeepEntry {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FileInlineKeeps {
-    pub entries: Vec<InlineKeepEntry>,
+    entries: Vec<InlineKeepEntry>,
     /// 1-based line classification (`line_kinds[line_no - 1]`) for checking contiguous comment/attr adjacency.
-    pub line_kinds: Vec<LineTriviaKind>,
+    line_kinds: Vec<LineTriviaKind>,
     /// Diagnostics for malformed `cargo-modernize: keep` comments (e.g. missing `<reason>`).
     pub warnings: Vec<String>,
 }
@@ -87,24 +87,27 @@ impl FileInlineKeeps {
         self.entries.is_empty() && self.warnings.is_empty()
     }
 
-    pub(crate) fn suppresses_finding(
+    pub(crate) fn find_matching_inline_keep_line(
         &self,
         rule_id: &str,
         rule_aliases: &[String],
         start_line: usize,
         end_line: usize,
         enclosing_anchor_lines: &[usize],
-    ) -> bool {
-        self.entries.iter().any(|entry| {
-            entry.matches_site(
-                self,
-                rule_id,
-                rule_aliases,
-                start_line,
-                end_line,
-                enclosing_anchor_lines,
-            )
-        })
+    ) -> Option<usize> {
+        self.entries
+            .iter()
+            .find(|entry| {
+                entry.matches_site(
+                    self,
+                    rule_id,
+                    rule_aliases,
+                    start_line,
+                    end_line,
+                    enclosing_anchor_lines,
+                )
+            })
+            .map(|entry| entry.line_no)
     }
 
     fn has_only_comments_or_attrs_between(&self, comment_line: usize, anchor_line: usize) -> bool {

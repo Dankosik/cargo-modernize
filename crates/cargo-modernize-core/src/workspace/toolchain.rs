@@ -5,12 +5,12 @@ use super::{DiscoveryCtx, VersionBasis, first_non_empty_line};
 use crate::context::{compact_attr_tokens, parse_clippy_msrv_attr};
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
+use crate::panic_util::run_with_silent_catch_unwind;
 use crate::path_util::{CanonicalRoot, PathContainmentError};
 use crate::process_util::{
     BoundedCommandOptions, DEFAULT_DIAGNOSTIC_STDERR_BYTES, OutputOverflow, RustupAutoInstall,
     run_command_bounded,
 };
-use crate::scan_scope::run_with_silent_catch_unwind;
 use crate::syntax_adapter::{RustEdition, SyntaxKind, Utf8BomText, parse_source_file};
 use std::env;
 use std::path::{Path, PathBuf};

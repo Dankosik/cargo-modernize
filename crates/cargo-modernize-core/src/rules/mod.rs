@@ -27,22 +27,17 @@ use crate::syntax_adapter::RustEdition;
 pub(crate) use ctx::{
     EmitBuilder, LazyFileScope, RawEmission, RemovedImportUse, RuleCtx, WhyReject,
 };
-#[allow(unused_imports)] // Wave 2 rule migration API re-exported for domain modules and tests.
 pub(crate) use filter::{
-    Arg0Shape, CompiledDetectorFilter, CompiledIdentTable, DepGate, DetectorFilter, DispatchHints,
-    GreenMethodInfo, KindGate, KindGreenGate, MacroDispatch, MacroNames, MethodDispatch,
-    MethodShape, RecvShape, compiled_detector_filter, filter_ident_table,
-    legacy_macro_tt_ident_for_rule, legacy_method_shape_for_rule,
+    Arg0Shape, CompiledDetectorFilter, DepGate, DetectorFilter, DispatchHints, GreenMethodInfo,
+    KindGate, MacroDispatch, MethodDispatch, MethodShape, RecvShape, compiled_detector_filter,
+    filter_ident_table,
 };
-#[allow(unused_imports)]
-// Wave 2 rule migration API re-exported for domain modules and engine.
 pub(crate) use shared::{
     ModuleReexportMigration, UseTreeMatch, check_conditional_pop_or_take,
     check_module_reexport_migration, classify_top_level_use_tree, expr_needs_trailing_semi,
-    find_import_scope_root, import_may_become_unused, import_may_become_unused_in_scope,
-    is_bound_as_local_value, is_else_if_branch, is_option_variant_path,
-    is_option_variant_path_syntactic, is_result_variant_path, pat_introduces_ident,
-    removed_import_from_path, with_optional_semi,
+    find_import_scope_root, import_may_become_unused_in_scope, is_bound_as_local_value,
+    is_else_if_branch, is_option_variant_path, is_option_variant_path_syntactic,
+    is_result_variant_path, pat_introduces_ident, with_optional_semi,
 };
 
 use crate::syntax_adapter::{SyntaxKind, SyntaxNode};
@@ -91,12 +86,16 @@ pub fn find_rule_spec(id: &str) -> Option<&'static RuleSpec> {
 /// Internal test-only panicking rule spec used by integration tests to verify `catch_unwind` isolation.
 pub const TEST_PANIC_RULE_ID: &str = "internal-test-panic";
 
+// Intentional fault-injection rule verifying worker `catch_unwind` isolation.
+#[allow(clippy::panic)]
+fn trigger_test_panic(_node: &SyntaxNode, _ctx: &mut RuleCtx<'_>) {
+    panic!("intentional test panic inside worker catch_unwind verification");
+}
+
 pub(crate) const TEST_PANIC_RULE_SPEC: RuleSpec = RuleSpec {
     id: TEST_PANIC_RULE_ID,
     root_kinds: &[SyntaxKind::FN],
     filter: DetectorFilter::UNFILTERED,
     dispatch: DispatchHints::DEFAULT,
-    check: |_node, _ctx| {
-        panic!("intentional test panic inside worker catch_unwind verification");
-    },
+    check: trigger_test_panic,
 };

@@ -90,10 +90,11 @@ fn check_lazy_static_macro(n: &SyntaxNode, mc: &ast::MacroCall, ctx: &mut RuleCt
     }
     let Some(path) = mc.path() else { return };
     let resolved = ctx.resolves_to_external_dep(path.syntax(), &["lazy_static::lazy_static"]);
-    let bare_match = ast_utils::path_eq_segments(path.syntax(), &["lazy_static"])
-        && (ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]) == Tri::Unknown
-            || ctx.resolves_to(path.syntax(), &["lazy_static"]) == Tri::Yes);
-    if resolved != Tri::No || bare_match {
+    let is_match = resolved != Tri::No
+        || (ast_utils::path_eq_segments(path.syntax(), &["lazy_static"])
+            && (ctx.resolves_to(path.syntax(), &["lazy_static::lazy_static"]) == Tri::Unknown
+                || ctx.resolves_to(path.syntax(), &["lazy_static"]) == Tri::Yes));
+    if is_match {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading)
             .downgrade_if(
@@ -1265,9 +1266,8 @@ mod tests {
     use crate::context::FileContext;
     use crate::engine::scan_file_default;
     use crate::inventory::RustMinorVersion;
-    use crate::rules::{KindGreenGate, MacroNames};
     use crate::syntax_adapter::{
-        FragmentEntryPoint, RustEdition, green_masks, parse_snippet, parse_source_file,
+        FragmentEntryPoint, RustEdition, parse_snippet, parse_source_file,
     };
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -1284,19 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_declare_wave1_dispatch_hints_and_dep_gates() {
-        for spec in RULES {
-            let d = spec.dispatch;
-            assert!(d.method_names.is_empty());
-            assert_eq!(d.macro_names, MacroNames::Wildcard);
-            assert_eq!(d.kind_gate, KindGreenGate::None);
-            assert!(d.dep_gate.is_none());
-            assert_eq!(d.attr_mask, green_masks::WILDCARD);
-            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
-            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
-            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
-        }
-
+    fn rules_declare_declarative_dep_gates() {
         let no_deps = file_ctx_with_deps(&[]);
         let lazy_static_only = file_ctx_with_deps(&["lazy_static"]);
         let once_cell_only = file_ctx_with_deps(&["once_cell"]);

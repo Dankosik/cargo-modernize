@@ -454,6 +454,64 @@ mod tests {
         assert_eq!(kept_oi, kept_io);
     }
 
+    #[test]
+    fn confidence_tiebreak_preserved_holes_partial_overlap_transitive_supersedes_and_unlock() {
+        let mut exact = dummy_finding("rule-z", 0, 10, (1, 80), &[]);
+        exact.confidence = Confidence::Exact;
+        let mut check = dummy_finding("rule-a", 0, 10, (1, 95), &[]);
+        check.confidence = Confidence::Check;
+        let kept_conf: Vec<String> = resolve_file_conflicts(vec![check, exact])
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect();
+        assert_eq!(kept_conf, vec!["rule-z"]);
+
+        let mut outer = dummy_finding("outer", 0, 20, (1, 80), &[]);
+        outer.preserved_hole_ranges.push(5..12);
+        let inside_hole = dummy_finding("z-inside-hole", 6, 10, (1, 80), &[]);
+        let spills_hole = dummy_finding("spills-hole", 6, 14, (1, 99), &[]);
+        let kept_hole: Vec<String> = resolve_file_conflicts(vec![outer, inside_hole, spills_hole])
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect();
+        assert_eq!(kept_hole, vec!["outer", "z-inside-hole"]);
+
+        let mut wider_left = dummy_finding("wider-left", 0, 12, (1, 80), &[]);
+        wider_left.specificity = 1;
+        let mut narrower_right = dummy_finding("narrower-right", 8, 14, (1, 80), &[]);
+        narrower_right.specificity = 5;
+        let kept_partial: Vec<String> = resolve_file_conflicts(vec![wider_left, narrower_right])
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect();
+        assert_eq!(kept_partial, vec!["narrower-right"]);
+
+        let mut sup_a = dummy_finding("sup-a", 0, 10, (1, 70), &["sup-b"]);
+        sup_a.specificity = 1;
+        let sup_b = dummy_finding("sup-b", 30, 40, (1, 75), &["sup-c"]);
+        let mut sup_c = dummy_finding("sup-c", 0, 10, (1, 99), &[]);
+        sup_c.specificity = 10;
+        let kept_trans: Vec<String> = resolve_file_conflicts(vec![sup_c, sup_b, sup_a])
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect();
+        assert_eq!(kept_trans, vec!["sup-a", "sup-b"]);
+
+        let mut a = dummy_finding("unlock-a", 0, 8, (1, 90), &[]);
+        a.specificity = 10;
+        let mut b = dummy_finding("unlock-b", 4, 16, (1, 85), &[]);
+        b.specificity = 5;
+        let mut c = dummy_finding("unlock-c", 10, 14, (1, 80), &["unlock-d"]);
+        c.specificity = 1;
+        let mut d = dummy_finding("unlock-d", 10, 16, (1, 82), &[]);
+        d.specificity = 2;
+        let kept_unlock: Vec<String> = resolve_file_conflicts(vec![a, b, c, d])
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect();
+        assert_eq!(kept_unlock, vec!["unlock-a", "unlock-c"]);
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {
             cases: 64,

@@ -7,11 +7,7 @@ fn method_call_names_for_rule(id: &str) -> Vec<&'static str> {
     let Some(spec) = find_rule_spec(id) else {
         return Vec::new();
     };
-    if !spec.dispatch.methods.is_empty() {
-        spec.dispatch.methods.iter().map(|m| m.name).collect()
-    } else {
-        spec.dispatch.method_names.to_vec()
-    }
+    spec.dispatch.methods.iter().map(|m| m.name).collect()
 }
 
 #[test]
@@ -32,19 +28,10 @@ fn filter_ident_table_fits_in_bitset_and_method_call_dispatch_covers_specs() {
         );
         if spec.root_kinds.contains(&SyntaxKind::METHOD_CALL_EXPR) {
             assert!(
-                !spec.dispatch.methods.is_empty() || !spec.dispatch.method_names.is_empty(),
-                "METHOD_CALL_EXPR rule `{}` must declare `dispatch.methods` or `dispatch.method_names`",
+                !spec.dispatch.methods.is_empty(),
+                "METHOD_CALL_EXPR rule `{}` must declare `dispatch.methods`",
                 spec.id
             );
-            if !spec.dispatch.methods.is_empty() && !spec.dispatch.method_names.is_empty() {
-                let declarative: Vec<&str> = spec.dispatch.methods.iter().map(|m| m.name).collect();
-                assert_eq!(
-                    declarative.as_slice(),
-                    spec.dispatch.method_names,
-                    "transitional `methods` and `method_names` drifted for `{}`",
-                    spec.id
-                );
-            }
         }
     }
     assert!(method_call_names_for_rule("unknown-future-rule").is_empty());

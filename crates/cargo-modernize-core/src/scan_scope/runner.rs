@@ -2,10 +2,7 @@
 //! `@generated` detection, unified finding assembly, and panic-isolated `Cargo.toml`/text runners.
 
 use super::discovery::{PlannedManifestFile, PlannedRustFile, PlannedTextFile};
-use super::{
-    RuleTrack, WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanStats,
-    run_with_silent_catch_unwind,
-};
+use super::{RuleTrack, WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanStats};
 use crate::config::{EffectiveConfig, RuleEnablement};
 use crate::context::{SemverPosition, TargetKind};
 use crate::engine::{FileScanStats, FindingOrigin, ScanFileOptions, scan_file_dual};
@@ -18,6 +15,7 @@ use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     ManifestRuleSpec, TargetManifestInput, scan_manifest_toml_dual_checked,
 };
+use crate::panic_util::run_with_silent_catch_unwind;
 use crate::path_util::normalize_rel_path_unix;
 use crate::rule::{
     Applicability, BehaviorSpec, ClippyLintSpec, CompiledRule, Confidence, RuleDefault, RuleStatus,

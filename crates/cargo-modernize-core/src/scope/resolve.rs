@@ -244,43 +244,6 @@ pub(crate) struct ScopeResolveEnv<'a> {
     pub parent_loader: &'a dyn ParentScopeLoader,
 }
 
-/// Resolves a segmented path starting from optional fragment-local syntax trees
-/// (`fragment_node`, then innermost-to-outermost `intermediate_hosts`) before climbing
-/// `at_main_node` in the host file's AST.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compatibility delegate for external crate::rules callers"
-)]
-pub(crate) fn resolve_path_at_in_context_with_prefix<S: AsRef<str>>(
-    leading_coloncolon: bool,
-    segs: &[S],
-    at_main_node: &SyntaxNode,
-    fragment_node: Option<&SyntaxNode>,
-    intermediate_hosts: &[SyntaxNode],
-    file_scope: &Arc<ModuleScopeSummary>,
-    effective_env_tier: &EnvTier,
-    effective_msrv: RustMinorVersion,
-    file_ctx: &FileContext,
-    under_cfg_test: bool,
-    parent_loader: &dyn ParentScopeLoader,
-) -> Res {
-    let env = ScopeResolveEnv {
-        file_scope,
-        effective_env_tier,
-        effective_msrv,
-        file_ctx,
-        under_cfg_test,
-        parent_loader,
-    };
-    env.resolve_path(
-        leading_coloncolon,
-        segs,
-        at_main_node,
-        fragment_node,
-        intermediate_hosts,
-    )
-}
-
 impl ScopeResolveEnv<'_> {
     /// Resolves a segmented path at `at_main_node` with optional enclosing macro-fragment hosts.
     pub(crate) fn resolve_path<S: AsRef<str>>(

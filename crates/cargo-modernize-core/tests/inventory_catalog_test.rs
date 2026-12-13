@@ -62,7 +62,6 @@ fn all_release_inventories_deserialize_and_satisfy_invariants() {
         }
     }
 
-    // All six `EntryKind` variants must be represented across 1.56..=1.100.
     for expected in [
         EntryKind::Lang,
         EntryKind::Lib,
@@ -86,7 +85,6 @@ fn representative_entries_match_primary_sources() {
         toml::from_str(&raw).unwrap()
     };
 
-    // 1. `bool_to_result` (1.98): trivial body, `core`, NO false `const_since` from `#[rustc_const_unstable]`.
     let inv_98 = load("1.98.toml");
     let bool_res = inv_98
         .entries
@@ -110,7 +108,6 @@ fn representative_entries_match_primary_sources() {
         Some("if self { Ok(()) } else { Err(err) }")
     );
 
-    // 2. `duration_constructors_lite` (1.91): `core`, `const_since = 1.91`, `from_mins` + `from_hours`.
     let inv_91 = load("1.91.toml");
     let dur = inv_91
         .entries
@@ -130,7 +127,6 @@ fn representative_entries_match_primary_sources() {
             .any(|i| i.paths.iter().any(|p| p.ends_with("Duration::from_hours")))
     );
 
-    // 3. `integer_sign_cast` (1.87): 24 macro-expanded paths (12 primitive + 12 NonZero) with spaced body `self as i32`.
     let inv_87 = load("1.87.toml");
     let sign_cast = inv_87
         .entries
@@ -146,7 +142,6 @@ fn representative_entries_match_primary_sources() {
         .expect("missing uint_primitives family");
     assert_eq!(uint_group.body.as_deref(), Some("self as i32"));
 
-    // 4. `float_from_bool` (1.68): macro-expanded `TraitImpl` (`From<bool>` for `f32`/`f64`).
     let inv_68 = load("1.68.toml");
     let ffb = inv_68
         .entries
@@ -157,7 +152,6 @@ fn representative_entries_match_primary_sources() {
     assert_eq!(ffb.items[0].item_kind, ItemKind::TraitImpl);
     assert_eq!(ffb.items[0].self_types, vec!["f32", "f64"]);
 
-    // 5. `error_in_core` (1.81): module `#![stable]` propagation -> `crate_promotion` of `core::error::Error`.
     let inv_81 = load("1.81.toml");
     let err_core = inv_81
         .entries
@@ -169,7 +163,6 @@ fn representative_entries_match_primary_sources() {
         i.item_kind == ItemKind::CratePromotion && i.paths == vec!["core::error::Error"]
     }));
 
-    // 6. `size_of_prelude` (1.80): `#[stable] pub use` -> `reexport` with `is_prelude = true`.
     let inv_80 = load("1.80.toml");
     let sop = inv_80
         .entries
@@ -182,7 +175,6 @@ fn representative_entries_match_primary_sources() {
             && i.reexport_of.as_deref() == Some("core::mem::size_of")
     }));
 
-    // 7. `transmute_copy` (1.99): AST signature diff `bound_relaxation` (`Src` -> `Src: ?Sized`).
     let inv_99 = load("1.99.toml");
     let tc = inv_99
         .entries

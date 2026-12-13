@@ -1,9 +1,9 @@
 //! Slice, `Vec`, and iterator modernization rules.
 
 use super::{
-    DetectorFilter, DispatchHints, KindGate, KindGreenGate, MethodDispatch, MethodShape,
-    ModuleReexportMigration, RecvShape, RuleCtx, RuleSpec, check_conditional_pop_or_take,
-    check_module_reexport_migration, is_else_if_branch, pat_introduces_ident,
+    DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, ModuleReexportMigration,
+    RecvShape, RuleCtx, RuleSpec, check_conditional_pop_or_take, check_module_reexport_migration,
+    is_else_if_branch, pat_introduces_ident,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice};
@@ -44,7 +44,6 @@ const ITER_REPEAT_N: RuleSpec = RuleSpec {
                 shape: MethodShape::args(1).with_recv(RecvShape::RangeExpr),
             },
         ],
-        kind_gate: KindGreenGate::IterRepeatN,
         ..DispatchHints::DEFAULT
     },
     check: check_iter_repeat_n,
@@ -464,7 +463,6 @@ const VEC_FROM_FN: RuleSpec = RuleSpec {
             name: "collect",
             shape: MethodShape::args(0).with_recv(RecvShape::MethodNamed("map")),
         }],
-        method_names: &["collect"],
         ..DispatchHints::DEFAULT
     },
     check: check_vec_from_fn,
@@ -1342,43 +1340,39 @@ mod tests {
     use crate::engine::scan_file_default;
     use crate::inventory::RustMinorVersion;
     use crate::rule::{Applicability, Confidence};
-    use crate::rules::{MacroNames, legacy_method_shape_for_rule};
     use crate::syntax_adapter::{RustEdition, parse_source_file};
 
     #[test]
-    fn rules_declare_wave1_dispatch_hints_matching_legacy_shims() {
+    fn rules_declare_declarative_dispatch_hints() {
         for spec in RULES {
-            let d = spec.dispatch;
-            if spec.id == "vec-from-fn" {
-                assert_eq!(d.method_names, &["collect"]);
-            } else {
+            if spec.root_kinds.contains(&SyntaxKind::METHOD_CALL_EXPR) {
                 assert!(
-                    d.method_names.is_empty(),
-                    "`{}` must use declarative `methods` instead of legacy `method_names`",
+                    !spec.dispatch.methods.is_empty(),
+                    "`{}` must declare `dispatch.methods`",
                     spec.id
                 );
             }
-            assert_eq!(d.macro_names, MacroNames::Wildcard);
-            if spec.id == "iter-repeat-n" {
-                assert_eq!(d.kind_gate, KindGreenGate::IterRepeatN);
-            } else {
-                assert_eq!(d.kind_gate, KindGreenGate::None);
-            }
-            assert!(d.dep_gate.is_none());
-            assert_eq!(d.attr_mask, green_masks::WILDCARD);
-            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
-            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
-            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
-            for md in d.methods {
-                assert_eq!(
-                    md.shape,
-                    legacy_method_shape_for_rule(spec.id, md.name),
-                    "method shape drift for `{}`.`{}`",
-                    spec.id,
-                    md.name
-                );
-            }
         }
+        assert_eq!(
+            ITER_REPEAT_N.dispatch.methods,
+            &[
+                MethodDispatch {
+                    name: "take",
+                    shape: MethodShape::args(1).with_recv(RecvShape::CallExpr),
+                },
+                MethodDispatch {
+                    name: "map",
+                    shape: MethodShape::args(1).with_recv(RecvShape::RangeExpr),
+                },
+            ]
+        );
+        assert_eq!(
+            VEC_FROM_FN.dispatch.methods,
+            &[MethodDispatch {
+                name: "collect",
+                shape: MethodShape::args(0).with_recv(RecvShape::MethodNamed("map")),
+            }]
+        );
 
         for spec in [&VEC_POP_IF, &VEC_DEQUE_POP_IF] {
             assert_eq!(

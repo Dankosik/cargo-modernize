@@ -10,16 +10,13 @@
 
 use crate::rule::Applicability;
 use crate::rules::RuleCtx;
-use crate::scope::{
-    FileRole, MacroRootQuery, ModuleScopeSummary, PreludeMode, RootCrateQualifyCtx,
-};
+use crate::scope::{PreludeMode, RootCrateQualifyCtx};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils,
     is_comment_token_kind, is_noise_kind, parse_snippet, strip_plain_parens,
 };
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Arc;
 
 const MAX_MACRO_SPLICE_BYTES: usize = 64 * 1024;
 
@@ -245,20 +242,26 @@ fn leading_indent(s: &str) -> &str {
 }
 
 fn common_ws_prefix<'a>(a: &'a str, b: &str) -> &'a str {
-    let n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-    &a[..n]
+    let matched: usize = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    a.get(..matched).unwrap_or("")
 }
 
 fn strip_indent_prefix<'a>(line_ws: &'a str, source_indent: &str) -> &'a str {
     if let Some(rest) = line_ws.strip_prefix(source_indent) {
         return rest;
     }
-    let matched = line_ws
-        .bytes()
-        .zip(source_indent.bytes())
+    let matched: usize = line_ws
+        .chars()
+        .zip(source_indent.chars())
         .take_while(|(a, b)| a == b)
-        .count();
-    &line_ws[matched..]
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    line_ws.get(matched..).unwrap_or("")
 }
 
 fn wrap_parens_safely(trimmed: &str) -> String {
@@ -467,56 +470,6 @@ pub(crate) fn qualify_root_mod(
         parent_loader: ctx.parent_loader,
     };
     crate::scope::qualify_root_mod(&qctx, core_mod, std_mod)
-}
-
-/// Returns `true` when a qualified stdlib macro path (`std::vec`, `::core::assert_eq`, `alloc::vec`)
-/// cannot have its root crate shadowed at `anchor`.
-pub(crate) fn is_macro_root_unshadowed(
-    macro_path: &str,
-    anchor: &SyntaxNode,
-    file_scope: &Arc<ModuleScopeSummary>,
-    edition: RustEdition,
-    no_implicit_prelude: bool,
-    is_crate_root_file: bool,
-) -> bool {
-    crate::scope::is_macro_root_unshadowed(&MacroRootQuery {
-        macro_path,
-        anchor,
-        fragment_node: None,
-        intermediate_hosts: &[],
-        file_scope,
-        edition,
-        prelude_mode: PreludeMode::from_no_implicit_prelude(no_implicit_prelude),
-        file_role: FileRole::from_is_crate_root(is_crate_root_file),
-    })
-}
-
-/// Like [`is_macro_root_unshadowed`], also checking fragment-local and intermediate-host scopes
-/// for nested macro invocations.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "compatibility delegate for external crate::engine callers"
-)]
-pub(crate) fn is_macro_root_unshadowed_with_prefix(
-    macro_path: &str,
-    anchor: &SyntaxNode,
-    fragment_node: Option<&SyntaxNode>,
-    intermediate_hosts: &[SyntaxNode],
-    file_scope: &Arc<ModuleScopeSummary>,
-    edition: RustEdition,
-    no_implicit_prelude: bool,
-    is_crate_root_file: bool,
-) -> bool {
-    crate::scope::is_macro_root_unshadowed(&MacroRootQuery {
-        macro_path,
-        anchor,
-        fragment_node,
-        intermediate_hosts,
-        file_scope,
-        edition,
-        prelude_mode: PreludeMode::from_no_implicit_prelude(no_implicit_prelude),
-        file_role: FileRole::from_is_crate_root(is_crate_root_file),
-    })
 }
 
 /// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:
@@ -1226,5 +1179,27 @@ mod tests {
             rendered,
             "let Some(val) = opt else {\n        log_missing();\n        return None;\n    };"
         );
+    }
+
+    #[test]
+    fn strip_indent_prefix_and_common_ws_prefix_respect_multibyte_utf8_boundaries() {
+        assert_eq!(strip_indent_prefix("\u{200E}x", "\u{200F}"), "\u{200E}x");
+        assert_eq!(
+            strip_indent_prefix("\u{0085}\u{200E}x", "\u{0085}\u{200F}"),
+            "\u{200E}x"
+        );
+        assert_eq!(common_ws_prefix("\u{200E}", "\u{200F}"), "");
+        assert_eq!(
+            common_ws_prefix("\u{0085}\u{200E}", "\u{0085}\u{200F}"),
+            "\u{0085}"
+        );
+
+        let reindented = reindent_multiline_expr(
+            "foo(\n\u{200E}a,\n\u{200F}b,\n\u{200F})",
+            "\u{200F}",
+            "    ",
+            RustEdition::Edition2024,
+        );
+        assert_eq!(reindented, "foo(\n    \u{200E}a,\n    b,\n    )");
     }
 }

@@ -193,6 +193,14 @@ impl Drop for ChildGuard {
     }
 }
 
+struct UnparkOnDrop(thread::Thread);
+
+impl Drop for UnparkOnDrop {
+    fn drop(&mut self) {
+        self.0.unpark();
+    }
+}
+
 enum StreamOutcome {
     Finished { bytes: Vec<u8>, truncated: bool },
     TooLarge,
@@ -206,10 +214,12 @@ fn spawn_stream_reader<R: io::Read + Send + 'static>(
     overflow: OutputOverflow,
     reject_flag: Arc<AtomicBool>,
     cancel_flag: Arc<AtomicBool>,
+    waiter: thread::Thread,
 ) -> io::Result<JoinHandle<StreamOutcome>> {
     thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
+            let _wake = UnparkOnDrop(waiter);
             let mut out = Vec::with_capacity(max_bytes.min(READ_CHUNK_BYTES));
             let mut chunk = [0u8; READ_CHUNK_BYTES];
             let mut truncated = false;
@@ -357,6 +367,7 @@ where
     let stdout_rejected = Arc::new(AtomicBool::new(false));
     let stderr_rejected = Arc::new(AtomicBool::new(false));
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let waiter = thread::current();
 
     let stdout_handle = match spawn_stream_reader(
         "cm-proc-stdout",
@@ -365,6 +376,7 @@ where
         opts.stdout_overflow,
         Arc::clone(&stdout_rejected),
         Arc::clone(&cancel_flag),
+        waiter.clone(),
     ) {
         Ok(h) => h,
         Err(source) => {
@@ -383,6 +395,7 @@ where
         opts.stderr_overflow,
         Arc::clone(&stderr_rejected),
         Arc::clone(&cancel_flag),
+        waiter,
     ) {
         Ok(h) => h,
         Err(source) => {
@@ -462,8 +475,14 @@ where
         }
 
         let remaining = opts.timeout.saturating_sub(elapsed);
-        thread::sleep(poll_delay.min(remaining));
-        poll_delay = (poll_delay * 2).min(MAX_POLL_INTERVAL);
+        let delay = if stdout_handle.is_finished() && stderr_handle.is_finished() {
+            Duration::from_micros(250).min(remaining)
+        } else {
+            let d = poll_delay.min(remaining);
+            poll_delay = (poll_delay * 2).min(MAX_POLL_INTERVAL);
+            d
+        };
+        thread::park_timeout(delay);
     };
 
     let mut post_poll = Duration::from_millis(1);
@@ -506,7 +525,7 @@ where
             });
         }
         let remaining = opts.timeout.saturating_sub(elapsed);
-        thread::sleep(post_poll.min(remaining));
+        thread::park_timeout(post_poll.min(remaining));
         post_poll = (post_poll * 2).min(MAX_POLL_INTERVAL);
     }
 

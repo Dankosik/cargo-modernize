@@ -8,6 +8,7 @@ use std::env;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -791,31 +792,31 @@ struct RawReexportsFile {
     ecosystem_reexport: Vec<RawPathRewriteEntry>,
 }
 
-fn parse_ver_pair(raw: &str) -> (u32, u32) {
+fn parse_ver_pair(raw: &str) -> Result<(u32, u32), String> {
     let trimmed = raw.trim();
     let core = trimmed
         .split(['-', '+'])
         .next()
-        .unwrap_or_else(|| panic!("invalid Rust version string: `{raw}`"));
+        .ok_or_else(|| format!("invalid Rust version string: `{raw}`"))?;
     let mut parts = core.split('.');
     let maj: u32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| panic!("invalid major version in `{raw}`"));
+        .ok_or_else(|| format!("invalid major version in `{raw}`"))?;
     let min: u32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| panic!("invalid minor version in `{raw}`"));
+        .ok_or_else(|| format!("invalid minor version in `{raw}`"))?;
     if let Some(patch_str) = parts.next() {
         let _: u32 = patch_str
             .parse()
-            .unwrap_or_else(|_| panic!("invalid patch version `{patch_str}` in `{raw}`"));
+            .map_err(|_| format!("invalid patch version `{patch_str}` in `{raw}`"))?;
     }
     assert!(
         parts.next().is_none(),
         "invalid Rust version string with extra components: `{raw}`"
     );
-    (maj, min)
+    Ok((maj, min))
 }
 
 fn validate_kebab_id(id: &str, label: &str) {
@@ -869,11 +870,15 @@ fn collect_all_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn to_manifest_rel_unix(manifest_dir: &Path, p: &Path) -> String {
-    p.strip_prefix(manifest_dir)
-        .expect("path must reside inside catalog/")
-        .to_string_lossy()
-        .replace('\\', "/")
+fn to_manifest_rel_unix(manifest_dir: &Path, p: &Path) -> Result<String, String> {
+    let rel = p.strip_prefix(manifest_dir).map_err(|_| {
+        format!(
+            "path `{}` must reside inside `{}`",
+            p.display(),
+            manifest_dir.display()
+        )
+    })?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
 }
 
 fn fmt_opt_str(opt: &Option<String>) -> String {
@@ -890,13 +895,13 @@ fn fmt_opt_bool(opt: Option<bool>) -> String {
     }
 }
 
-fn fmt_opt_ver(opt: &Option<String>) -> String {
+fn fmt_opt_ver(opt: &Option<String>) -> Result<String, String> {
     match opt {
         Some(s) => {
-            let (ma, mi) = parse_ver_pair(s);
-            format!("Some(({ma}, {mi}))")
+            let (ma, mi) = parse_ver_pair(s)?;
+            Ok(format!("Some(({ma}, {mi}))"))
         }
-        None => "None".to_string(),
+        None => Ok("None".to_string()),
     }
 }
 
@@ -1033,8 +1038,11 @@ impl BuildInvIndex {
         }
     }
 
-    fn ingest_release_entry(&mut self, e: &RawInvEntry, since: (u32, u32)) {
-        let const_since = e.const_since.as_deref().map(parse_ver_pair);
+    fn ingest_release_entry(&mut self, e: &RawInvEntry, since: (u32, u32)) -> Result<(), String> {
+        let const_since = match e.const_since.as_deref() {
+            Some(raw) => Some(parse_ver_pair(raw)?),
+            None => None,
+        };
         if let Some(cs) = const_since {
             for item in &e.items {
                 for p in &item.paths {
@@ -1069,9 +1077,10 @@ impl BuildInvIndex {
             self.by_feature.entry(feat.clone()).or_default().push(idx);
         }
         self.by_id.insert(e.id.clone(), idx);
+        Ok(())
     }
 
-    fn derive_rule_meta(&self, rule: &RawRuleEntry) -> BuildDerivedMeta {
+    fn derive_rule_meta(&self, rule: &RawRuleEntry) -> Result<BuildDerivedMeta, String> {
         assert!(
             !rule.requires.is_empty(),
             "rule `{}`: `requires` must reference at least one inventory entry",
@@ -1122,10 +1131,10 @@ impl BuildInvIndex {
                 );
                 active
             } else {
-                panic!(
+                return Err(format!(
                     "rule `{}`: unknown `requires` key `{req}` (not in catalog/inventory)",
                     rule.id
-                );
+                ));
             };
 
             for idx in entry_indices {
@@ -1236,14 +1245,14 @@ impl BuildInvIndex {
             (None, None) => None,
         };
 
-        BuildDerivedMeta {
+        Ok(BuildDerivedMeta {
             since,
             const_since,
             const_allowed,
             crate_tier,
             edition,
             introduces_new_syntax,
-        }
+        })
     }
 }
 
@@ -1415,8 +1424,21 @@ fn check_dag<'a>(
     visited.insert(id);
 }
 
-fn main() {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("cargo-modernize-catalog build error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(
+        env::var("CARGO_MANIFEST_DIR")
+            .map_err(|e| format!("missing CARGO_MANIFEST_DIR environment variable: {e}"))?,
+    );
 
     for rel_file in [
         "reexports.toml",
@@ -1452,11 +1474,12 @@ fn main() {
         let fname = p
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or_else(|| panic!("invalid inventory filename: {}", p.display()));
-        let raw = fs::read_to_string(p).expect("read inventory file");
+            .ok_or_else(|| format!("invalid inventory filename: {}", p.display()))?;
+        let raw = fs::read_to_string(p)
+            .map_err(|e| format!("failed to read inventory file {}: {e}", p.display()))?;
         if fname.starts_with("edition-") {
             let ef: RawEditionFile = toml::from_str(&raw)
-                .unwrap_or_else(|e| panic!("invalid edition inventory {}: {e}", p.display()));
+                .map_err(|e| format!("invalid edition inventory {}: {e}", p.display()))?;
             assert_eq!(
                 ef.schema_version,
                 1,
@@ -1469,7 +1492,7 @@ fn main() {
                 "empty source_ref in {}",
                 p.display()
             );
-            let rv = parse_ver_pair(&ef.rust_version);
+            let rv = parse_ver_pair(&ef.rust_version)?;
             for e in &ef.entries {
                 build_inv
                     .edition_by_id
@@ -1492,7 +1515,7 @@ fn main() {
             }
         } else if fname.starts_with("1.") {
             let rf: RawInvFile = toml::from_str(&raw)
-                .unwrap_or_else(|e| panic!("invalid release inventory {}: {e}", p.display()));
+                .map_err(|e| format!("invalid release inventory {}: {e}", p.display()))?;
             assert_eq!(
                 rf.schema_version,
                 1,
@@ -1505,23 +1528,17 @@ fn main() {
                 "empty source_ref or prev_ref in {}",
                 p.display()
             );
-            assert!(
-                matches!(
-                    rf.releases_md_status,
-                    RawReleasesMdStatus::Complete | RawReleasesMdStatus::Pending
-                ),
-                "unexpected releases_md_status in {}",
-                p.display()
-            );
-            let rv = parse_ver_pair(&rf.rust_version);
+            let _ = rf.releases_md_status;
+            let rv = parse_ver_pair(&rf.rust_version)?;
             if rv > max_ver {
                 max_ver = rv;
             }
             for e in &rf.entries {
-                let since = parse_ver_pair(&e.since);
-                build_inv.ingest_release_entry(e, since);
+                let since = parse_ver_pair(&e.since)?;
+                build_inv.ingest_release_entry(e, since)?;
                 let mut items_buf = String::from("&[");
                 for it in &e.items {
+                    let prev_since = fmt_opt_ver(&it.previous_since)?;
                     let _ = write!(
                         items_buf,
                         "PrecomputedInventoryItem {{ item_kind: {}, family: {}, paths: {}, trait_ref: {}, self_types: {}, where_bounds: {}, previously_in: {}, previous_since: {}, reexport_of: {}, is_prelude: {}, signature: {}, before_signature: {}, after_signature: {}, body: {}, methods: {}, docs_url: {} }}, ",
@@ -1532,7 +1549,7 @@ fn main() {
                         fmt_str_slice(&it.self_types),
                         fmt_opt_str(&it.where_bounds),
                         fmt_opt_code(it.previously_in, RawCrateTier::code),
-                        fmt_opt_ver(&it.previous_since),
+                        prev_since,
                         fmt_opt_str(&it.reexport_of),
                         fmt_opt_bool(it.is_prelude),
                         fmt_opt_str(&it.signature),
@@ -1544,6 +1561,7 @@ fn main() {
                     );
                 }
                 items_buf.push(']');
+                let const_since_code = fmt_opt_ver(&e.const_since)?;
                 let _ = writeln!(
                     release_entries_code,
                     "    PrecomputedInventoryEntry {{ id: {:?}, kind: {}, feature: {}, since: ({}, {}), const_since: {}, available_in: {}, triage_hint: {}, clippy_msrvs: {}, section: {}, summary: {}, pr_url: {}, items: {} }},",
@@ -1552,7 +1570,7 @@ fn main() {
                     fmt_opt_str(&e.feature),
                     since.0,
                     since.1,
-                    fmt_opt_ver(&e.const_since),
+                    const_since_code,
                     fmt_opt_code(e.available_in, RawCrateTier::code),
                     fmt_opt_code(e.triage_hint, RawTriageHint::code),
                     fmt_str_slice(&e.clippy_msrvs),
@@ -1565,12 +1583,12 @@ fn main() {
         }
     }
 
-    let triage_raw =
-        fs::read_to_string(manifest_dir.join("triage.toml")).expect("read catalog/triage.toml");
+    let triage_raw = fs::read_to_string(manifest_dir.join("triage.toml"))
+        .map_err(|e| format!("failed to read catalog/triage.toml: {e}"))?;
     let triage_file: RawTriageFile =
-        toml::from_str(&triage_raw).expect("invalid catalog/triage.toml");
-    let cov_min = parse_ver_pair(&triage_file.covers[0]);
-    let cov_max = parse_ver_pair(&triage_file.covers[1]);
+        toml::from_str(&triage_raw).map_err(|e| format!("invalid catalog/triage.toml: {e}"))?;
+    let cov_min = parse_ver_pair(&triage_file.covers[0])?;
+    let cov_max = parse_ver_pair(&triage_file.covers[1])?;
     assert!(
         cov_min <= cov_max,
         "invalid `covers` range in catalog/triage.toml: {cov_min:?} > {cov_max:?}"
@@ -1580,7 +1598,7 @@ fn main() {
             !te.key.trim().is_empty(),
             "empty `key` in catalog/triage.toml entry"
         );
-        let _ = parse_ver_pair(&te.since);
+        let _ = parse_ver_pair(&te.since)?;
         if te.outcome == RawTriageOutcome::Rule {
             assert!(
                 !te.rules.is_empty(),
@@ -1629,9 +1647,10 @@ fn main() {
 
     code.push_str("pub const PRECOMPUTED_RULE_ENTRIES: &[PrecomputedRuleEntry] = &[\n");
     for p in &entry_files {
-        let raw = fs::read_to_string(p).expect("read catalog entries file");
+        let raw = fs::read_to_string(p)
+            .map_err(|e| format!("failed to read catalog entries file {}: {e}", p.display()))?;
         let parsed: RawRuleEntriesFile = toml::from_str(&raw)
-            .unwrap_or_else(|e| panic!("invalid rule entries file {}: {e}", p.display()));
+            .map_err(|e| format!("invalid rule entries file {}: {e}", p.display()))?;
         for e in parsed.entries {
             validate_rule_entry(&e);
             assert!(
@@ -1640,21 +1659,24 @@ fn main() {
                 e.id
             );
             if let Some(prev) = seen_all_names.insert(e.id.clone(), e.id.clone()) {
-                panic!("duplicate rule id/alias `{}` (also `{prev}`)", e.id);
+                return Err(format!(
+                    "duplicate rule id/alias `{}` (also `{prev}`)",
+                    e.id
+                ));
             }
             entry_alias_to_id.insert(e.id.clone(), e.id.clone());
             for al in &e.aliases {
                 if let Some(prev) = seen_all_names.insert(al.clone(), e.id.clone()) {
-                    panic!(
+                    return Err(format!(
                         "duplicate rule alias `{al}` (claimed by `{prev}` and `{}`)",
                         e.id
-                    );
+                    ));
                 }
                 entry_alias_to_id.insert(al.clone(), e.id.clone());
             }
             supersedes_graph.insert(e.id.clone(), e.supersedes.clone());
 
-            let derived = build_inv.derive_rule_meta(&e);
+            let derived = build_inv.derive_rule_meta(&e)?;
             let beh_code = fmt_behavior(&e.behavior, &e.id);
             let cl_code = fmt_clippy_lints(e.clippy_lint);
             let _ = writeln!(
@@ -1712,9 +1734,9 @@ fn main() {
     }
 
     let manifest_rules_raw = fs::read_to_string(manifest_dir.join("manifest-rules.toml"))
-        .expect("read catalog/manifest-rules.toml");
-    let manifest_rules_file: RawManifestRulesFile =
-        toml::from_str(&manifest_rules_raw).expect("invalid catalog/manifest-rules.toml");
+        .map_err(|e| format!("failed to read catalog/manifest-rules.toml: {e}"))?;
+    let manifest_rules_file: RawManifestRulesFile = toml::from_str(&manifest_rules_raw)
+        .map_err(|e| format!("invalid catalog/manifest-rules.toml: {e}"))?;
     code.push_str("pub const PRECOMPUTED_MANIFEST_RULES: &[PrecomputedManifestRule] = &[\n");
     for r in &manifest_rules_file.rules {
         validate_kebab_id(&r.id, "manifest rule id");
@@ -1724,7 +1746,10 @@ fn main() {
             r.id
         );
         if let Some(prev) = seen_all_names.insert(r.id.clone(), r.id.clone()) {
-            panic!("duplicate manifest rule id `{}` (also `{prev}`)", r.id);
+            return Err(format!(
+                "duplicate manifest rule id `{}` (also `{prev}`)",
+                r.id
+            ));
         }
         for al in &r.aliases {
             validate_kebab_id(al, "manifest rule alias");
@@ -1734,13 +1759,13 @@ fn main() {
                 r.id
             );
             if let Some(prev) = seen_all_names.insert(al.clone(), r.id.clone()) {
-                panic!(
+                return Err(format!(
                     "duplicate manifest rule alias `{al}` (claimed by `{prev}` and `{}`)",
                     r.id
-                );
+                ));
             }
         }
-        let since = parse_ver_pair(&r.since);
+        let since = parse_ver_pair(&r.since)?;
         let beh_code = fmt_behavior(&r.behavior, &r.id);
         if r.confidence == RawConfidence::Exact {
             assert!(
@@ -1793,9 +1818,9 @@ fn main() {
     code.push_str("];\n\n");
 
     let text_rules_raw = fs::read_to_string(manifest_dir.join("text-rules.toml"))
-        .expect("read catalog/text-rules.toml");
-    let text_rules_file: RawTextRulesFile =
-        toml::from_str(&text_rules_raw).expect("invalid catalog/text-rules.toml");
+        .map_err(|e| format!("failed to read catalog/text-rules.toml: {e}"))?;
+    let text_rules_file: RawTextRulesFile = toml::from_str(&text_rules_raw)
+        .map_err(|e| format!("invalid catalog/text-rules.toml: {e}"))?;
     code.push_str("pub const PRECOMPUTED_TEXT_RULES: &[PrecomputedTextRule] = &[\n");
     for r in &text_rules_file.rules {
         validate_kebab_id(&r.id, "text rule id");
@@ -1805,7 +1830,7 @@ fn main() {
             r.id
         );
         if let Some(prev) = seen_all_names.insert(r.id.clone(), r.id.clone()) {
-            panic!("duplicate text rule id `{}` (also `{prev}`)", r.id);
+            return Err(format!("duplicate text rule id `{}` (also `{prev}`)", r.id));
         }
         for al in &r.aliases {
             validate_kebab_id(al, "text rule alias");
@@ -1815,10 +1840,10 @@ fn main() {
                 r.id
             );
             if let Some(prev) = seen_all_names.insert(al.clone(), r.id.clone()) {
-                panic!(
+                return Err(format!(
                     "duplicate text rule alias `{al}` (claimed by `{prev}` and `{}`)",
                     r.id
-                );
+                ));
             }
         }
         assert!(
@@ -1833,7 +1858,7 @@ fn main() {
             "text rule `{}` targets `Cargo.toml`; use `manifest-rules.toml` instead",
             r.id
         );
-        let since = parse_ver_pair(&r.since);
+        let since = parse_ver_pair(&r.since)?;
         let beh_code = fmt_behavior(&r.behavior, &r.id);
         if r.confidence == RawConfidence::Check {
             let has_check = r
@@ -1881,9 +1906,9 @@ fn main() {
     code.push_str("];\n\n");
 
     let reexports_raw = fs::read_to_string(manifest_dir.join("reexports.toml"))
-        .expect("read catalog/reexports.toml");
-    let reexports_file: RawReexportsFile =
-        toml::from_str(&reexports_raw).expect("invalid catalog/reexports.toml");
+        .map_err(|e| format!("failed to read catalog/reexports.toml: {e}"))?;
+    let reexports_file: RawReexportsFile = toml::from_str(&reexports_raw)
+        .map_err(|e| format!("invalid catalog/reexports.toml: {e}"))?;
     validate_reexports(&reexports_file);
     let _ = writeln!(
         code,
@@ -1907,7 +1932,7 @@ fn main() {
             .unwrap_or(p)
             .to_string_lossy()
             .replace('\\', "/");
-        let manifest_rel = to_manifest_rel_unix(&manifest_dir, p);
+        let manifest_rel = to_manifest_rel_unix(&manifest_dir, p)?;
         let _ = writeln!(
             code,
             "    ({fix_rel:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {manifest_rel:?}))),",
@@ -1919,7 +1944,10 @@ fn main() {
         "pub const EMBEDDED_TRIAGE_TOML: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/triage.toml\"));\n",
     );
 
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let out_dir = PathBuf::from(
+        env::var("OUT_DIR").map_err(|e| format!("missing OUT_DIR environment variable: {e}"))?,
+    );
     fs::write(out_dir.join("embedded_catalog.rs"), code)
-        .expect("failed to write embedded_catalog.rs");
+        .map_err(|e| format!("failed to write embedded_catalog.rs: {e}"))?;
+    Ok(())
 }

@@ -198,40 +198,31 @@ pub(super) fn intersect_target_envs_for_file(
             unconditional_root_lints.sort();
             unconditional_root_lints.dedup();
         }
-        let crate_allowed_clippy_lints = if inst.inherited.allowed_clippy_lints.is_empty() {
-            Arc::clone(&ti.target_allowed_clippy_lints)
-        } else {
-            let mut merged = (*ti.target_allowed_clippy_lints).clone();
-            merged.extend(inst.inherited.allowed_clippy_lints.iter().cloned());
-            Arc::new(merged)
-        };
         let rel_path = to_ws_rel_unix(&ws.workspace_root, &disk_path);
         let pkg_rel_path = to_ws_rel_unix(&pkg.pkg_dir, &disk_path);
-        let file_ctx = FileContext {
-            package_name: pkg.name.clone(),
-            display_path: rel_path.clone(),
-            edition: target.edition,
-            msrv: pkg.basis.version,
-            is_msrv_reliable: pkg.basis.reliable,
-            env_tier: ti.env_tier.clone(),
-            has_cfg_test_extern_std: ti.has_cfg_test_extern_std,
-            target_kind: target.kind,
-            is_published_api_target: !pkg.publish_is_false && target.kind.is_library_like(),
-            has_links: pkg.has_links && target.kind == TargetKind::CustomBuild,
-            prefer_core_prefix: pkg.prefer_core_prefix || ti.prefer_core_prefix,
-            dep_renames: Arc::clone(
-                pkg.dep_renames_for(target.kind, inst.inherited.under_cfg_test),
-            ),
-            dev_dep_renames: Arc::clone(pkg.dev_dep_renames_for(target.kind)),
-            known_deps: Some(Arc::clone(
-                pkg.known_deps_for(target.kind, inst.inherited.under_cfg_test),
-            )),
-            dev_known_deps: Some(Arc::clone(pkg.dev_known_deps_for(target.kind))),
-            crate_allowed_clippy_lints,
-            std_implying_features: Arc::clone(&ti.std_implying_features),
-            inherited: inst.inherited.clone(),
-            crate_root_keys: Arc::clone(&ti.crate_root_keys),
-        };
+        let file_ctx = FileContext::builder(rel_path.clone(), pkg.basis.version, target.edition)
+            .package_name(pkg.name.clone())
+            .msrv_reliable(pkg.basis.reliable)
+            .env_tier(ti.env_tier.clone(), ti.has_cfg_test_extern_std)
+            .target_kind(target.kind)
+            .published_api_target(!pkg.publish_is_false)
+            .has_links(pkg.has_links)
+            .prefer_core_prefix(pkg.prefer_core_prefix || ti.prefer_core_prefix)
+            .dep_renames(
+                Arc::clone(pkg.dep_renames_for(target.kind, inst.inherited.under_cfg_test)),
+                Arc::clone(pkg.dev_dep_renames_for(target.kind)),
+            )
+            .known_deps(
+                Some(Arc::clone(
+                    pkg.known_deps_for(target.kind, inst.inherited.under_cfg_test),
+                )),
+                Some(Arc::clone(pkg.dev_known_deps_for(target.kind))),
+            )
+            .crate_allowed_clippy_lints(Arc::clone(&ti.target_allowed_clippy_lints))
+            .std_implying_features(Arc::clone(&ti.std_implying_features))
+            .inherited(inst.inherited.clone())
+            .crate_root_keys(Arc::clone(&ti.crate_root_keys))
+            .build();
         return Some(PlannedRustFile {
             disk_path,
             rel_path,

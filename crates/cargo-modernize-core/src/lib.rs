@@ -2,6 +2,17 @@
 //! `ra_ap_syntax`/`ra_ap_parser` adapter, Rust CST modernization rules, scope-aware
 //! import map, fragment and doc-example extractors, replacement validation SDK,
 //! progressive-disclosure `guidelines` index, and workspace scanning engine.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+    )
+)]
 
 pub(crate) mod catalog;
 pub(crate) mod config;
@@ -19,6 +30,7 @@ pub(crate) mod guidelines;
 pub(crate) mod ident_table;
 pub(crate) mod inventory;
 pub(crate) mod manifest_rules;
+pub(crate) mod panic_util;
 pub(crate) mod path_util;
 pub(crate) mod preds;
 pub(crate) mod process_util;
@@ -61,6 +73,7 @@ pub use inventory::{
     InventoryItem, ItemKind, ReleasesMdStatus, RustMinorVersion, TriageHint,
 };
 pub use manifest_rules::{ManifestRuleSpec, ManifestRulesFile};
+pub use panic_util::install_cli_silent_panic_hook;
 pub use path_util::{CanonicalRoot, ContainedPath, PathContainmentError, normalize_rel_path_unix};
 pub use process_util::{
     BoundedCommandOptions, BoundedCommandOutput, DEFAULT_COMMAND_TIMEOUT,
@@ -68,6 +81,7 @@ pub use process_util::{
     OutputOverflow, OutputStream, ProcessError, RustupAutoInstall, format_stderr_diagnostic,
     run_command_bounded,
 };
+pub use reexports::ReexportsTable;
 pub use rule::{
     Applicability, BehaviorClasses, BehaviorSpec, ClippyLintSpec, ClippyRelation, CompiledRule,
     Confidence, InventoryIndex, RawRuleEntry, RawRuleEntryFile, RuleClass, RuleDefault, RuleImpact,
@@ -76,7 +90,7 @@ pub use rule::{
 pub use rules::{RuleSpec, TEST_PANIC_RULE_ID, all_rule_specs, find_rule_spec};
 pub use scan_scope::{
     BasisGroup, RuleTrack, ScanScope, StaleFingerprintNotice, WorkspaceFinding,
-    WorkspaceScanReport, WorkspaceScanStats, install_cli_silent_panic_hook, scan_workspace,
+    WorkspaceScanReport, WorkspaceScanStats, scan_workspace,
 };
 pub use scope::{ModuleScopeSummary, ParentScopeLoader, ScopeBody};
 pub use sugg::{SpanSuggestionSlot, compute_rustfix_deferred_indices};

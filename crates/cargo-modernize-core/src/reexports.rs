@@ -6,7 +6,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-#[cfg(test)]
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReexportsFile {
@@ -25,7 +24,6 @@ struct ReexportsFile {
     ecosystem_reexport: Vec<PathRewriteEntry>,
 }
 
-#[cfg(test)]
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PathRewriteEntry {
@@ -35,7 +33,7 @@ struct PathRewriteEntry {
 
 /// Compiled lookup structure for canonicalizing paths and evaluating `resolves_to(...)`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ReexportsTable {
+pub struct ReexportsTable {
     exceptions: FxHashSet<String>,
     std_to_core_modules: FxHashSet<String>,
     alloc_to_core_modules: FxHashSet<String>,
@@ -66,8 +64,9 @@ fn normalize_path_cow(path: &str) -> Cow<'_, str> {
 }
 
 impl ReexportsTable {
+    /// Returns the built-in canonical re-export table compiled from `catalog/reexports.toml`.
     #[must_use]
-    pub(crate) fn builtin() -> &'static Self {
+    pub fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<ReexportsTable> = OnceLock::new();
         INSTANCE.get_or_init(|| Self::from_precomputed(&PRECOMPUTED_REEXPORTS))
     }
@@ -110,8 +109,8 @@ impl ReexportsTable {
         }
     }
 
-    #[cfg(test)]
-    fn from_toml_str(src: &str) -> Result<Self, String> {
+    /// Parses and validates a `catalog/reexports.toml` document for disk-vs-builtin parity checks.
+    pub fn from_toml_str(src: &str) -> Result<Self, String> {
         let parsed: ReexportsFile =
             toml::from_str(src).map_err(|e| format!("invalid reexports.toml: {e}"))?;
         if parsed.schema_version != 1 {

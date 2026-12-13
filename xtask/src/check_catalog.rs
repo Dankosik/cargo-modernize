@@ -7,10 +7,10 @@
 use crate::cli_args::ArgCursor;
 use cargo_modernize_core::{
     BoundedCommandOptions, CatalogBundle, CompiledRule, CompiledTextRule, EnvTier, FileContext,
-    Finding, InventoryIndex, ManifestRuleSpec, ManifestRulesFile, RawRuleEntryFile, RuleMeta,
-    RuleTrackKind, RustEdition, RustMinorVersion, RustupAutoInstall, TargetKind, TextRulesFile,
-    TriageFile, all_rule_specs, find_rule_spec, run_command_bounded, scan_file_default,
-    validate_rule_metas,
+    Finding, InventoryIndex, ManifestRuleSpec, ManifestRulesFile, RawRuleEntryFile, ReexportsTable,
+    RuleMeta, RuleTrackKind, RustEdition, RustMinorVersion, RustupAutoInstall, TargetKind,
+    TextRulesFile, TriageFile, all_rule_specs, find_rule_spec, run_command_bounded,
+    scan_file_default, validate_rule_metas,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,7 +64,7 @@ OPTIONS:
     let text_file = TextRulesFile::load_from_path(&catalog_dir.join("text-rules.toml"))?;
     let text_rules = text_file.compile_all()?;
 
-    validate_reexports_file(&catalog_dir.join("reexports.toml"))?;
+    let disk_reexports = validate_reexports_file(&catalog_dir.join("reexports.toml"))?;
 
     let metas = load_disk_rule_metas(&catalog_dir.join("entries"), &inventory)?;
     validate_rule_metas(&metas).map_err(|e| e.to_string())?;
@@ -106,6 +106,7 @@ OPTIONS:
         &ast_rules,
         &manifest_file.rules,
         &text_rules,
+        &disk_reexports,
         builtin,
     )?;
 
@@ -435,10 +436,11 @@ struct DiskPathRewriteEntry {
     to: String,
 }
 
-fn validate_reexports_file(path: &Path) -> Result<(), String> {
+fn validate_reexports_file(path: &Path) -> Result<ReexportsTable, String> {
     let raw =
         fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    validate_reexports_toml(&raw).map_err(|e| format!("{}: {e}", path.display()))
+    validate_reexports_toml(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    ReexportsTable::from_toml_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn validate_reexports_toml(raw: &str) -> Result<(), String> {
@@ -534,8 +536,16 @@ fn verify_disk_builtin_parity(
     disk_ast_rules: &[CompiledRule],
     disk_manifest_rules: &[ManifestRuleSpec],
     disk_text_rules: &[CompiledTextRule],
+    disk_reexports: &ReexportsTable,
     builtin: &CatalogBundle,
 ) -> Result<(), String> {
+    if disk_reexports != ReexportsTable::builtin() {
+        return Err(
+            "disk vs builtin parity mismatch: `catalog/reexports.toml` differs from `ReexportsTable::builtin()`"
+                .to_string(),
+        );
+    }
+
     if triage.covers() != builtin.covers() {
         return Err(format!(
             "disk vs builtin parity mismatch: triage covers {:?} != builtin {:?}",
@@ -1282,6 +1292,8 @@ to = "core::time::Duration"
             .expect("compile text");
         let mut metas =
             load_disk_rule_metas(&catalog_dir.join("entries"), &inventory).expect("load entries");
+        let disk_reexports =
+            validate_reexports_file(&catalog_dir.join("reexports.toml")).expect("load reexports");
         let builtin = CatalogBundle::builtin().expect("builtin catalog");
 
         verify_disk_builtin_parity(
@@ -1290,9 +1302,30 @@ to = "core::time::Duration"
             &builtin.ast_rules,
             &manifest_file.rules,
             &text_rules,
+            &disk_reexports,
             builtin,
         )
         .expect("live disk matches builtin");
+
+        let drifted_reexports = ReexportsTable::from_toml_str(
+            r#"
+schema_version = 1
+exceptions = ["std::panic::PanicInfo"]
+std_to_core_modules = ["time"]
+"#,
+        )
+        .expect("parse drifted reexports");
+        let reexp_err = verify_disk_builtin_parity(
+            &triage,
+            &metas,
+            &builtin.ast_rules,
+            &manifest_file.rules,
+            &text_rules,
+            &drifted_reexports,
+            builtin,
+        )
+        .expect_err("drifted reexports.toml must fail parity");
+        assert!(reexp_err.contains("parity mismatch"), "got: {reexp_err}");
 
         metas[0].summary.push_str(" drifted");
         let err = verify_disk_builtin_parity(
@@ -1301,6 +1334,7 @@ to = "core::time::Duration"
             &builtin.ast_rules,
             &manifest_file.rules,
             &text_rules,
+            &disk_reexports,
             builtin,
         )
         .expect_err("drifted entry summary must fail parity");

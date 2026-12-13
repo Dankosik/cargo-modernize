@@ -145,28 +145,6 @@ pub(crate) fn find_import_scope_root(site: &SyntaxNode, ident: &str) -> Option<S
     })
 }
 
-/// Checks whether eliminating the reference to `ident` at `site` (covering `excluded_range`,
-/// plus any sibling references ignored by `ignore_token`) may leave a `use` import of `ident`
-/// unused in its declaring block/module.
-pub(crate) fn import_may_become_unused(
-    site: &SyntaxNode,
-    ident: &str,
-    excluded_range: TextRange,
-    require_path_qualifier: bool,
-    ignore_token: impl Fn(&SyntaxToken) -> bool,
-) -> bool {
-    let Some(scope_root) = find_import_scope_root(site, ident) else {
-        return false;
-    };
-    import_may_become_unused_in_scope(
-        &scope_root,
-        ident,
-        &[excluded_range],
-        require_path_qualifier,
-        ignore_token,
-    )
-}
-
 pub(crate) fn import_may_become_unused_in_scope(
     scope_root: &SyntaxNode,
     ident: &str,
@@ -324,7 +302,6 @@ fn use_tree_binds_ident(
 
 /// Structural classification of a top-level `USE_TREE` matching one of `source_prefixes` and `target_items`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // Wave 2 rule migration helper for all 6 USE_TREE migration rules.
 pub(crate) enum UseTreeMatch {
     SingleItem {
         prefix_node: SyntaxNode,
@@ -346,7 +323,6 @@ pub(crate) enum UseTreeMatch {
 
 /// Pure structural classifier for top-level `use <prefix>::<item>`, `use <prefix>::{...}`, and
 /// `use <prefix>::*` items used by external-crate and stdlib-reexport migration rules.
-#[allow(dead_code)] // Wave 2 rule migration helper for all 6 USE_TREE migration rules.
 pub(crate) fn classify_top_level_use_tree(
     node: &SyntaxNode,
     source_prefixes: &[&[&str]],

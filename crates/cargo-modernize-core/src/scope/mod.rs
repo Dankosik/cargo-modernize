@@ -6,10 +6,7 @@ mod root_crate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use resolve::{
-    ScopeResolveEnv, apply_dep_rename, resolve_path_at_in_context_with_prefix,
-    stmt_list_has_opaque_sibling_macro,
-};
+pub(crate) use resolve::{ScopeResolveEnv, apply_dep_rename, stmt_list_has_opaque_sibling_macro};
 pub(crate) use root_crate::{
     FileRole, MacroRootQuery, PreludeMode, RootCrateQualifyCtx, is_macro_root_unshadowed,
     qualify_core_prefer, qualify_root_mod,

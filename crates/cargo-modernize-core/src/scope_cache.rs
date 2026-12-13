@@ -3,6 +3,7 @@
 //! shared files, with panic-retry isolation and bounded retained-scope capacity.
 
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
+use crate::panic_util::run_with_silent_catch_unwind;
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -108,7 +109,7 @@ impl ScopeCell {
 }
 
 fn run_load_isolated(loader: impl FnOnce() -> LoadAttempt) -> CachedScope {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(loader)) {
+    match run_with_silent_catch_unwind(loader) {
         Ok(LoadAttempt::Loaded(scope)) => CachedScope::Ready(scope),
         Ok(LoadAttempt::Failed) => CachedScope::LoadFailed,
         Err(_) => CachedScope::Panicked,

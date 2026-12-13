@@ -1,16 +1,17 @@
 //! Single-file CST inspection for Rust module-tree discovery (`mod` edges,
 //! `#[path]`, contained `include!`, local mod-declaring macros, and crate-root inner attributes).
 
+use super::WorkspaceScanStats;
 use super::lexer::{
     default_mod_child_candidates, may_contain_mod_or_include, try_fast_extract_mod_edges,
 };
 use super::runner::has_generated_marker_in_first_30_lines;
-use super::{WorkspaceScanStats, run_with_silent_catch_unwind};
 use crate::context::{EnvTier, TargetKind, compact_attr_tokens, detect_crate_root_env_tier};
 use crate::fragments::{
     FragmentSourceKind, FragmentStats, FragmentTreeInput, extract_fragments_from_tree_with_filter,
 };
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
+use crate::panic_util::run_with_silent_catch_unwind;
 use crate::path_util::CanonicalRoot;
 use crate::scope::{ModuleScopeSummary, summarize_source_file_scopes};
 use crate::syntax_adapter::{

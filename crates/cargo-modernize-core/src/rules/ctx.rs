@@ -224,7 +224,7 @@ impl RawEmission {
         self
     }
 
-    pub(crate) fn removes_import(
+    fn removes_import(
         &mut self,
         ident: impl Into<String>,
         require_path_qualifier: bool,
@@ -259,8 +259,7 @@ pub(crate) struct WhyReject {
     pub reason: String,
 }
 
-/// Wave 1 transitional value-chaining adapter over `&mut RawEmission` so unmigrated domain files
-/// compile untouched until the Wave 2 integration gate flips `RuleCtx::emit` directly to `&mut RawEmission`.
+/// Fluent builder over `&mut RawEmission` returned by `RuleCtx::emit`.
 pub(crate) struct EmitBuilder<'a> {
     emission: &'a mut RawEmission,
 }
@@ -286,7 +285,6 @@ impl EmitBuilder<'_> {
         self
     }
 
-    #[allow(dead_code)] // Wave 2 rule migration ergonomic helper.
     pub(crate) fn downgrade_if_with(self, cond: bool, note: impl FnOnce() -> String) -> Self {
         self.emission.downgrade_if_with(cond, note);
         self
@@ -332,16 +330,6 @@ impl EmitBuilder<'_> {
         self
     }
 
-    pub(crate) fn removes_import(
-        self,
-        ident: impl Into<String>,
-        require_path_qualifier: bool,
-    ) -> Self {
-        self.emission.removes_import(ident, require_path_qualifier);
-        self
-    }
-
-    #[allow(dead_code)] // Wave 2 rule migration ergonomic helper.
     pub(crate) fn track_removed_import(self, path: &SyntaxNode) -> Self {
         self.emission.track_removed_import(path);
         self
@@ -522,18 +510,20 @@ impl<'a> RuleCtx<'a> {
                 });
                 if leaf_matches_target {
                     let anchor = self.scope_anchor_for(&stripped);
-                    let resolved = crate::scope::resolve_path_at_in_context_with_prefix(
+                    let resolved = crate::scope::ScopeResolveEnv {
+                        file_scope: self.file_scope.get(),
+                        effective_env_tier: &effective_env_tier,
+                        effective_msrv,
+                        file_ctx: self.file_ctx,
+                        under_cfg_test,
+                        parent_loader: self.parent_loader,
+                    }
+                    .resolve_path(
                         leading_cc,
                         &segs,
                         anchor,
                         self.coord.fragment_node_for(&stripped),
                         self.coord.intermediate_hosts(),
-                        self.file_scope.get(),
-                        &effective_env_tier,
-                        effective_msrv,
-                        self.file_ctx,
-                        under_cfg_test,
-                        self.parent_loader,
                     );
                     let expected = targets.join("` / `");
                     let reason = match resolved {
@@ -593,18 +583,20 @@ impl<'a> RuleCtx<'a> {
     ) -> Res {
         let under_cfg_test = self.effective_under_cfg_test(at_node);
         let anchor = self.scope_anchor_for(at_node);
-        crate::scope::resolve_path_at_in_context_with_prefix(
+        crate::scope::ScopeResolveEnv {
+            file_scope: self.file_scope.get(),
+            effective_env_tier,
+            effective_msrv,
+            file_ctx: self.file_ctx,
+            under_cfg_test,
+            parent_loader: self.parent_loader,
+        }
+        .resolve_path(
             leading_cc,
             segs,
             anchor,
             self.coord.fragment_node_for(at_node),
             self.coord.intermediate_hosts(),
-            self.file_scope.get(),
-            effective_env_tier,
-            effective_msrv,
-            self.file_ctx,
-            under_cfg_test,
-            self.parent_loader,
         )
     }
 

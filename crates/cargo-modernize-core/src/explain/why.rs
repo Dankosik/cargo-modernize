@@ -8,14 +8,14 @@ use crate::context::{
 use crate::engine::admission::{
     AdmissionTrack, AstFileReject, FileAdmission, FileModuleStatus, FindingAdmissionView,
     FindingSuppression, RuleAdmission, admit_ast_rule_for_file, admit_file_path,
-    admit_finding_post_scan, admit_rule_config, rule_name_matches,
+    admit_finding_post_scan, admit_rule_config,
 };
 use crate::engine::{
     LineTraceInput, ScanFileOptions, parse_file_once, range_in_sorted_spans, scan_parsed_file_dual,
     trace_rule_rejects_on_line,
 };
 use crate::filters::{
-    FileInlineKeeps, LineTriviaKind, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
+    FileInlineKeeps, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
 };
 use crate::fingerprint::FingerprintV1;
 use crate::fs_util::{BoundedReadError, MAX_FILE_BYTES, read_bounded_utf8};
@@ -513,52 +513,6 @@ fn file_module_status(attachment: Option<&SingleFileAttachment>) -> FileModuleSt
     }
 }
 
-fn find_matching_inline_keep_line(
-    inline_keeps: &FileInlineKeeps,
-    rule_id: &str,
-    rule_aliases: &[String],
-    span_lines: std::ops::RangeInclusive<usize>,
-    enclosing_anchor_lines: &[usize],
-) -> Option<usize> {
-    let start_line = *span_lines.start();
-    let end_line = *span_lines.end();
-    if !inline_keeps.suppresses_finding(
-        rule_id,
-        rule_aliases,
-        start_line,
-        end_line,
-        enclosing_anchor_lines,
-    ) {
-        return None;
-    }
-    let only_trivia_between = |comment_line: usize, anchor_line: usize| {
-        comment_line > 0
-            && anchor_line > comment_line
-            && ((comment_line + 1)..anchor_line).all(|ln| {
-                inline_keeps
-                    .line_kinds
-                    .get(ln - 1)
-                    .is_some_and(|&k| k == LineTriviaKind::CommentOrAttr)
-            })
-    };
-    let line_no = inline_keeps
-        .entries
-        .iter()
-        .find(|entry| {
-            entry
-                .rule_selectors
-                .iter()
-                .any(|sel| rule_name_matches(sel, rule_id, rule_aliases))
-                && ((entry.line_no >= start_line && entry.line_no <= end_line)
-                    || only_trivia_between(entry.line_no, start_line)
-                    || enclosing_anchor_lines
-                        .iter()
-                        .any(|&anchor| only_trivia_between(entry.line_no, anchor)))
-        })
-        .map_or(start_line, |entry| entry.line_no);
-    Some(line_no)
-}
-
 fn trace_manifest_rule_why(
     out: &mut String,
     rule: &ManifestRuleSpec,
@@ -746,11 +700,11 @@ fn trace_manifest_rule_why(
             } else {
                 FileInlineKeeps::default()
             };
-            find_matching_inline_keep_line(
-                &inline_keeps,
+            inline_keeps.find_matching_inline_keep_line(
                 &hit.rule_id,
                 &hit.rule_aliases,
-                hit.start.line..=hit.end.line,
+                hit.start.line,
+                hit.end.line,
                 &anchor_lines,
             )
         });
@@ -1068,11 +1022,11 @@ fn trace_text_rule_why(
             } else {
                 FileInlineKeeps::default()
             };
-            find_matching_inline_keep_line(
-                &inline_keeps,
+            inline_keeps.find_matching_inline_keep_line(
                 &hit.rule_id,
                 &hit.rule_aliases,
-                hit.start.line..=hit.end.line,
+                hit.start.line,
+                hit.end.line,
                 &anchor_lines,
             )
         });
@@ -1401,11 +1355,11 @@ fn trace_ast_rule_why(
                 RuleTrack::Ast,
                 &string_literal_disk_ranges,
             );
-            find_matching_inline_keep_line(
-                &inline_keeps,
+            inline_keeps.find_matching_inline_keep_line(
                 &meta.id,
                 &meta.aliases,
-                effective_hit.start.line..=effective_hit.end.line,
+                effective_hit.start.line,
+                effective_hit.end.line,
                 &effective_hit.enclosing_anchor_lines,
             )
         });
@@ -2258,6 +2212,59 @@ pub fn doc_only() {}
             !rep.contains("rejected by prefilter gate")
                 && !rep.contains("rejected by AST root-kind gate"),
             "unexpected prefilter/root-kind fallback:\n{rep}"
+        );
+    }
+
+    #[test]
+    fn why_reports_not_applicable_keep_verdict_suffix() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ws_dir = dir.path();
+        write_ws_file(
+            &ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"verdict-why\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        );
+        write_ws_file(
+            &ws_dir.join("src/lib.rs"),
+            r#"use std::time::Duration;
+
+pub fn kept_site() -> Duration {
+    Duration::from_secs(120)
+}
+
+pub fn not_applicable_site() -> Duration {
+    Duration::from_secs(180)
+}
+"#,
+        );
+        write_ws_file(
+            &ws_dir.join(".cargo-modernize.toml"),
+            r#"[keep."src/lib.rs"]
+"duration-units@fn:kept_site" = { verdict = "keep", reason = "intentional seconds" }
+"duration-units@fn:not_applicable_site" = { verdict = "not-applicable", reason = "semantic mismatch" }
+"#,
+        );
+
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let opts = WhyOptions {
+            manifest_path: Some(ws_dir.join("Cargo.toml")),
+            cwd: Some(ws_dir.to_path_buf()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        };
+
+        let not_app = explain_why_not_matched(cat, "duration-units", "src/lib.rs:8", &opts)
+            .expect("why not-applicable");
+        assert!(
+            not_app.contains(" (verdict = not-applicable)"),
+            "expected ` (verdict = not-applicable)` suffix, got:\n{not_app}"
+        );
+
+        let kept = explain_why_not_matched(cat, "duration-units", "src/lib.rs:4", &opts)
+            .expect("why keep");
+        assert!(
+            kept.contains("suppressed by `.cargo-modernize.toml` keep rule")
+                && !kept.contains(" (verdict = not-applicable)"),
+            "plain keep verdict must omit not-applicable suffix, got:\n{kept}"
         );
     }
 }

@@ -45,16 +45,16 @@ pub(crate) fn explain_rule(
 
     match resolved.rule {
         CatalogRuleRef::Ast(rule) => {
-            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, &rule.meta)
+            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, &rule.meta);
         }
         CatalogRuleRef::Guideline(meta) => {
-            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, meta)
+            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, meta);
         }
         CatalogRuleRef::Manifest(rule) => {
-            render_manifest_rule_explain(&mut out, catalog.embedded_fixtures, rule)
+            render_manifest_rule_explain(&mut out, catalog.embedded_fixtures, rule);
         }
         CatalogRuleRef::Text(rule) => {
-            render_text_rule_explain(&mut out, catalog.embedded_fixtures, &rule.spec)
+            render_text_rule_explain(&mut out, catalog.embedded_fixtures, &rule.spec);
         }
     }
 
@@ -181,7 +181,6 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
     );
     let _ = writeln!(out, "Summary: {}", meta.message);
 
-    // Availability & gates
     let _ = writeln!(out, "\nAvailability:");
     let _ = writeln!(out, "  Minimum Rust version: {}", meta.since);
     let const_desc = if meta.const_allowed {
@@ -214,16 +213,12 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
         let _ = writeln!(out, "  Supersedes: {}", meta.supersedes.join(", "));
     }
 
-    // Before / After examples from paired fixtures or declarative passport
     render_examples_section(out, fixtures, &meta.id, ExampleTrack::Rule(meta));
 
-    // Behavioral differences
     render_behavior_section(out, &meta.behavior);
 
-    // SemVer impact
     let _ = writeln!(out, "\nSemVer impact: {}", meta.semver.as_str());
 
-    // Keep-when & Check
     let _ = writeln!(
         out,
         "When to keep old form: {}",
@@ -342,7 +337,6 @@ fn render_examples_section(
 ) {
     let _ = writeln!(out, "\nBefore / After:");
 
-    // 1. Prefer declarative `before_example` / `after_example` from `RuleMeta` when present.
     if let ExampleTrack::Rule(m) = track
         && (m.before_example.is_some() || m.after_example.is_some())
     {
@@ -361,7 +355,6 @@ fn render_examples_section(
         return;
     }
 
-    // 2. Fall back to paired fixtures `<id>.<ext>` and `<id>.fixed.<ext>` in `fixtures`.
     let prefix = format!("{rule_id}.");
     let mut found_fixture = false;
     for &(key, before_content) in fixtures {
@@ -638,7 +631,6 @@ mod tests {
     #[test]
     fn explain_builtin_rules_matches_catalog_bundle_across_all_tracks() {
         let cat = CatalogBundle::builtin().expect("builtin catalog");
-        // Test AST rule, C4 guideline, manifest rule, text rule, and unknown rule.
         let mut queries = vec![
             "duration-units".to_string(),
             "cargo-workspace-dep-inherit".to_string(),

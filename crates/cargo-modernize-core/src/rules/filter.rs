@@ -199,28 +199,6 @@ pub(crate) fn compiled_detector_filter(spec: &'static RuleSpec) -> CompiledDetec
         .unwrap_or_else(|| CompiledDetectorFilter::compile(&spec.filter))
 }
 
-/// Static macro-name dispatch policy for a `MACRO_CALL` rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MacroNames {
-    Wildcard,
-    Static(&'static [&'static str]),
-    AssertMatches,
-}
-
-/// Optional narrow green-tree structural gate for specialized `RuleSpec`s (transitional Wave 1 enum).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KindGreenGate {
-    None,
-    LetElse,
-    PtrFromRef,
-    IfLetGuard,
-    CStrBlock,
-    NonZeroTry,
-    CoreFfiPath,
-    IterRepeatN,
-    Inspect,
-}
-
 /// Zero-allocation green method-call summary passed to `MethodShape::matches`.
 #[derive(Clone, Copy)]
 pub(crate) struct GreenMethodInfo<'g> {
@@ -342,7 +320,7 @@ pub(crate) struct MethodDispatch {
 }
 
 impl MethodDispatch {
-    #[allow(dead_code)] // Wave 2 rule migration API; consumed once domain files declare shapes directly.
+    #[cfg(test)]
     pub(crate) const fn any(name: &'static str) -> Self {
         Self {
             name,
@@ -359,7 +337,6 @@ pub(crate) struct MacroDispatch {
 }
 
 impl MacroDispatch {
-    #[allow(dead_code)] // Wave 2 rule migration API; consumed once domain files declare shapes directly.
     pub(crate) const fn any(name: &'static str) -> Self {
         Self {
             name,
@@ -370,7 +347,6 @@ impl MacroDispatch {
 
 /// Declarative per-kind green gate owning both the green bitmask and `extra_required_node_kinds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Wave 2 rule migration API; consumed once domain files migrate off legacy fields.
 pub(crate) enum KindGate {
     Attr(u8),
     BinExpr(u8),
@@ -462,9 +438,8 @@ impl KindGate {
     }
 }
 
-/// Declarative per-file external dependency gate replacing rule-specific `dep_gate` closures.
+/// Declarative per-file external dependency gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Wave 2 rule migration API; consumed once domain files migrate off closure dep_gate.
 pub(crate) enum DepGate {
     None,
     Any(&'static [&'static str]),
@@ -504,77 +479,31 @@ impl DepGate {
             }
         }
     }
+
+    #[inline]
+    pub(crate) fn widens_macro_dispatch_for_file(self, file_ctx: &FileContext) -> bool {
+        matches!(self, Self::MacroDepOrIdent { dep, .. } if file_ctx.has_dependency_anywhere(dep))
+    }
 }
 
 /// Declarative per-rule dispatch and green-prefilter hints attached directly to each `RuleSpec`.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct DispatchHints {
     pub(crate) methods: &'static [MethodDispatch],
+    pub(crate) call_names: &'static [&'static str],
     pub(crate) macros: &'static [MacroDispatch],
     pub(crate) kind_gates: &'static [KindGate],
     pub(crate) deps: DepGate,
-    pub(crate) method_names: &'static [&'static str],
-    pub(crate) call_names: &'static [&'static str],
-    pub(crate) macro_names: MacroNames,
-    pub(crate) attr_mask: u8,
-    pub(crate) bin_expr_mask: u8,
-    pub(crate) stmt_list_mask: u8,
-    pub(crate) if_expr_mask: u8,
-    pub(crate) kind_gate: KindGreenGate,
-    pub(crate) dep_gate: Option<fn(SyntaxKind, &FileContext, bool) -> bool>,
-}
-
-impl std::fmt::Debug for DispatchHints {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DispatchHints")
-            .field("methods", &self.methods)
-            .field("macros", &self.macros)
-            .field("kind_gates", &self.kind_gates)
-            .field("deps", &self.deps)
-            .field("method_names", &self.method_names)
-            .field("call_names", &self.call_names)
-            .field("macro_names", &self.macro_names)
-            .field("attr_mask", &self.attr_mask)
-            .field("bin_expr_mask", &self.bin_expr_mask)
-            .field("stmt_list_mask", &self.stmt_list_mask)
-            .field("if_expr_mask", &self.if_expr_mask)
-            .field("kind_gate", &self.kind_gate)
-            .field("has_dep_gate", &self.dep_gate.is_some())
-            .finish()
-    }
 }
 
 impl DispatchHints {
     pub(crate) const DEFAULT: Self = Self {
         methods: &[],
+        call_names: &[],
         macros: &[],
         kind_gates: &[],
         deps: DepGate::None,
-        method_names: &[],
-        call_names: &[],
-        macro_names: MacroNames::Wildcard,
-        attr_mask: green_masks::WILDCARD,
-        bin_expr_mask: green_masks::WILDCARD,
-        stmt_list_mask: green_masks::WILDCARD,
-        if_expr_mask: green_masks::WILDCARD,
-        kind_gate: KindGreenGate::None,
-        dep_gate: None,
     };
-
-    #[inline]
-    pub(crate) fn macro_names_for_file(&self, file_ctx: &FileContext) -> &'static [&'static str] {
-        match self.macro_names {
-            MacroNames::Wildcard => &[],
-            MacroNames::Static(names) => names,
-            MacroNames::AssertMatches => {
-                if !file_ctx.has_dependency_anywhere("assert_matches") {
-                    &["assert", "debug_assert"]
-                } else {
-                    &[]
-                }
-            }
-        }
-    }
 
     #[inline]
     #[cfg(test)]
@@ -594,41 +523,22 @@ impl DispatchHints {
         file_ctx: &FileContext,
         has_ident: impl Fn(&str) -> bool,
     ) -> bool {
-        if !self.deps.is_eligible(kind, file_ctx, &has_ident) {
-            return false;
-        }
-        self.dep_gate
-            .is_none_or(|gate| gate(kind, file_ctx, has_ident("matches")))
+        self.deps.is_eligible(kind, file_ctx, has_ident)
     }
 
     /// Returns the fail-open green bitmask for `rk` (`green_masks::WILDCARD` when no gate applies).
     #[inline]
     pub(crate) fn kind_mask_for(&self, rk: SyntaxKind) -> u8 {
-        if !self.kind_gates.is_empty() {
-            let mut mask = 0u8;
-            for &gate in self.kind_gates {
-                if gate.matches_kind(rk) {
-                    mask |= gate.green_mask();
-                }
+        let mut mask = 0u8;
+        for &gate in self.kind_gates {
+            if gate.matches_kind(rk) {
+                mask |= gate.green_mask();
             }
-            return if mask == 0 {
-                green_masks::WILDCARD
-            } else {
-                mask
-            };
         }
-        match rk {
-            SyntaxKind::ATTR => self.attr_mask,
-            SyntaxKind::BIN_EXPR => self.bin_expr_mask,
-            SyntaxKind::STMT_LIST => self.stmt_list_mask,
-            SyntaxKind::IF_EXPR => self.if_expr_mask,
-            SyntaxKind::LET_STMT if self.kind_gate == KindGreenGate::LetElse => 1,
-            SyntaxKind::CAST_EXPR if self.kind_gate == KindGreenGate::PtrFromRef => 1,
-            SyntaxKind::MATCH_ARM if self.kind_gate == KindGreenGate::IfLetGuard => 1,
-            SyntaxKind::BLOCK_EXPR if self.kind_gate == KindGreenGate::CStrBlock => 1,
-            SyntaxKind::TRY_EXPR if self.kind_gate == KindGreenGate::NonZeroTry => 1,
-            SyntaxKind::PATH if self.kind_gate == KindGreenGate::CoreFfiPath => 1,
-            _ => green_masks::WILDCARD,
+        if mask == 0 {
+            green_masks::WILDCARD
+        } else {
+            mask
         }
     }
 
@@ -637,127 +547,16 @@ impl DispatchHints {
     /// was recorded (never for macro fragments whose tokens sit unparsed inside `TOKEN_TREE`).
     #[inline]
     pub(crate) fn extra_required_node_kinds(&self, rk: SyntaxKind) -> &'static [SyntaxKind] {
-        if !self.kind_gates.is_empty() {
-            let mut single: Option<KindGate> = None;
-            for &gate in self.kind_gates {
-                if gate.matches_kind(rk) {
-                    if single.is_some() {
-                        return &[];
-                    }
-                    single = Some(gate);
+        let mut single: Option<KindGate> = None;
+        for &gate in self.kind_gates {
+            if gate.matches_kind(rk) {
+                if single.is_some() {
+                    return &[];
                 }
+                single = Some(gate);
             }
-            return single.map_or(&[], KindGate::extra_required_node_kinds);
         }
-        match rk {
-            SyntaxKind::LET_STMT if self.kind_gate == KindGreenGate::LetElse => {
-                KindGate::LetElse.extra_required_node_kinds()
-            }
-            SyntaxKind::CAST_EXPR if self.kind_gate == KindGreenGate::PtrFromRef => {
-                KindGate::PtrFromRef.extra_required_node_kinds()
-            }
-            SyntaxKind::MATCH_ARM if self.kind_gate == KindGreenGate::IfLetGuard => {
-                KindGate::IfLetGuard.extra_required_node_kinds()
-            }
-            SyntaxKind::IF_EXPR => KindGate::IfExpr(self.if_expr_mask).extra_required_node_kinds(),
-            SyntaxKind::WHILE_EXPR if self.if_expr_mask == green_masks::IF_LET_CHAINS => {
-                KindGate::WhileLetChain.extra_required_node_kinds()
-            }
-            SyntaxKind::BIN_EXPR => {
-                KindGate::BinExpr(self.bin_expr_mask).extra_required_node_kinds()
-            }
-            SyntaxKind::STMT_LIST => {
-                KindGate::StmtList(self.stmt_list_mask).extra_required_node_kinds()
-            }
-            SyntaxKind::BLOCK_EXPR if self.kind_gate == KindGreenGate::CStrBlock => {
-                KindGate::CStrBlock.extra_required_node_kinds()
-            }
-            SyntaxKind::TRY_EXPR if self.kind_gate == KindGreenGate::NonZeroTry => {
-                KindGate::NonZeroTry.extra_required_node_kinds()
-            }
-            _ => &[],
-        }
-    }
-}
-
-/// Wave 1 transitional shim keyed by `(rule_id, method_name)` for unmigrated rules declaring bare
-/// `method_names`. Any new or synthetic rule not listed here immediately defaults to `MethodShape::ANY`
-/// (fail-open), eliminating the hardcoded method-name prefilter trap without throughput loss.
-#[inline]
-pub(crate) fn legacy_method_shape_for_rule(rule_id: &str, method_name: &str) -> MethodShape {
-    match (rule_id, method_name) {
-        ("iter-repeat-n", "take") => MethodShape::args(1).with_recv(RecvShape::CallExpr),
-        ("iter-repeat-n", "map") => MethodShape::args(1).with_recv(RecvShape::RangeExpr),
-        ("vec-from-fn", "collect") => MethodShape::args(0).with_recv(RecvShape::MethodNamed("map")),
-        ("slice-as-array" | "arc-into-inner", "ok") => {
-            MethodShape::args(0).with_recv(RecvShape::CallExpr)
-        }
-        ("array-windows", "windows")
-        | ("cell-update", "set")
-        | ("result-flatten" | "strip-circumfix", "and_then")
-        | ("char-max-len", "encode_utf8" | "encode_utf16") => MethodShape::args(1),
-        ("nonzero-min-max" | "nonzero-const-block" | "c-str-literals", "unwrap" | "expect")
-        | ("box-into-non-null", "unwrap") => MethodShape::ANY.with_recv(RecvShape::CallExpr),
-        ("int-lowest-highest-one", "then") => MethodShape::args(1)
-            .with_recv(RecvShape::BinExpr)
-            .with_arg0(Arg0Shape::ClosureExpr),
-        ("fs-exists", "try_exists") => MethodShape::args(0).with_recv(RecvShape::CallExpr),
-        ("path-is-empty", "is_empty") => {
-            MethodShape::args(0).with_recv(RecvShape::MethodNamed("as_os_str"))
-        }
-        ("file-create-new", "open") => MethodShape::args(1).with_recv(RecvShape::MethodCall),
-        ("pathbuf-into-string", "into_string") => {
-            MethodShape::args(0).with_recv(RecvShape::MethodNamed("into_os_string"))
-        }
-        ("pathbuf-into-string", "map_err") => {
-            MethodShape::args(1).with_recv(RecvShape::MethodNamed("into_string"))
-        }
-        ("from-utf8-lossy-owned", "into_owned" | "to_string") => {
-            MethodShape::args(0).with_recv(RecvShape::CallExpr)
-        }
-        ("local-key-cell-update" | "local-key-cell-methods", "with") => {
-            MethodShape::args(1).with_arg0(Arg0Shape::ClosureExpr)
-        }
-        (
-            "trim-affix"
-            | "map-or-default"
-            | "option-is-none-or"
-            | "option-is-some-and"
-            | "option-as-slice"
-            | "arc-unwrap-or-clone",
-            "unwrap_or" | "unwrap_or_else",
-        ) => MethodShape::args(1).with_recv(RecvShape::MethodCallOrCall),
-        ("map-or-default" | "option-as-slice", "unwrap_or_default") => {
-            MethodShape::args(0).with_recv(RecvShape::MethodCallOrCall)
-        }
-        (
-            "map-or-default" | "option-is-none-or" | "option-is-some-and" | "option-as-slice",
-            "map_or" | "map_or_else",
-        ) => MethodShape::args(2),
-        ("option-get-or-insert-default", "get_or_insert_with") => {
-            MethodShape::args(1).with_arg0(Arg0Shape::PathOrClosure)
-        }
-        ("result-option-inspect", "map" | "map_err") => {
-            MethodShape::args(1).with_arg0(Arg0Shape::ClosureBlockBody)
-        }
-        ("bool-ok-or", "ok_or" | "ok_or_else") => {
-            MethodShape::args(1).with_recv(RecvShape::MethodNamed("then_some"))
-        }
-        ("strip-circumfix", "strip_suffix") => MethodShape::args(1).with_recv(RecvShape::TryExpr),
-        _ => MethodShape::ANY,
-    }
-}
-
-/// Wave 1 transitional shim keyed by `(rule_id, macro_name)` for unmigrated rules declaring bare
-/// `macro_names`. New/synthetic rules registering `"assert"` / `"debug_assert"` return `None` (fail-open).
-#[inline]
-pub(crate) fn legacy_macro_tt_ident_for_rule(
-    rule_id: &str,
-    macro_name: &str,
-) -> Option<&'static str> {
-    match (rule_id, macro_name) {
-        ("assert-matches", "assert" | "debug_assert") => Some("matches"),
-        _ => None,
+        single.map_or(&[], KindGate::extra_required_node_kinds)
     }
 }
 
