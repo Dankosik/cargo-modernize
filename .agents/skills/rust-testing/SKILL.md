@@ -1,16 +1,20 @@
 ---
 name: rust-testing
-description: "Behavior. Use when writing or reviewing Rust tests: assertions, proving layer, real dependencies, time control, and defect detection."
+description: >-
+  cargo-modernize testing. Choosing the proving layer, writing or auditing Rust tests, paired
+  catalog fixtures, compile_fail doctests, metamorphic properties, and CLI workspace integration.
 ---
 
 # Rust Testing
 
-**Behavior first.** Name the observable contract a defect would break, select the smallest layer able to watch it fail, and assert concrete user-visible outcomes (reported finding id and span, rendered replacement, `.fixed.rs` output, report JSON, `stderr` bytes, exit code, or untouched working tree) against independent expected values.
+Which plausible contract violation would break this test? Pick the narrowest layer where the distinction is observable. Keep the decisive input, event order, and an expected outcome derived independently of the implementation visible in the test itself. Respect role boundaries and file freezes.
 
-**Smallest proving layer.** Match the harness to the boundary under test: unit tests beside pure logic in `cargo-modernize-core`, paired catalog fixtures (`<id>.rs` with `//~ <id>` markers and `<id>.fixed.rs`) plus a negative twin for every rule, metamorphic property tests (`metamorphic_proptest.rs`) for matcher and renderer invariants, and binary-level tests in `crates/cargo-modernize/tests` over `tempfile` workspaces for discovery, MSRV/edition resolution, `--diff`, `--verify`, `--fix`, `--check`, and exit codes. Assert public behavior so internal refactors stay green.
+- Verify pure logic directly with unit tests beside the owning module in `cargo-modernize-core`; verify public contracts through the public API or CLI binary (`crates/cargo-modernize/tests/`). Reserve inline `#[cfg(test)]` for private algorithms and unreachable internal ceilings.
+- Pair every executable catalog rule with compilable `<id>.rs` (`//~ <id>` markers) and `<id>.fixed.rs` fixtures plus a negative twin, verified via `cargo xtask check-catalog`. Use `crates/cargo-modernize-core/tests/metamorphic_proptest.rs` for matcher and renderer invariants across generated inputs.
+- Exercise real `cargo`, `git`, and the `ra_ap_syntax` adapter over `tempfile` workspaces whenever discovery, MSRV/edition resolution, `--diff`, `--verify`, `--fix`, `--check`, or exit codes belong to the claim. Reserve injected doubles (such as `TEST_PANIC_RULE_ID`) strictly for fault injection. Never mock internal module seams.
 
-**Real inputs versus doubles.** Exercise real `cargo`, `git`, and parser behavior whenever their semantics belong to the claim (generated workspaces, real repositories for VCS diffs, real `cargo check` for `--verify`/`--fix`); reserve doubles such as the test-only panic detector for injected faults. Cover every supported edition (`2015`–`2024`), `no_std`/`alloc`/`std` variants, MSRV boundaries one release below and at `requires`, and `const` and macro contexts when a rule's admission depends on them.
+After a failure, check the state left for the next caller or on disk (a failed `--fix --verify` must roll back cleanly; a worker panic must stay contained to that file and increment run stats). Cover supported editions (`2015`–`2024`), `no_std`/`alloc`/`std` tiers, MSRV boundaries (`requires - 1` vs `requires`), and `const`/macro contexts whenever rule admission depends on them. Never weaken path-containment, panic-isolation, or rollback assertions. When uncertain, confirm that breaking the production invariant turns the test red. Targeted `cargo mutants --package <pkg> --file <path>` complements phase checks.
 
-**Determinism.** Keep output order, paths, and fingerprints independent of thread scheduling, filesystem iteration order, host path separators, and environment; normalize only what the contract declares unstable, and never sleep to synchronize.
+Keep finding order, normalized paths, and fingerprints deterministic across `rayon` thread schedules, filesystem iteration order, OS path separators, and environment variables. Never synchronize tests with wall-clock sleeps.
 
-**Defect reproduction and discovery.** Organize tests by behavior with small fixtures and explicit boundary limits. Reproduce bugs with a failing test first, verify non-zero executed test counts, and use `cargo mutants`, property tests, Miri, `cargo xtask stress-ui`, or fuzzing selectively as discovery aids rather than mandatory gates.
+Filtered runs (`cargo test -p <pkg> <filter>`) can exit `0` with zero executed tests — always verify the names and non-zero count of executed cases. `cargo test --workspace` runs doctests by default, whereas `--tests`/`--lib` skips them; run `cargo test --doc -p <pkg>` explicitly for `compile_fail` boundaries. For shell scripts, CI workflows, and test utilities, use [native validators and live runs](../engineering-craft/SKILL.md#utility-scripts-and-verification) with zero unit tests.

@@ -1,0 +1,27 @@
+developer_instructions = """
+During an event-driven wait on sub-agents, use a multi-minute wait. The active
+wait is not a silent gap requiring commentary. This is an explicit exception
+to general 60-second commentary and blocking-wait guidance. Unless the user
+requests periodic updates, report only dispatch, a material state change,
+blocker, user decision, or completion; do not emit unchanged heartbeats or poll
+a healthy agent for status.
+"""
+
+[features]
+multi_agent_v2 = true
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 20
+
+[agents.architect]
+config_file = "agents/architect.toml"
+
+[agents.explorer]
+config_file = "agents/explorer.toml"
+
+[agents.implementer]
+config_file = "agents/implementer.toml"
+
+[agents.reviewer]
+config_file = "agents/reviewer.toml"
