@@ -274,6 +274,9 @@ impl GreenBuilderScratch {
                 bits &= bits - 1;
             }
         }
+        if self.parents.capacity() > 256 {
+            self.parents = Vec::new();
+        }
         if self.children.capacity() > 1024 {
             self.children = Vec::new();
         }
@@ -443,6 +446,12 @@ impl FragmentNodeCache {
     pub(super) fn clear(&mut self) {
         self.parents.clear();
         self.children.clear();
+        if self.parents.capacity() > 256 {
+            self.parents = Vec::with_capacity(32);
+        }
+        if self.children.capacity() > 1024 {
+            self.children = Vec::with_capacity(128);
+        }
     }
 
     #[inline]

@@ -1,11 +1,13 @@
 //! Zero-allocation structural AST navigation and control-flow helpers for Rust rules.
 
 use super::{
-    AstNode, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange,
-    ast, is_comment_token_kind, is_noise_kind, non_noise_tokens, strip_plain_parens,
-    strip_raw_ident,
+    AstNode, BlockCommentPolicy, LexedBuffer, MAX_AST_DEPTH, NodeOrToken, RustEdition, SyntaxKind,
+    SyntaxNode, SyntaxToken, TextRange, ast, is_comment_token_kind, is_noise_kind,
+    non_noise_tokens, plain_block_stmt_list_with, single_tail_expr_in_stmt_list,
+    strip_plain_parens, strip_raw_ident, token_tree_inner_range,
 };
 use ast::HasName;
+use std::ops::{ControlFlow, Range};
 
 /// Computes `node.text_range()` excluding leading outer attributes, doc comments, and trivia.
 pub(crate) fn non_attr_range(node: &SyntaxNode) -> TextRange {
@@ -58,10 +60,7 @@ pub(crate) fn range_within_outer(outer_span: TextRange, child: &SyntaxNode) -> T
 }
 
 /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
-#[inline]
-pub(crate) fn peel_parens(node: &SyntaxNode) -> SyntaxNode {
-    strip_plain_parens(node)
-}
+pub(crate) use super::strip_plain_parens as peel_parens;
 
 /// Returns the first token inside a direct `SyntaxKind::NAME` child node, if present.
 #[inline]
@@ -80,22 +79,8 @@ pub(crate) fn child_name_ident(node: &SyntaxNode) -> Option<String> {
 /// Returns the `StmtList` of a modifier-free, label-free, attribute-free `BlockExpr` (allowing
 /// comments inside the block; callers decide whether comments would be dropped).
 pub(crate) fn plain_block_stmt_list(block: &ast::BlockExpr) -> Option<ast::StmtList> {
-    let is_plain = block.syntax().children_with_tokens().all(|el| match el {
-        NodeOrToken::Token(t) => t.kind().is_trivia(),
-        NodeOrToken::Node(sub) => sub.kind() == SyntaxKind::STMT_LIST,
-    });
-    if !is_plain {
-        return None;
-    }
-    let stmt_list = block.stmt_list()?;
-    if stmt_list
-        .syntax()
-        .children()
-        .any(|c| c.kind() == SyntaxKind::ATTR)
-    {
-        return None;
-    }
-    Some(stmt_list)
+    plain_block_stmt_list_with(block.syntax(), BlockCommentPolicy::AllowComments)
+        .and_then(ast::StmtList::cast)
 }
 
 /// Returns `true` when `node` contains any comment token (`//`, `/*`, or doc comment).
@@ -137,14 +122,18 @@ pub(crate) fn has_comment_outside_in_span(
 /// Extracts the interior source text between the outer delimiters (`(...)`, `[...]`, `{...}`) of a
 /// `MacroCall`'s token tree.
 pub(crate) fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
-    let raw = mc.token_tree()?.syntax().text().to_string();
-    if raw.len() < 2 {
-        return None;
-    }
-    let valid_delims = (raw.starts_with('(') && raw.ends_with(')'))
-        || (raw.starts_with('[') && raw.ends_with(']'))
-        || (raw.starts_with('{') && raw.ends_with('}'));
-    valid_delims.then(|| raw[1..raw.len() - 1].to_string())
+    let tt = mc.token_tree()?;
+    let tt_node = tt.syntax();
+    let inner = token_tree_inner_range(tt_node)?;
+    let tt_start = usize::from(tt_node.text_range().start());
+    let rel_start = u32::try_from(inner.start.checked_sub(tt_start)?).ok()?;
+    let rel_end = u32::try_from(inner.end.checked_sub(tt_start)?).ok()?;
+    Some(
+        tt_node
+            .text()
+            .slice(TextRange::new(rel_start.into(), rel_end.into()))
+            .to_string(),
+    )
 }
 
 /// Matches a qualified path expression `qual::leaf` (peeling outer plain parens), returning
@@ -172,20 +161,11 @@ pub(crate) fn match_path_expr_leaf(
 /// Comments inside the block are still tracked by `scan_skeleton_flags` to cap `Applicability`.
 pub(crate) fn peel_blocks_and_parens(node: &SyntaxNode) -> SyntaxNode {
     let mut curr = strip_plain_parens(node);
-    while let Some(block) = ast::BlockExpr::cast(curr.clone()) {
-        let Some(stmt_list) = plain_block_stmt_list(&block) else {
+    while let Some(stmt_list) = plain_block_stmt_list_with(&curr, BlockCommentPolicy::AllowComments)
+    {
+        let Some(only) = single_tail_expr_in_stmt_list(&stmt_list) else {
             break;
         };
-        let mut children = stmt_list.syntax().children();
-        let Some(only) = children.next() else {
-            break;
-        };
-        if children.next().is_some()
-            || !ast::Expr::can_cast(only.kind())
-            || only.children().any(|c| c.kind() == SyntaxKind::ATTR)
-        {
-            break;
-        }
         curr = strip_plain_parens(&only);
     }
     curr
@@ -303,7 +283,7 @@ pub(crate) fn expr_diverges(expr: &SyntaxNode) -> bool {
     if is_callable_or_isolated_block(&stripped) {
         return false;
     }
-    expr_diverges_rec(&stripped, false)
+    expr_diverges_rec(&stripped, false, 0)
 }
 
 fn is_callable_or_isolated_block(node: &SyntaxNode) -> bool {
@@ -340,7 +320,10 @@ fn is_diverging_std_macro(node: &SyntaxNode) -> bool {
     false
 }
 
-fn expr_diverges_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
+fn expr_diverges_rec(node: &SyntaxNode, inside_loop: bool, depth: usize) -> bool {
+    if depth >= MAX_AST_DEPTH {
+        return false;
+    }
     match node.kind() {
         SyntaxKind::RETURN_EXPR | SyntaxKind::BECOME_EXPR => return true,
         SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR => {
@@ -352,45 +335,41 @@ fn expr_diverges_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
         _ => {}
     }
 
-    // Only descend into statement lists / block / parens / control-flow structures where an
-    // executed statement diverges; never cross into closures, items, or `async`/`try`/`const`/`gen` blocks!
+    let next_depth = depth + 1;
     match node.kind() {
         SyntaxKind::BLOCK_EXPR => {
             if is_callable_or_isolated_block(node) {
                 return false;
             }
-            node.children().any(|c| expr_diverges_rec(&c, inside_loop))
+            node.children()
+                .any(|c| expr_diverges_rec(&c, inside_loop, next_depth))
         }
         SyntaxKind::STMT_LIST
         | SyntaxKind::EXPR_STMT
         | SyntaxKind::PAREN_EXPR
-        | SyntaxKind::MACRO_EXPR => node.children().any(|c| expr_diverges_rec(&c, inside_loop)),
-        SyntaxKind::LET_STMT => {
-            // In `let pat = init;`, `init` always executes (whereas `else { ... }` only executes on refutation).
-            node.children()
-                .filter(|c| c.kind() != SyntaxKind::LET_ELSE && ast::Expr::can_cast(c.kind()))
-                .any(|c| expr_diverges_rec(&c, inside_loop))
-        }
+        | SyntaxKind::MACRO_EXPR => node
+            .children()
+            .any(|c| expr_diverges_rec(&c, inside_loop, next_depth)),
+        SyntaxKind::LET_STMT => node
+            .children()
+            .filter(|c| c.kind() != SyntaxKind::LET_ELSE && ast::Expr::can_cast(c.kind()))
+            .any(|c| expr_diverges_rec(&c, inside_loop, next_depth)),
         SyntaxKind::IF_EXPR => {
-            // `if cond { then } else { els }` diverges if `cond` diverges OR both branches exist and diverge.
-            let exprs: Vec<SyntaxNode> = node
-                .children()
-                .filter(|c| ast::Expr::can_cast(c.kind()))
-                .collect();
-            if exprs
-                .first()
-                .is_some_and(|c| expr_diverges_rec(c, inside_loop))
-            {
+            let mut exprs = node.children().filter(|c| ast::Expr::can_cast(c.kind()));
+            let Some(cond) = exprs.next() else {
+                return false;
+            };
+            if expr_diverges_rec(&cond, inside_loop, next_depth) {
                 return true;
             }
-            exprs.len() == 3
-                && expr_diverges_rec(&exprs[1], inside_loop)
-                && expr_diverges_rec(&exprs[2], inside_loop)
+            let (Some(then_br), Some(else_br), None) = (exprs.next(), exprs.next(), exprs.next())
+            else {
+                return false;
+            };
+            expr_diverges_rec(&then_br, inside_loop, next_depth)
+                && expr_diverges_rec(&else_br, inside_loop, next_depth)
         }
-        SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR => {
-            // Do not treat inner loops' unlabeled `break`/`continue` as diverging the outer block.
-            false
-        }
+        SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR => false,
         _ => false,
     }
 }
@@ -483,7 +462,6 @@ fn format_string_captures_ident(raw: &str, ident: &str) -> bool {
             end += 1;
         }
         let inner = &bytes[start..end];
-        // 1. Leading captured argument identifier (allowing whitespace before `:` / `}` as rustc accepts `{buf :?}`).
         let mut p = 0;
         while p < inner.len() && inner[p].is_ascii_whitespace() {
             p += 1;
@@ -501,7 +479,6 @@ fn format_string_captures_ident(raw: &str, ident: &str) -> bool {
                 return true;
             }
         }
-        // 2. Width / precision parameter capture inside format spec (`{:width$}`, `{:.prec$}`).
         if let Some(colon) = inner.iter().position(|&b| b == b':') {
             let spec = &inner[colon + 1..];
             let mut k = 0;
@@ -548,16 +525,18 @@ pub(crate) fn match_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Option<(SyntaxN
 /// Flattens a left- or right-associative binary operator chain (`a && b && c`) into its operands.
 pub(crate) fn flatten_bin_op(expr: &SyntaxNode, op: SyntaxKind) -> Vec<SyntaxNode> {
     let mut out = Vec::new();
-    fn rec(node: &SyntaxNode, op: SyntaxKind, out: &mut Vec<SyntaxNode>) {
-        let stripped = strip_plain_parens(node);
-        if let Some((lhs, rhs)) = match_bin_op(&stripped, op) {
-            rec(&lhs, op, out);
-            rec(&rhs, op, out);
+    let mut stack = vec![(expr.clone(), 0usize)];
+    while let Some((node, depth)) = stack.pop() {
+        let stripped = strip_plain_parens(&node);
+        if depth < MAX_AST_DEPTH
+            && let Some((lhs, rhs)) = match_bin_op(&stripped, op)
+        {
+            stack.push((rhs, depth + 1));
+            stack.push((lhs, depth + 1));
         } else {
             out.push(stripped);
         }
     }
-    rec(expr, op, &mut out);
     out
 }
 
@@ -639,14 +618,8 @@ pub(crate) fn match_closure_1(expr: &SyntaxNode) -> Option<(String, SyntaxNode)>
 /// Matches a 1-argument call `callee(arg)` where `callee` matches `path_segs` (peeling parens).
 pub(crate) fn extract_call_1(expr: &SyntaxNode, path_segs: &[&str]) -> Option<SyntaxNode> {
     let (callee, args) = match_call(expr)?;
-    if args.len() != 1 {
-        return None;
-    }
-    if path_eq_segments(&callee, path_segs) {
-        Some(args.into_iter().next().unwrap())
-    } else {
-        None
-    }
+    let [only] = <[SyntaxNode; 1]>::try_from(args).ok()?;
+    path_eq_segments(&callee, path_segs).then_some(only)
 }
 
 /// Matches a 1-element tuple-struct or tuple-variant pattern `Variant(inner_pat)`
@@ -708,29 +681,56 @@ pub(crate) fn match_method_or_ufcs(
     None
 }
 
-/// Splits `src` at every top-level comma (respecting nested `(...)`, `[...]`, `{...}`, strings,
-/// comments, and Rust edition lexing), returning `(start, end)` byte ranges for each segment.
-/// A trailing whitespace-only segment after a final comma is omitted; empty interior segments
-/// (`a, , b`) are preserved.
-pub(crate) fn split_top_level_comma_spans(src: &str, edition: RustEdition) -> Vec<(usize, usize)> {
+fn visit_top_level_commas<B>(
+    src: &str,
+    edition: RustEdition,
+    mut on_comma: impl FnMut(Range<usize>) -> ControlFlow<B>,
+) -> Option<B> {
     let lexed = LexedBuffer::new(src, edition);
-    let mut out = Vec::new();
-    let mut depth: i32 = 0;
-    let mut seg_start = 0usize;
+    let mut depth = 0usize;
+    let mut turbofish_depth = 0usize;
     for i in 0..lexed.len() {
-        match lexed.kind(i) {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => {
-                depth = (depth - 1).max(0);
+        let kind = lexed.kind(i);
+        match kind {
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => {
+                depth += 1;
             }
-            SyntaxKind::COMMA if depth == 0 => {
-                let r = lexed.text_range(i);
-                out.push((seg_start, r.start));
-                seg_start = r.end;
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => {
+                depth = depth.saturating_sub(1);
+            }
+            _ if depth > 0 => {}
+            _ if turbofish_depth > 0 => match kind {
+                SyntaxKind::L_ANGLE => turbofish_depth += 1,
+                SyntaxKind::R_ANGLE => turbofish_depth -= 1,
+                SyntaxKind::SEMICOLON => turbofish_depth = 0,
+                _ => {}
+            },
+            SyntaxKind::L_ANGLE if lexed.is_turbofish_open(i, 0) => {
+                turbofish_depth = 1;
+            }
+            SyntaxKind::COMMA => {
+                if let ControlFlow::Break(val) = on_comma(lexed.text_range(i)) {
+                    return Some(val);
+                }
             }
             _ => {}
         }
     }
+    None
+}
+
+/// Splits `src` at every top-level comma (respecting nested `(...)`, `[...]`, `{...}`, turbofish
+/// `::<...>`, strings, comments, and Rust edition lexing), returning `(start, end)` byte ranges
+/// for each segment. A trailing whitespace-only segment after a final comma is omitted; empty
+/// interior segments (`a, , b`) are preserved.
+pub(crate) fn split_top_level_comma_spans(src: &str, edition: RustEdition) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut seg_start = 0usize;
+    let _ = visit_top_level_commas::<()>(src, edition, |range| {
+        out.push((seg_start, range.start));
+        seg_start = range.end;
+        ControlFlow::Continue(())
+    });
     if seg_start <= src.len() && !src[seg_start..].trim().is_empty() {
         out.push((seg_start, src.len()));
     }
@@ -738,27 +738,12 @@ pub(crate) fn split_top_level_comma_spans(src: &str, edition: RustEdition) -> Ve
 }
 
 /// Splits a raw macro token-tree argument slice at the first top-level comma (respecting
-/// nested `(...)`, `[...]`, `{...}`, strings, comments, and Rust edition lexing).
+/// nested `(...)`, `[...]`, `{...}`, turbofish `::<...>`, strings, comments, and Rust edition lexing).
 pub(crate) fn split_first_top_comma(src: &str, edition: RustEdition) -> (&str, Option<&str>) {
-    let lexed = LexedBuffer::new(src, edition);
-    let mut depth: i32 = 0;
-    for i in 0..lexed.len() {
-        let kind = lexed.kind(i);
-        match kind {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => {
-                depth = (depth - 1).max(0);
-            }
-            SyntaxKind::COMMA if depth == 0 => {
-                let range = lexed.text_range(i);
-                let head = &src[..range.start];
-                let tail = &src[range.end..];
-                return (head, Some(tail));
-            }
-            _ => {}
-        }
+    match visit_top_level_commas(src, edition, ControlFlow::Break) {
+        Some(range) => (&src[..range.start], Some(&src[range.end..])),
+        None => (src, None),
     }
-    (src, None)
 }
 
 /// Matches an early-return statement followed by a tail expression in a `STMT_LIST`:

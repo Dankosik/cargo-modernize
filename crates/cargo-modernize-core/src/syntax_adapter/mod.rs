@@ -24,8 +24,9 @@ mod tests;
 
 pub(crate) use green_builder::FragmentNodeCache;
 pub(crate) use green_view::{
-    GreenNodeView, call_expr_qualified_leaf_name_fast, macro_call_leaf_name_fast,
-    method_call_name_fast, pat_green_introduces_ident, scan_green_tree_summary,
+    GreenNodeView, call_expr_qualified_leaf_name_fast, collect_path_name_into,
+    macro_call_leaf_name_fast, method_call_name_fast, pat_green_introduces_ident,
+    scan_green_tree_summary,
 };
 pub(crate) use green_walk::{
     GreenDecision, for_each_fenced_doc_group_green_in_spans, walk_green_matching,
@@ -34,9 +35,103 @@ pub(crate) use green_walk::{
 #[cfg(test)]
 pub(crate) use parse::parse_source_file_with_summary;
 pub(crate) use parse::{
-    FragmentEntryPoint, FragmentFilter, LexedBuffer, SliceParseOutcome, lex_token_summary,
-    parse_snippet, parse_source_file, parse_source_file_lazy,
+    FragmentEntryPoint, FragmentFilter, LexedBuffer, LexedSource, SliceParseOutcome, parse_snippet,
+    parse_source_file, parse_source_file_lazy,
 };
+
+/// Fixed-inline stack with `Vec` overflow for zero-allocation common-case green-tree walks.
+pub(super) struct SmallStack<T, const N: usize> {
+    inline: [Option<T>; N],
+    inline_len: usize,
+    overflow: Vec<T>,
+}
+
+impl<T, const N: usize> SmallStack<T, N> {
+    #[inline]
+    pub(super) const fn new() -> Self {
+        Self {
+            inline: [const { None }; N],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, value: T) {
+        if self.inline_len < N {
+            self.inline[self.inline_len] = Some(value);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(value);
+        }
+    }
+
+    #[inline]
+    pub(super) fn pop(&mut self) -> Option<T> {
+        if let Some(value) = self.overflow.pop() {
+            return Some(value);
+        }
+        let idx = self.inline_len.checked_sub(1)?;
+        self.inline_len = idx;
+        self.inline[idx].take()
+    }
+
+    #[inline]
+    pub(super) fn last(&self) -> Option<&T> {
+        if let Some(value) = self.overflow.last() {
+            return Some(value);
+        }
+        let idx = self.inline_len.checked_sub(1)?;
+        self.inline[idx].as_ref()
+    }
+
+    #[inline]
+    pub(super) fn last_mut(&mut self) -> Option<&mut T> {
+        if let Some(value) = self.overflow.last_mut() {
+            return Some(value);
+        }
+        let idx = self.inline_len.checked_sub(1)?;
+        self.inline[idx].as_mut()
+    }
+}
+
+#[inline]
+pub(super) const fn is_matching_delim_pair(open: SyntaxKind, close: SyntaxKind) -> bool {
+    matches!(
+        (open, close),
+        (SyntaxKind::L_PAREN, SyntaxKind::R_PAREN)
+            | (SyntaxKind::L_BRACK, SyntaxKind::R_BRACK)
+            | (SyntaxKind::L_CURLY, SyntaxKind::R_CURLY)
+    )
+}
+
+/// Real inner byte range of a `TOKEN_TREE` strictly between its opening and closing delimiter tokens.
+pub(crate) fn token_tree_inner_range(tt: &SyntaxNode) -> Option<Range<usize>> {
+    let first = tt.first_token()?;
+    let last = tt.last_token()?;
+    if !is_matching_delim_pair(first.kind(), last.kind()) {
+        return None;
+    }
+    let start = usize::from(first.text_range().end());
+    let end = usize::from(last.text_range().start());
+    (start <= end).then_some(start..end)
+}
+
+/// Returns `true` when `block` carries a block modifier (`unsafe`, `async`, `const`, `try`, `gen`)
+/// or a block `'label:`.
+pub(crate) fn block_expr_has_modifier_or_label(block: &SyntaxNode) -> bool {
+    block.children_with_tokens().any(|el| {
+        matches!(
+            el.kind(),
+            SyntaxKind::UNSAFE_KW
+                | SyntaxKind::ASYNC_KW
+                | SyntaxKind::CONST_KW
+                | SyntaxKind::TRY_KW
+                | SyntaxKind::GEN_KW
+                | SyntaxKind::LABEL
+        )
+    })
+}
 
 /// Shared bitmask constants for zero-red-node green prefilters (`GreenNodeView::*_green_mask`).
 pub(crate) mod green_masks {
@@ -476,7 +571,6 @@ pub(crate) fn parse_int_literal_node(node: &SyntaxNode) -> Option<ParsedIntLiter
         _ => "",
     };
     let suffix = (!suffix_str.is_empty()).then(|| suffix_str.to_string());
-    // Reject unsigned suffixes under unary `-` (`-1u32` is invalid in Rust).
     if is_neg && suffix.as_deref().is_some_and(|s| s.starts_with('u')) {
         return None;
     }
@@ -598,45 +692,61 @@ pub(crate) fn non_noise_tokens(node: &SyntaxNode) -> impl Iterator<Item = Syntax
         .filter(|t| !is_noise_kind(t.kind()))
 }
 
-/// Plain single-expression block `{ expr }` with no attributes, comments, labels, or
-/// `unsafe`/`async`/`const`/`try`/`gen` modifiers.
-pub(crate) fn plain_single_tail_expr(block: &SyntaxNode) -> Option<SyntaxNode> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlockCommentPolicy {
+    RejectComments,
+    AllowComments,
+}
+
+pub(super) fn plain_block_stmt_list_with(
+    block: &SyntaxNode,
+    comments: BlockCommentPolicy,
+) -> Option<SyntaxNode> {
     if block.kind() != SyntaxKind::BLOCK_EXPR {
         return None;
     }
+    let reject_comments = comments == BlockCommentPolicy::RejectComments;
+    let mut stmt_list: Option<SyntaxNode> = None;
     for el in block.children_with_tokens() {
         match el {
-            NodeOrToken::Token(ref t) => {
-                if is_comment_token_kind(t.kind()) || !t.kind().is_trivia() {
+            NodeOrToken::Token(t) => {
+                if !t.kind().is_trivia() || (reject_comments && is_comment_token_kind(t.kind())) {
                     return None;
                 }
             }
-            NodeOrToken::Node(ref n) => {
-                if n.kind() != SyntaxKind::STMT_LIST {
+            NodeOrToken::Node(n) => {
+                if n.kind() != SyntaxKind::STMT_LIST || stmt_list.is_some() {
                     return None;
                 }
+                stmt_list = Some(n);
             }
         }
     }
-    let stmt_list = block
-        .children()
-        .find(|c| c.kind() == SyntaxKind::STMT_LIST)?;
-    let has_direct_comment_or_attr = stmt_list.children_with_tokens().any(|el| match el {
-        NodeOrToken::Token(t) => is_comment_token_kind(t.kind()),
+    let stmt_list = stmt_list?;
+    let has_disallowed_child = stmt_list.children_with_tokens().any(|el| match el {
+        NodeOrToken::Token(t) => reject_comments && is_comment_token_kind(t.kind()),
         NodeOrToken::Node(n) => n.kind() == SyntaxKind::ATTR,
     });
-    if has_direct_comment_or_attr {
-        return None;
-    }
+    (!has_disallowed_child).then_some(stmt_list)
+}
+
+pub(super) fn single_tail_expr_in_stmt_list(stmt_list: &SyntaxNode) -> Option<SyntaxNode> {
     let mut children = stmt_list.children();
     let only = children.next()?;
-    if children.next().is_some() || !ast::Expr::can_cast(only.kind()) {
-        return None;
-    }
-    if only.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+    if children.next().is_some()
+        || !ast::Expr::can_cast(only.kind())
+        || only.children().any(|c| c.kind() == SyntaxKind::ATTR)
+    {
         return None;
     }
     Some(only)
+}
+
+/// Plain single-expression block `{ expr }` with no attributes, comments, labels, or
+/// `unsafe`/`async`/`const`/`try`/`gen` modifiers.
+pub(crate) fn plain_single_tail_expr(block: &SyntaxNode) -> Option<SyntaxNode> {
+    let stmt_list = plain_block_stmt_list_with(block, BlockCommentPolicy::RejectComments)?;
+    single_tail_expr_in_stmt_list(&stmt_list)
 }
 
 /// Returns `true` if `node` (peeling outer parentheses) sits directly beneath `&expr` or `&mut expr`.

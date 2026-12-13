@@ -1,8 +1,9 @@
 use cargo_modernize_core::{
-    Applicability, CatalogBundle, CompiledRule, FileContext, RustEdition, RustMinorVersion,
-    scan_file_default,
+    Applicability, CatalogBundle, CompiledRule, Confidence, FileContext, RustEdition,
+    RustMinorVersion, scan_file_default,
 };
 use proptest::prelude::*;
+use std::sync::Arc;
 
 fn builtin_rules_subset(ids: &[&str]) -> Vec<CompiledRule> {
     let cat = CatalogBundle::builtin().expect("builtin catalog");
@@ -77,7 +78,6 @@ proptest! {
         let out_crlf = scan_file_default(&crlf_src, &ctx, &rules);
         let out_bom_crlf = scan_file_default(&bom_crlf_src, &ctx, &rules);
 
-        // Expect 4 findings: 1 in doctest, 1 inside `assert_eq!`, 1 `map_or`, 1 tail `Duration::from_secs`.
         prop_assert_eq!(out_lf.findings.len(), 4);
         prop_assert_eq!(out_bom_lf.findings.len(), out_lf.findings.len());
         prop_assert_eq!(out_crlf.findings.len(), out_lf.findings.len());
@@ -89,7 +89,6 @@ proptest! {
             let f_crlf = &out_crlf.findings[i];
             let f_bom_crlf = &out_bom_crlf.findings[i];
 
-            // BOM shifts disk byte offsets by exact `+3` without changing matched slices or line/column.
             prop_assert_eq!(&f_bom.rule_id, &f_lf.rule_id);
             prop_assert_eq!(f_bom.byte_range.start, f_lf.byte_range.start + 3);
             prop_assert_eq!(f_bom.byte_range.end, f_lf.byte_range.end + 3);
@@ -104,7 +103,6 @@ proptest! {
                 &lf_src[f_lf.byte_range.clone()]
             );
 
-            // CRLF preserves rule_id, 1-based line, and 1-based Unicode scalar column (excluding `\r`).
             prop_assert_eq!(&f_crlf.rule_id, &f_lf.rule_id);
             prop_assert_eq!(
                 (f_crlf.start.line, f_crlf.start.column, f_crlf.end.line, f_crlf.end.column),
@@ -115,7 +113,6 @@ proptest! {
                 &lf_src[f_lf.byte_range.clone()]
             );
 
-            // BOM + CRLF composes both invariants cleanly.
             prop_assert_eq!(f_bom_crlf.byte_range.start, f_crlf.byte_range.start + 3);
             prop_assert_eq!(f_bom_crlf.byte_range.end, f_crlf.byte_range.end + 3);
             prop_assert_eq!(
@@ -177,7 +174,6 @@ proptest! {
         prop_assert_eq!(out.findings.len(), 1);
         prop_assert_eq!(out.findings[0].rule_id.as_str(), "option-is-none-or");
 
-        // Attributed or `unsafe` blocks around `true` MUST NOT collapse to literal `true`!
         let src_neg = r#"
 fn f(opt: Option<i32>) -> bool {
     let a = opt.map_or({ #[allow(unused)] true }, |x| x > 1);
@@ -205,7 +201,6 @@ fn f(opt: Option<i32>) -> bool {
         prop_assert!(out_pos.findings[0].via_ufcs);
         prop_assert_eq!(out_pos.findings[0].applicability, Some(Applicability::MaybeIncorrect));
 
-        // Snake-case module path `helper_mod::map(...)` MUST NOT be treated as UFCS!
         let neg_src = format!(
             "mod helper_mod {{ pub fn map(_o: Option<i32>, _f: impl FnOnce(i32) -> bool) -> Option<bool> {{ None }} }}\nfn f(opt: Option<i32>) -> bool {{\n    helper_mod::map(opt, |x| x > {thresh}).unwrap_or(true)\n}}\n"
         );
@@ -233,13 +228,11 @@ fn f(opt: Option<i32>) -> bool {
         prop_assert_eq!(out.findings.len(), 1);
         prop_assert_eq!(out.findings[0].rule_id.as_str(), "task-ready");
 
-        // Guarded arms and `_` wildcard arms MUST NOT match `task-ready`!
         let neg_match = format!(
             "use core::task::Poll;\nfn f(p: Poll<i32>, flag: bool) -> Poll<i32> {{\n    let _a = match p {{ _ => return Poll::Pending, Poll::Ready(v) => v }};\n    let _b = match p {{ Poll::Pending if flag => return Poll::Pending, Poll::Ready(v) => v, Poll::Pending => {thresh} }};\n    Poll::Pending\n}}\n"
         );
         prop_assert_eq!(scan_file_default(&neg_match, &ctx, &rules).findings.len(), 0);
 
-        // Callable-tail `return`-pair matches in `fn` and closure tails, NEVER mid-block or when attributed!
         let ret_pos = format!(
             "fn check(c: bool) -> Result<(), i32> {{\n    let _cl = |flag: bool| -> Result<(), i32> {{\n        if flag {{ return Err({thresh}); }}\n        Ok(())\n    }};\n    if c {{ return Err({thresh}); }}\n    Ok(())\n}}\n"
         );
@@ -294,6 +287,104 @@ fn f(opt: Option<i32>) -> bool {
             prop_assert!(src.is_char_boundary(f.byte_range.end));
         }
     }
+
+    #[test]
+    fn prop_non_transitive_and_mutual_supersedes_never_panic_and_are_permutation_invariant(
+        extra_specs in prop::collection::vec(
+            (60u32..95u32, any::<bool>(), prop::collection::vec(0usize..12usize, 0..3)),
+            3..24,
+        ),
+        rotate_by in 0usize..32usize,
+    ) {
+        let base = builtin_rules_subset(&["duration-units"]).remove(0);
+        let ctx = test_ctx();
+        let src = "use std::time::Duration;\npub fn demo() -> Duration { Duration::from_secs(120) }\n";
+
+        let make_rule = |id: &str, minor: u32, exact: bool, supersedes: Vec<String>| -> CompiledRule {
+            let mut meta = (*base.meta).clone();
+            meta.id = id.to_string();
+            meta.aliases.clear();
+            meta.since = RustMinorVersion::new(1, minor);
+            meta.confidence = if exact { Confidence::Exact } else { Confidence::Check };
+            meta.supersedes = supersedes;
+            CompiledRule {
+                meta: Arc::new(meta),
+                spec: base.spec,
+            }
+        };
+
+        let mut rules = vec![
+            make_rule("synth-a", 65, true, vec!["synth-c".to_string()]),
+            make_rule("synth-b", 75, true, vec![]),
+            make_rule("synth-c", 85, true, vec![]),
+            make_rule("synth-m0", 70, true, vec!["synth-m1".to_string()]),
+            make_rule("synth-m1", 80, true, vec!["synth-m0".to_string()]),
+        ];
+        for (idx, (minor, exact, sup_idxs)) in extra_specs.into_iter().enumerate() {
+            let id = format!("synth-x{idx:02}");
+            let sups = sup_idxs
+                .into_iter()
+                .map(|s| match s {
+                    0 => "synth-a".to_string(),
+                    1 => "synth-b".to_string(),
+                    2 => "synth-c".to_string(),
+                    3 => "synth-m0".to_string(),
+                    4 => "synth-m1".to_string(),
+                    other => format!("synth-x{:02}", other - 5),
+                })
+                .collect();
+            rules.push(make_rule(&id, minor, exact, sups));
+        }
+
+        let out_fwd = scan_file_default(src, &ctx, &rules);
+        let mut permuted = rules;
+        let shift = rotate_by % permuted.len();
+        permuted.rotate_left(shift);
+        permuted.reverse();
+        let out_perm = scan_file_default(src, &ctx, &permuted);
+
+        prop_assert_eq!(out_fwd.findings.len(), 1);
+        prop_assert_eq!(out_perm.findings.len(), 1);
+        prop_assert_eq!(&out_fwd.findings[0].rule_id, &out_perm.findings[0].rule_id);
+        prop_assert_eq!(&out_fwd.findings[0].byte_range, &out_perm.findings[0].byte_range);
+    }
+}
+
+#[test]
+fn asymmetric_supersedes_still_beats_higher_since_while_mutual_falls_back_to_priority() {
+    let base = builtin_rules_subset(&["duration-units"]).remove(0);
+    let ctx = test_ctx();
+    let src = "use std::time::Duration;\npub fn demo() -> Duration { Duration::from_secs(120) }\n";
+
+    let mut low = (*base.meta).clone();
+    low.id = "synth-low".to_string();
+    low.aliases.clear();
+    low.since = RustMinorVersion::new(1, 60);
+    low.confidence = Confidence::Check;
+    low.supersedes = vec!["synth-high".to_string()];
+
+    let mut high = (*base.meta).clone();
+    high.id = "synth-high".to_string();
+    high.aliases.clear();
+    high.since = RustMinorVersion::new(1, 95);
+    high.confidence = Confidence::Exact;
+    high.supersedes = vec![];
+
+    let r_low = CompiledRule {
+        meta: Arc::new(low),
+        spec: base.spec,
+    };
+    let r_high = CompiledRule {
+        meta: Arc::new(high),
+        spec: base.spec,
+    };
+
+    let out1 = scan_file_default(src, &ctx, &[r_low.clone(), r_high.clone()]);
+    let out2 = scan_file_default(src, &ctx, &[r_high, r_low]);
+    assert_eq!(out1.findings.len(), 1);
+    assert_eq!(out1.findings[0].rule_id, "synth-low");
+    assert_eq!(out2.findings.len(), 1);
+    assert_eq!(out2.findings[0].rule_id, "synth-low");
 }
 
 #[test]
