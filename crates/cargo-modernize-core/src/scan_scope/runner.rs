@@ -1,5 +1,5 @@
 //! Parallel Rust AST execution (16 MiB worker pool with silent `catch_unwind`),
-//! `@generated` detection, and `Cargo.toml` / text rule runners.
+//! `@generated` detection, unified finding assembly, and panic-isolated `Cargo.toml`/text runners.
 
 use super::discovery::{PlannedManifestFile, PlannedRustFile, PlannedTextFile};
 use super::{
@@ -15,12 +15,17 @@ use crate::filters::{
 use crate::fingerprint::FingerprintV1;
 use crate::fs_util::{BoundedReadError, MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
-use crate::manifest_rules::{ManifestRuleSpec, TargetManifestInput, scan_manifest_toml_dual};
+use crate::manifest_rules::{
+    ManifestRuleSpec, TargetManifestInput, scan_manifest_toml_dual_checked,
+};
 use crate::path_util::normalize_rel_path_unix;
-use crate::rule::{CompiledRule, SemverImpact};
+use crate::rule::{
+    Applicability, BehaviorSpec, ClippyLintSpec, CompiledRule, Confidence, RuleDefault, RuleStatus,
+    SemverImpact, VerifiedBy,
+};
 use crate::scope::ModuleScopeSummary;
 use crate::scope_cache::{ParentAttachment, WorkspaceScopeCache};
-use crate::syntax_adapter::{LineIndex, RustEdition};
+use crate::syntax_adapter::{LineCol, LineIndex, RustEdition};
 use crate::text_rules::{CompiledTextRule, TextFinding, scan_text_file_with_index};
 use crate::workspace::WorkspaceModel;
 use rayon::prelude::*;
@@ -44,6 +49,7 @@ pub(super) struct ScannedRustDone {
 pub(super) enum RustTaskResult {
     SkippedLarge { rel_path: String },
     SkippedNonUtf8,
+    ReadFailed { rel_path: String, reason: String },
     SkippedGenerated,
     Panicked { rel_path: String, reason: String },
     Scanned(Box<ScannedRustDone>),
@@ -51,37 +57,56 @@ pub(super) enum RustTaskResult {
 
 pub(super) struct LazyWorkerPool {
     pool: Option<rayon::ThreadPool>,
+    workers: usize,
 }
 
 impl LazyWorkerPool {
     pub(super) const fn new() -> Self {
-        Self { pool: None }
+        Self {
+            pool: None,
+            workers: 0,
+        }
     }
 
     pub(super) fn get_or_init(
         &mut self,
-        max_workers: usize,
+        desired_workers: usize,
     ) -> Result<&rayon::ThreadPool, crate::error::ModernizeError> {
-        if self.pool.is_none() {
-            self.pool = Some(build_worker_pool(max_workers)?);
-        }
-        Ok(self.pool.as_ref().expect("worker pool initialized"))
+        let target = target_worker_count(desired_workers);
+        let pool = match self.pool.take() {
+            Some(existing) if target <= self.workers => existing,
+            prev => match build_worker_pool(target) {
+                Ok(built) => {
+                    self.workers = target;
+                    built
+                }
+                Err(err) => {
+                    self.pool = prev;
+                    return Err(err);
+                }
+            },
+        };
+        Ok(self.pool.insert(pool))
     }
 
-    pub(super) fn as_ref(&self) -> Option<&rayon::ThreadPool> {
-        self.pool.as_ref()
+    #[cfg(test)]
+    pub(super) const fn worker_count(&self) -> usize {
+        self.workers
     }
+}
+
+fn target_worker_count(max_workers: usize) -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .min(max_workers.max(1))
+        .max(1)
 }
 
 pub(super) fn build_worker_pool(
     max_workers: usize,
 ) -> Result<rayon::ThreadPool, crate::error::ModernizeError> {
-    let worker_count = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
-        .min(max_workers.max(1))
-        .max(1);
-
+    let worker_count = target_worker_count(max_workers);
     rayon::ThreadPoolBuilder::new()
         .num_threads(worker_count)
         .stack_size(WORKER_STACK_BYTES)
@@ -94,14 +119,141 @@ pub(super) fn build_worker_pool(
         })
 }
 
-fn run_in_pool<R: Send>(
-    shared_pool: Option<&rayon::ThreadPool>,
-    work_len: usize,
-    f: impl FnOnce() -> R + Send,
-) -> Result<R, crate::error::ModernizeError> {
-    match shared_pool {
-        Some(p) => Ok(p.install(f)),
-        None => Ok(build_worker_pool(work_len)?.install(f)),
+#[derive(Clone, Copy)]
+struct FindingTargetRef<'a> {
+    package_id: Option<&'a str>,
+    package_name: &'a str,
+    manifest_path: &'a Path,
+    target_name: Option<&'a str>,
+    target_kind: Option<TargetKind>,
+    target_src_path: Option<&'a Path>,
+    target_edition: Option<RustEdition>,
+    disk_path: &'a Path,
+    rel_path: &'a str,
+    pkg_rel_unix: &'a str,
+    msrv_reliable: bool,
+}
+
+struct FindingDraft {
+    track: RuleTrack,
+    rule_id: String,
+    rule_aliases: Vec<String>,
+    since: RustMinorVersion,
+    confidence: Confidence,
+    status: RuleStatus,
+    default: RuleDefault,
+    message: String,
+    keep_when: Option<String>,
+    check_condition: Option<String>,
+    verified_by: Option<VerifiedBy>,
+    behavior: BehaviorSpec,
+    semver: SemverImpact,
+    semver_position: SemverPosition,
+    cfg_guarded: bool,
+    origin: FindingOrigin,
+    applicability: Option<Applicability>,
+    suggested_replacement: Option<String>,
+    byte_range: Range<usize>,
+    start: LineCol,
+    end: LineCol,
+    scope_chain: String,
+    structural_sketch: String,
+    clippy_lints: Vec<ClippyLintSpec>,
+    allowed_clippy_lints: BTreeSet<String>,
+    enclosing_anchor_lines: Vec<usize>,
+}
+
+struct FindingAssembler<'a> {
+    raw_text: &'a str,
+    line_index: &'a LineIndex,
+    target: FindingTargetRef<'a>,
+    ordinals: FxHashMap<(String, String, String), u32>,
+}
+
+impl<'a> FindingAssembler<'a> {
+    fn new(raw_text: &'a str, line_index: &'a LineIndex, target: FindingTargetRef<'a>) -> Self {
+        Self {
+            raw_text,
+            line_index,
+            target,
+            ordinals: FxHashMap::default(),
+        }
+    }
+
+    fn build(&mut self, draft: FindingDraft) -> WorkspaceFinding {
+        let ord_key = (
+            draft.rule_id.clone(),
+            draft.scope_chain.clone(),
+            draft.structural_sketch.clone(),
+        );
+        let local_ordinal = *self
+            .ordinals
+            .entry(ord_key)
+            .and_modify(|c| *c += 1)
+            .or_insert(0);
+
+        let fingerprint = FingerprintV1::compute(
+            &draft.rule_id,
+            self.target.package_name,
+            self.target.pkg_rel_unix,
+            &draft.scope_chain,
+            &draft.structural_sketch,
+            local_ordinal,
+        );
+        let matched_text = self
+            .raw_text
+            .get(draft.byte_range.clone())
+            .unwrap_or_default()
+            .to_string();
+        let context_lines = extract_span_lines_with_index(
+            self.raw_text,
+            self.line_index,
+            draft.start.line,
+            draft.end.line,
+        );
+
+        WorkspaceFinding {
+            track: draft.track,
+            fingerprint,
+            rule_id: draft.rule_id,
+            rule_aliases: draft.rule_aliases,
+            since: draft.since,
+            confidence: draft.confidence,
+            status: draft.status,
+            default: draft.default,
+            message: draft.message,
+            keep_when: draft.keep_when,
+            check_condition: draft.check_condition,
+            verified_by: draft.verified_by,
+            behavior: draft.behavior,
+            semver: draft.semver,
+            semver_position: draft.semver_position,
+            cfg_guarded: draft.cfg_guarded,
+            origin: draft.origin,
+            applicability: draft.applicability,
+            suggested_replacement: draft.suggested_replacement,
+            package_id: self.target.package_id.map(str::to_string),
+            package_name: self.target.package_name.to_string(),
+            manifest_path: self.target.manifest_path.to_path_buf(),
+            target_name: self.target.target_name.map(str::to_string),
+            target_kind: self.target.target_kind,
+            target_src_path: self.target.target_src_path.map(Path::to_path_buf),
+            target_edition: self.target.target_edition,
+            disk_path: self.target.disk_path.to_path_buf(),
+            rel_path: self.target.rel_path.to_string(),
+            pkg_rel_path: self.target.pkg_rel_unix.to_string(),
+            byte_range: draft.byte_range,
+            start: draft.start,
+            end: draft.end,
+            matched_text,
+            context_lines,
+            scope_chain: draft.scope_chain,
+            structural_sketch: draft.structural_sketch,
+            clippy_lints: draft.clippy_lints,
+            allowed_clippy_lints: draft.allowed_clippy_lints,
+            enclosing_anchor_lines: draft.enclosing_anchor_lines,
+            msrv_reliable: self.target.msrv_reliable,
+        }
     }
 }
 
@@ -119,13 +271,13 @@ pub(super) fn run_parallel_rust_scans(
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
     scope_cache: &Arc<WorkspaceScopeCache>,
-    shared_pool: Option<&rayon::ThreadPool>,
+    shared_pool: &mut LazyWorkerPool,
+    pool_work_hint: usize,
 ) -> Result<Vec<RustTaskResult>, crate::error::ModernizeError> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Pre-partition AST and `.rs` text rules ONCE per distinct package directory instead of per file.
     let rs_text_candidates: Vec<&CompiledTextRule> = all_text_rules
         .iter()
         .filter(|r| r.can_match_rs_path())
@@ -178,7 +330,9 @@ pub(super) fn run_parallel_rust_scans(
 
     let has_config_keeps = config.has_keep_rules();
     let empty_partition = PkgRulePartition::default();
-    run_in_pool(shared_pool, files.len(), || {
+    let desired_workers = pool_work_hint.max(files.len());
+    let pool = shared_pool.get_or_init(desired_workers)?;
+    Ok(pool.install(|| {
         files
             .into_par_iter()
             .map(|planned| {
@@ -188,7 +342,7 @@ pub(super) fn run_parallel_rust_scans(
                 execute_single_rust_file(planned, pkg_rules, has_config_keeps, scope_cache.as_ref())
             })
             .collect()
-    })
+    }))
 }
 
 fn execute_single_rust_file(
@@ -197,10 +351,6 @@ fn execute_single_rust_file(
     has_config_keeps: bool,
     scope_cache: &WorkspaceScopeCache,
 ) -> RustTaskResult {
-    let active_rules = pkg_rules.active_ast.as_slice();
-    let off_rules = pkg_rules.off_ast.as_slice();
-    let rs_text_active = pkg_rules.rs_text_active.as_slice();
-    let rs_text_off = pkg_rules.rs_text_off.as_slice();
     if planned.known_generated {
         return RustTaskResult::SkippedGenerated;
     }
@@ -212,22 +362,43 @@ fn execute_single_rust_file(
                 rel_path: planned.rel_path,
             };
         }
-        Err(
-            BoundedReadError::Io(_) | BoundedReadError::NonUtf8 | BoundedReadError::NotRegularFile,
-        ) => {
-            return RustTaskResult::SkippedNonUtf8;
+        Err(BoundedReadError::NonUtf8) => return RustTaskResult::SkippedNonUtf8,
+        Err(err @ (BoundedReadError::Io(_) | BoundedReadError::NotRegularFile)) => {
+            return RustTaskResult::ReadFailed {
+                rel_path: planned.rel_path,
+                reason: err.to_string(),
+            };
         }
     };
     let raw_text: &str = raw_owned.as_str();
 
-    // Check `@generated` / `DO NOT EDIT` / `rust-bindgen` in the first 30 lines after stripping UTF-8 BOM.
     if has_generated_marker_in_first_30_lines(raw_text) {
         return RustTaskResult::SkippedGenerated;
     }
 
-    // Only extract string-literal disk byte ranges when inline `cargo-modernize:` directives exist
-    // or an MSRV/edition-eligible `.rs` text rule regex actually matches somewhere in `raw_text`
-    // (skips GlobSet + regex + Vec allocation on 99.9% of `.rs` files).
+    let rel_path_for_panic = planned.rel_path.clone();
+    match run_with_silent_catch_unwind(|| {
+        execute_single_rust_file_inner(planned, raw_text, pkg_rules, has_config_keeps, scope_cache)
+    }) {
+        Ok(done) => RustTaskResult::Scanned(Box::new(done)),
+        Err(reason) => RustTaskResult::Panicked {
+            rel_path: rel_path_for_panic,
+            reason,
+        },
+    }
+}
+
+fn execute_single_rust_file_inner(
+    planned: PlannedRustFile,
+    raw_text: &str,
+    pkg_rules: &PkgRulePartition<'_>,
+    has_config_keeps: bool,
+    scope_cache: &WorkspaceScopeCache,
+) -> ScannedRustDone {
+    let active_rules = pkg_rules.active_ast.as_slice();
+    let off_rules = pkg_rules.off_ast.as_slice();
+    let rs_text_active = pkg_rules.rs_text_active.as_slice();
+    let rs_text_off = pkg_rules.rs_text_off.as_slice();
     let has_inline_keep_marker = raw_text.contains("cargo-modernize:");
     let any_text_rule_hit = rs_text_active.iter().chain(rs_text_off.iter()).any(|r| {
         planned.file_ctx.msrv >= r.spec.since
@@ -239,46 +410,27 @@ fn execute_single_rust_file(
     });
     let collect_string_ranges = has_inline_keep_marker || any_text_rule_hit;
 
-    let scan_outcome = run_with_silent_catch_unwind(|| {
-        let dual = scan_file_dual(
-            raw_text,
-            &planned.file_ctx,
-            active_rules,
-            off_rules,
-            scope_cache,
-            ScanFileOptions { eager_stats: false },
-            collect_string_ranges,
-        );
-        if let Some(scope) = dual.file_scope
-            && scope_cache.should_cache_scope(&planned.file_ctx.display_path)
-        {
-            scope_cache.seed_file_root_scope(&planned.file_ctx.display_path, scope);
-        }
-        let off_counts: BTreeMap<String, usize> = dual.off_by_default_hits.into_iter().collect();
-        (
-            dual.active_findings,
-            dual.stats,
-            off_counts,
-            dual.string_literal_disk_ranges,
-            dual.line_index,
-        )
-    });
+    let dual = scan_file_dual(
+        raw_text,
+        &planned.file_ctx,
+        active_rules,
+        off_rules,
+        scope_cache,
+        ScanFileOptions { eager_stats: false },
+        collect_string_ranges,
+    );
+    if let Some(scope) = dual.file_scope
+        && scope_cache.should_cache_scope(&planned.file_ctx.display_path)
+    {
+        scope_cache.seed_file_root_scope(&planned.file_ctx.display_path, scope);
+    }
 
-    let (
-        active_findings,
-        file_stats,
-        mut off_by_default_counts,
-        string_literal_disk_ranges,
-        mut line_index_opt,
-    ) = match scan_outcome {
-        Ok(res) => res,
-        Err(reason) => {
-            return RustTaskResult::Panicked {
-                rel_path: planned.rel_path,
-                reason,
-            };
-        }
-    };
+    let active_findings = dual.active_findings;
+    let file_stats = dual.stats;
+    let mut off_by_default_counts: BTreeMap<String, usize> =
+        dual.off_by_default_hits.into_iter().collect();
+    let string_literal_disk_ranges = dual.string_literal_disk_ranges;
+    let mut line_index_opt = dual.line_index;
 
     let inline_keeps = if has_inline_keep_marker {
         extract_file_inline_keeps_excluding(
@@ -326,41 +478,30 @@ fn execute_single_rust_file(
     } else {
         normalize_rel_path_unix(&planned.pkg_rel_path)
     };
-    let mut ordinal_counters: FxHashMap<(String, String, String), u32> = FxHashMap::default();
     let mut findings = Vec::with_capacity(active_findings.len());
 
     if !active_findings.is_empty() {
         let line_index = line_index_opt.get_or_insert_with(|| LineIndex::new(raw_text));
+        let mut assembler = FindingAssembler::new(
+            raw_text,
+            line_index,
+            FindingTargetRef {
+                package_id: Some(planned.package_id.as_str()),
+                package_name: &planned.package_name,
+                manifest_path: &planned.manifest_path,
+                target_name: Some(planned.primary_target_name.as_str()),
+                target_kind: Some(planned.primary_target_kind),
+                target_src_path: Some(planned.primary_target_src_path.as_path()),
+                target_edition: Some(planned.file_ctx.edition),
+                disk_path: &planned.disk_path,
+                rel_path: &planned.rel_path,
+                pkg_rel_unix: &pkg_rel_unix,
+                msrv_reliable: planned.file_ctx.is_msrv_reliable,
+            },
+        );
         for f in active_findings {
-            let ord_key = (
-                f.rule_id.clone(),
-                f.scope_chain.clone(),
-                f.structural_sketch.clone(),
-            );
-            let local_ordinal = *ordinal_counters
-                .entry(ord_key)
-                .and_modify(|c| *c += 1)
-                .or_insert(0);
-
-            let fp = FingerprintV1::compute(
-                &f.rule_id,
-                &planned.package_name,
-                &pkg_rel_unix,
-                &f.scope_chain,
-                &f.structural_sketch,
-                local_ordinal,
-            );
-
-            let matched_text = raw_text
-                .get(f.byte_range.clone())
-                .unwrap_or_default()
-                .to_string();
-            let context_lines =
-                extract_span_lines_with_index(raw_text, line_index, f.start.line, f.end.line);
-
-            findings.push(WorkspaceFinding {
+            findings.push(assembler.build(FindingDraft {
                 track: RuleTrack::Ast,
-                fingerprint: fp,
                 rule_id: f.rule_id,
                 rule_aliases: f.rule_aliases,
                 since: f.since,
@@ -378,33 +519,18 @@ fn execute_single_rust_file(
                 origin: f.origin,
                 applicability: f.applicability,
                 suggested_replacement: f.suggested_replacement,
-                package_id: Some(planned.package_id.clone()),
-                package_name: planned.package_name.clone(),
-                manifest_path: planned.manifest_path.clone(),
-                target_name: Some(planned.primary_target_name.clone()),
-                target_kind: Some(planned.primary_target_kind),
-                target_src_path: Some(planned.primary_target_src_path.clone()),
-                target_edition: Some(planned.file_ctx.edition),
-                disk_path: planned.disk_path.clone(),
-                rel_path: planned.rel_path.clone(),
-                pkg_rel_path: pkg_rel_unix.clone(),
                 byte_range: f.byte_range,
                 start: f.start,
                 end: f.end,
-                matched_text,
-                context_lines,
                 scope_chain: f.scope_chain,
                 structural_sketch: f.structural_sketch,
                 clippy_lints: f.clippy_lints,
                 allowed_clippy_lints: f.allowed_clippy_lints,
                 enclosing_anchor_lines: f.enclosing_anchor_lines,
-                msrv_reliable: planned.file_ctx.is_msrv_reliable,
-            });
+            }));
         }
     }
 
-    // Run `text-rules.toml` across attached `.rs` files inside the worker only when a regex matched
-    // or `need_scanned_rules` requires recording scanned text rule IDs.
     if (!rs_text_active.is_empty() || !rs_text_off.is_empty())
         && (any_text_rule_hit || need_scanned_rules)
     {
@@ -423,20 +549,24 @@ fn execute_single_rust_file(
             effective_edition: Some(planned.file_ctx.edition),
         };
         evaluate_text_rules_into_worker(
-            &meta,
-            raw_text,
-            &mut line_index_opt,
-            Some(&string_literal_disk_ranges),
-            rs_text_active,
-            rs_text_off,
-            need_scanned_rules,
-            &mut findings,
-            &mut off_by_default_counts,
-            &mut scanned_rules,
+            &TextEvalRequest {
+                meta: &meta,
+                raw_text,
+                restrict_to_ranges: Some(&string_literal_disk_ranges),
+                active_rules: rs_text_active,
+                off_rules: rs_text_off,
+                need_scanned_rules,
+            },
+            &mut TextEvalSink {
+                line_index: &mut line_index_opt,
+                findings: &mut findings,
+                off_counts: &mut off_by_default_counts,
+                scanned_rules: &mut scanned_rules,
+            },
         );
     }
 
-    RustTaskResult::Scanned(Box::new(ScannedRustDone {
+    ScannedRustDone {
         rel_path: planned.rel_path,
         manifest_path: if planned.is_crate_root {
             planned.manifest_path
@@ -453,7 +583,7 @@ fn execute_single_rust_file(
         },
         scanned_rules,
         inline_keeps,
-    }))
+    }
 }
 
 #[inline]
@@ -478,8 +608,7 @@ fn contains_ascii_ignore_case(haystack: &str, needle_lower: &[u8]) -> bool {
 }
 
 /// Checks the first 30 lines (after stripping UTF-8 BOM) for comment-level `@generated`,
-/// `DO NOT EDIT`, or `generated by rust-bindgen` markers while ignoring inline-code mentions
-/// (such as `` `@generated` `` in documentation or `"@generated"` string literals).
+/// `DO NOT EDIT`, or `generated by rust-bindgen` markers while ignoring inline-code mentions.
 pub(crate) fn has_generated_marker_in_first_30_lines(raw_text: &str) -> bool {
     for line in strip_utf8_bom(raw_text).lines().take(30) {
         let trimmed = line.trim_start();
@@ -516,10 +645,6 @@ fn contains_unquoted_marker(haystack: &str, needle: &str) -> bool {
     }
     false
 }
-
-// ============================================================================
-// Manifest (`Cargo.toml`) & Text Rule Execution
-// ============================================================================
 
 pub(super) struct ScanAccumulator {
     pub(super) stats: WorkspaceScanStats,
@@ -567,6 +692,22 @@ pub(super) struct TextTargetMeta<'a> {
     pub(super) effective_edition: Option<RustEdition>,
 }
 
+struct TextEvalRequest<'a> {
+    meta: &'a TextTargetMeta<'a>,
+    raw_text: &'a str,
+    restrict_to_ranges: Option<&'a [Range<usize>]>,
+    active_rules: &'a [&'a CompiledTextRule],
+    off_rules: &'a [&'a CompiledTextRule],
+    need_scanned_rules: bool,
+}
+
+struct TextEvalSink<'a> {
+    line_index: &'a mut Option<LineIndex>,
+    findings: &'a mut Vec<WorkspaceFinding>,
+    off_counts: &'a mut BTreeMap<String, usize>,
+    scanned_rules: &'a mut Vec<String>,
+}
+
 pub(super) fn build_scope_cache(
     all_known_mod_files: &HashMap<String, (PathBuf, RustEdition)>,
     precomputed_scopes: &HashMap<PathBuf, Arc<ModuleScopeSummary>>,
@@ -585,6 +726,14 @@ pub(super) fn build_scope_cache(
     ))
 }
 
+struct ScannedManifestDone {
+    findings: Vec<WorkspaceFinding>,
+    off_by_default_counts: BTreeMap<String, usize>,
+    scanned_rules: Vec<String>,
+    inline_keeps: FileInlineKeeps,
+    parse_warning: Option<String>,
+}
+
 pub(super) fn run_manifest_file_scan(
     task: &PlannedManifestFile,
     ws: &WorkspaceModel,
@@ -592,6 +741,7 @@ pub(super) fn run_manifest_file_scan(
     config: &EffectiveConfig,
     crate_root_lints: &HashMap<PathBuf, (Vec<String>, Vec<String>)>,
     acc: &mut ScanAccumulator,
+    warnings: &mut Vec<String>,
 ) {
     let raw_owned = match read_bounded_utf8(&task.disk_path, MAX_FILE_BYTES) {
         Ok(s) => s,
@@ -603,23 +753,61 @@ pub(super) fn run_manifest_file_scan(
             acc.stats.skipped_non_utf8_files += 1;
             return;
         }
-        Err(BoundedReadError::NotRegularFile | BoundedReadError::Io(_)) => return,
+        Err(err @ (BoundedReadError::NotRegularFile | BoundedReadError::Io(_))) => {
+            warnings.push(format!("skipped manifest `{}`: {err}", task.rel_path));
+            return;
+        }
     };
     let raw_text = raw_owned.as_str();
 
-    acc.stats.manifest_files_scanned += 1;
+    match run_with_silent_catch_unwind(|| {
+        execute_manifest_scan_inner(
+            task,
+            ws,
+            all_manifest_rules,
+            config,
+            crate_root_lints,
+            raw_text,
+        )
+    }) {
+        Ok(done) => {
+            acc.stats.manifest_files_scanned += 1;
+            if let Some(w) = done.parse_warning {
+                warnings.push(w);
+            }
+            acc.ingest_common(
+                task.rel_path.clone(),
+                done.scanned_rules,
+                done.inline_keeps,
+                done.off_by_default_counts,
+            );
+            acc.findings.extend(done.findings);
+        }
+        Err(reason) => {
+            acc.stats
+                .panicked_locations
+                .push(format!("{} ({reason})", task.rel_path));
+        }
+    }
+}
+
+fn execute_manifest_scan_inner(
+    task: &PlannedManifestFile,
+    ws: &WorkspaceModel,
+    all_manifest_rules: &[ManifestRuleSpec],
+    config: &EffectiveConfig,
+    crate_root_lints: &HashMap<PathBuf, (Vec<String>, Vec<String>)>,
+    raw_text: &str,
+) -> ScannedManifestDone {
     let inline_keeps = if raw_text.contains("cargo-modernize:") {
         extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Manifest)
     } else {
         FileInlineKeeps::default()
     };
-    if !inline_keeps.is_empty() {
-        acc.inline_keeps_by_file
-            .insert(task.rel_path.clone(), inline_keeps);
-    }
 
     let mut active: Vec<&ManifestRuleSpec> = Vec::new();
     let mut off_rules: Vec<&ManifestRuleSpec> = Vec::new();
+    let mut scanned_rules = Vec::new();
     for r in all_manifest_rules {
         let (en, only_off) =
             config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&task.pkg_dir));
@@ -628,8 +816,7 @@ pub(super) fn run_manifest_file_scan(
                 && r.edition
                     .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
             {
-                acc.scanned_file_rules
-                    .insert((task.rel_path.clone(), r.id.clone()));
+                scanned_rules.push(r.id.clone());
             }
             active.push(r);
         } else if only_off {
@@ -657,85 +844,79 @@ pub(super) fn run_manifest_file_scan(
         crate_root_lint_files: root_lint_files,
     };
 
-    let (hits, off_hits, line_index) =
-        scan_manifest_toml_dual(raw_text, &target_in, &ws.manifest_ctx, &active, &off_rules);
-    for f in off_hits {
-        *acc.stats
-            .off_by_default_rule_sites
-            .entry(f.rule_id)
-            .or_insert(0) += 1;
+    let dual = scan_manifest_toml_dual_checked(
+        raw_text,
+        &target_in,
+        &ws.manifest_ctx,
+        &active,
+        &off_rules,
+    );
+    let parse_warning = dual
+        .parse_error
+        .map(|err| format!("failed to parse manifest `{}`: {err}", task.rel_path));
+    let mut off_by_default_counts = BTreeMap::new();
+    for f in dual.off_hits {
+        *off_by_default_counts.entry(f.rule_id).or_insert(0) += 1;
     }
-    if hits.is_empty() {
-        return;
+
+    let mut findings = Vec::with_capacity(dual.active_hits.len());
+    if !dual.active_hits.is_empty() {
+        let pkg_rel_unix = normalize_rel_path_unix(&task.pkg_rel_path);
+        let mut assembler = FindingAssembler::new(
+            raw_text,
+            &dual.line_index,
+            FindingTargetRef {
+                package_id: task.package_id.as_deref(),
+                package_name: &task.package_name,
+                manifest_path: &task.disk_path,
+                target_name: None,
+                target_kind: None,
+                target_src_path: None,
+                target_edition: task.effective_edition,
+                disk_path: &task.disk_path,
+                rel_path: &task.rel_path,
+                pkg_rel_unix: &pkg_rel_unix,
+                msrv_reliable: task.msrv_reliable,
+            },
+        );
+        for h in dual.active_hits {
+            findings.push(assembler.build(FindingDraft {
+                track: RuleTrack::Manifest,
+                rule_id: h.rule_id,
+                rule_aliases: h.rule_aliases,
+                since: h.since,
+                confidence: h.confidence,
+                status: h.status,
+                default: h.default,
+                message: h.message,
+                keep_when: h.keep_when,
+                check_condition: h.check_condition,
+                verified_by: h.verified_by,
+                behavior: h.behavior,
+                semver: SemverImpact::None,
+                semver_position: SemverPosition::InternalItem,
+                cfg_guarded: false,
+                origin: FindingOrigin::Manifest,
+                applicability: h.applicability,
+                suggested_replacement: h.suggested_replacement,
+                byte_range: h.byte_range,
+                start: h.start,
+                end: h.end,
+                scope_chain: h.scope_chain,
+                structural_sketch: h.structural_sketch,
+                clippy_lints: Vec::new(),
+                allowed_clippy_lints: BTreeSet::new(),
+                enclosing_anchor_lines: vec![h.start.line],
+            }));
+        }
     }
 
-    let pkg_rel_unix = normalize_rel_path_unix(&task.pkg_rel_path);
-    let mut ordinals: FxHashMap<(String, String, String), u32> = FxHashMap::default();
-
-    for h in hits {
-        let ord_key = (
-            h.rule_id.clone(),
-            h.scope_chain.clone(),
-            h.structural_sketch.clone(),
-        );
-        let ord = *ordinals.entry(ord_key).and_modify(|c| *c += 1).or_insert(0);
-        let fp = FingerprintV1::compute(
-            &h.rule_id,
-            &task.package_name,
-            &pkg_rel_unix,
-            &h.scope_chain,
-            &h.structural_sketch,
-            ord,
-        );
-        let matched_text = raw_text
-            .get(h.byte_range.clone())
-            .unwrap_or_default()
-            .to_string();
-        let context_lines =
-            extract_span_lines_with_index(raw_text, &line_index, h.start.line, h.end.line);
-
-        acc.findings.push(WorkspaceFinding {
-            track: RuleTrack::Manifest,
-            fingerprint: fp,
-            rule_id: h.rule_id,
-            rule_aliases: h.rule_aliases,
-            since: h.since,
-            confidence: h.confidence,
-            status: h.status,
-            default: h.default,
-            message: h.message,
-            keep_when: h.keep_when,
-            check_condition: h.check_condition,
-            verified_by: h.verified_by,
-            behavior: h.behavior,
-            semver: SemverImpact::None,
-            semver_position: SemverPosition::InternalItem,
-            cfg_guarded: false,
-            origin: FindingOrigin::Manifest,
-            applicability: h.applicability,
-            suggested_replacement: h.suggested_replacement,
-            package_id: task.package_id.clone(),
-            package_name: task.package_name.clone(),
-            manifest_path: task.disk_path.clone(),
-            target_name: None,
-            target_kind: None,
-            target_src_path: None,
-            target_edition: task.effective_edition,
-            disk_path: task.disk_path.clone(),
-            rel_path: task.rel_path.clone(),
-            pkg_rel_path: pkg_rel_unix.clone(),
-            byte_range: h.byte_range,
-            start: h.start,
-            end: h.end,
-            matched_text,
-            context_lines,
-            scope_chain: h.scope_chain,
-            structural_sketch: h.structural_sketch,
-            clippy_lints: Vec::new(),
-            allowed_clippy_lints: BTreeSet::new(),
-            enclosing_anchor_lines: vec![h.start.line],
-            msrv_reliable: task.msrv_reliable,
-        });
+    ScannedManifestDone {
+        findings,
+        off_by_default_counts,
+        scanned_rules,
+        inline_keeps,
+        parse_warning,
     }
 }
 
@@ -751,7 +932,9 @@ pub(super) enum TextTaskResult {
     Skipped,
     SkippedLarge { rel_path: String },
     SkippedNonUtf8,
+    ReadFailed { rel_path: String, reason: String },
     SkippedGenerated,
+    Panicked { rel_path: String, reason: String },
     Scanned(Box<ScannedTextDone>),
 }
 
@@ -759,7 +942,7 @@ pub(super) fn run_parallel_text_scans(
     tasks: &[PlannedTextFile],
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
-    shared_pool: Option<&rayon::ThreadPool>,
+    shared_pool: &mut LazyWorkerPool,
 ) -> Result<Vec<TextTaskResult>, crate::error::ModernizeError> {
     if tasks.is_empty() || all_text_rules.is_empty() {
         return Ok(Vec::new());
@@ -772,12 +955,13 @@ pub(super) fn run_parallel_text_scans(
             .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps))
             .collect());
     }
-    run_in_pool(shared_pool, tasks.len(), || {
+    let pool = shared_pool.get_or_init(tasks.len())?;
+    Ok(pool.install(|| {
         tasks
             .par_iter()
             .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps))
             .collect()
-    })
+    }))
 }
 
 fn execute_single_text_file(
@@ -803,8 +987,11 @@ fn execute_single_text_file(
             };
         }
         Err(BoundedReadError::NonUtf8) => return TextTaskResult::SkippedNonUtf8,
-        Err(BoundedReadError::NotRegularFile | BoundedReadError::Io(_)) => {
-            return TextTaskResult::Skipped;
+        Err(err @ (BoundedReadError::NotRegularFile | BoundedReadError::Io(_))) => {
+            return TextTaskResult::ReadFailed {
+                rel_path: task.rel_path.clone(),
+                reason: err.to_string(),
+            };
         }
     };
     let raw_text = raw_owned.as_str();
@@ -812,6 +999,24 @@ fn execute_single_text_file(
         return TextTaskResult::SkippedGenerated;
     }
 
+    match run_with_silent_catch_unwind(|| {
+        execute_single_text_file_inner(task, &matching_rules, config, has_config_keeps, raw_text)
+    }) {
+        Ok(done) => TextTaskResult::Scanned(Box::new(done)),
+        Err(reason) => TextTaskResult::Panicked {
+            rel_path: task.rel_path.clone(),
+            reason,
+        },
+    }
+}
+
+fn execute_single_text_file_inner(
+    task: &PlannedTextFile,
+    matching_rules: &[&CompiledTextRule],
+    config: &EffectiveConfig,
+    has_config_keeps: bool,
+    raw_text: &str,
+) -> ScannedTextDone {
     let inline_keeps = if raw_text.contains("cargo-modernize:") {
         extract_file_inline_keeps(raw_text, &task.rel_path, RuleTrack::Text)
     } else {
@@ -821,7 +1026,7 @@ fn execute_single_text_file(
 
     let mut active_rules = Vec::with_capacity(matching_rules.len());
     let mut off_rules = Vec::new();
-    for r in matching_rules {
+    for &r in matching_rules {
         let (en, only_off) = config.is_rule_enabled(
             &r.spec.id,
             &r.spec.aliases,
@@ -856,89 +1061,82 @@ fn execute_single_text_file(
     let mut off_by_default_counts = BTreeMap::new();
     let mut scanned_rules = Vec::new();
     evaluate_text_rules_into_worker(
-        &meta,
-        raw_text,
-        &mut line_index,
-        None,
-        &active_rules,
-        &off_rules,
-        need_scanned_rules,
-        &mut findings,
-        &mut off_by_default_counts,
-        &mut scanned_rules,
+        &TextEvalRequest {
+            meta: &meta,
+            raw_text,
+            restrict_to_ranges: None,
+            active_rules: &active_rules,
+            off_rules: &off_rules,
+            need_scanned_rules,
+        },
+        &mut TextEvalSink {
+            line_index: &mut line_index,
+            findings: &mut findings,
+            off_counts: &mut off_by_default_counts,
+            scanned_rules: &mut scanned_rules,
+        },
     );
 
-    TextTaskResult::Scanned(Box::new(ScannedTextDone {
+    ScannedTextDone {
         rel_path: task.rel_path.clone(),
         findings,
         off_by_default_counts,
         scanned_rules,
         inline_keeps,
-    }))
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn evaluate_text_rules_into_worker(
-    meta: &TextTargetMeta<'_>,
-    raw_text: &str,
-    line_index: &mut Option<LineIndex>,
-    restrict_to_ranges: Option<&[Range<usize>]>,
-    active_rules: &[&CompiledTextRule],
-    off_rules: &[&CompiledTextRule],
-    need_scanned_rules: bool,
-    findings_out: &mut Vec<WorkspaceFinding>,
-    off_counts_out: &mut BTreeMap<String, usize>,
-    scanned_rules_out: &mut Vec<String>,
-) {
-    if need_scanned_rules {
-        for &r in active_rules {
+fn evaluate_text_rules_into_worker(req: &TextEvalRequest<'_>, sink: &mut TextEvalSink<'_>) {
+    let meta = req.meta;
+    if req.need_scanned_rules {
+        for &r in req.active_rules {
             if r.matches_rel_path(meta.rel_path)
                 && meta.effective_msrv >= r.spec.since
                 && r.spec
                     .edition
                     .is_none_or(|min_ed| meta.effective_edition.is_none_or(|ed| ed >= min_ed))
-                && !scanned_rules_out.contains(&r.spec.id)
+                && !sink.scanned_rules.contains(&r.spec.id)
             {
-                scanned_rules_out.push(r.spec.id.clone());
+                sink.scanned_rules.push(r.spec.id.clone());
             }
         }
     }
 
-    if restrict_to_ranges.is_some_and(|r| r.is_empty()) {
+    if req.restrict_to_ranges.is_some_and(|r| r.is_empty()) {
         return;
     }
     let range_allowed = |byte_range: &Range<usize>| -> bool {
-        restrict_to_ranges
+        req.restrict_to_ranges
             .is_none_or(|allowed| crate::engine::range_in_sorted_spans(byte_range, allowed))
     };
 
-    if !off_rules.is_empty() {
+    if !req.off_rules.is_empty() {
         for f in scan_text_file_with_index(
-            raw_text,
+            req.raw_text,
             meta.rel_path,
             meta.effective_msrv,
             meta.effective_edition,
             meta.msrv_reliable,
-            off_rules,
-            line_index,
+            req.off_rules,
+            sink.line_index,
         ) {
             if range_allowed(&f.byte_range) {
-                *off_counts_out.entry(f.rule_id).or_insert(0) += 1;
+                *sink.off_counts.entry(f.rule_id).or_insert(0) += 1;
             }
         }
     }
-    if active_rules.is_empty() {
+    if req.active_rules.is_empty() {
         return;
     }
 
     let hits: Vec<TextFinding> = scan_text_file_with_index(
-        raw_text,
+        req.raw_text,
         meta.rel_path,
         meta.effective_msrv,
         meta.effective_edition,
         meta.msrv_reliable,
-        active_rules,
-        line_index,
+        req.active_rules,
+        sink.line_index,
     )
     .into_iter()
     .filter(|h| range_allowed(&h.byte_range))
@@ -947,29 +1145,30 @@ fn evaluate_text_rules_into_worker(
         return;
     }
 
-    let li = line_index.get_or_insert_with(|| LineIndex::new(raw_text));
+    let li = sink
+        .line_index
+        .get_or_insert_with(|| LineIndex::new(req.raw_text));
     let pkg_rel_unix = normalize_rel_path_unix(meta.pkg_rel_path);
-    let mut ordinals: FxHashMap<(String, String), u32> = FxHashMap::default();
+    let mut assembler = FindingAssembler::new(
+        req.raw_text,
+        li,
+        FindingTargetRef {
+            package_id: meta.package_id,
+            package_name: meta.package_name,
+            manifest_path: meta.manifest_path,
+            target_name: meta.target_name,
+            target_kind: meta.target_kind,
+            target_src_path: meta.target_src_path,
+            target_edition: meta.effective_edition,
+            disk_path: meta.disk_path,
+            rel_path: meta.rel_path,
+            pkg_rel_unix: &pkg_rel_unix,
+            msrv_reliable: meta.msrv_reliable,
+        },
+    );
     for h in hits {
-        let ord_key = (h.rule_id.clone(), h.structural_sketch.clone());
-        let ord = *ordinals.entry(ord_key).and_modify(|c| *c += 1).or_insert(0);
-        let fp = FingerprintV1::compute(
-            &h.rule_id,
-            meta.package_name,
-            &pkg_rel_unix,
-            "",
-            &h.structural_sketch,
-            ord,
-        );
-        let matched_text = raw_text
-            .get(h.byte_range.clone())
-            .unwrap_or_default()
-            .to_string();
-        let context_lines = extract_span_lines_with_index(raw_text, li, h.start.line, h.end.line);
-
-        findings_out.push(WorkspaceFinding {
+        sink.findings.push(assembler.build(FindingDraft {
             track: RuleTrack::Text,
-            fingerprint: fp,
             rule_id: h.rule_id,
             rule_aliases: h.rule_aliases,
             since: h.since,
@@ -987,28 +1186,15 @@ fn evaluate_text_rules_into_worker(
             origin: FindingOrigin::Text,
             applicability: h.applicability,
             suggested_replacement: h.suggested_replacement,
-            package_id: meta.package_id.map(str::to_string),
-            package_name: meta.package_name.to_string(),
-            manifest_path: meta.manifest_path.to_path_buf(),
-            target_name: meta.target_name.map(str::to_string),
-            target_kind: meta.target_kind,
-            target_src_path: meta.target_src_path.map(Path::to_path_buf),
-            target_edition: meta.effective_edition,
-            disk_path: meta.disk_path.to_path_buf(),
-            rel_path: meta.rel_path.to_string(),
-            pkg_rel_path: pkg_rel_unix.clone(),
             byte_range: h.byte_range,
             start: h.start,
             end: h.end,
-            matched_text,
-            context_lines,
             scope_chain: String::new(),
             structural_sketch: h.structural_sketch,
             clippy_lints: Vec::new(),
             allowed_clippy_lints: BTreeSet::new(),
             enclosing_anchor_lines: vec![h.start.line],
-            msrv_reliable: meta.msrv_reliable,
-        });
+        }));
     }
 }
 
@@ -1029,4 +1215,84 @@ fn extract_span_lines_with_index(
         out.push((line_no, raw_text[range].to_string()));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::FileContext;
+    use std::fs;
+
+    #[test]
+    fn lazy_worker_pool_caps_to_requested_count_and_reuses_without_panicking() {
+        let mut pool = LazyWorkerPool::new();
+        assert_eq!(pool.worker_count(), 0);
+        let p1 = pool.get_or_init(1).expect("init 1-worker pool") as *const rayon::ThreadPool;
+        assert_eq!(pool.worker_count(), 1);
+        let p2 = pool.get_or_init(1).expect("reuse 1-worker pool") as *const rayon::ThreadPool;
+        assert_eq!(p1, p2, "same-or-smaller request must reuse existing pool");
+    }
+
+    #[test]
+    fn execute_single_rust_file_separates_io_errors_from_non_utf8() {
+        let td = tempfile::TempDir::new().expect("temp dir");
+        let missing_path = td.path().join("missing.rs");
+        let bad_utf8_path = td.path().join("bad.rs");
+        fs::write(&bad_utf8_path, [0xFF, 0xFE, 0x00]).expect("write invalid utf8");
+
+        let mk_planned = |path: PathBuf, rel: &str| PlannedRustFile {
+            disk_path: path.clone(),
+            rel_path: rel.to_string(),
+            pkg_rel_path: rel.to_string(),
+            pkg_dir: td.path().to_path_buf(),
+            package_id: "demo".to_string(),
+            package_name: "demo".to_string(),
+            manifest_path: td.path().join("Cargo.toml"),
+            primary_target_name: "demo".to_string(),
+            primary_target_kind: TargetKind::Lib,
+            primary_target_src_path: path,
+            is_crate_root: true,
+            known_generated: false,
+            file_ctx: FileContext::default_for_tests(
+                RustMinorVersion::new(1, 85),
+                RustEdition::Edition2024,
+            ),
+            unconditional_root_lints: Vec::new(),
+        };
+
+        let empty_rules = PkgRulePartition::default();
+        let cache = WorkspaceScopeCache::with_multi_parents(std::iter::empty(), Default::default());
+
+        let missing_res = execute_single_rust_file(
+            mk_planned(missing_path, "src/missing.rs"),
+            &empty_rules,
+            false,
+            &cache,
+        );
+        assert!(
+            matches!(missing_res, RustTaskResult::ReadFailed { ref rel_path, .. } if rel_path == "src/missing.rs"),
+            "missing/IO error must not be conflated with SkippedNonUtf8"
+        );
+
+        let utf8_res = execute_single_rust_file(
+            mk_planned(bad_utf8_path, "src/bad.rs"),
+            &empty_rules,
+            false,
+            &cache,
+        );
+        assert!(matches!(utf8_res, RustTaskResult::SkippedNonUtf8));
+    }
+
+    #[test]
+    fn has_generated_marker_respects_bom_and_ignores_quoted_mentions() {
+        assert!(has_generated_marker_in_first_30_lines(
+            "\u{FEFF}// @generated by tool\nfn main() {}\n"
+        ));
+        assert!(!has_generated_marker_in_first_30_lines(
+            "// Docs mentioning `@generated` markers.\nfn main() {}\n"
+        ));
+        assert!(has_generated_marker_in_first_30_lines(
+            "/* Automatically generated by rust-bindgen */\nfn f() {}\n"
+        ));
+    }
 }

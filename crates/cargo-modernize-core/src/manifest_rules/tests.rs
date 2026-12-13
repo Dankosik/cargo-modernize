@@ -72,11 +72,13 @@ resolver = "2"
     let hits_2021 = scan_manifest_toml(pkg_2021, &target_2021, &ws_ctx, &[&rule]);
     assert_eq!(hits_2021.len(), 1);
 
-    // Edition 2024 must not remove `resolver = "2"` (it would switch to resolver v3).
     let mut target_2024 = target_2021.clone();
     target_2024.effective_edition = Some(RustEdition::Edition2024);
     let hits_2024 = scan_manifest_toml(pkg_2021, &target_2024, &ws_ctx, &[&rule]);
-    assert!(hits_2024.is_empty());
+    assert!(
+        hits_2024.is_empty(),
+        "Edition 2024 must not remove `resolver = \"2\"` (it would switch to resolver v3)"
+    );
 }
 
 #[test]
@@ -150,7 +152,6 @@ proc_macro = true
 [dependencies]
 serde = { version = "1.0", default_features = false }
 "#;
-    // Standalone non-member (`is_workspace_member = false`) skips `cargo-ws-dep`.
     let non_member = TargetManifestInput {
         is_workspace_root: false,
         is_workspace_member: false,
@@ -167,17 +168,25 @@ serde = { version = "1.0", default_features = false }
         &ws_ctx,
         &[&dep_rule, &underscore_rule],
     );
-    assert!(non_mem_hits.iter().all(|h| h.rule_id != "cargo-ws-dep"));
-    assert_eq!(non_mem_hits.len(), 3); // `[project]`, `proc_macro`, `default_features`
+    assert!(
+        non_mem_hits.iter().all(|h| h.rule_id != "cargo-ws-dep"),
+        "standalone non-member must skip `cargo-ws-dep`"
+    );
+    assert_eq!(
+        non_mem_hits.len(),
+        3,
+        "expected `[project]`, `proc_macro`, and `default_features` hits"
+    );
 
-    // Workspace member at 1.98 cannot override workspace `default-features = true` with `false`.
     let mut mem_198 = non_member.clone();
     mem_198.is_workspace_member = true;
     mem_198.effective_msrv = RustMinorVersion::new(1, 98);
     let hits_198 = scan_manifest_toml(member_toml, &mem_198, &ws_ctx, &[&dep_rule]);
-    assert!(hits_198.is_empty());
+    assert!(
+        hits_198.is_empty(),
+        "workspace member at 1.98 cannot override workspace `default-features = true` with `false`"
+    );
 
-    // Workspace member at 1.99 + Edition 2024 can inherit `{ workspace = true, default-features = false }`.
     let mut mem_199 = mem_198;
     mem_199.effective_msrv = RustMinorVersion::new(1, 99);
     let hits_199 = scan_manifest_toml(member_toml, &mem_199, &ws_ctx, &[&dep_rule]);
@@ -187,8 +196,6 @@ serde = { version = "1.0", default_features = false }
         Some("{ workspace = true, default-features = false }")
     );
 
-    // When `[workspace.dependencies.serde]` enables `features = ["std"]` that the member does
-    // not enable, `.workspace = true` must not be suggested (Cargo feature unification is additive).
     let mut ws_ctx_with_std = ws_ctx;
     ws_ctx_with_std
         .workspace_dependencies
@@ -330,8 +337,6 @@ fn workspace_dep_inherit_skips_custom_source_and_pkg_inherit_checks_resolved_pat
         crate_root_lint_files: &[],
     };
 
-    // Member-local `LICENSE` and `README.md` resolve to `crates/member-a/LICENSE`, NOT root `LICENSE`,
-    // and `local-helper` in `[workspace.dependencies]` has a custom `path`/`git`/`registry` source.
     let distinct_paths_toml = r#"[package]
 name = "member-a"
 version = "0.1.0"
@@ -348,7 +353,6 @@ local-helper = "1.0"
         "must reject custom-source workspace dep and distinct member-relative license-file/readme, got: {hits:#?}"
     );
 
-    // Member path explicitly pointing back to workspace root `../../LICENSE` DOES resolve to `LICENSE`.
     let same_root_path_toml = r#"[package]
 name = "member-a"
 version = "0.1.0"
@@ -414,10 +418,6 @@ fn workspace_dep_inherit_preserves_implicit_default_features_and_rejects_escaped
         crate_root_lint_files: &[],
     };
 
-    // 1. Member inline table omits `default-features` (implicitly `true`) while workspace sets
-    //    `default-features = false` -> replacement MUST emit `default-features = true`.
-    // 2. Both `../../../MEMBER.md` and `../ROOT.md` escape above workspace root (`None`);
-    //    `None == None` must NOT match!
     let member_toml = r#"[package]
 name = "a"
 version = "0.1.0"
@@ -479,9 +479,6 @@ fn dotted_resolver_deletes_full_line_and_split_underscore_sections_stay_diagnost
         crate_root_lint_files: &[],
     };
 
-    // 1. `workspace.resolver = "2"` preserves an empty `[workspace]` table when it was the sole
-    //    workspace declaration (keeping nested standalone crate isolation intact), while
-    //    `package.resolver = "2"` deletes the full dotted line.
     for (dotted_toml, expect_workspace_table) in [
         (
             "workspace.resolver = \"2\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -517,8 +514,6 @@ fn dotted_resolver_deletes_full_line_and_split_underscore_sections_stay_diagnost
         }
     }
 
-    // 2. `[dev_dependencies]` + `[dev_dependencies.bar]` must NOT emit a partial single-span
-    //    rename that causes Cargo to silently drop `bar`.
     let split_toml = r#"[package]
 name = "split"
 version = "0.1.0"
@@ -559,7 +554,6 @@ fn v035_manifest_audit_registry_index_readme_false_and_dotted_workspace_scope() 
         .find(|r| r.id == "cargo-redundant-resolver-v2")
         .unwrap();
 
-    // 1. B3: `registry-index` on `[workspace.dependencies]` or member inline dep must NOT inherit.
     let root_doc = "[workspace.dependencies]\nfoo = { version = \"1.0\", registry-index = \"https://example.invalid/index\" }\nbar = \"1.0\"\n"
         .parse::<toml_edit::DocumentMut>()
         .unwrap();
@@ -594,7 +588,6 @@ fn v035_manifest_audit_registry_index_readme_false_and_dotted_workspace_scope() 
         unconditional_crate_root_lints: &[],
         crate_root_lint_files: &[],
     };
-    // 2. B5: `readme = false` must NOT suggest `readme.workspace = true`.
     let member_toml = r#"[package]
 name = "a"
 version = "0.1.0"
@@ -611,8 +604,6 @@ bar = { version = "1.0", registry-index = "https://example.invalid/index" }
         "registry-index deps and readme = false must not emit inheritance fixes: {hits:#?}"
     );
 
-    // 3. B6: `workspace.resolver = "2"` followed by top-level dotted `package.*` keys must be skipped
-    //    so inserting `[workspace]` cannot swallow `package.*` into `[workspace.package]`.
     let dotted_pkg_after_ws = "workspace.resolver = \"2\"\npackage.name = \"demo\"\npackage.version = \"0.1.0\"\npackage.edition = \"2021\"\n";
     let root_target = TargetManifestInput {
         is_workspace_root: true,
@@ -629,4 +620,80 @@ bar = { version = "1.0", registry-index = "https://example.invalid/index" }
         ws_hits.is_empty(),
         "must skip rewriting sole dotted workspace.resolver when top-level dotted keys follow: {ws_hits:#?}"
     );
+}
+
+#[test]
+fn crate_lints_structural_sketch_is_order_independent_and_load_is_bounded() {
+    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
+        .expect("parse embedded manifest rules");
+    let lints_rule = mf
+        .rules
+        .iter()
+        .find(|r| r.detector == ManifestDetector::CrateLintsTable)
+        .expect("crate-lints rule present");
+
+    let ws_ctx = WorkspaceManifestContext {
+        has_workspace_table: false,
+        min_workspace_msrv: RustMinorVersion::new(1, 85),
+        all_msrv_reliable: true,
+        workspace_package_values: BTreeMap::new(),
+        workspace_package_path_values: BTreeMap::new(),
+        workspace_dependencies: BTreeMap::new(),
+    };
+    let manifest = "[package]\nname = \"multi-root\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+
+    let order_a = vec![
+        "#![warn(missing_docs)]".to_string(),
+        "#![deny(unsafe_code)]".to_string(),
+        "#![warn(missing_docs)]".to_string(),
+    ];
+    let order_b = vec![
+        "#![deny(unsafe_code)]".to_string(),
+        "#![warn(missing_docs)]".to_string(),
+    ];
+    let files_a = vec!["src/main.rs".to_string(), "src/lib.rs".to_string()];
+    let files_b = vec!["src/lib.rs".to_string(), "src/main.rs".to_string()];
+
+    let target_a = TargetManifestInput {
+        is_workspace_root: true,
+        is_workspace_member: true,
+        member_rel_dir: None,
+        effective_msrv: RustMinorVersion::new(1, 85),
+        msrv_reliable: true,
+        effective_edition: Some(RustEdition::Edition2024),
+        unconditional_crate_root_lints: &order_a,
+        crate_root_lint_files: &files_a,
+    };
+    let target_b = TargetManifestInput {
+        unconditional_crate_root_lints: &order_b,
+        crate_root_lint_files: &files_b,
+        ..target_a.clone()
+    };
+
+    let hits_a = scan_manifest_toml(manifest, &target_a, &ws_ctx, &[lints_rule]);
+    let hits_b = scan_manifest_toml(manifest, &target_b, &ws_ctx, &[lints_rule]);
+    assert_eq!(hits_a.len(), 1);
+    assert_eq!(hits_b.len(), 1);
+    assert_eq!(hits_a[0].structural_sketch, hits_b[0].structural_sketch);
+    assert_eq!(
+        hits_a[0].structural_sketch,
+        "#![deny(unsafe_code)];#![warn(missing_docs)]"
+    );
+    assert_eq!(hits_a[0].check_condition, hits_b[0].check_condition);
+
+    let td = tempfile::TempDir::new().expect("temp dir");
+    let bom_path = td.path().join("manifest-rules.toml");
+    std::fs::write(&bom_path, "\u{FEFF}").expect("write empty BOM toml");
+    assert!(
+        ManifestRulesFile::load_from_path(&bom_path)
+            .expect("BOM manifest-rules.toml parses")
+            .rules
+            .is_empty()
+    );
+
+    let huge_path = td.path().join("huge.toml");
+    std::fs::write(&huge_path, vec![b' '; MAX_FILE_BYTES + 1]).expect("write oversized toml");
+    let err = ManifestRulesFile::load_from_path(&huge_path)
+        .expect_err("oversized manifest-rules.toml must fail closed");
+    assert!(err.contains("limit"), "got: {err}");
 }

@@ -1,16 +1,24 @@
 //! `rust-toolchain[.toml]`, `clippy.toml` MSRV, crate-root `#![clippy::msrv]`,
-//! and `rustc --version` resolution (`RUSTUP_AUTO_INSTALL=0`).
+//! and bounded `rustc --version` resolution (`RUSTUP_AUTO_INSTALL=0`).
 
 use super::{DiscoveryCtx, VersionBasis, first_non_empty_line};
 use crate::context::{compact_attr_tokens, parse_clippy_msrv_attr};
-use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
+use crate::path_util::{CanonicalRoot, PathContainmentError};
+use crate::process_util::{
+    BoundedCommandOptions, DEFAULT_DIAGNOSTIC_STDERR_BYTES, OutputOverflow, RustupAutoInstall,
+    run_command_bounded,
+};
+use crate::scan_scope::run_with_silent_catch_unwind;
 use crate::syntax_adapter::{RustEdition, SyntaxKind, Utf8BomText, parse_source_file};
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 use toml_edit::{DocumentMut, Item};
+
+const RUSTC_VERSION_MAX_BYTES: usize = 64 * 1024;
+const RUSTC_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Parsed `rust-toolchain.toml` or `rust-toolchain` channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,19 +52,36 @@ pub(super) struct ToolchainSpec {
     pub(super) channel: ToolchainChannel,
 }
 
-// ============================================================================
-// `rust-toolchain[.toml]`, `clippy.toml`, and `rustc --version` resolution
-// ============================================================================
-
-fn read_rust_toolchain_in_dir(dir: &Path) -> Option<ToolchainSpec> {
+fn read_rust_toolchain_in_dir(
+    dir: &Path,
+    bound_root: &CanonicalRoot,
+    warnings: &mut Vec<String>,
+) -> Option<ToolchainSpec> {
     for fname in ["rust-toolchain.toml", "rust-toolchain"] {
         let p = dir.join(fname);
-        if p.is_file()
-            && let Ok(raw) = fs::read_to_string(&p)
-            && let Some(channel) = parse_rust_toolchain_str(&raw)
-        {
+        let contained = match bound_root.contain(&p) {
+            Ok(c) if c.as_path().is_file() => c,
+            Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                warnings.push(format!(
+                    "skipped `{}` because canonical path `{}` escapes workspace ceiling `{}`",
+                    p.display(),
+                    resolved.display(),
+                    bound_root.as_path().display()
+                ));
+                continue;
+            }
+            _ => continue,
+        };
+        let raw = match read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES) {
+            Ok(s) => s,
+            Err(err) => {
+                warnings.push(format!("failed to read `{}`: {err}", p.display()));
+                continue;
+            }
+        };
+        if let Some(channel) = parse_rust_toolchain_str(&raw) {
             return Some(ToolchainSpec {
-                file_path: p,
+                file_path: contained.into_path_buf(),
                 channel,
             });
         }
@@ -65,14 +90,22 @@ fn read_rust_toolchain_in_dir(dir: &Path) -> Option<ToolchainSpec> {
 }
 
 pub(super) fn parse_rust_toolchain_str(raw: &str) -> Option<ToolchainChannel> {
-    let bom = Utf8BomText::new(raw);
-    let trimmed = bom.body.trim();
-    if trimmed.is_empty() {
+    let body = strip_utf8_bom(raw).trim();
+    if body.is_empty() {
         return None;
     }
 
-    let channel_str = if trimmed.starts_with('[') || trimmed.contains("channel") {
-        let doc = trimmed.parse::<DocumentMut>().ok()?;
+    let mut non_comment_lines = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let first_line = non_comment_lines.next()?;
+    let looks_like_toml = first_line.starts_with('[')
+        || first_line.contains('=')
+        || non_comment_lines.any(|l| l.starts_with('[') || l.contains('='));
+
+    let channel_str = if looks_like_toml {
+        let doc = body.parse::<DocumentMut>().ok()?;
         doc.get("toolchain")
             .and_then(Item::as_table_like)
             .and_then(|t| t.get("channel"))
@@ -81,11 +114,7 @@ pub(super) fn parse_rust_toolchain_str(raw: &str) -> Option<ToolchainChannel> {
             .trim()
             .to_string()
     } else {
-        trimmed
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with('#'))?
-            .to_string()
+        first_line.to_string()
     };
 
     classify_toolchain_channel(&channel_str)
@@ -122,7 +151,6 @@ fn classify_toolchain_channel(raw_channel: &str) -> Option<ToolchainChannel> {
         return Some(ToolchainChannel::Stable { raw });
     }
 
-    // Numeric prefix: `1.NN[.P][-suffix]`
     if let Some(after_one) = ch.strip_prefix("1.") {
         let minor_end = after_one
             .find(|c: char| !c.is_ascii_digit())
@@ -163,22 +191,50 @@ fn classify_toolchain_channel(raw_channel: &str) -> Option<ToolchainChannel> {
     None
 }
 
-/// Parses `msrv` (e.g. `msrv = "1.75.0"`) from `clippy.toml` / `.clippy.toml` contents.
-fn parse_clippy_msrv_str(raw: &str) -> Option<RustMinorVersion> {
-    let bom = Utf8BomText::new(raw);
-    let doc = bom.body.parse::<DocumentMut>().ok()?;
-    let msrv_str = doc.get("msrv").and_then(Item::as_str)?;
-    RustMinorVersion::parse_relaxed(msrv_str)
+fn parse_clippy_msrv_str(raw: &str) -> Result<Option<RustMinorVersion>, String> {
+    let body = strip_utf8_bom(raw);
+    let doc = body
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("invalid TOML: {e}"))?;
+    let Some(msrv_str) = doc.get("msrv").and_then(Item::as_str) else {
+        return Ok(None);
+    };
+    Ok(RustMinorVersion::parse_relaxed(msrv_str))
 }
 
-fn read_clippy_msrv_in_dir(dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
+fn read_clippy_msrv_in_dir(
+    dir: &Path,
+    bound_root: &CanonicalRoot,
+    warnings: &mut Vec<String>,
+) -> Option<(RustMinorVersion, PathBuf)> {
     for fname in ["clippy.toml", ".clippy.toml"] {
         let p = dir.join(fname);
-        if p.is_file()
-            && let Ok(raw) = fs::read_to_string(&p)
-            && let Some(ver) = parse_clippy_msrv_str(&raw)
-        {
-            return Some((ver, p));
+        let contained = match bound_root.contain(&p) {
+            Ok(c) if c.as_path().is_file() => c,
+            Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                warnings.push(format!(
+                    "skipped `{}` because canonical path `{}` escapes workspace ceiling `{}`",
+                    p.display(),
+                    resolved.display(),
+                    bound_root.as_path().display()
+                ));
+                continue;
+            }
+            _ => continue,
+        };
+        let raw = match read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES) {
+            Ok(s) => s,
+            Err(err) => {
+                warnings.push(format!("failed to read `{}`: {err}", p.display()));
+                continue;
+            }
+        };
+        match parse_clippy_msrv_str(&raw) {
+            Ok(Some(ver)) => return Some((ver, contained.into_path_buf())),
+            Ok(None) => {}
+            Err(err) => {
+                warnings.push(format!("ignoring malformed `{}` ({err})", p.display()));
+            }
         }
     }
     None
@@ -204,11 +260,12 @@ impl DiscoveryCtx<'_> {
     fn read_clippy_msrv_in_dir_cached(
         &mut self,
         dir: &Path,
+        bound_root: &CanonicalRoot,
     ) -> Option<(RustMinorVersion, PathBuf)> {
         if let Some(cached) = self.clippy_dir_cache.get(dir) {
             return cached.clone();
         }
-        let found = read_clippy_msrv_in_dir(dir);
+        let found = read_clippy_msrv_in_dir(dir, bound_root, self.warnings);
         self.clippy_dir_cache
             .insert(dir.to_path_buf(), found.clone());
         found
@@ -217,19 +274,21 @@ impl DiscoveryCtx<'_> {
     fn find_clippy_msrv_cached(&mut self, pkg_dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
         if !self.opts.ignore_clippy_conf_dir
             && let Some(conf_dir) = env::var_os("CLIPPY_CONF_DIR")
+            && let Ok(conf_root) = CanonicalRoot::try_new(PathBuf::from(conf_dir))
         {
-            let dir = PathBuf::from(conf_dir);
-            if let Some(found) = self.read_clippy_msrv_in_dir_cached(&dir) {
+            let dir = conf_root.as_path().to_path_buf();
+            if let Some(found) = self.read_clippy_msrv_in_dir_cached(&dir, &conf_root) {
                 return Some(found);
             }
         }
 
+        let ceiling_root = self.canon_ceiling.clone();
         let mut cur = Some(pkg_dir);
         while let Some(d) = cur {
-            if let Some(found) = self.read_clippy_msrv_in_dir_cached(d) {
+            if let Some(found) = self.read_clippy_msrv_in_dir_cached(d, &ceiling_root) {
                 return Some(found);
             }
-            if d == self.ceiling {
+            if d == ceiling_root.as_path() {
                 break;
             }
             cur = d.parent();
@@ -238,12 +297,13 @@ impl DiscoveryCtx<'_> {
     }
 
     fn find_rust_toolchain_cached(&mut self, start_dir: &Path) -> Option<ToolchainSpec> {
+        let ceiling_root = self.canon_ceiling.clone();
         let mut cur = Some(start_dir);
         while let Some(d) = cur {
             let found = if let Some(cached) = self.toolchain_dir_cache.get(d) {
                 cached.clone()
             } else {
-                let spec = read_rust_toolchain_in_dir(d);
+                let spec = read_rust_toolchain_in_dir(d, &ceiling_root, self.warnings);
                 self.toolchain_dir_cache
                     .insert(d.to_path_buf(), spec.clone());
                 spec
@@ -251,7 +311,7 @@ impl DiscoveryCtx<'_> {
             if found.is_some() {
                 return found;
             }
-            if d == self.ceiling {
+            if d == ceiling_root.as_path() {
                 break;
             }
             cur = d.parent();
@@ -270,15 +330,22 @@ impl DiscoveryCtx<'_> {
             .or_else(|| env::var_os("CARGO_MODERNIZE_RUSTC_BIN").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("rustc"));
 
-        let res = Command::new(&rustc_bin)
-            .current_dir(self.workspace_root)
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .arg("--version")
-            .output()
-            .map_err(|e| format!("failed to spawn `{}`: {e}", rustc_bin.display()))
+        let opts = BoundedCommandOptions {
+            cwd: Some(self.workspace_root()),
+            rustup_auto_install: RustupAutoInstall::Disable,
+            max_stdout_bytes: RUSTC_VERSION_MAX_BYTES,
+            max_stderr_bytes: RUSTC_VERSION_MAX_BYTES,
+            stdout_overflow: OutputOverflow::Reject,
+            stderr_overflow: OutputOverflow::Truncate,
+            timeout: RUSTC_VERSION_TIMEOUT,
+            ..Default::default()
+        };
+
+        let res = run_command_bounded(&rustc_bin, ["--version"], &opts)
+            .map_err(|e| format!("failed to run `{}`: {e}", rustc_bin.display()))
             .and_then(|out| {
                 if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let stderr = out.stderr_diagnostic(DEFAULT_DIAGNOSTIC_STDERR_BYTES);
                     return Err(format!(
                         "`{} --version` failed: {}",
                         rustc_bin.display(),
@@ -298,6 +365,7 @@ impl DiscoveryCtx<'_> {
     pub(super) fn resolve_package_basis(
         &mut self,
         pkg_name: &str,
+        manifest_path: &Path,
         pkg_dir: &Path,
         pkg_rust_version: Option<RustMinorVersion>,
         publish_is_false: bool,
@@ -310,52 +378,62 @@ impl DiscoveryCtx<'_> {
             });
         }
 
+        let ws_root = self.canon_ws_root.clone();
         let clippy_msrv = self
             .find_clippy_msrv_cached(pkg_dir)
-            .or_else(|| find_crate_root_clippy_msrv_attr(pkg_dir));
+            .or_else(|| find_crate_root_clippy_msrv_attr(pkg_dir, &ws_root, self.warnings));
         let toolchain = self.find_rust_toolchain_cached(pkg_dir);
 
-        // 1. Explicit `rust-version` and/or `clippy.toml:msrv`.
-        if pkg_rust_version.is_some() || clippy_msrv.is_some() {
-            let (chosen, label) = match (pkg_rust_version, &clippy_msrv) {
-                (Some(rv), Some((cm, cpath))) => {
-                    let rel_clippy = cpath
-                        .strip_prefix(self.workspace_root)
-                        .unwrap_or(cpath)
-                        .display();
-                    if rv != *cm {
-                        let min_v = rv.min(*cm);
-                        self.warnings.push(format!(
-                            "package `{pkg_name}` has conflicting MSRV declarations: `rust-version = \"{rv}\"` in Cargo.toml vs `msrv = \"{cm}\"` in {rel_clippy}; using conservative minimum Rust {min_v}"
-                        ));
-                        (
-                            min_v,
-                            format!("min(rust-version {rv}, {rel_clippy} msrv {cm})"),
-                        )
-                    } else {
-                        (rv, "rust-version in Cargo.toml".to_string())
-                    }
+        let declared_msrv = match (pkg_rust_version, &clippy_msrv) {
+            (Some(rv), Some((cm, cpath))) => {
+                let rel_clippy = cpath
+                    .strip_prefix(self.workspace_root())
+                    .unwrap_or(cpath)
+                    .display()
+                    .to_string();
+                if rv != *cm {
+                    let min_v = rv.min(*cm);
+                    self.push_pkg_warning(
+                        pkg_name,
+                        manifest_path,
+                        format!(
+                            " has conflicting MSRV declarations: `rust-version = \"{rv}\"` in Cargo.toml vs `msrv = \"{cm}\"` in {rel_clippy}; using conservative minimum Rust {min_v}"
+                        ),
+                    );
+                    Some((
+                        min_v,
+                        format!("min(rust-version {rv}, {rel_clippy} msrv {cm})"),
+                    ))
+                } else {
+                    Some((rv, "rust-version in Cargo.toml".to_string()))
                 }
-                (Some(rv), None) => (rv, "rust-version in Cargo.toml".to_string()),
-                (None, Some((cm, cpath))) => {
-                    let rel_clippy = cpath
-                        .strip_prefix(self.workspace_root)
-                        .unwrap_or(cpath)
-                        .display();
-                    (*cm, format!("msrv in {rel_clippy}"))
-                }
-                (None, None) => unreachable!(),
-            };
+            }
+            (Some(rv), None) => Some((rv, "rust-version in Cargo.toml".to_string())),
+            (None, Some((cm, cpath))) => {
+                let rel_clippy = cpath
+                    .strip_prefix(self.workspace_root())
+                    .unwrap_or(cpath)
+                    .display()
+                    .to_string();
+                Some((*cm, format!("msrv in {rel_clippy}")))
+            }
+            (None, None) => None,
+        };
 
+        if let Some((chosen, label)) = declared_msrv {
             if let Some(ToolchainSpec {
                 channel: ToolchainChannel::Numeric { version: tc_v, raw },
                 ..
             }) = &toolchain
                 && *tc_v < chosen
             {
-                self.warnings.push(format!(
-                    "package `{pkg_name}` pins `{raw}` in rust-toolchain, which is older than package MSRV Rust {chosen}"
-                ));
+                self.push_pkg_warning(
+                    pkg_name,
+                    manifest_path,
+                    format!(
+                        " pins `{raw}` in rust-toolchain, which is older than package MSRV Rust {chosen}"
+                    ),
+                );
             }
 
             return Ok(VersionBasis {
@@ -365,22 +443,24 @@ impl DiscoveryCtx<'_> {
             });
         }
 
-        // 2. `rust-toolchain[.toml]` before invoking `rustc --version`.
         if let Some(tc) = toolchain {
             let rel_tc = tc
                 .file_path
-                .strip_prefix(self.workspace_root)
+                .strip_prefix(self.workspace_root())
                 .unwrap_or(&tc.file_path)
                 .display()
                 .to_string();
             match tc.channel {
                 ToolchainChannel::Numeric { version, .. } => {
-                    // For private packages (`publish = false`), a numeric toolchain pin is a reliable build contract.
                     let reliable = publish_is_false;
                     if !reliable {
-                        self.warnings.push(format!(
-                            "package `{pkg_name}` has no `rust-version` in Cargo.toml; using `{rel_tc}` (Rust {version}, unreliable for published crates)"
-                        ));
+                        self.push_pkg_warning(
+                            pkg_name,
+                            manifest_path,
+                            format!(
+                                " has no `rust-version` in Cargo.toml; using `{rel_tc}` (Rust {version}, unreliable for published crates)"
+                            ),
+                        );
                     }
                     return Ok(VersionBasis {
                         version,
@@ -393,9 +473,13 @@ impl DiscoveryCtx<'_> {
                     });
                 }
                 ToolchainChannel::NumericNightly { effective, raw } => {
-                    self.warnings.push(format!(
-                        "package `{pkg_name}` uses `{raw}` in `{rel_tc}` without `rust-version`; treating as Rust {effective} (unreliable)"
-                    ));
+                    self.push_pkg_warning(
+                        pkg_name,
+                        manifest_path,
+                        format!(
+                            " uses `{raw}` in `{rel_tc}` without `rust-version`; treating as Rust {effective} (unreliable)"
+                        ),
+                    );
                     return Ok(VersionBasis {
                         version: effective,
                         reliable: false,
@@ -406,9 +490,13 @@ impl DiscoveryCtx<'_> {
                     version: Some(v),
                     raw,
                 } => {
-                    self.warnings.push(format!(
-                        "package `{pkg_name}` uses `{raw}` in `{rel_tc}` without `rust-version`; treating as Rust {v} (unreliable)"
-                    ));
+                    self.push_pkg_warning(
+                        pkg_name,
+                        manifest_path,
+                        format!(
+                            " uses `{raw}` in `{rel_tc}` without `rust-version`; treating as Rust {v} (unreliable)"
+                        ),
+                    );
                     return Ok(VersionBasis {
                         version: v,
                         reliable: false,
@@ -416,15 +504,18 @@ impl DiscoveryCtx<'_> {
                     });
                 }
                 ToolchainChannel::DatedNightly { raw } => {
-                    // Never silently trust global `rustc` when a dated nightly is pinned.
                     let (rustc_v, rustc_raw) = self.query_active_rustc().map_err(|e| {
                         format!(
                             "cannot determine Rust version for `{pkg_name}`: `{rel_tc}` pins dated nightly `{raw}` without `rust-version` in Cargo.toml, and `rustc --version` failed ({e})"
                         )
                     })?;
-                    self.warnings.push(format!(
-                        "package `{pkg_name}` pins dated nightly `{raw}` in `{rel_tc}` without `rust-version` in Cargo.toml; active `rustc` ({rustc_raw}) may not match `{raw}` (applicability capped at MaybeIncorrect)"
-                    ));
+                    self.push_pkg_warning(
+                        pkg_name,
+                        manifest_path,
+                        format!(
+                            " pins dated nightly `{raw}` in `{rel_tc}` without `rust-version` in Cargo.toml; active `rustc` ({rustc_raw}) may not match `{raw}` (applicability capped at MaybeIncorrect)"
+                        ),
+                    );
                     return Ok(VersionBasis {
                         version: rustc_v,
                         reliable: false,
@@ -439,15 +530,18 @@ impl DiscoveryCtx<'_> {
             }
         }
 
-        // 3. Active `rustc --version` (`RUSTUP_AUTO_INSTALL=0`).
         let (rustc_v, rustc_raw) = self.query_active_rustc().map_err(|e| {
             format!(
                 "could not determine Rust version for package `{pkg_name}` from Cargo.toml, clippy.toml, rust-toolchain, or `rustc --version` ({e}); pass `--assume-rust-version 1.NN` or set `rust-version` in Cargo.toml"
             )
         })?;
-        self.warnings.push(format!(
-            "package `{pkg_name}` has no `rust-version` or `clippy.toml` msrv; using active toolchain (`rustc {rustc_raw}`, applicability capped at MaybeIncorrect)"
-        ));
+        self.push_pkg_warning(
+            pkg_name,
+            manifest_path,
+            format!(
+                " has no `rust-version` or `clippy.toml` msrv; using active toolchain (`rustc {rustc_raw}`, applicability capped at MaybeIncorrect)"
+            ),
+        );
         Ok(VersionBasis {
             version: rustc_v,
             reliable: false,
@@ -458,31 +552,146 @@ impl DiscoveryCtx<'_> {
 
 /// Inspects crate-root inner attributes (`#![clippy::msrv = "1.NN"]`) in `src/lib.rs` / `src/main.rs`
 /// when no `clippy.toml` `msrv` is found.
-fn find_crate_root_clippy_msrv_attr(pkg_dir: &Path) -> Option<(RustMinorVersion, PathBuf)> {
+fn find_crate_root_clippy_msrv_attr(
+    pkg_dir: &Path,
+    canon_ws_root: &CanonicalRoot,
+    warnings: &mut Vec<String>,
+) -> Option<(RustMinorVersion, PathBuf)> {
     for rel in ["src/lib.rs", "src/main.rs"] {
         let p = pkg_dir.join(rel);
-        if !p.is_file() {
-            continue;
-        }
-        let Ok(raw) = read_bounded_utf8(&p, MAX_FILE_BYTES) else {
+        let contained = match canon_ws_root.contain(&p) {
+            Ok(c) if c.as_path().is_file() => c,
+            Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                warnings.push(format!(
+                    "skipped `{}` while checking `#![clippy::msrv]` because canonical path `{}` escapes workspace root `{}`",
+                    p.display(),
+                    resolved.display(),
+                    canon_ws_root.as_path().display()
+                ));
+                continue;
+            }
+            _ => continue,
+        };
+        let Ok(raw) = read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES) else {
             continue;
         };
         if !raw.contains("clippy::msrv") {
             continue;
         }
         let bom = Utf8BomText::new(&raw);
-        let parsed = parse_source_file(bom.body, RustEdition::Edition2024);
-        for child in parsed.root.children() {
-            if child.kind() != SyntaxKind::ATTR {
-                continue;
+        match run_with_silent_catch_unwind(|| {
+            let parsed = parse_source_file(bom.body, RustEdition::Edition2024);
+            for child in parsed.root.children() {
+                if child.kind() != SyntaxKind::ATTR {
+                    continue;
+                }
+                let compact = compact_attr_tokens(&child);
+                if compact.starts_with("#![")
+                    && let Some(ver) = parse_clippy_msrv_attr(&compact)
+                {
+                    return Some(ver);
+                }
             }
-            let compact = compact_attr_tokens(&child);
-            if compact.starts_with("#![")
-                && let Some(ver) = parse_clippy_msrv_attr(&compact)
-            {
-                return Some((ver, p));
+            None
+        }) {
+            Ok(Some(ver)) => return Some((ver, contained.into_path_buf())),
+            Ok(None) => {}
+            Err(reason) => {
+                warnings.push(format!(
+                    "parser panicked while inspecting `#![clippy::msrv]` in `{}` ({reason})",
+                    p.display()
+                ));
             }
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn legacy_rust_toolchain_with_channel_word_in_comment_parses_cleanly() {
+        let legacy_with_comment = "# Pin rustup channel for CI determinism\n1.85.0\n";
+        assert_eq!(
+            parse_rust_toolchain_str(legacy_with_comment),
+            Some(ToolchainChannel::Numeric {
+                version: RustMinorVersion::new(1, 85),
+                raw: "1.85.0".to_string(),
+            })
+        );
+
+        let toml_with_bom_and_comment =
+            "\u{FEFF}# workspace toolchain\n[toolchain]\nchannel = \"1.88.0\"\n";
+        assert_eq!(
+            parse_rust_toolchain_str(toml_with_bom_and_comment),
+            Some(ToolchainChannel::Numeric {
+                version: RustMinorVersion::new(1, 88),
+                raw: "1.88.0".to_string(),
+            })
+        );
+
+        let bare_toml = "channel = \"1.86\"\n";
+        assert_eq!(
+            parse_rust_toolchain_str(bare_toml),
+            Some(ToolchainChannel::Numeric {
+                version: RustMinorVersion::new(1, 86),
+                raw: "1.86".to_string(),
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn toolchain_and_clippy_reads_enforce_containment_and_size_bounds() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws.join("src")).expect("mkdir ws/src");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let outside_tc = outside.join("rust-toolchain.toml");
+        fs::write(&outside_tc, "[toolchain]\nchannel = \"1.80.0\"\n").expect("write outside tc");
+        symlink(&outside_tc, ws.join("rust-toolchain.toml")).expect("symlink tc");
+
+        let outside_clippy = outside.join("clippy.toml");
+        fs::write(&outside_clippy, "msrv = \"1.80.0\"\n").expect("write outside clippy");
+        symlink(&outside_clippy, ws.join("clippy.toml")).expect("symlink clippy");
+
+        let outside_lib = outside.join("lib.rs");
+        fs::write(&outside_lib, "#![clippy::msrv = \"1.80\"]\n").expect("write outside lib");
+        symlink(&outside_lib, ws.join("src/lib.rs")).expect("symlink lib");
+
+        let canon_ws = CanonicalRoot::try_new(&ws).expect("canon ws");
+        let mut warnings = Vec::new();
+        assert!(read_rust_toolchain_in_dir(canon_ws.as_path(), &canon_ws, &mut warnings).is_none());
+        assert!(read_clippy_msrv_in_dir(canon_ws.as_path(), &canon_ws, &mut warnings).is_none());
+        assert!(
+            find_crate_root_clippy_msrv_attr(canon_ws.as_path(), &canon_ws, &mut warnings)
+                .is_none()
+        );
+        assert!(
+            warnings.len() >= 3,
+            "expected containment warnings for all 3 symlinks: {warnings:?}"
+        );
+
+        let ws2 = outer.path().join("ws2");
+        fs::create_dir_all(&ws2).expect("mkdir ws2");
+        fs::write(
+            ws2.join("rust-toolchain.toml"),
+            vec![b' '; MAX_FILE_BYTES + 1],
+        )
+        .expect("write oversized toolchain");
+        let canon_ws2 = CanonicalRoot::try_new(&ws2).expect("canon ws2");
+        let mut w2 = Vec::new();
+        assert!(read_rust_toolchain_in_dir(canon_ws2.as_path(), &canon_ws2, &mut w2).is_none());
+        assert!(
+            w2.iter().any(|w| w.contains("limit")),
+            "expected size limit warning: {w2:?}"
+        );
+    }
 }

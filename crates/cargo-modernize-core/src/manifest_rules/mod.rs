@@ -1,6 +1,7 @@
 //! Structural `Cargo.toml` modernization rules (`catalog/manifest-rules.toml`) evaluated over
 //! lossless `toml_edit::Document` spans and `WorkspaceManifestContext`.
 
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
 use crate::rule::{
     Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, SemverImpact, VerifiedBy,
@@ -8,7 +9,6 @@ use crate::rule::{
 use crate::syntax_adapter::{LineCol, LineIndex, RustEdition, Utf8BomText};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use toml_edit::{Document, InlineTable, Item, Table, TableLike, Value};
@@ -123,8 +123,8 @@ pub struct ManifestRulesFile {
 
 impl ManifestRulesFile {
     pub(crate) fn parse_toml(raw: &str) -> Result<Self, String> {
-        let parsed: Self =
-            toml::from_str(raw).map_err(|e| format!("failed to parse manifest-rules.toml: {e}"))?;
+        let parsed: Self = toml::from_str(strip_utf8_bom(raw))
+            .map_err(|e| format!("failed to parse manifest-rules.toml: {e}"))?;
         for r in &parsed.rules {
             if r.confidence == Confidence::Exact && !r.behavior.is_none() {
                 return Err(format!(
@@ -137,7 +137,7 @@ impl ManifestRulesFile {
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
-        let raw = fs::read_to_string(path)
+        let raw = read_bounded_utf8(path, MAX_FILE_BYTES)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         Self::parse_toml(&raw)
     }
@@ -330,8 +330,6 @@ impl EmitCtx<'_> {
         {
             return;
         }
-        // Post-validate every manifest replacement by reparsing the patched TOML document so no
-        // rule can ever emit a syntactically invalid `Cargo.toml` edit (e.g. partial dotted keys).
         let suggested_replacement = match edit {
             SuggestedEdit::None => None,
             SuggestedEdit::AlreadyValidated(repl) => Some(repl),
@@ -473,6 +471,14 @@ impl EmitCtx<'_> {
     }
 }
 
+/// Outcome of parsing and scanning a `Cargo.toml` against active and off-by-default rules.
+pub(crate) struct ManifestDualScanOutput {
+    pub active_hits: Vec<ManifestFinding>,
+    pub off_hits: Vec<ManifestFinding>,
+    pub line_index: LineIndex,
+    pub parse_error: Option<String>,
+}
+
 /// Evaluates active `ManifestRuleSpec`s against `raw_manifest` (`Cargo.toml`).
 pub(crate) fn scan_manifest_toml(
     raw_manifest: &str,
@@ -480,28 +486,40 @@ pub(crate) fn scan_manifest_toml(
     ws_ctx: &WorkspaceManifestContext,
     rules: &[&ManifestRuleSpec],
 ) -> Vec<ManifestFinding> {
-    scan_manifest_toml_dual(raw_manifest, target, ws_ctx, rules, &[]).0
+    scan_manifest_toml_dual_checked(raw_manifest, target, ws_ctx, rules, &[]).active_hits
 }
 
 /// Parses `raw_manifest` (`Cargo.toml`) once, builds one `LineIndex`, and evaluates both
-/// `active_rules` and `off_rules` in a single pass.
-pub(crate) fn scan_manifest_toml_dual(
+/// `active_rules` and `off_rules` in a single pass, reporting any TOML syntax error.
+pub(crate) fn scan_manifest_toml_dual_checked(
     raw_manifest: &str,
     target: &TargetManifestInput<'_>,
     ws_ctx: &WorkspaceManifestContext,
     active_rules: &[&ManifestRuleSpec],
     off_rules: &[&ManifestRuleSpec],
-) -> (Vec<ManifestFinding>, Vec<ManifestFinding>, LineIndex) {
+) -> ManifestDualScanOutput {
     if active_rules.is_empty() && off_rules.is_empty() {
-        return (Vec::new(), Vec::new(), LineIndex::new(raw_manifest));
+        return ManifestDualScanOutput {
+            active_hits: Vec::new(),
+            off_hits: Vec::new(),
+            line_index: LineIndex::new(raw_manifest),
+            parse_error: None,
+        };
     }
     let bom = Utf8BomText::new(raw_manifest);
-    let Ok(doc) = Document::parse(bom.body) else {
-        return (Vec::new(), Vec::new(), LineIndex::new(raw_manifest));
+    let doc = match Document::parse(bom.body) {
+        Ok(doc) => doc,
+        Err(err) => {
+            return ManifestDualScanOutput {
+                active_hits: Vec::new(),
+                off_hits: Vec::new(),
+                line_index: LineIndex::new(raw_manifest),
+                parse_error: Some(err.to_string()),
+            };
+        }
     };
     let line_index = LineIndex::new(raw_manifest);
 
-    // For workspace-root edits outside `[package]`, effective MSRV is `min_workspace_msrv`.
     let effective_msrv = if target.is_workspace_root {
         target.effective_msrv.min(ws_ctx.min_workspace_msrv)
     } else {
@@ -571,7 +589,12 @@ pub(crate) fn scan_manifest_toml_dual(
 
     let active_hits = run_slice(active_rules);
     let off_hits = run_slice(off_rules);
-    (active_hits, off_hits, line_index)
+    ManifestDualScanOutput {
+        active_hits,
+        off_hits,
+        line_index,
+        parse_error: None,
+    }
 }
 
 fn detect_redundant_edition_resolver(
@@ -581,9 +604,6 @@ fn detect_redundant_edition_resolver(
     expected_edition: RustEdition,
     expected_resolver: &str,
 ) {
-    // Never remove `resolver` in a virtual workspace (no `[package]` table) because Cargo falls
-    // back to resolver v1, and only remove when `[package]`'s edition exactly equals the edition
-    // whose default matches `expected_resolver`.
     if doc.get("package").and_then(Item::as_table_like).is_none()
         || target.effective_edition != Some(expected_edition)
     {
@@ -612,10 +632,6 @@ fn detect_redundant_edition_resolver(
         ) else {
             continue;
         };
-        // Deleting a dotted `workspace.resolver = "..."` when it is the sole `workspace.*` key
-        // would drop the `[workspace]` table altogether, causing a nested standalone crate to
-        // attach to an enclosing workspace. Preserve an empty `[workspace]` table instead (and
-        // skip if inserting `[workspace]` would change top-level table scoping for later dotted keys).
         let edit = if section_name == "workspace"
             && tbl.len() == 1
             && (tbl.is_dotted() || tbl.is_implicit())
@@ -693,8 +709,6 @@ fn scan_dep_table_for_ws_inheritance(
             continue;
         };
 
-        // Case A: `serde = "1.0"` shorthand string matching `ws_ver` (only safe when `[workspace.dependencies]`
-        // adds no extra `features`).
         if let Some(ver_str) = item.as_str() {
             if ver_str == ws_ver
                 && ws_dep.default_features
@@ -714,7 +728,6 @@ fn scan_dep_table_for_ws_inheritance(
             continue;
         }
 
-        // Case B: `serde = { version = "1.0", features = ["derive"] }` inline table.
         let Some(inline) = item.as_value().and_then(Value::as_inline_table) else {
             continue;
         };
@@ -731,8 +744,6 @@ fn scan_dep_table_for_ws_inheritance(
         if mem_pkg != ws_dep.package_rename.as_deref() {
             continue;
         }
-        // Verify `ws_dep.features ⊆ mem_features` so inheriting `.workspace = true` never silently
-        // activates unwanted workspace features (such as `std` in a `no_std` member crate).
         let mut mem_features = BTreeSet::new();
         let mut features_well_formed = true;
         if let Some(feat_val) = inline.get("features") {
@@ -753,8 +764,6 @@ fn scan_dep_table_for_ws_inheritance(
         }
 
         let mem_df = dep_default_features(inline);
-        // Overriding `default-features = true` when `[workspace.dependencies]` set `default-features = false`
-        // requires Rust 1.85 / Edition 2024.
         if !ws_dep.default_features
             && mem_df
             && (target.effective_msrv < RustMinorVersion::new(1, 85)
@@ -764,8 +773,6 @@ fn scan_dep_table_for_ws_inheritance(
         {
             continue;
         }
-        // Overriding `default-features = false` when `[workspace.dependencies]` enabled `default-features`
-        // was stabilized in Rust 1.99 for Edition 2024 packages.
         if ws_dep.default_features
             && !mem_df
             && (target.effective_msrv < RustMinorVersion::new(1, 99)
@@ -905,11 +912,6 @@ fn detect_workspace_pkg_inheritance(
         let Some(val) = item.as_value() else {
             continue;
         };
-        // `license-file` and `readme` string values resolve relative to the declaring manifest in Cargo:
-        // inheriting them via `.workspace = true` switches resolution to the workspace root!
-        // Only allow inheritance when resolved lexical paths coincide.
-        // Note: Cargo normalizes `[workspace.package] readme = false` to `None`, rejecting
-        // `readme.workspace = true` with `` `workspace.package.readme` was not defined ``.
         if matches!(field, "license-file" | "readme") {
             let paths_match = if let Some(mem_path) = val.as_str() {
                 ws_ctx
@@ -969,8 +971,6 @@ fn detect_crate_lints_table(
     doc: &Document<&str>,
     target: &TargetManifestInput<'_>,
 ) {
-    // Skip when `[lints]` already exists (especially `[lints] workspace = true`) so we never
-    // suggest adding conflicting local `[lints.*]` tables.
     if target.unconditional_crate_root_lints.is_empty() || doc.get("lints").is_some() {
         return;
     }
@@ -984,9 +984,6 @@ fn detect_crate_lints_table(
         return;
     };
     let disk_range = ctx.bom.to_disk_range(ks.start..vs.end);
-    // Diagnostic-only (`suggested_replacement = None`) because migration spans both `src/lib.rs` and `Cargo.toml`.
-    // Keep `structural_sketch` unchanged for fingerprint stability, while surfacing the detected lint
-    // attributes and crate-root file path(s) in a per-site note.
     let mut sorted_lints: Vec<&str> = target
         .unconditional_crate_root_lints
         .iter()
@@ -1020,7 +1017,7 @@ fn detect_crate_lints_table(
         disk_range,
         SuggestedEdit::None,
         "package.lints".to_string(),
-        target.unconditional_crate_root_lints.join(";"),
+        sorted_lints.join(";"),
         EmitNote::Note(provenance_note),
     );
 }
@@ -1034,8 +1031,6 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
         "build_dependencies",
     ];
 
-    // 1. Top-level `[project]` -> `[package]`, `[dev_dependencies]` -> `[dev-dependencies]`,
-    //    `[build_dependencies]` -> `[build-dependencies]`.
     for (legacy, modern) in [
         ("project", "package"),
         ("dev_dependencies", "dev-dependencies"),
@@ -1044,7 +1039,6 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
         ctx.emit_section_key_rename(doc.as_table(), legacy, modern, legacy.to_string());
     }
 
-    // 2. `[target.'cfg(...)'.dev_dependencies]` / `build_dependencies` + `default_features` inside target deps.
     if let Some(target_tbl) = doc.get("target").and_then(Item::as_table) {
         for (cfg_key, cfg_item) in target_tbl.iter() {
             if let Some(cfg_sub) = cfg_item.as_table_like() {
@@ -1073,7 +1067,6 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
         }
     }
 
-    // 3. `default_features` -> `default-features` in top-level & `[workspace.dependencies]`.
     for dep_sec in DEP_SECTIONS {
         if let Some(dep_tbl) = doc.get(dep_sec).and_then(Item::as_table_like) {
             ctx.scan_deps_for_key_rename(dep_tbl, dep_sec, "default_features", "default-features");
@@ -1093,14 +1086,12 @@ fn detect_deprecated_underscore_keys(ctx: &mut EmitCtx<'_>, doc: &Document<&str>
         );
     }
 
-    // 4. `[lib]` `crate_type` -> `crate-type` and `proc_macro` -> `proc-macro`.
     if let Some(lib_tbl) = doc.get("lib").and_then(Item::as_table_like) {
         for (legacy, modern) in [("crate_type", "crate-type"), ("proc_macro", "proc-macro")] {
             ctx.emit_key_rename(lib_tbl, legacy, modern, format!("lib.{legacy}"));
         }
     }
 
-    // 5. `[[bin]]`, `[[example]]`, `[[test]]`, `[[bench]]` `crate_type` -> `crate-type`.
     for arr_name in ["bin", "example", "test", "bench"] {
         if let Some(aot) = doc.get(arr_name).and_then(Item::as_array_of_tables) {
             for (idx, tbl) in aot.iter().enumerate() {
@@ -1164,16 +1155,14 @@ fn full_line_entry_disk_range(
     let mut disk = bom.to_disk_range(ks.start..vs.end);
     let bytes = raw_manifest.as_bytes();
 
-    // Find start of the physical line containing `disk.start`.
+    let bom_len = raw_manifest.len() - bom.body.len();
     let mut line_start = disk.start;
-    while line_start > 0 && bytes[line_start - 1] != b'\n' {
+    while line_start > bom_len && bytes[line_start - 1] != b'\n' {
         line_start -= 1;
     }
 
     let before_key = raw_manifest[line_start..disk.start].trim();
     if !before_key.is_empty() {
-        // Handle dotted top-level keys such as `workspace.resolver = "2"` or `package.resolver = "2"`:
-        // include `<section>.` in the deleted span instead of leaving a broken `workspace.` line.
         let matches_dotted = dotted_section_prefix.is_some_and(|sec| {
             before_key
                 .strip_suffix('.')
@@ -1182,12 +1171,10 @@ fn full_line_entry_disk_range(
         if matches_dotted {
             disk.start = line_start;
         } else {
-            // Do not emit a corrupt partial deletion inside inline tables or compound lines.
             return None;
         }
     }
 
-    // Include trailing newline if the remainder of the line is pure whitespace (clean line deletion).
     let mut line_end = disk.end;
     while line_end < bytes.len() && matches!(bytes[line_end], b' ' | b'\t') {
         line_end += 1;

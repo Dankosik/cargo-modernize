@@ -6,9 +6,11 @@
 use crate::catalog::CatalogBundle;
 use crate::config::{EffectiveConfig, ResolvedKeepRule};
 use crate::context::normalize_clippy_lint_name;
+use crate::error::ModernizeError;
 use crate::fingerprint::scope_chain_matches_selector;
+use crate::fs_util::{BoundedReadError, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
-use crate::path_util::normalize_rel_path_unix;
+use crate::path_util::{CanonicalRoot, PathContainmentError, normalize_rel_path_unix};
 use crate::rule::{Applicability, ClippyRelation};
 use crate::scan_scope::{
     RuleTrack, ScanScope, StaleFingerprintNotice, WorkspaceFinding, WorkspaceScanReport,
@@ -20,16 +22,14 @@ use cargo_metadata::Message;
 use cargo_metadata::diagnostic::{Diagnostic, DiagnosticLevel, DiagnosticSpan};
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const INLINE_DIRECTIVE_MARKER: &str = "cargo-modernize:";
-
-// ============================================================================
-// Inline `// cargo-modernize: keep <id> — <reason>` Extraction
-// ============================================================================
+const MAX_CLIPPY_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLIPPY_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineTriviaKind {
@@ -63,12 +63,9 @@ impl InlineKeepEntry {
         if !rule_ok {
             return false;
         }
-        // 1. Same-line comment on `start_line..=end_line`.
         if self.line_no >= start_line && self.line_no <= end_line {
             return true;
         }
-        // 2. Immediately preceding comment (allowing contiguous comments/attributes, no blank/code lines)
-        //    before `start_line` or any enclosing statement / `MACRO_CALL` / `ATTR` anchor line.
         fk.has_only_comments_or_attrs_between(self.line_no, start_line)
             || enclosing_anchor_lines.iter().any(|&anchor_line| {
                 fk.has_only_comments_or_attrs_between(self.line_no, anchor_line)
@@ -127,7 +124,6 @@ impl FileInlineKeeps {
 }
 
 /// Scans `raw_text` for `cargo-modernize: keep <rule> — <reason>` inline directives.
-/// Uses an O(N) substring prefilter so files without `"cargo-modernize:"` allocate nothing.
 pub(crate) fn extract_file_inline_keeps(
     raw_text: &str,
     rel_path: &str,
@@ -144,16 +140,19 @@ pub(crate) fn extract_file_inline_keeps_excluding(
     track: RuleTrack,
     excluded_ranges: &[Range<usize>],
 ) -> FileInlineKeeps {
-    if !raw_text.contains("cargo-modernize:") {
+    if !raw_text.contains(INLINE_DIRECTIVE_MARKER) {
         return FileInlineKeeps::default();
     }
+
+    let body = strip_utf8_bom(raw_text);
+    let bom_len = raw_text.len() - body.len();
 
     let mut entries = Vec::new();
     let mut line_kinds = Vec::new();
     let mut warnings = Vec::new();
-    let mut line_byte_start = 0usize;
+    let mut line_byte_start = bom_len;
 
-    for (idx, raw_line) in raw_text.split('\n').enumerate() {
+    for (idx, raw_line) in body.split('\n').enumerate() {
         let line_no = idx + 1;
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let trimmed = line.trim();
@@ -183,9 +182,9 @@ pub(crate) fn extract_file_inline_keeps_excluding(
         if !after_keep.starts_with(char::is_whitespace) {
             continue;
         }
-        let body = strip_closing_comment_delims(after_keep.trim());
+        let directive_body = strip_closing_comment_delims(after_keep.trim());
 
-        match split_inline_keep_rule_and_reason(body) {
+        match split_inline_keep_rule_and_reason(directive_body) {
             Some((rules_raw, reason_raw)) => {
                 let selectors: Vec<String> = rules_raw
                     .split(',')
@@ -250,7 +249,6 @@ fn classify_line_trivia(trimmed: &str, track: RuleTrack) -> LineTriviaKind {
     }
 }
 
-/// Verifies that `"cargo-modernize:"` at `pos` appears inside a comment on `line` and returns the slice immediately after it.
 fn extract_inline_directive_tail_at(line: &str, pos: usize, track: RuleTrack) -> Option<&str> {
     let before = &line[..pos];
     let in_comment = match track {
@@ -269,8 +267,6 @@ fn strip_closing_comment_delims(s: &str) -> &str {
     s.trim()
 }
 
-/// Splits `<rule_id[, rule_id2]> <sep> <reason>` where `<sep>` is `—`, `–`, ` -- `, ` - `, or `:`.
-/// Preserves single hyphens inside kebab-case rule IDs (`duration-coarser-unit`).
 fn split_inline_keep_rule_and_reason(body: &str) -> Option<(&str, &str)> {
     let mut best: Option<(usize, usize)> = None;
     for sep in ["—", "–", " -- ", " - ", ":"] {
@@ -280,7 +276,6 @@ fn split_inline_keep_rule_and_reason(body: &str) -> Option<(&str, &str)> {
             best = Some((idx, sep.len()));
         }
     }
-    // Also support `<rule>--<reason>` without leading space if `--` is used directly after whitespace.
     if best.is_none()
         && let Some(idx) = body.find("--")
     {
@@ -289,10 +284,6 @@ fn split_inline_keep_rule_and_reason(body: &str) -> Option<(&str, &str)> {
     let (idx, sep_len) = best?;
     Some((body[..idx].trim(), body[idx + sep_len..].trim()))
 }
-
-// ============================================================================
-// Clippy JSON Diagnostics Loader & Deduplication (`--clippy-messages`)
-// ============================================================================
 
 #[derive(Debug, Clone)]
 struct ClippySpanEntry {
@@ -303,7 +294,6 @@ struct ClippySpanEntry {
 
 #[derive(Debug, Clone)]
 struct ParsedClippyDiag {
-    /// Canonical `"clippy::<snake_case>"` lint code.
     lint_code: String,
     spans_by_rel_path: BTreeMap<String, Vec<ClippySpanEntry>>,
 }
@@ -315,14 +305,74 @@ pub struct ClippyMessagesIndex {
     diags: Vec<ParsedClippyDiag>,
 }
 
+enum BoundedLineRead {
+    Eof,
+    Line(String),
+    LineTooLong { max_bytes: usize },
+    StreamTooLarge { max_bytes: usize },
+    NonUtf8,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_line_bytes: usize,
+    total_read: &mut usize,
+    max_stream_bytes: usize,
+) -> std::io::Result<BoundedLineRead> {
+    buf.clear();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            break;
+        }
+        let (take, found_newline) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+        let next_total = total_read.saturating_add(take);
+        if next_total > max_stream_bytes {
+            return Ok(BoundedLineRead::StreamTooLarge {
+                max_bytes: max_stream_bytes,
+            });
+        }
+        let next_line = buf.len().saturating_add(take);
+        if next_line > max_line_bytes {
+            return Ok(BoundedLineRead::LineTooLong {
+                max_bytes: max_line_bytes,
+            });
+        }
+        buf.extend_from_slice(&available[..take]);
+        *total_read = next_total;
+        reader.consume(take);
+        if found_newline {
+            break;
+        }
+    }
+
+    if buf.is_empty() {
+        return Ok(BoundedLineRead::Eof);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    match String::from_utf8(std::mem::take(buf)) {
+        Ok(line) => Ok(BoundedLineRead::Line(line)),
+        Err(_) => Ok(BoundedLineRead::NonUtf8),
+    }
+}
+
 impl ClippyMessagesIndex {
-    pub fn from_path(
-        path: &Path,
-        ws_root: &Path,
-        cwd: &Path,
-    ) -> Result<Self, crate::error::ModernizeError> {
-        let file = File::open(path).map_err(|e| {
-            crate::error::ModernizeError::io(
+    pub fn from_path(path: &Path, ws_root: &Path, cwd: &Path) -> Result<Self, ModernizeError> {
+        let pre_meta = fs::metadata(path).map_err(|e| {
+            ModernizeError::io(
                 format!(
                     "failed to open `--clippy-messages` file `{}`",
                     path.display()
@@ -330,6 +380,54 @@ impl ClippyMessagesIndex {
                 e,
             )
         })?;
+        if !pre_meta.file_type().is_file() {
+            return Err(ModernizeError::bounded_read(
+                path,
+                BoundedReadError::NotRegularFile,
+            ));
+        }
+        if pre_meta.len() > MAX_CLIPPY_STREAM_BYTES as u64 {
+            return Err(ModernizeError::bounded_read(
+                path,
+                BoundedReadError::TooLarge {
+                    max_bytes: MAX_CLIPPY_STREAM_BYTES,
+                },
+            ));
+        }
+
+        let file = File::open(path).map_err(|e| {
+            ModernizeError::io(
+                format!(
+                    "failed to open `--clippy-messages` file `{}`",
+                    path.display()
+                ),
+                e,
+            )
+        })?;
+        let open_meta = file.metadata().map_err(|e| {
+            ModernizeError::io(
+                format!(
+                    "failed to inspect opened `--clippy-messages` file `{}`",
+                    path.display()
+                ),
+                e,
+            )
+        })?;
+        if !open_meta.file_type().is_file() {
+            return Err(ModernizeError::bounded_read(
+                path,
+                BoundedReadError::NotRegularFile,
+            ));
+        }
+        if open_meta.len() > MAX_CLIPPY_STREAM_BYTES as u64 {
+            return Err(ModernizeError::bounded_read(
+                path,
+                BoundedReadError::TooLarge {
+                    max_bytes: MAX_CLIPPY_STREAM_BYTES,
+                },
+            ));
+        }
+
         Self::from_reader(
             BufReader::new(file),
             ws_root,
@@ -343,7 +441,7 @@ impl ClippyMessagesIndex {
         raw: &str,
         ws_root: &Path,
         cwd: &Path,
-    ) -> Result<Self, crate::error::ModernizeError> {
+    ) -> Result<Self, ModernizeError> {
         Self::from_reader(BufReader::new(raw.as_bytes()), ws_root, cwd, "<memory>")
     }
 
@@ -352,20 +450,70 @@ impl ClippyMessagesIndex {
         ws_root: &Path,
         cwd: &Path,
         source_name: &str,
-    ) -> Result<Self, crate::error::ModernizeError> {
-        let ws_canon = ws_root
-            .canonicalize()
-            .unwrap_or_else(|_| ws_root.to_path_buf());
-        let mut index = Self::default();
+    ) -> Result<Self, ModernizeError> {
+        Self::from_reader_with_limits(
+            reader,
+            ws_root,
+            cwd,
+            source_name,
+            MAX_CLIPPY_LINE_BYTES,
+            MAX_CLIPPY_STREAM_BYTES,
+        )
+    }
 
-        for (line_idx, line_res) in reader.lines().enumerate() {
-            let line = line_res.map_err(|e| {
-                crate::error::ModernizeError::io(
-                    format!("failed reading Clippy JSON from {source_name}"),
-                    e,
-                )
-            })?;
-            let trimmed = line.trim();
+    fn from_reader_with_limits<R: BufRead>(
+        mut reader: R,
+        ws_root: &Path,
+        cwd: &Path,
+        source_name: &str,
+        max_line_bytes: usize,
+        max_stream_bytes: usize,
+    ) -> Result<Self, ModernizeError> {
+        let canon_root = CanonicalRoot::try_new(ws_root).ok();
+        let mut index = Self::default();
+        let mut line_buf = Vec::new();
+        let mut total_read = 0usize;
+        let mut line_idx = 0usize;
+
+        loop {
+            let line = match read_bounded_line(
+                &mut reader,
+                &mut line_buf,
+                max_line_bytes,
+                &mut total_read,
+                max_stream_bytes,
+            )
+            .map_err(|e| {
+                ModernizeError::io(format!("failed reading Clippy JSON from {source_name}"), e)
+            })? {
+                BoundedLineRead::Eof => break,
+                BoundedLineRead::Line(l) => l,
+                BoundedLineRead::LineTooLong { max_bytes } => {
+                    return Err(ModernizeError::Usage(format!(
+                        "`--clippy-messages` ({source_name} line {}) exceeds the {max_bytes}-byte line limit",
+                        line_idx + 1
+                    )));
+                }
+                BoundedLineRead::StreamTooLarge { max_bytes } => {
+                    return Err(ModernizeError::Usage(format!(
+                        "`--clippy-messages` ({source_name}) exceeds the {max_bytes}-byte stream limit"
+                    )));
+                }
+                BoundedLineRead::NonUtf8 => {
+                    return Err(ModernizeError::Usage(format!(
+                        "`--clippy-messages` ({source_name} line {}) is not valid UTF-8",
+                        line_idx + 1
+                    )));
+                }
+            };
+
+            let raw_str = if line_idx == 0 {
+                strip_utf8_bom(&line)
+            } else {
+                line.as_str()
+            };
+            let trimmed = raw_str.trim();
+            line_idx += 1;
             if trimmed.is_empty() {
                 continue;
             }
@@ -376,27 +524,28 @@ impl ClippyMessagesIndex {
                 Err(_) => match serde_json::from_str::<Diagnostic>(trimmed) {
                     Ok(d) => Some(d),
                     Err(e) => {
-                        return Err(crate::error::ModernizeError::Usage(format!(
-                            "invalid JSON in `--clippy-messages` ({source_name} line {}): {e}",
-                            line_idx + 1
+                        return Err(ModernizeError::Usage(format!(
+                            "invalid JSON in `--clippy-messages` ({source_name} line {line_idx}): {e}",
                         )));
                     }
                 },
             };
 
-            let Some(diag) = maybe_diag else {
-                continue;
-            };
-            index.ingest_diagnostic(&diag, &ws_canon, cwd);
+            if let Some(diag) = maybe_diag {
+                index.ingest_diagnostic(&diag, canon_root.as_ref(), ws_root, cwd);
+            }
         }
 
         Ok(index)
     }
 
-    fn ingest_diagnostic(&mut self, diag: &Diagnostic, ws_canon: &Path, cwd: &Path) {
-        // Drop compiler ICEs, failure notes, and non-Clippy diagnostics (`E0xxx`, syntax errors),
-        // while keeping `DiagnosticLevel::Error` with `clippy::*` codes so `-D warnings` and
-        // `[lints.clippy] ... = "deny"` still deduplicate Clippy findings.
+    fn ingest_diagnostic(
+        &mut self,
+        diag: &Diagnostic,
+        canon_root: Option<&CanonicalRoot>,
+        ws_root: &Path,
+        cwd: &Path,
+    ) {
         if matches!(
             diag.level,
             DiagnosticLevel::Ice | DiagnosticLevel::FailureNote
@@ -415,19 +564,16 @@ impl ClippyMessagesIndex {
         let has_primary = diag.spans.iter().any(|sp| sp.is_primary);
         for sp in &diag.spans {
             if !has_primary || sp.is_primary {
-                collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
+                collect_diag_span(sp, canon_root, ws_root, cwd, &mut spans_by_rel_path);
             }
         }
-        // Only ingest actionable suggestion spans from `Help` children — skip auxiliary `Note`
-        // spans (such as `note: the lint level is defined here`) so non-primary notes never
-        // falsely suppress an unrelated finding elsewhere in the file.
         for child in &diag.children {
             if child.level != DiagnosticLevel::Help {
                 continue;
             }
             for sp in &child.spans {
                 if sp.suggested_replacement.is_some() || sp.suggestion_applicability.is_some() {
-                    collect_diag_span(sp, ws_canon, cwd, &mut spans_by_rel_path);
+                    collect_diag_span(sp, canon_root, ws_root, cwd, &mut spans_by_rel_path);
                 }
             }
         }
@@ -495,11 +641,14 @@ impl ClippyMessagesIndex {
 
 fn collect_diag_span(
     sp: &DiagnosticSpan,
-    ws_canon: &Path,
+    canon_root: Option<&CanonicalRoot>,
+    ws_root: &Path,
     cwd: &Path,
     spans_by_rel_path: &mut BTreeMap<String, Vec<ClippySpanEntry>>,
 ) {
-    let rel = normalize_clippy_span_file_name(&sp.file_name, ws_canon, cwd);
+    let Some(rel) = normalize_clippy_span_file_name(&sp.file_name, canon_root, ws_root, cwd) else {
+        return;
+    };
     spans_by_rel_path
         .entry(rel)
         .or_default()
@@ -510,35 +659,52 @@ fn collect_diag_span(
         });
 }
 
-fn normalize_clippy_span_file_name(raw_file: &str, ws_canon: &Path, cwd: &Path) -> String {
-    let p = Path::new(raw_file);
-    if p.is_absolute() {
-        let can = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        if let Ok(rel) = can.strip_prefix(ws_canon) {
-            return normalize_rel_path_unix(&rel.to_string_lossy());
-        }
-    } else {
-        let from_ws = ws_canon.join(p);
-        if from_ws.exists()
-            && let Ok(can) = from_ws.canonicalize()
-            && let Ok(rel) = can.strip_prefix(ws_canon)
-        {
-            return normalize_rel_path_unix(&rel.to_string_lossy());
-        }
-        let from_cwd = cwd.join(p);
-        if from_cwd.exists()
-            && let Ok(can) = from_cwd.canonicalize()
-            && let Ok(rel) = can.strip_prefix(ws_canon)
-        {
-            return normalize_rel_path_unix(&rel.to_string_lossy());
-        }
-    }
-    normalize_rel_path_unix(raw_file)
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
-// ============================================================================
-// Master Post-Scan Filter Pipeline (`apply_post_scan_filters`)
-// ============================================================================
+fn normalize_clippy_span_file_name(
+    raw_file: &str,
+    canon_root: Option<&CanonicalRoot>,
+    ws_root: &Path,
+    cwd: &Path,
+) -> Option<String> {
+    let p = Path::new(raw_file);
+    let Some(root) = canon_root else {
+        if p.is_absolute() {
+            let rel = p.strip_prefix(ws_root).ok()?;
+            return Some(normalize_rel_path_unix(&rel.to_string_lossy()));
+        }
+        return (!has_parent_dir_component(p)).then(|| normalize_rel_path_unix(raw_file));
+    };
+
+    if p.is_absolute() {
+        let contained = root.contain(p).ok()?;
+        let rel = contained.relative_to(root)?;
+        return Some(normalize_rel_path_unix(&rel.to_string_lossy()));
+    }
+
+    match root.contain(p) {
+        Ok(contained) => {
+            let rel = contained.relative_to(root)?;
+            return Some(normalize_rel_path_unix(&rel.to_string_lossy()));
+        }
+        Err(PathContainmentError::EscapesRoot { .. }) => return None,
+        Err(_) => {}
+    }
+
+    let from_cwd = cwd.join(p);
+    match root.contain(&from_cwd) {
+        Ok(contained) => {
+            let rel = contained.relative_to(root)?;
+            return Some(normalize_rel_path_unix(&rel.to_string_lossy()));
+        }
+        Err(PathContainmentError::EscapesRoot { .. }) => return None,
+        Err(_) => {}
+    }
+
+    (!has_parent_dir_component(p)).then(|| normalize_rel_path_unix(raw_file))
+}
 
 /// Options controlling optional post-scan deduplication and slicing.
 #[derive(Debug, Clone, Copy, Default)]
@@ -564,344 +730,331 @@ pub fn apply_post_scan_filters(
     scope: &ScanScope,
     opts: PostScanFilterOptions<'_>,
 ) {
-    // Emit any malformed inline `cargo-modernize: keep` warnings from scanned files.
     for fk in report.inline_keeps_by_file.values() {
         for w in &fk.warnings {
             report.warnings.push(w.clone());
         }
     }
 
-    let raw_findings = std::mem::take(&mut report.findings);
-    let after_clippy = stage_clippy_dedup(raw_findings, &mut report.stats, opts);
-
-    let all_keep_rules = config.all_keep_rules();
-    let (after_keep, config_keep_hit_counts, inline_keep_hit_flags) = stage_keep_suppressions(
-        after_clippy,
-        &all_keep_rules,
-        &report.inline_keeps_by_file,
-        &mut report.stats,
-        opts,
-    );
-
     let rule_since_bounds = opts
         .since_filter
         .map(|_| build_rule_since_bounds_lookup(catalog));
-
-    stage_audit_stale_and_unused_keeps(
-        &after_keep,
-        &all_keep_rules,
-        &config_keep_hit_counts,
-        &inline_keep_hit_flags,
-        &report.inline_keeps_by_file,
-        &report.scanned_file_rules,
+    let pipeline = PostScanPipeline {
         ws,
         catalog,
         scope,
         opts,
-        rule_since_bounds.as_ref(),
+        rule_since_bounds: rule_since_bounds.as_ref(),
+    };
+
+    let raw_findings = std::mem::take(&mut report.findings);
+    let after_clippy = pipeline.dedup_clippy(raw_findings, &mut report.stats);
+
+    let all_keep_rules = config.all_keep_rules();
+    let keep_outcome = pipeline.apply_keeps(
+        after_clippy,
+        &all_keep_rules,
+        &report.inline_keeps_by_file,
+        &mut report.stats,
+    );
+
+    pipeline.audit_stale_and_unused_keeps(
+        &keep_outcome,
+        &report.inline_keeps_by_file,
+        &report.scanned_file_rules,
         &mut report.warnings,
         &mut report.stats,
     );
 
-    report.findings = stage_since_and_diff_slice(
-        after_keep,
-        &mut report.stats,
-        opts,
-        rule_since_bounds.as_ref(),
-    );
+    report.findings = pipeline.slice_since_and_diff(keep_outcome.after_keep, &mut report.stats);
 }
 
-#[inline]
-fn in_slice_or_full(f: &WorkspaceFinding, opts: PostScanFilterOptions<'_>) -> bool {
-    opts.since_filter.is_none_or(|min_s| f.since >= min_s)
-        && opts
-            .resolved_diff
-            .is_none_or(|d| d.matches_finding(&f.rel_path, f.start.line, f.end.line))
+struct PostScanPipeline<'a> {
+    ws: &'a WorkspaceModel,
+    catalog: &'a CatalogBundle,
+    scope: &'a ScanScope,
+    opts: PostScanFilterOptions<'a>,
+    rule_since_bounds: Option<&'a FxHashMap<&'a str, (RustMinorVersion, RustMinorVersion)>>,
 }
 
-/// Stage 1: Clippy deduplication (`--clippy-messages` + `same-fix` `allow`/`expect`).
-fn stage_clippy_dedup(
-    findings: Vec<WorkspaceFinding>,
-    stats: &mut WorkspaceScanStats,
-    opts: PostScanFilterOptions<'_>,
-) -> Vec<WorkspaceFinding> {
-    let mut after_clippy = Vec::with_capacity(findings.len());
-    for f in findings {
-        // 1a. Suppressed `same-fix` Clippy lint (`#[allow]`, `#[expect]`, `#![allow]`, `#![expect]`, `[lints.clippy]`).
-        // `ClippyRelation::Risk` is intentionally not hidden.
-        let hidden_by_allow = f.clippy_lints.iter().any(|cl| {
-            cl.relation == ClippyRelation::SameFix
-                && f.allowed_clippy_lints
-                    .contains(&normalize_clippy_lint_name(&cl.name))
-        });
-        if hidden_by_allow {
-            if in_slice_or_full(&f, opts) {
-                stats.suppressed_by_clippy_allow += 1;
-                stats.suppressed_by_clippy += 1;
-            }
-            continue;
-        }
-
-        // 1b. Active Clippy diagnostic overlap in `--clippy-messages`.
-        if let Some(cidx) = opts.clippy_index
-            && cidx.overlaps_with_same_fix(&f)
-        {
-            if in_slice_or_full(&f, opts) {
-                stats.suppressed_by_clippy_messages += 1;
-                stats.suppressed_by_clippy += 1;
-            }
-            continue;
-        }
-
-        after_clippy.push(f);
-    }
-    after_clippy
+struct KeepSuppressionOutcome<'a> {
+    after_keep: Vec<WorkspaceFinding>,
+    all_keep_rules: &'a [&'a ResolvedKeepRule],
+    config_keep_hit_counts: Vec<usize>,
+    inline_keep_hit_flags: FxHashMap<&'a str, Vec<bool>>,
 }
 
-/// Stage 2: Owner `keep` suppressions across ALL scanned-file findings (BEFORE `--since`/`--diff` slice).
-fn stage_keep_suppressions<'a>(
-    after_clippy: Vec<WorkspaceFinding>,
-    all_keep_rules: &[&ResolvedKeepRule],
-    inline_keeps_by_file: &'a BTreeMap<String, FileInlineKeeps>,
-    stats: &mut WorkspaceScanStats,
-    opts: PostScanFilterOptions<'_>,
-) -> (
-    Vec<WorkspaceFinding>,
-    Vec<usize>,
-    FxHashMap<&'a str, Vec<bool>>,
-) {
-    let mut config_keep_hit_counts = vec![0usize; all_keep_rules.len()];
-    let mut inline_keep_hit_flags: FxHashMap<&'a str, Vec<bool>> =
-        FxHashMap::with_capacity_and_hasher(inline_keeps_by_file.len(), Default::default());
-    for (rel_path, fk) in inline_keeps_by_file {
-        inline_keep_hit_flags.insert(rel_path.as_str(), vec![false; fk.entries.len()]);
+impl<'a> PostScanPipeline<'a> {
+    #[inline]
+    fn in_slice_or_full(&self, f: &WorkspaceFinding) -> bool {
+        self.opts.since_filter.is_none_or(|min_s| f.since >= min_s)
+            && self
+                .opts
+                .resolved_diff
+                .is_none_or(|d| d.matches_finding(&f.rel_path, f.start.line, f.end.line))
     }
 
-    let mut after_keep = Vec::with_capacity(after_clippy.len());
-    for f in after_clippy {
-        let mut suppressed = false;
+    fn rule_included_in_since_audit(&self, canonical_id: &str) -> bool {
+        let Some(min_s) = self.opts.since_filter else {
+            return true;
+        };
+        self.rule_since_bounds
+            .and_then(|m| m.get(canonical_id))
+            .is_some_and(|&(base_s, _)| base_s >= min_s)
+    }
 
-        // 2a. Check `.cargo-modernize.toml` `[keep."<path>"]` and `[[keep-entry]]` entries.
-        for (k_idx, k) in all_keep_rules.iter().enumerate() {
-            if config_keep_matches_finding(k, &f, true) {
-                config_keep_hit_counts[k_idx] += 1;
-                suppressed = true;
+    fn dedup_clippy(
+        &self,
+        findings: Vec<WorkspaceFinding>,
+        stats: &mut WorkspaceScanStats,
+    ) -> Vec<WorkspaceFinding> {
+        let mut after_clippy = Vec::with_capacity(findings.len());
+        for f in findings {
+            let hidden_by_allow = f.clippy_lints.iter().any(|cl| {
+                cl.relation == ClippyRelation::SameFix
+                    && f.allowed_clippy_lints
+                        .contains(&normalize_clippy_lint_name(&cl.name))
+            });
+            if hidden_by_allow {
+                if self.in_slice_or_full(&f) {
+                    stats.suppressed_by_clippy_allow += 1;
+                    stats.suppressed_by_clippy += 1;
+                }
+                continue;
             }
+
+            if let Some(cidx) = self.opts.clippy_index
+                && cidx.overlaps_with_same_fix(&f)
+            {
+                if self.in_slice_or_full(&f) {
+                    stats.suppressed_by_clippy_messages += 1;
+                    stats.suppressed_by_clippy += 1;
+                }
+                continue;
+            }
+
+            after_clippy.push(f);
+        }
+        after_clippy
+    }
+
+    fn apply_keeps<'k>(
+        &self,
+        after_clippy: Vec<WorkspaceFinding>,
+        all_keep_rules: &'k [&'k ResolvedKeepRule],
+        inline_keeps_by_file: &'k BTreeMap<String, FileInlineKeeps>,
+        stats: &mut WorkspaceScanStats,
+    ) -> KeepSuppressionOutcome<'k> {
+        let mut config_keep_hit_counts = vec![0usize; all_keep_rules.len()];
+        let mut inline_keep_hit_flags: FxHashMap<&'k str, Vec<bool>> =
+            FxHashMap::with_capacity_and_hasher(inline_keeps_by_file.len(), Default::default());
+        for (rel_path, fk) in inline_keeps_by_file {
+            inline_keep_hit_flags.insert(rel_path.as_str(), vec![false; fk.entries.len()]);
         }
 
-        // 2b. Check inline `// cargo-modernize: keep <id> — <reason>` comments in the scanned file.
-        if let Some(fk) = inline_keeps_by_file.get(&f.rel_path) {
-            for (e_idx, entry) in fk.entries.iter().enumerate() {
-                if entry.matches_site(
-                    fk,
-                    &f.rule_id,
-                    &f.rule_aliases,
-                    f.start.line,
-                    f.end.line,
-                    &f.enclosing_anchor_lines,
-                ) {
-                    if let Some(flags) = inline_keep_hit_flags.get_mut(f.rel_path.as_str()) {
-                        flags[e_idx] = true;
-                    }
+        let mut after_keep = Vec::with_capacity(after_clippy.len());
+        for f in after_clippy {
+            let mut suppressed = false;
+
+            for (k_idx, k) in all_keep_rules.iter().enumerate() {
+                if config_keep_matches_finding(k, &f, true) {
+                    config_keep_hit_counts[k_idx] += 1;
                     suppressed = true;
                 }
             }
-        }
 
-        if suppressed {
-            if in_slice_or_full(&f, opts) {
-                stats.suppressed_by_keep += 1;
+            if let Some(fk) = inline_keeps_by_file.get(&f.rel_path) {
+                for (e_idx, entry) in fk.entries.iter().enumerate() {
+                    if entry.matches_site(
+                        fk,
+                        &f.rule_id,
+                        &f.rule_aliases,
+                        f.start.line,
+                        f.end.line,
+                        &f.enclosing_anchor_lines,
+                    ) {
+                        if let Some(flags) = inline_keep_hit_flags.get_mut(f.rel_path.as_str()) {
+                            flags[e_idx] = true;
+                        }
+                        suppressed = true;
+                    }
+                }
             }
-        } else {
-            after_keep.push(f);
+
+            if suppressed {
+                if self.in_slice_or_full(&f) {
+                    stats.suppressed_by_keep += 1;
+                }
+            } else {
+                after_keep.push(f);
+            }
+        }
+
+        KeepSuppressionOutcome {
+            after_keep,
+            all_keep_rules,
+            config_keep_hit_counts,
+            inline_keep_hit_flags,
         }
     }
 
-    (after_keep, config_keep_hit_counts, inline_keep_hit_flags)
-}
-
-/// Stage 3: `stale-fingerprint` detection & unused-`keep` audit (scoped strictly to scanned `(file, rule)`).
-#[allow(clippy::too_many_arguments)]
-fn stage_audit_stale_and_unused_keeps(
-    after_keep: &[WorkspaceFinding],
-    all_keep_rules: &[&ResolvedKeepRule],
-    config_keep_hit_counts: &[usize],
-    inline_keep_hit_flags: &FxHashMap<&str, Vec<bool>>,
-    inline_keeps_by_file: &BTreeMap<String, FileInlineKeeps>,
-    scanned_file_rules: &BTreeSet<(String, String)>,
-    ws: &WorkspaceModel,
-    catalog: &CatalogBundle,
-    scope: &ScanScope,
-    opts: PostScanFilterOptions<'_>,
-    rule_since_bounds: Option<&FxHashMap<&str, (RustMinorVersion, RustMinorVersion)>>,
-    warnings: &mut Vec<String>,
-    stats: &mut WorkspaceScanStats,
-) {
-    let has_inline_entries = inline_keeps_by_file
-        .values()
-        .any(|fk| !fk.entries.is_empty());
-    if all_keep_rules.is_empty() && !has_inline_entries {
-        return;
-    }
-
-    let canonical_rule_map = build_canonical_rule_lookup(catalog);
-    let ws_canon = ws
-        .workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| ws.workspace_root.clone());
-
-    let rule_included_in_since_audit = |canonical_id: &str| -> bool {
-        let Some(min_s) = opts.since_filter else {
-            return true;
-        };
-        rule_since_bounds
-            .and_then(|m| m.get(canonical_id))
-            .is_some_and(|&(base_s, _)| base_s >= min_s)
-    };
-
-    for (k_idx, k) in all_keep_rules.iter().enumerate() {
-        if config_keep_hit_counts[k_idx] > 0 {
-            continue;
-        }
-        let Some(&canonical_rule_id) = canonical_rule_map.get(k.rule_id.as_str()) else {
-            // Unknown rule ID in current catalog; cannot audit as scanned.
-            continue;
-        };
-
-        if !was_keep_target_scanned(
-            k,
-            canonical_rule_id,
-            &ws_canon,
-            scope,
-            opts.since_filter.is_some(),
-            scanned_file_rules,
-        ) {
-            continue;
+    fn audit_stale_and_unused_keeps(
+        &self,
+        outcome: &KeepSuppressionOutcome<'_>,
+        inline_keeps_by_file: &BTreeMap<String, FileInlineKeeps>,
+        scanned_file_rules: &BTreeSet<(String, String)>,
+        warnings: &mut Vec<String>,
+        stats: &mut WorkspaceScanStats,
+    ) {
+        let has_inline_entries = inline_keeps_by_file
+            .values()
+            .any(|fk| !fk.entries.is_empty());
+        if outcome.all_keep_rules.is_empty() && !has_inline_entries {
+            return;
         }
 
-        let cfg_rel = to_ws_rel_display(&ws_canon, &k.config_file);
+        let canonical_rule_map = build_canonical_rule_lookup(self.catalog);
+        let canon_ws = CanonicalRoot::try_new(&self.ws.workspace_root).ok();
+        let ws_base = canon_ws
+            .as_ref()
+            .map_or(self.ws.workspace_root.as_path(), CanonicalRoot::as_path);
 
-        // If `fingerprint` was specified, check whether there is a UNIQUE unsuppressed candidate
-        // matching `(path, rule, scope, contains)` ignoring `fingerprint` -> `stale-fingerprint`!
-        if let Some(ref old_fp) = k.fingerprint {
-            let candidates: Vec<&WorkspaceFinding> = after_keep
-                .iter()
-                .filter(|f| {
-                    opts.since_filter.is_none_or(|min_s| f.since >= min_s)
-                        && config_keep_matches_finding(k, f, false)
-                })
-                .collect();
-            if candidates.len() == 1 {
-                let target = candidates[0];
-                let scope_suffix = k
-                    .scope_selector
-                    .as_deref()
-                    .map(|s| format!("@{s}"))
-                    .unwrap_or_default();
-                let notice = StaleFingerprintNotice {
-                    config_file: cfg_rel.clone(),
-                    rel_path: target.rel_path.clone(),
-                    rule_id: target.rule_id.clone(),
-                    scope_selector: k.scope_selector.clone(),
-                    old_fingerprint: old_fp.clone(),
-                    new_fingerprint_short: target.fingerprint.short_hex().to_string(),
-                    new_fingerprint_full: target.fingerprint.as_str().to_string(),
-                    line: target.start.line,
-                };
-                warnings.push(format!(
-                    "stale-fingerprint in {cfg_rel}: `{}{scope_suffix}` at {}:{} now has fingerprint `{}` (short `{}`), configured `{old_fp}`",
-                    target.rule_id,
-                    target.rel_path,
-                    target.start.line,
-                    notice.new_fingerprint_full,
-                    notice.new_fingerprint_short
-                ));
-                stats.stale_fingerprints.push(notice);
-                stats.stale_fingerprint_count += 1;
+        for (k_idx, k) in outcome.all_keep_rules.iter().enumerate() {
+            if outcome.config_keep_hit_counts[k_idx] > 0 {
                 continue;
             }
-        }
+            let Some(&canonical_rule_id) = canonical_rule_map.get(k.rule_id.as_str()) else {
+                continue;
+            };
 
-        if !rule_included_in_since_audit(canonical_rule_id) {
-            continue;
-        }
-
-        let scope_suffix = k
-            .scope_selector
-            .as_deref()
-            .map(|s| format!("@{s}"))
-            .unwrap_or_default();
-        let desc = format!(
-            "{cfg_rel}: {} {}{scope_suffix}",
-            k.rel_path_pattern, k.rule_id
-        );
-        stats.unused_keeps.push(desc);
-        stats.unused_keep_count += 1;
-    }
-
-    // Audit unused inline `keep` comments ONLY on scanned `(rel_path, canonical_rule_id)` pairs!
-    for (rel_path, fk) in inline_keeps_by_file {
-        let hit_flags = inline_keep_hit_flags.get(rel_path.as_str());
-        for (e_idx, entry) in fk.entries.iter().enumerate() {
-            if hit_flags
-                .and_then(|v| v.get(e_idx))
-                .copied()
-                .unwrap_or(false)
-            {
+            if !was_keep_target_scanned(
+                k,
+                canonical_rule_id,
+                ws_base,
+                self.scope,
+                self.opts.since_filter.is_some(),
+                scanned_file_rules,
+            ) {
                 continue;
             }
-            // Under `--diff`, do not flag inline `keep` comments on untouched lines.
-            let line_relevant = opts.resolved_diff.is_none_or(|d| {
-                d.matches_finding(rel_path, entry.line_no, entry.line_no.saturating_add(2))
+
+            let cfg_rel = to_ws_rel_display(canon_ws.as_ref(), ws_base, &k.config_file);
+
+            if let Some(ref old_fp) = k.fingerprint {
+                let candidates: Vec<&WorkspaceFinding> = outcome
+                    .after_keep
+                    .iter()
+                    .filter(|f| {
+                        self.opts.since_filter.is_none_or(|min_s| f.since >= min_s)
+                            && config_keep_matches_finding(k, f, false)
+                    })
+                    .collect();
+                if candidates.len() == 1 {
+                    let target = candidates[0];
+                    let scope_suffix = k
+                        .scope_selector
+                        .as_deref()
+                        .map(|s| format!("@{s}"))
+                        .unwrap_or_default();
+                    let notice = StaleFingerprintNotice {
+                        config_file: cfg_rel.clone(),
+                        rel_path: target.rel_path.clone(),
+                        rule_id: target.rule_id.clone(),
+                        scope_selector: k.scope_selector.clone(),
+                        old_fingerprint: old_fp.clone(),
+                        new_fingerprint_short: target.fingerprint.short_hex().to_string(),
+                        new_fingerprint_full: target.fingerprint.as_str().to_string(),
+                        line: target.start.line,
+                    };
+                    warnings.push(format!(
+                        "stale-fingerprint in {cfg_rel}: `{}{scope_suffix}` at {}:{} now has fingerprint `{}` (short `{}`), configured `{old_fp}`",
+                        target.rule_id,
+                        target.rel_path,
+                        target.start.line,
+                        notice.new_fingerprint_full,
+                        notice.new_fingerprint_short
+                    ));
+                    stats.stale_fingerprints.push(notice);
+                    stats.stale_fingerprint_count += 1;
+                    continue;
+                }
+            }
+
+            if !self.rule_included_in_since_audit(canonical_rule_id) {
+                continue;
+            }
+
+            let scope_suffix = k
+                .scope_selector
+                .as_deref()
+                .map(|s| format!("@{s}"))
+                .unwrap_or_default();
+            let desc = format!(
+                "{cfg_rel}: {} {}{scope_suffix}",
+                k.rel_path_pattern, k.rule_id
+            );
+            stats.unused_keeps.push(desc);
+            stats.unused_keep_count += 1;
+        }
+
+        for (rel_path, fk) in inline_keeps_by_file {
+            let hit_flags = outcome.inline_keep_hit_flags.get(rel_path.as_str());
+            for (e_idx, entry) in fk.entries.iter().enumerate() {
+                if hit_flags
+                    .and_then(|v| v.get(e_idx))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let line_relevant = self.opts.resolved_diff.is_none_or(|d| {
+                    d.matches_finding(rel_path, entry.line_no, entry.line_no.saturating_add(2))
+                });
+                if !line_relevant {
+                    continue;
+                }
+                let any_scanned = entry.rule_selectors.iter().any(|sel| {
+                    canonical_rule_map.get(sel.as_str()).is_some_and(|&cid| {
+                        self.rule_included_in_since_audit(cid)
+                            && scanned_file_rules.contains(&(rel_path.clone(), cid.to_string()))
+                    })
+                });
+                if any_scanned {
+                    let desc = format!(
+                        "{rel_path}:{} {}",
+                        entry.line_no,
+                        entry.rule_selectors.join(",")
+                    );
+                    stats.unused_keeps.push(desc);
+                    stats.unused_keep_count += 1;
+                }
+            }
+        }
+    }
+
+    fn slice_since_and_diff(
+        &self,
+        mut after_keep: Vec<WorkspaceFinding>,
+        stats: &mut WorkspaceScanStats,
+    ) -> Vec<WorkspaceFinding> {
+        if let Some(min_since) = self.opts.since_filter {
+            after_keep.retain(|f| f.since >= min_since);
+            stats.off_by_default_rule_sites.retain(|rule_id, _| {
+                self.rule_since_bounds
+                    .and_then(|m| m.get(rule_id.as_str()))
+                    .is_none_or(|&(_, max_s)| max_s >= min_since)
             });
-            if !line_relevant {
-                continue;
-            }
-            // Only flag if at least one selector in the comment corresponds to a `(rel_path, rule)` pair
-            // scanned in this run and not excluded by `--since`.
-            let any_scanned = entry.rule_selectors.iter().any(|sel| {
-                canonical_rule_map.get(sel.as_str()).is_some_and(|&cid| {
-                    rule_included_in_since_audit(cid)
-                        && scanned_file_rules.contains(&(rel_path.clone(), cid.to_string()))
-                })
-            });
-            if any_scanned {
-                let desc = format!(
-                    "{rel_path}:{} {}",
-                    entry.line_no,
-                    entry.rule_selectors.join(",")
-                );
-                stats.unused_keeps.push(desc);
-                stats.unused_keep_count += 1;
-            }
         }
-    }
-}
+        if let Some(diff) = self.opts.resolved_diff {
+            after_keep.retain(|f| diff.matches_finding(&f.rel_path, f.start.line, f.end.line));
+        }
 
-/// Stage 4: Final `--since` and `--diff` slices (strictly after conflict resolution & `keep`).
-fn stage_since_and_diff_slice(
-    mut after_keep: Vec<WorkspaceFinding>,
-    stats: &mut WorkspaceScanStats,
-    opts: PostScanFilterOptions<'_>,
-    rule_since_bounds: Option<&FxHashMap<&str, (RustMinorVersion, RustMinorVersion)>>,
-) -> Vec<WorkspaceFinding> {
-    if let Some(min_since) = opts.since_filter {
-        after_keep.retain(|f| f.since >= min_since);
-        stats.off_by_default_rule_sites.retain(|rule_id, _| {
-            rule_since_bounds
-                .and_then(|m| m.get(rule_id.as_str()))
-                .is_none_or(|&(_, max_s)| max_s >= min_since)
-        });
+        stats.has_placeholders_count = after_keep
+            .iter()
+            .filter(|f| f.applicability == Some(Applicability::HasPlaceholders))
+            .count();
+        after_keep
     }
-    if let Some(diff) = opts.resolved_diff {
-        after_keep.retain(|f| diff.matches_finding(&f.rel_path, f.start.line, f.end.line));
-    }
-
-    stats.has_placeholders_count = after_keep
-        .iter()
-        .filter(|f| f.applicability == Some(Applicability::HasPlaceholders))
-        .count();
-    after_keep
 }
 
 fn config_keep_matches_finding(
@@ -1001,7 +1154,6 @@ fn was_keep_target_scanned(
         return scanned_file_rules.contains(&(exact_ws_rel, canonical_rule_id.to_string()));
     }
 
-    // Glob `keep` entries can only be declared completely unused when the workspace was NOT narrowed by `--diff`/`-p`/`<paths>`/`--since`.
     if scope.is_narrowed() || has_since_filter {
         return false;
     }
@@ -1010,9 +1162,14 @@ fn was_keep_target_scanned(
         .any(|(rel, cid)| cid == canonical_rule_id && k.matches_disk_path(&ws_canon.join(rel)))
 }
 
-fn to_ws_rel_display(ws_canon: &Path, path: &Path) -> String {
-    let can = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if let Ok(rel) = can.strip_prefix(ws_canon) {
+fn to_ws_rel_display(canon_root: Option<&CanonicalRoot>, ws_base: &Path, path: &Path) -> String {
+    if let Some(root) = canon_root
+        && let Ok(contained) = root.contain(path)
+        && let Some(rel) = contained.relative_to(root)
+    {
+        return normalize_rel_path_unix(&rel.to_string_lossy());
+    }
+    if let Ok(rel) = path.strip_prefix(ws_base) {
         normalize_rel_path_unix(&rel.to_string_lossy())
     } else {
         path.to_string_lossy().into_owned()
@@ -1024,9 +1181,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_inline_keep_comments_preserving_kebab_case_rule_ids() {
-        let src = "\
-// cargo-modernize: keep duration-coarser-unit — retry ladder stays in seconds
+    fn parses_inline_keep_comments_preserving_kebab_case_rule_ids_and_bom() {
+        let src =
+            "\u{FEFF}// cargo-modernize: keep duration-coarser-unit — retry ladder stays in seconds
 #[cfg(unix)]
 assert_eq!(
     compute_delay(),
@@ -1039,29 +1196,87 @@ let bad = 1; // cargo-modernize: keep missing-reason-rule
         assert_eq!(fk.entries[0].line_no, 1);
         assert_eq!(fk.entries[0].rule_selectors, vec!["duration-coarser-unit"]);
         assert_eq!(fk.entries[0].reason, "retry ladder stays in seconds");
-        // Line 2 is `#[cfg(unix)]` (`CommentOrAttr`), so line 1 connects directly to line 3 (`assert_eq!`)!
+        assert_eq!(fk.line_kinds[0], LineTriviaKind::CommentOrAttr);
         assert!(fk.has_only_comments_or_attrs_between(1, 3));
-        // Missing reason produces a clear warning and does NOT add a blind suppression!
         assert_eq!(fk.warnings.len(), 1);
     }
 
     #[test]
-    fn clippy_messages_ingests_error_level_clippy_lints_under_deny_warnings_while_dropping_rustc_errors()
-     {
-        let raw_json = concat!(
-            r#"{"message":"use of is_some_and","code":{"code":"clippy::manual_is_variant_and","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":10,"byte_end":30,"line_start":2,"line_end":2,"column_start":5,"column_end":25,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#,
-            "\n",
-            r#"{"message":"mismatched types","code":{"code":"E0308","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":40,"byte_end":50,"line_start":4,"line_end":4,"column_start":5,"column_end":15,"is_primary":true,"text":[],"label":null,"suggested_replacement":"is_some_and","suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#,
-            "\n"
-        );
-        let ws_root = Path::new("/tmp/ws");
-        let idx = ClippyMessagesIndex::from_json_str(raw_json, ws_root, ws_root)
-            .expect("valid diagnostic lines");
-        assert_eq!(
-            idx.diags.len(),
-            1,
-            "`level: error` with `clippy::*` must be retained while `E0308` error is dropped"
-        );
+    fn clippy_messages_ingests_error_level_clippy_lints_with_bom_and_enforces_limits() {
+        let clippy_line = r#"{"message":"use of is_some_and","code":{"code":"clippy::manual_is_variant_and","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":10,"byte_end":30,"line_start":2,"line_end":2,"column_start":5,"column_end":25,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#;
+        let rustc_line = r#"{"message":"mismatched types","code":{"code":"E0308","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":40,"byte_end":50,"line_start":4,"line_end":4,"column_start":5,"column_end":15,"is_primary":true,"text":[],"label":null,"suggested_replacement":"is_some_and","suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#;
+        let raw_json = format!("\u{FEFF}{clippy_line}\n{rustc_line}\n");
+        let ws_root = Path::new("/tmp/ws-nonexistent-synthetic");
+        let idx = ClippyMessagesIndex::from_json_str(&raw_json, ws_root, ws_root)
+            .expect("valid BOM-prefixed diagnostic lines");
+        assert_eq!(idx.diags.len(), 1);
         assert_eq!(idx.diags[0].lint_code, "clippy::manual_is_variant_and");
+
+        let line_err = ClippyMessagesIndex::from_reader_with_limits(
+            BufReader::new(raw_json.as_bytes()),
+            ws_root,
+            ws_root,
+            "<mem>",
+            64,
+            4096,
+        )
+        .expect_err("line exceeding per-line limit must fail closed");
+        assert!(line_err.to_string().contains("line limit"), "{line_err}");
+
+        let stream_err = ClippyMessagesIndex::from_reader_with_limits(
+            BufReader::new(raw_json.as_bytes()),
+            ws_root,
+            ws_root,
+            "<mem>",
+            1024,
+            clippy_line.len() + 10,
+        )
+        .expect_err("stream exceeding total byte limit must fail closed");
+        assert!(
+            stream_err.to_string().contains("stream limit"),
+            "{stream_err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clippy_messages_rejects_fifo_and_escaping_symlink_span_paths() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws_dir = outer.path().join("ws");
+        let outside_dir = outer.path().join("outside");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir ws/src");
+        fs::create_dir_all(&outside_dir).expect("mkdir outside");
+
+        let secret = outside_dir.join("secret.rs");
+        fs::write(&secret, "pub fn x() {}\n").expect("write secret");
+        let escape_link = ws_dir.join("src/escape.rs");
+        symlink(&secret, &escape_link).expect("symlink escape");
+
+        let fifo = ws_dir.join("clippy.pipe");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success());
+        let fifo_err = ClippyMessagesIndex::from_path(&fifo, &ws_dir, &ws_dir)
+            .expect_err("FIFO must be rejected without blocking");
+        assert!(matches!(
+            fifo_err,
+            ModernizeError::BoundedRead {
+                source: BoundedReadError::NotRegularFile,
+                ..
+            }
+        ));
+
+        let escape_json = r#"{"message":"use of is_some_and","code":{"code":"clippy::manual_is_variant_and","explanation":null},"level":"warning","spans":[{"file_name":"src/escape.rs","byte_start":1,"byte_end":10,"line_start":1,"line_end":1,"column_start":1,"column_end":10,"is_primary":true,"text":[],"label":null,"suggested_replacement":null,"suggestion_applicability":null,"expansion":null}],"children":[],"rendered":null}"#;
+        let idx = ClippyMessagesIndex::from_json_str(escape_json, &ws_dir, &ws_dir)
+            .expect("valid JSON with escaping span");
+        assert!(
+            idx.diags.is_empty(),
+            "escaping symlink span must not be indexed under workspace root"
+        );
     }
 }
