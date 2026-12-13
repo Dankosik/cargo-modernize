@@ -693,16 +693,14 @@ impl<'a> LexedSource<'a> {
                                     | SyntaxKind::L_PAREN
                                     | SyntaxKind::L_BRACK
                                     | SyntaxKind::EQ
-                                    | SyntaxKind::PLUSEQ
-                                    | SyntaxKind::MINUSEQ
-                                    | SyntaxKind::STAREQ
-                                    | SyntaxKind::SLASHEQ
-                                    | SyntaxKind::PERCENTEQ
-                                    | SyntaxKind::AMPEQ
-                                    | SyntaxKind::PIPEEQ
-                                    | SyntaxKind::CARETEQ
-                                    | SyntaxKind::SHLEQ
-                                    | SyntaxKind::SHREQ
+                                    | SyntaxKind::PLUS
+                                    | SyntaxKind::MINUS
+                                    | SyntaxKind::STAR
+                                    | SyntaxKind::SLASH
+                                    | SyntaxKind::PERCENT
+                                    | SyntaxKind::AMP
+                                    | SyntaxKind::PIPE
+                                    | SyntaxKind::CARET
                                     | SyntaxKind::QUESTION
                             )
                         ));

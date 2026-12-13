@@ -693,6 +693,21 @@ mod delivery {
         let scope = compute_scope_chain(&bin, false);
         assert_eq!(scope, "impl:ref::fn:f");
         let sketch = compute_structural_sketch(&bin, bin.text_range());
-        assert!(!sketch.is_empty());
+        assert_eq!(sketch.matches('+').count(), MAX_AST_DEPTH);
+        assert!(
+            !sketch.contains("v0"),
+            "depth-2000 leaf `a` must be truncated by MAX_AST_DEPTH: {sketch}"
+        );
+
+        let shallow = parse_source_file("fn f(a: i32) -> i32 { a + 1 }", RustEdition::Edition2024);
+        let shallow_bin = shallow
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::BIN_EXPR)
+            .expect("shallow BIN_EXPR");
+        assert_eq!(
+            compute_structural_sketch(&shallow_bin, shallow_bin.text_range()),
+            "v0 + 1"
+        );
     }
 }

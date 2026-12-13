@@ -560,6 +560,8 @@ fn lexed_source_must_wrap_matches_standalone_source_file_parse() {
         "foo(1, 2);",
         "x.method();",
         "x = 1;",
+        "x += 1;",
+        "a + b",
         "42",
     ];
     for src in must_wrap_cases {
