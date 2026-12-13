@@ -6,7 +6,7 @@ use super::{
     AstNode, GreenTokenSummaryData, MAX_AST_DEPTH, ParsedSource, RustEdition, SyntaxKind,
     SyntaxNode, TextRange, ast, has_doc_fence_marker, is_ident_like, strip_raw_ident,
 };
-use crate::rules::CompiledIdentTable;
+use crate::ident_table::CompiledIdentTable;
 use ra_ap_parser::{Input, LexedStr, Output, Step, TopEntryPoint};
 use std::ops::Range;
 

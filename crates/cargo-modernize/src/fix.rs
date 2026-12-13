@@ -1,11 +1,10 @@
 //! Opt-in in-place `--fix` application with workspace-root containment, Git dirty-tree guard,
 //! multi-pass non-overlapping edits, atomic writes, and transactional `--verify` rollback.
 
-use cargo_modernize_core::inventory::RustMinorVersion;
 use cargo_modernize_core::{
     Applicability, CatalogBundle, ClippyMessagesIndex, EffectiveConfig, ModernizeError,
-    PostScanFilterOptions, ScanScope, SpanSuggestionSlot, WorkspaceFinding, WorkspaceModel,
-    apply_post_scan_filters, compute_rustfix_deferred_indices, scan_workspace,
+    PostScanFilterOptions, RustMinorVersion, ScanScope, SpanSuggestionSlot, WorkspaceFinding,
+    WorkspaceModel, apply_post_scan_filters, compute_rustfix_deferred_indices, scan_workspace,
     write_file_atomically,
 };
 use std::collections::{BTreeMap, BTreeSet};

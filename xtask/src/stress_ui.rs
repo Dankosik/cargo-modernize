@@ -1,9 +1,7 @@
 use crate::git_repo;
-use cargo_modernize_core::inventory::RustMinorVersion;
-use cargo_modernize_core::rule::CompiledRule;
 use cargo_modernize_core::{
-    CatalogBundle, EnvTier, FileContext, InheritedModContext, RustEdition, ScanFileOptions,
-    TargetKind, scan_file_with_options,
+    CatalogBundle, CompiledRule, EnvTier, FileContext, InheritedModContext, RustEdition,
+    RustMinorVersion, ScanFileOptions, TargetKind, scan_file_with_options,
 };
 use std::fs;
 use std::path::{Path, PathBuf};

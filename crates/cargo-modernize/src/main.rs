@@ -31,11 +31,20 @@ fn main() -> ExitCode {
     match run(args) {
         Ok(code) => code,
         Err(err) => {
-            let _ = writeln!(io::stderr(), "error: {err}");
-            // Exit code `2` signals CLI/config/VCS/runtime errors, reserving `1` strictly for `--check` findings.
+            let _ = write_error_chain(&err, &mut io::stderr());
             ExitCode::from(2)
         }
     }
+}
+
+fn write_error_chain(err: &dyn std::error::Error, out: &mut impl Write) -> io::Result<()> {
+    write!(out, "error: {err}")?;
+    let mut source = err.source();
+    while let Some(cause) = source {
+        write!(out, ": {cause}")?;
+        source = cause.source();
+    }
+    writeln!(out)
 }
 
 fn run(args: CliArgs) -> Result<ExitCode, ModernizeError> {
@@ -538,4 +547,72 @@ fn resolve_cli_scope_path(
         )));
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_error_chain;
+    use cargo_modernize_core::{ModernizeError, PathContainmentError, ProcessError};
+    use std::io;
+    use std::path::PathBuf;
+
+    fn render_chain(err: &dyn std::error::Error) -> String {
+        let mut buf = Vec::new();
+        write_error_chain(err, &mut buf).expect("write into Vec");
+        String::from_utf8(buf).expect("valid utf8")
+    }
+
+    #[test]
+    fn renders_single_level_error_without_extra_separators() {
+        let err = ModernizeError::Usage("unknown rule `foo` in active catalog".to_string());
+        assert_eq!(
+            render_chain(&err),
+            "error: unknown rule `foo` in active catalog\n"
+        );
+    }
+
+    #[test]
+    fn renders_io_error_source_exactly_once() {
+        let err = ModernizeError::io(
+            "failed to read `.cargo-modernize.toml`",
+            io::Error::new(io::ErrorKind::NotFound, "file not found"),
+        );
+        let rendered = render_chain(&err);
+        assert_eq!(
+            rendered,
+            "error: failed to read `.cargo-modernize.toml`: file not found\n"
+        );
+        assert_eq!(rendered.matches("file not found").count(), 1);
+    }
+
+    #[test]
+    fn renders_multi_level_nested_causes_without_dropping_or_duplicating() {
+        let containment = ModernizeError::path_containment(
+            "refusing to scan target",
+            PathContainmentError::CanonicalizeCandidate {
+                path: PathBuf::from("src/link.rs"),
+                source: io::Error::new(io::ErrorKind::NotFound, "broken symlink"),
+            },
+        );
+        let rendered = render_chain(&containment);
+        assert_eq!(
+            rendered,
+            "error: refusing to scan target: failed to canonicalize path `src/link.rs`: broken symlink\n"
+        );
+        assert_eq!(rendered.matches("broken symlink").count(), 1);
+
+        let proc_err = ModernizeError::process(
+            "cargo metadata failed",
+            ProcessError::Spawn {
+                program: PathBuf::from("cargo"),
+                source: io::Error::new(io::ErrorKind::PermissionDenied, "not executable"),
+            },
+        );
+        let proc_rendered = render_chain(&proc_err);
+        assert_eq!(
+            proc_rendered,
+            "error: cargo metadata failed: failed to spawn `cargo`: not executable\n"
+        );
+        assert_eq!(proc_rendered.matches("not executable").count(), 1);
+    }
 }

@@ -1,7 +1,6 @@
 //! Command-line argument parser for `cargo modernize` / `cargo-modernize`.
 
-use cargo_modernize_core::inventory::RustMinorVersion;
-use cargo_modernize_core::{RuleClass, RuleImpact, RustEdition};
+use cargo_modernize_core::{RuleClass, RuleImpact, RustEdition, RustMinorVersion};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::ffi::OsString;
 use std::path::PathBuf;

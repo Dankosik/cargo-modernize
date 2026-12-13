@@ -261,18 +261,10 @@ pub(crate) struct Utf8BomText<'a> {
 
 impl<'a> Utf8BomText<'a> {
     pub(crate) fn new(raw: &'a str) -> Self {
-        if let Some(stripped) = raw.strip_prefix('\u{FEFF}') {
-            debug_assert_eq!(raw.len() - stripped.len(), 3);
-            Self {
-                body: stripped,
-                bom_len: 3,
-            }
-        } else {
-            Self {
-                body: raw,
-                bom_len: 0,
-            }
-        }
+        let body = crate::fs_util::strip_utf8_bom(raw);
+        let bom_len = raw.len() - body.len();
+        debug_assert!(bom_len == 0 || bom_len == 3);
+        Self { body, bom_len }
     }
 
     #[inline]
@@ -294,13 +286,13 @@ pub struct LineCol {
 
 /// Precomputed line index over exact disk bytes (never normalizing `\r\n` to `\n`).
 #[derive(Debug, Clone)]
-pub struct LineIndex {
+pub(crate) struct LineIndex {
     line_starts: Vec<usize>,
     len: usize,
 }
 
 impl LineIndex {
-    pub fn new(raw_disk_text: &str) -> Self {
+    pub(crate) fn new(raw_disk_text: &str) -> Self {
         let bytes = raw_disk_text.as_bytes();
         let mut line_starts = Vec::with_capacity(bytes.len() / 32 + 1);
         line_starts.push(0);
@@ -316,7 +308,7 @@ impl LineIndex {
     }
 
     /// 1-based line number for a 0-based disk byte offset.
-    pub fn line(&self, byte_offset: usize) -> usize {
+    pub(crate) fn line(&self, byte_offset: usize) -> usize {
         let clamped = byte_offset.min(self.len);
         self.line_starts.partition_point(|&start| start <= clamped)
     }

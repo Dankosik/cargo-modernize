@@ -95,11 +95,21 @@ if let Some(x) = v {
 }
 }
 "#;
-    let lookup = crate::rules::filter_ident_table();
+    let lookup = crate::ident_table::CompiledIdentTable::build(
+        [
+            "Duration",
+            "from_secs",
+            "include",
+            "Some",
+            "wrapping_add",
+            "matches",
+        ],
+        &["rustversion", "msrv"],
+    );
     let (parsed_fused, sum_fused) =
-        parse_source_file_with_summary(src, RustEdition::Edition2024, true, lookup);
+        parse_source_file_with_summary(src, RustEdition::Edition2024, true, &lookup);
     let parsed_plain = parse_source_file(src, RustEdition::Edition2024);
-    let sum_green = scan_green_tree_summary(&parsed_plain.root, true, lookup);
+    let sum_green = scan_green_tree_summary(&parsed_plain.root, true, &lookup);
 
     assert_eq!(parsed_fused.error_count, parsed_plain.error_count);
     assert_eq!(parsed_fused.root.text().to_string(), src);
@@ -242,8 +252,11 @@ fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() 
         });
         let ref_root = SyntaxNode::new_root(ref_green);
 
-        let (lazy, sum_lazy) =
-            parse_source_file_lazy(src, edition, true, crate::rules::filter_ident_table());
+        let lookup = crate::ident_table::CompiledIdentTable::build(
+            ["foo", "bar", "Some", "Duration", "matches"],
+            &["rustversion", "msrv"],
+        );
+        let (lazy, sum_lazy) = parse_source_file_lazy(src, edition, true, &lookup);
         let lazy_pre_errors = lazy.error_count;
         let actual = lazy.materialize_green();
 
@@ -261,7 +274,7 @@ fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() 
             "tree mismatch for {src:?}"
         );
 
-        let ref_sum = scan_green_tree_summary(&ref_root, true, crate::rules::filter_ident_table());
+        let ref_sum = scan_green_tree_summary(&ref_root, true, &lookup);
         assert_eq!(
             sum_lazy.ident_bits, ref_sum.ident_bits,
             "ident_bits for {src:?}"
@@ -350,12 +363,8 @@ mod inner {
 pub fn baz() {}
 }
 "#;
-    let (lazy, sum) = parse_source_file_lazy(
-        src,
-        RustEdition::Edition2024,
-        false,
-        crate::rules::filter_ident_table(),
-    );
+    let lookup = crate::ident_table::CompiledIdentTable::build(["foo"], &["rustversion", "msrv"]);
+    let (lazy, sum) = parse_source_file_lazy(src, RustEdition::Edition2024, false, &lookup);
     assert!(sum.has_fenced_doc_comment);
     assert_eq!(sum.fenced_doc_spans.len(), 4);
     let parsed = lazy.materialize_green();

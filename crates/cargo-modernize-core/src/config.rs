@@ -88,8 +88,7 @@ impl ResolvedKeepRule {
         fingerprint: Option<String>,
     ) -> Self {
         let rel_path_pattern = raw_path_pattern.replace('\\', "/");
-        let norm_rel_path_pattern =
-            crate::fingerprint::normalize_pkg_rel_path_unix(&rel_path_pattern);
+        let norm_rel_path_pattern = crate::path_util::normalize_rel_path_unix(&rel_path_pattern);
         let compiled_glob = rel_path_pattern
             .contains(['*', '?', '[', '{'])
             .then(|| {
@@ -121,7 +120,7 @@ impl ResolvedKeepRule {
         let Ok(rel) = disk_path.strip_prefix(&self.base_dir) else {
             return false;
         };
-        let rel_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&rel.to_string_lossy());
+        let rel_unix = crate::path_util::normalize_rel_path_unix(&rel.to_string_lossy());
         if !self.is_glob() {
             return rel_unix == self.norm_rel_path_pattern;
         }
@@ -141,7 +140,7 @@ impl ResolvedKeepRule {
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.to_path_buf());
         let rel = full_canon.strip_prefix(&ws_canon).ok()?;
-        Some(crate::fingerprint::normalize_pkg_rel_path_unix(
+        Some(crate::path_util::normalize_rel_path_unix(
             &rel.to_string_lossy(),
         ))
     }
@@ -683,7 +682,7 @@ pub fn write_keep_entries_to_config(
                 tbl.get("fingerprint").and_then(toml_edit::Item::as_str),
             ) {
                 existing_triples.insert((
-                    crate::fingerprint::normalize_pkg_rel_path_unix(p),
+                    crate::path_util::normalize_rel_path_unix(p),
                     r.trim().to_string(),
                     fp.trim().to_string(),
                 ));
@@ -693,7 +692,7 @@ pub fn write_keep_entries_to_config(
 
     let mut sorted_unique: BTreeSet<BaselineKeepEntry> = BTreeSet::new();
     for e in entries {
-        let norm_path = crate::fingerprint::normalize_pkg_rel_path_unix(&e.path);
+        let norm_path = crate::path_util::normalize_rel_path_unix(&e.path);
         if !existing_triples.contains(&(
             norm_path.clone(),
             e.rule_id.clone(),

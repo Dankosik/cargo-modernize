@@ -462,13 +462,13 @@ impl BehaviorSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum OneOrMany<T> {
+pub(crate) enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
 }
 
 impl<T> OneOrMany<T> {
-    pub fn into_vec(self) -> Vec<T> {
+    pub(crate) fn into_vec(self) -> Vec<T> {
         match self {
             Self::One(x) => vec![x],
             Self::Many(v) => v,
@@ -526,7 +526,7 @@ pub struct RawRuleEntry {
     #[serde(default)]
     pub keep_when: Option<String>,
     #[serde(default)]
-    pub clippy_lint: Option<OneOrMany<ClippyLintSpec>>,
+    pub(crate) clippy_lint: Option<OneOrMany<ClippyLintSpec>>,
     #[serde(default)]
     pub before_example: Option<String>,
     #[serde(default)]

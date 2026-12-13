@@ -97,172 +97,24 @@ impl DetectorFilter {
     }
 }
 
-const MSRV_ATTR_FLAG: u16 = 0x8000;
-const BIT_INDEX_MASK: u16 = 0x7FFF;
-const NO_FILTER_BIT: u16 = 0x7FFF;
-
-/// L1-prefiltered lookup table mapping every identifier needle declared in any `RuleSpec`'s
-/// `DetectorFilter` (plus `"rustversion"` and `"msrv"`) to a dense bit index (`0..512`).
-///
-/// The two 1 KiB `(first_byte -> len_mask)` and `(last_byte -> len_mask)` tables reject ~85–90%
-/// of identifiers in 2 L1 loads before ever hashing into `map`.
-pub(crate) struct CompiledIdentTable {
-    first_byte_len_mask: [u64; 128],
-    last_byte_len_mask: [u64; 128],
-    map: FxHashMap<&'static str, u16>,
-    #[cfg(test)]
-    filter_ident_count: usize,
-}
-
-impl CompiledIdentTable {
-    fn register_mask(
-        first_byte_len_mask: &mut [u64; 128],
-        last_byte_len_mask: &mut [u64; 128],
-        id: &str,
-    ) {
-        let b = id.as_bytes();
-        let len = b.len();
-        debug_assert!(
-            len > 0 && len < 64 && b[0] < 128 && b[len - 1] < 128,
-            "filter ident `{id}` must be non-empty ASCII < 64 bytes"
-        );
-        if len > 0 && len < 64 && b[0] < 128 && b[len - 1] < 128 {
-            let bit = 1u64 << len;
-            first_byte_len_mask[b[0] as usize] |= bit;
-            last_byte_len_mask[b[len - 1] as usize] |= bit;
-        }
-    }
-
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.filter_ident_count
-    }
-
-    #[inline]
-    pub(crate) fn get(&self, ident: &str) -> Option<u16> {
-        let b = ident.as_bytes();
-        let len = b.len();
-        if len == 0 || len >= 64 {
-            return None;
-        }
-        let b0 = b[0] as usize;
-        let bl = b[len - 1] as usize;
-        let len_bit = 1u64 << len;
-        if b0 >= 128
-            || bl >= 128
-            || (self.first_byte_len_mask[b0] & len_bit) == 0
-            || (self.last_byte_len_mask[bl] & len_bit) == 0
-        {
-            return None;
-        }
-        let entry = *self.map.get(ident)?;
-        let bit = entry & BIT_INDEX_MASK;
-        (bit < 512).then_some(bit)
-    }
-
-    #[inline]
-    pub(crate) fn record_ident(
-        &self,
-        ident: &str,
-        ident_bits: &mut [u64; 8],
-        has_msrv_attr_ident: &mut bool,
-    ) {
-        let b = ident.as_bytes();
-        let len = b.len();
-        if len == 0 || len >= 64 {
-            return;
-        }
-        let b0 = b[0] as usize;
-        let bl = b[len - 1] as usize;
-        let len_bit = 1u64 << len;
-        if b0 >= 128
-            || bl >= 128
-            || (self.first_byte_len_mask[b0] & len_bit) == 0
-            || (self.last_byte_len_mask[bl] & len_bit) == 0
-        {
-            return;
-        }
-        if let Some(&entry) = self.map.get(ident) {
-            if (entry & MSRV_ATTR_FLAG) != 0 {
-                *has_msrv_attr_ident = true;
-            }
-            let bit = (entry & BIT_INDEX_MASK) as usize;
-            if bit < 512 {
-                ident_bits[bit / 64] |= 1u64 << (bit % 64);
-            }
-        }
-    }
-}
+pub(crate) use crate::ident_table::CompiledIdentTable;
 
 /// Static lookup mapping every identifier needle declared in any `RuleSpec`'s `DetectorFilter`
 /// to a dense bit index (`0..512`), enabling zero-`String`-allocation file prefiltering.
 pub(crate) fn filter_ident_table() -> &'static CompiledIdentTable {
     static TABLE: OnceLock<CompiledIdentTable> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut first_byte_len_mask = [0u64; 128];
-        let mut last_byte_len_mask = [0u64; 128];
-        let mut map: FxHashMap<&'static str, u16> = FxHashMap::default();
-        let mut next: u16 = 0;
-        for spec in all_rule_specs() {
-            for &id in spec
-                .filter
-                .required_all_idents
-                .iter()
-                .chain(spec.filter.required_any_ident.iter())
-            {
-                if !map.contains_key(id) {
-                    debug_assert!(
-                        (next as usize) < 512,
-                        "filter_ident_table exceeded 512 distinct idents; widen ident_bits"
-                    );
-                    CompiledIdentTable::register_mask(
-                        &mut first_byte_len_mask,
-                        &mut last_byte_len_mask,
-                        id,
-                    );
-                    map.insert(id, next);
-                    next = next.saturating_add(1);
-                }
-            }
-        }
-        // Extra structural prefilter idents queried via `FileTokenSummary::has_filter_ident`.
-        let extra_ident = "matches";
-        if !map.contains_key(extra_ident) {
-            debug_assert!(
-                (next as usize) < 512,
-                "filter_ident_table exceeded 512 distinct idents; widen ident_bits"
-            );
-            CompiledIdentTable::register_mask(
-                &mut first_byte_len_mask,
-                &mut last_byte_len_mask,
-                extra_ident,
-            );
-            map.insert(extra_ident, next);
-            #[cfg(test)]
-            {
-                next = next.saturating_add(1);
-            }
-        }
-        #[cfg(test)]
-        let filter_ident_count = next as usize;
-        for &msrv_ident in &["rustversion", "msrv"] {
-            CompiledIdentTable::register_mask(
-                &mut first_byte_len_mask,
-                &mut last_byte_len_mask,
-                msrv_ident,
-            );
-            map.entry(msrv_ident)
-                .and_modify(|v| *v |= MSRV_ATTR_FLAG)
-                .or_insert(NO_FILTER_BIT | MSRV_ATTR_FLAG);
-        }
-        CompiledIdentTable {
-            first_byte_len_mask,
-            last_byte_len_mask,
-            map,
-            #[cfg(test)]
-            filter_ident_count,
-        }
+        let filter_idents = all_rule_specs()
+            .iter()
+            .flat_map(|spec| {
+                spec.filter
+                    .required_all_idents
+                    .iter()
+                    .chain(spec.filter.required_any_ident.iter())
+                    .copied()
+            })
+            .chain(std::iter::once("matches"));
+        CompiledIdentTable::build(filter_idents, &["rustversion", "msrv"])
     })
 }
 

@@ -1,11 +1,10 @@
 //! Human-readable `format 1` text report, compact/GitHub Actions formatters,
 //! and Cargo `compiler-message` JSON stream.
 
-use cargo_modernize_core::inventory::CrateTier;
 use cargo_modernize_core::{
-    Applicability, BasisGroup, CatalogBundle, RuleTrack, SpanSuggestionSlot, TargetKind,
-    VerifiedBy, WorkspaceFinding, WorkspaceScanReport, WorkspaceScanStats,
-    compute_rustfix_deferred_indices,
+    Applicability, BasisGroup, CatalogBundle, CrateTier, RuleTrack, RustMinorVersion,
+    SpanSuggestionSlot, TargetKind, VerifiedBy, WorkspaceFinding, WorkspaceScanReport,
+    WorkspaceScanStats, compute_rustfix_deferred_indices,
 };
 use serde::Serialize;
 use std::borrow::Cow;
@@ -380,8 +379,8 @@ fn write_basis_line(
     w: &mut impl Write,
     bg: &BasisGroup,
     multi_group: bool,
-    min_cov: cargo_modernize_core::inventory::RustMinorVersion,
-    max_cov: cargo_modernize_core::inventory::RustMinorVersion,
+    min_cov: RustMinorVersion,
+    max_cov: RustMinorVersion,
 ) -> io::Result<()> {
     let prov = &bg.basis.source_label;
     let extra_static = if bg.static_manifest && !prov.contains("static-manifest") {
@@ -849,7 +848,7 @@ struct ModernizeRuleMetadata<'a> {
     aliases: &'a [String],
     track: RuleTrack,
     #[serde(serialize_with = "serialize_display")]
-    since: cargo_modernize_core::inventory::RustMinorVersion,
+    since: RustMinorVersion,
     requires: &'a [String],
     crate_tier: Option<CrateTier>,
     confidence: cargo_modernize_core::Confidence,
@@ -887,7 +886,7 @@ struct ModernizeSummaryEnvelope<'a> {
 struct JsonBasisEntry<'a> {
     packages: &'a [String],
     #[serde(serialize_with = "serialize_display")]
-    rust_version: cargo_modernize_core::inventory::RustMinorVersion,
+    rust_version: RustMinorVersion,
     reliable: bool,
     source: &'a str,
     edition: &'static str,

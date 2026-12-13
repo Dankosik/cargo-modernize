@@ -18,11 +18,10 @@
 
 use cargo_metadata::Message;
 use cargo_metadata::diagnostic::DiagnosticLevel;
-use cargo_modernize_core::inventory::RustMinorVersion;
-use cargo_modernize_core::rule::{BehaviorSpec, Confidence, RuleDefault, RuleStatus, VerifiedBy};
 use cargo_modernize_core::{
-    CatalogBundle, CompiledTextRule, DiscoveryOptions, EffectiveConfig, ScanScope,
-    TEST_PANIC_RULE_ID, TextRuleSpec, WorkspaceModel, scan_workspace,
+    BehaviorSpec, CatalogBundle, CompiledTextRule, Confidence, DiscoveryOptions, EffectiveConfig,
+    RuleDefault, RuleStatus, RustMinorVersion, ScanScope, TEST_PANIC_RULE_ID, TextRuleSpec,
+    VerifiedBy, WorkspaceModel, scan_workspace,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -2453,5 +2452,49 @@ pub mod unused_import_check {
         hits[3].3.as_deref(),
         Some("File::create_new(path)"),
         "already-imported `File` should be reused"
+    );
+}
+
+#[test]
+fn cli_renders_io_error_chain_once_without_duplicating_or_dropping_cause() {
+    let dir = TempDir::new().expect("temp dir");
+    write_file_all(
+        &dir.path().join("Cargo.toml"),
+        r#"[package]
+name = "err-chain-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+"#,
+    );
+    write_file_all(&dir.path().join("src/lib.rs"), "pub fn ok() {}\n");
+
+    let missing_clippy = dir.path().join("missing-clippy-messages.json");
+    let expected_os_msg = fs::File::open(&missing_clippy)
+        .expect_err("missing file must error")
+        .to_string();
+
+    let out = Command::new(cargo_modernize_bin())
+        .current_dir(dir.path())
+        .env("CARGO_MODERNIZE_CARGO_BIN", "/nonexistent/cargo-binary")
+        .env("CARGO_MODERNIZE_RUSTC_BIN", "/nonexistent/rustc-binary")
+        .args([
+            "--ignore-clippy-conf-dir",
+            "--clippy-messages",
+            missing_clippy.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run cargo-modernize");
+
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with("error: failed to open `--clippy-messages` file "),
+        "unexpected stderr prefix: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches(&expected_os_msg).count(),
+        1,
+        "OS cause `{expected_os_msg}` must appear exactly once in stderr: {stderr}"
     );
 }

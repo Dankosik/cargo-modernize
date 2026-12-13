@@ -1,4 +1,4 @@
-use cargo_modernize_core::inventory::{
+use cargo_modernize_core::{
     CrateTier, EditionInventoryFile, EntryKind, InventoryFile, ItemKind, ReleasesMdStatus,
     RustMinorVersion, TriageHint,
 };

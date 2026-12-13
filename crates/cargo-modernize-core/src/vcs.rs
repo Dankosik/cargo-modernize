@@ -1,7 +1,7 @@
 //! VCS diff layer (`--diff`, `--diff <rev>`, and `--diff -`): early `ScanScope` file list and
 //! line-level unified diff hunk parser supporting `-U0`, `-U3`, Git, and Jujutsu repositories.
 
-use crate::fingerprint::normalize_pkg_rel_path_unix;
+use crate::path_util::normalize_rel_path_unix;
 use crate::scan_scope::ScanScope;
 use crate::workspace::WorkspaceModel;
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,7 +143,7 @@ impl ResolvedDiff {
         start_line: usize,
         end_line: usize,
     ) -> bool {
-        let norm = normalize_pkg_rel_path_unix(rel_path);
+        let norm = normalize_rel_path_unix(rel_path);
         self.changed_lines_by_rel_path
             .get(&norm)
             .is_some_and(|cl| cl.intersects(start_line, end_line))
@@ -380,7 +380,7 @@ fn clean_diff_header_path(raw: &str, prefix_to_strip: &str) -> String {
     } else {
         unquoted
     };
-    normalize_pkg_rel_path_unix(&stripped)
+    normalize_rel_path_unix(&stripped)
 }
 
 fn parse_diff_git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
@@ -403,8 +403,8 @@ fn parse_diff_git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
         && let Some((a_part, b_part)) = a_rest.split_once(" b/")
     {
         return (
-            Some(normalize_pkg_rel_path_unix(a_part)),
-            Some(normalize_pkg_rel_path_unix(b_part)),
+            Some(normalize_rel_path_unix(a_part)),
+            Some(normalize_rel_path_unix(b_part)),
         );
     }
     (None, None)
@@ -722,12 +722,12 @@ fn resolve_git_diff(
                 .split(|&b| b == 0)
                 .filter(|raw| !raw.is_empty())
                 .filter_map(|raw| str::from_utf8(raw).ok())
-                .map(normalize_pkg_rel_path_unix)
+                .map(normalize_rel_path_unix)
                 .collect();
             let conflicting: Vec<String> = parsed_files
                 .iter()
                 .filter(|pf| !pf.is_deleted_file)
-                .filter_map(|pf| pf.effective_path().map(normalize_pkg_rel_path_unix))
+                .filter_map(|pf| pf.effective_path().map(normalize_rel_path_unix))
                 .filter(|rel| dirty_set.contains(rel.as_str()))
                 .collect();
             if !conflicting.is_empty() {
@@ -767,7 +767,7 @@ fn resolve_git_diff(
                 if !raw_entry.is_empty()
                     && let Ok(rel) = std::str::from_utf8(raw_entry)
                 {
-                    untracked_vcs_rel.push(normalize_pkg_rel_path_unix(rel));
+                    untracked_vcs_rel.push(normalize_rel_path_unix(rel));
                 }
             }
         }
@@ -953,7 +953,7 @@ fn assemble_resolved_diff(
         let raw_abs = resolve_path(rel_raw);
         let abs = raw_abs.canonicalize().unwrap_or(raw_abs);
         let ws_rel = abs.strip_prefix(ws_root_canon).ok()?;
-        let ws_rel_unix = normalize_pkg_rel_path_unix(&ws_rel.to_string_lossy());
+        let ws_rel_unix = normalize_rel_path_unix(&ws_rel.to_string_lossy());
         Some((abs, ws_rel_unix))
     };
 

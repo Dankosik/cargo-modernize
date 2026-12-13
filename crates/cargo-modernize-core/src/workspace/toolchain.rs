@@ -3,8 +3,8 @@
 
 use super::{DiscoveryCtx, VersionBasis, first_non_empty_line};
 use crate::context::{compact_attr_tokens, parse_clippy_msrv_attr};
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
 use crate::inventory::RustMinorVersion;
-use crate::scan_scope::{BoundedRead, MAX_FILE_BYTES, read_bounded_utf8};
 use crate::syntax_adapter::{RustEdition, SyntaxKind, Utf8BomText, parse_source_file};
 use std::env;
 use std::fs;
@@ -464,7 +464,7 @@ fn find_crate_root_clippy_msrv_attr(pkg_dir: &Path) -> Option<(RustMinorVersion,
         if !p.is_file() {
             continue;
         }
-        let BoundedRead::Ok(raw) = read_bounded_utf8(&p, MAX_FILE_BYTES) else {
+        let Ok(raw) = read_bounded_utf8(&p, MAX_FILE_BYTES) else {
             continue;
         };
         if !raw.contains("clippy::msrv") {

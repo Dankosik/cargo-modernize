@@ -1,7 +1,7 @@
 //! Thread-safe `OnceLock<Option<Arc<ModuleScopeSummary>>>` cache implementing `ParentScopeLoader`
 //! across workspace files, child out-of-line modules, crate roots, and nested inline module chains.
 
-use crate::scan_scope::{BoundedRead, MAX_FILE_BYTES, read_bounded_utf8};
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -138,9 +138,8 @@ impl WorkspaceScopeCache {
         entry
             .cell
             .get_or_init(|| {
-                let raw = match read_bounded_utf8(&entry.disk_path, MAX_FILE_BYTES) {
-                    BoundedRead::Ok(s) => s,
-                    _ => return None,
+                let Ok(raw) = read_bounded_utf8(&entry.disk_path, MAX_FILE_BYTES) else {
+                    return None;
                 };
                 let bom = Utf8BomText::new(&raw);
                 let parsed = parse_source_file(bom.body, entry.edition);

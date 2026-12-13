@@ -2,7 +2,7 @@ use super::{
     AstNode, GreenTokenSummaryData, SyntaxKind, SyntaxNode, TextRange, ast, green_masks,
     has_doc_fence_marker, is_ident_like, is_noise_kind, strip_raw_ident,
 };
-use crate::rules::CompiledIdentTable;
+use crate::ident_table::CompiledIdentTable;
 use std::ops::Range;
 
 /// Walks `root.green()` iteratively with zero red-tree `SyntaxNode`/`SyntaxToken` allocations and

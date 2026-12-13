@@ -1,7 +1,7 @@
 //! Fenced Rust doc-example extractor with `CRLF` safety, `compile_fail` exclusion,
 //! `edition20XX` fence overrides, and exact hidden-line (`# `) disk byte mapping.
 
-use crate::rules::CompiledIdentTable;
+use crate::ident_table::CompiledIdentTable;
 use crate::syntax_adapter::{
     GreenTokenSummaryData, RustEdition, SyntaxNode, TextRange,
     for_each_fenced_doc_group_green_in_spans, lex_token_summary, parse_source_file_lazy,

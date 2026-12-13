@@ -2,8 +2,9 @@
 //! (`cargo xtask export-clippy-candidates [--out <PATH>]`).
 
 use crate::check_catalog::load_disk_rule_metas;
-use cargo_modernize_core::rule::{ClippyRelation, InventoryIndex, RuleClass, RuleMeta};
-use cargo_modernize_core::triage::{TriageFile, TriageOutcome};
+use cargo_modernize_core::{
+    ClippyRelation, InventoryIndex, RuleClass, RuleMeta, TriageFile, TriageOutcome,
+};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};

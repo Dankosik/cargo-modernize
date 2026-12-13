@@ -6,8 +6,9 @@
 use crate::catalog::CatalogBundle;
 use crate::config::{EffectiveConfig, ResolvedKeepRule};
 use crate::context::normalize_clippy_lint_name;
-use crate::fingerprint::{normalize_pkg_rel_path_unix, scope_chain_matches_selector};
+use crate::fingerprint::scope_chain_matches_selector;
 use crate::inventory::RustMinorVersion;
+use crate::path_util::normalize_rel_path_unix;
 use crate::rule::{Applicability, ClippyRelation};
 use crate::scan_scope::{
     RuleTrack, ScanScope, StaleFingerprintNotice, WorkspaceFinding, WorkspaceScanReport,
@@ -514,7 +515,7 @@ fn normalize_clippy_span_file_name(raw_file: &str, ws_canon: &Path, cwd: &Path) 
     if p.is_absolute() {
         let can = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         if let Ok(rel) = can.strip_prefix(ws_canon) {
-            return normalize_pkg_rel_path_unix(&rel.to_string_lossy());
+            return normalize_rel_path_unix(&rel.to_string_lossy());
         }
     } else {
         let from_ws = ws_canon.join(p);
@@ -522,17 +523,17 @@ fn normalize_clippy_span_file_name(raw_file: &str, ws_canon: &Path, cwd: &Path) 
             && let Ok(can) = from_ws.canonicalize()
             && let Ok(rel) = can.strip_prefix(ws_canon)
         {
-            return normalize_pkg_rel_path_unix(&rel.to_string_lossy());
+            return normalize_rel_path_unix(&rel.to_string_lossy());
         }
         let from_cwd = cwd.join(p);
         if from_cwd.exists()
             && let Ok(can) = from_cwd.canonicalize()
             && let Ok(rel) = can.strip_prefix(ws_canon)
         {
-            return normalize_pkg_rel_path_unix(&rel.to_string_lossy());
+            return normalize_rel_path_unix(&rel.to_string_lossy());
         }
     }
-    normalize_pkg_rel_path_unix(raw_file)
+    normalize_rel_path_unix(raw_file)
 }
 
 // ============================================================================
@@ -1012,7 +1013,7 @@ fn was_keep_target_scanned(
 fn to_ws_rel_display(ws_canon: &Path, path: &Path) -> String {
     let can = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if let Ok(rel) = can.strip_prefix(ws_canon) {
-        normalize_pkg_rel_path_unix(&rel.to_string_lossy())
+        normalize_rel_path_unix(&rel.to_string_lossy())
     } else {
         path.to_string_lossy().into_owned()
     }

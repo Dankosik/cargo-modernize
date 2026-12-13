@@ -1,4 +1,4 @@
-use cargo_modernize_core::inventory::{ReleasesMdStatus, RustMinorVersion};
+use cargo_modernize_core::{ReleasesMdStatus, RustMinorVersion};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 

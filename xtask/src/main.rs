@@ -9,7 +9,7 @@ mod normalize;
 mod releases_md;
 mod stress_ui;
 
-use cargo_modernize_core::inventory::{
+use cargo_modernize_core::{
     EntryKind, InventoryEntry, InventoryFile, ItemKind, ReleasesMdStatus, RustMinorVersion,
 };
 use lib_scan::{
@@ -700,7 +700,7 @@ fn locate_workspace_root() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cargo_modernize_core::inventory::{InventoryItem, ItemKind};
+    use cargo_modernize_core::{InventoryItem, ItemKind};
 
     #[test]
     fn stabilized_bullet_matching_avoids_bare_method_names_and_handles_macros() {

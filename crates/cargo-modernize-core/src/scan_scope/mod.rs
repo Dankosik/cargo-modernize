@@ -10,9 +10,7 @@ use self::discovery::{
     to_ws_rel_unix,
 };
 use self::mod_tree::get_or_parse_discovery_file;
-pub(crate) use self::runner::{
-    BoundedRead, has_generated_marker_in_first_30_lines, read_bounded_utf8,
-};
+pub(crate) use self::runner::has_generated_marker_in_first_30_lines;
 use self::runner::{
     LazyWorkerPool, RustTaskResult, ScanAccumulator, TextTaskResult, build_scope_cache,
     run_manifest_file_scan, run_parallel_rust_scans, run_parallel_text_scans,
@@ -39,7 +37,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
-pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 // ============================================================================

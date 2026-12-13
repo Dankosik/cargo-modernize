@@ -85,13 +85,6 @@ impl fmt::Display for FingerprintV1 {
     }
 }
 
-/// Normalizes a package-relative path to strictly `/` separators without leading `./`.
-pub(crate) fn normalize_pkg_rel_path_unix(rel_path: &str) -> String {
-    let unified = rel_path.replace('\\', "/");
-    let stripped = unified.strip_prefix("./").unwrap_or(&unified);
-    stripped.trim_start_matches('/').to_string()
-}
-
 /// Extracts the enclosing named item chain (`mod:a::impl:Foo::fn:bar`) around `main_node`.
 pub(crate) fn compute_scope_chain(main_node: &SyntaxNode, in_doc_example: bool) -> String {
     let mut parts: Vec<String> = Vec::new();

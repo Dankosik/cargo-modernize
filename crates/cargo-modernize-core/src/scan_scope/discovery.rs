@@ -1,19 +1,20 @@
 //! `ScanScope` planner, top-down and upward O(depth) module-tree discovery,
 //! shared-file target constraint intersection, and workspace filesystem helpers.
 
+use super::WorkspaceScanStats;
 use super::mod_tree::{
     ParsedDiscoveryFile, disc_claiming_edges, get_or_parse_discovery_file,
     parse_discovery_file_from_disk,
 };
-use super::runner::{LazyWorkerPool, read_bounded_bytes};
-use super::{MAX_FILE_BYTES, WorkspaceScanStats};
+use super::runner::LazyWorkerPool;
 use crate::config::EffectiveConfig;
 use crate::context::{
     EnvTier, FileContext, InheritedModContext, TargetKind, apply_compact_attr_to_mod_ctx,
     apply_lint_attr_to_allowed_clippy, compute_std_implying_features, normalize_clippy_lint_name,
 };
-use crate::fingerprint::normalize_pkg_rel_path_unix;
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_bytes};
 use crate::inventory::RustMinorVersion;
+use crate::path_util::normalize_rel_path_unix;
 use crate::scope::ModuleScopeSummary;
 use crate::scope_cache::ParentAttachment;
 use crate::syntax_adapter::RustEdition;
@@ -1511,7 +1512,7 @@ fn standard_parent_candidates(curr: &Path, pkg: &PackageModel) -> Vec<PathBuf> {
 
 pub(super) fn to_ws_rel_unix(base: &Path, full: &Path) -> String {
     let rel = full.strip_prefix(base).unwrap_or(full);
-    normalize_pkg_rel_path_unix(&rel.to_string_lossy())
+    normalize_rel_path_unix(&rel.to_string_lossy())
 }
 
 fn find_owning_active_package<'a>(

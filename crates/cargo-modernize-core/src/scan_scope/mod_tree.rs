@@ -1,12 +1,13 @@
 //! Single-file AST inspection for Rust module-tree discovery (`mod` edges,
 //! `#[path]`, `include!`, local mod-declaring macros, and crate-root inner attributes).
 
-use super::runner::{BoundedRead, has_generated_marker_in_first_30_lines, read_bounded_utf8};
-use super::{MAX_FILE_BYTES, WorkspaceScanStats};
+use super::WorkspaceScanStats;
+use super::runner::has_generated_marker_in_first_30_lines;
 use crate::context::{EnvTier, TargetKind, compact_attr_tokens, detect_crate_root_env_tier};
 use crate::fragments::{
     FragmentSourceKind, FragmentStats, FragmentTreeInput, extract_fragments_from_tree_with_filter,
 };
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
 use crate::scope::{ModuleScopeSummary, summarize_source_file_scopes};
 use crate::syntax_adapter::{
     GreenDecision, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText, ast_utils,
@@ -112,9 +113,8 @@ pub(super) fn parse_discovery_file_from_disk(
     edition: RustEdition,
     is_crate_root: bool,
 ) -> Option<(ParsedDiscoveryFile, bool)> {
-    let s = match read_bounded_utf8(path, MAX_FILE_BYTES) {
-        BoundedRead::Ok(s) => s,
-        _ => return None,
+    let Ok(s) = read_bounded_utf8(path, MAX_FILE_BYTES) else {
+        return None;
     };
     let is_generated = has_generated_marker_in_first_30_lines(&s);
     Some(parse_discovery_file_inner(

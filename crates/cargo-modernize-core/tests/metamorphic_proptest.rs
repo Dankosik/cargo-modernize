@@ -1,6 +1,7 @@
-use cargo_modernize_core::inventory::RustMinorVersion;
-use cargo_modernize_core::rule::{Applicability, CompiledRule};
-use cargo_modernize_core::{CatalogBundle, FileContext, RustEdition, scan_file_default};
+use cargo_modernize_core::{
+    Applicability, CatalogBundle, CompiledRule, FileContext, RustEdition, RustMinorVersion,
+    scan_file_default,
+};
 use proptest::prelude::*;
 
 fn builtin_rules_subset(ids: &[&str]) -> Vec<CompiledRule> {

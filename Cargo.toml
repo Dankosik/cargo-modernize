@@ -36,6 +36,25 @@ thiserror = "2.0.12"
 toml = "1.0.0"
 toml_edit = "0.25.19"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unnameable_types = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+empty_drop = "warn"
+empty_structs_with_brackets = "warn"
+fn_to_numeric_cast_any = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+rc_mutex = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+verbose_file_reads = "warn"
+
 [profile.dev]
 panic = "unwind"
 

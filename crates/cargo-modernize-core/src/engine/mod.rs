@@ -169,7 +169,6 @@ impl Default for ScanFileOptions {
 pub struct ScanFileOutput {
     pub findings: Vec<Finding>,
     pub stats: FileScanStats,
-    pub line_index: LineIndex,
 }
 
 /// Single-pass output when evaluating both active rules and `default = "off"` probe rules.
@@ -225,7 +224,6 @@ pub fn scan_file_with_options(
     ScanFileOutput {
         findings: dual.active_findings,
         stats: dual.stats,
-        line_index: dual.line_index.unwrap_or_else(|| LineIndex::new(raw_text)),
     }
 }
 

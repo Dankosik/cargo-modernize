@@ -3,14 +3,10 @@
 //! `catalog/text-rules.toml`, 1-to-1 correspondence with compiled `RuleSpec`s, paired `<id>.rs` /
 //! `<id>.fixed.rs` fixtures (`//~ <id>` positive & negative twins), and optional `rustc` compilation.
 
-use cargo_modernize_core::inventory::RustMinorVersion;
-use cargo_modernize_core::rule::{
-    CompiledRule, InventoryIndex, RawRuleEntryFile, RuleMeta, RuleTrackKind, validate_rule_metas,
-};
-use cargo_modernize_core::triage::TriageFile;
 use cargo_modernize_core::{
-    EnvTier, FileContext, ManifestRulesFile, RustEdition, TargetKind, TextRulesFile,
-    all_rule_specs, find_rule_spec, scan_file_default,
+    CompiledRule, EnvTier, FileContext, InventoryIndex, ManifestRulesFile, RawRuleEntryFile,
+    RuleMeta, RuleTrackKind, RustEdition, RustMinorVersion, TargetKind, TextRulesFile, TriageFile,
+    all_rule_specs, find_rule_spec, scan_file_default, validate_rule_metas,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

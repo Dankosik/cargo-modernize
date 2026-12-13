@@ -8,14 +8,14 @@ use crate::engine::{
     trace_rule_rejects_on_line,
 };
 use crate::filters::extract_file_inline_keeps_excluding;
+use crate::fs_util::{BoundedReadError, MAX_FILE_BYTES, read_bounded_utf8};
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     ManifestDetector, ManifestRuleSpec, TargetManifestInput, scan_manifest_toml,
 };
 use crate::rule::{Applicability, CompiledRule, RuleStatus};
 use crate::scan_scope::{
-    BoundedRead, MAX_FILE_BYTES, SingleFileAttachment, attach_single_file_in_workspace,
-    has_generated_marker_in_first_30_lines, read_bounded_utf8,
+    SingleFileAttachment, attach_single_file_in_workspace, has_generated_marker_in_first_30_lines,
 };
 use crate::scope::ParentScopeLoader;
 use crate::syntax_adapter::{LineIndex, RustEdition, Utf8BomText, parse_source_file};
@@ -141,24 +141,30 @@ pub fn explain_why_not_matched(
         .canonicalize()
         .unwrap_or_else(|_| candidate_path.clone());
     let raw_text_owned = match read_bounded_utf8(&canon_file, MAX_FILE_BYTES) {
-        BoundedRead::Ok(text) => text,
-        BoundedRead::TooLarge => {
+        Ok(text) => text,
+        Err(BoundedReadError::TooLarge { max_bytes }) => {
             return Err(crate::error::ModernizeError::Usage(format!(
-                "file `{}` exceeds the {MAX_FILE_BYTES}-byte scanner size limit",
+                "file `{}` exceeds the {max_bytes}-byte scanner size limit",
                 canon_file.display()
             )));
         }
-        BoundedRead::NonUtf8 => {
+        Err(BoundedReadError::NonUtf8) => {
             return Err(crate::error::ModernizeError::Usage(format!(
                 "file `{}` is not valid UTF-8",
                 canon_file.display()
             )));
         }
-        BoundedRead::IoErr => {
-            return Err(crate::error::ModernizeError::Workspace(format!(
-                "failed to read `{}`",
+        Err(BoundedReadError::NotRegularFile) => {
+            return Err(crate::error::ModernizeError::Usage(format!(
+                "file `{}` is not a regular file",
                 canon_file.display()
             )));
+        }
+        Err(BoundedReadError::Io(source)) => {
+            return Err(crate::error::ModernizeError::io(
+                format!("failed to read `{}`", canon_file.display()),
+                source,
+            ));
         }
     };
     let raw_text = raw_text_owned.as_str();
