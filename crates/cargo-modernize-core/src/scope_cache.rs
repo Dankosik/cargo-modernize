@@ -1,12 +1,18 @@
-//! Thread-safe `OnceLock<Option<Arc<ModuleScopeSummary>>>` cache implementing `ParentScopeLoader`
-//! across workspace files, child out-of-line modules, crate roots, and nested inline module chains.
+//! Thread-safe `OnceLock`-backed scope cache implementing `ParentScopeLoader` across workspace
+//! files, child out-of-line modules, crate roots, nested inline module chains, and multi-edition
+//! shared files, with panic-retry isolation and bounded retained-scope capacity.
 
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+
+const DEFAULT_MAX_RETAINED_SCOPES: usize = 4096;
+const DEFAULT_MAX_RETAINED_LEAF_SCOPES: usize = 256;
+const DEFAULT_MAX_SECONDARY_EDITION_CELLS: usize = 256;
 
 /// Parent attachment of an out-of-line module file `child.rs` (`mod child;` inside `parent_display_path`
 /// at `inline_module_chain`, e.g. `["inner"]` for `mod inner { mod child; }`).
@@ -32,25 +38,154 @@ impl ParentAttachment {
     }
 }
 
+#[derive(Debug, Clone)]
+enum CachedScope {
+    Ready(Arc<ModuleScopeSummary>),
+    LoadFailed,
+    Panicked,
+}
+
+enum LoadAttempt {
+    Loaded(Arc<ModuleScopeSummary>),
+    Failed,
+}
+
+enum CellRead {
+    Hit(Option<Arc<ModuleScopeSummary>>),
+    Empty,
+}
+
+struct ScopeCell(OnceLock<CachedScope>);
+
+impl ScopeCell {
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    fn try_read(&self) -> CellRead {
+        match self.0.get() {
+            Some(CachedScope::Ready(scope)) => CellRead::Hit(Some(Arc::clone(scope))),
+            Some(CachedScope::LoadFailed | CachedScope::Panicked) => CellRead::Hit(None),
+            None => CellRead::Empty,
+        }
+    }
+
+    fn get_ready(&self) -> Option<Arc<ModuleScopeSummary>> {
+        match self.0.get()? {
+            CachedScope::Ready(scope) => Some(Arc::clone(scope)),
+            CachedScope::LoadFailed | CachedScope::Panicked => None,
+        }
+    }
+
+    fn seed_if_empty(&self, scope: Arc<ModuleScopeSummary>) -> bool {
+        self.0.set(CachedScope::Ready(scope)).is_ok()
+    }
+
+    fn record_failure_if_empty(&self, failure: CachedScope) {
+        if matches!(failure, CachedScope::LoadFailed | CachedScope::Panicked) {
+            let _ = self.0.set(failure);
+        }
+    }
+
+    fn get_or_load(
+        &self,
+        loader: impl FnOnce() -> LoadAttempt,
+    ) -> (Option<Arc<ModuleScopeSummary>>, bool) {
+        let mut stored_ready = false;
+        let state = self.0.get_or_init(|| {
+            let outcome = run_load_isolated(loader);
+            if matches!(outcome, CachedScope::Ready(_)) {
+                stored_ready = true;
+            }
+            outcome
+        });
+        let scope = match state {
+            CachedScope::Ready(scope) => Some(Arc::clone(scope)),
+            CachedScope::LoadFailed | CachedScope::Panicked => None,
+        };
+        (scope, stored_ready)
+    }
+}
+
+fn run_load_isolated(loader: impl FnOnce() -> LoadAttempt) -> CachedScope {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(loader)) {
+        Ok(LoadAttempt::Loaded(scope)) => CachedScope::Ready(scope),
+        Ok(LoadAttempt::Failed) => CachedScope::LoadFailed,
+        Err(_) => CachedScope::Panicked,
+    }
+}
+
+struct CapacityPermit<'a> {
+    counter: &'a AtomicUsize,
+    committed: bool,
+}
+
+impl<'a> CapacityPermit<'a> {
+    fn try_acquire(counter: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                (cur < limit).then_some(cur + 1)
+            })
+            .ok()
+            .map(|_| Self {
+                counter,
+                committed: false,
+            })
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for CapacityPermit<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.counter.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+struct ScopePermits<'a> {
+    total: CapacityPermit<'a>,
+    leaf: Option<CapacityPermit<'a>>,
+}
+
+impl ScopePermits<'_> {
+    fn commit(self) {
+        self.total.commit();
+        if let Some(leaf) = self.leaf {
+            leaf.commit();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EditionScopeKey {
+    display_path: String,
+    edition: RustEdition,
+}
+
 struct CachedFileEntry {
     disk_path: PathBuf,
     edition: RustEdition,
     has_parent: bool,
-    /// True for crate roots and parent modules that other files may query via `super::` / `crate::`.
-    /// Leaf files skip eager seeding in `runner.rs` so finished leaf scopes are freed immediately.
     is_parent_or_root: bool,
-    cell: OnceLock<Option<Arc<ModuleScopeSummary>>>,
+    cell: ScopeCell,
 }
 
-/// Workspace-wide lazy, lock-free (`OnceLock` per file) cache of `Arc<ModuleScopeSummary>`.
+/// Workspace-wide lazy, bounded, edition-aware cache of `Arc<ModuleScopeSummary>` with lock-free
+/// primary-edition `OnceLock` singleflight and panic-retry isolation.
 pub(crate) struct WorkspaceScopeCache {
-    /// Keyed by `display_path` (workspace-relative `/` path).
     files: FxHashMap<String, CachedFileEntry>,
-    /// Keyed by child `display_path` -> parent attachments (empty/absent for crate roots;
-    /// multiple entries when a file is shared across multiple crate roots/parents).
+    secondary_editions: RwLock<FxHashMap<EditionScopeKey, Arc<ScopeCell>>>,
     parents: FxHashMap<String, Vec<ParentAttachment>>,
-    /// Reverse index `parent_scope_key -> child_mod_name -> Vec<child_display_path>`.
     children: FxHashMap<String, FxHashMap<String, Vec<String>>>,
+    retained_scopes: AtomicUsize,
+    retained_leaf_scopes: AtomicUsize,
+    max_retained_scopes: usize,
+    max_retained_leaf_scopes: usize,
+    max_secondary_edition_cells: usize,
 }
 
 impl WorkspaceScopeCache {
@@ -64,6 +199,29 @@ impl WorkspaceScopeCache {
             ),
         >,
         parents: FxHashMap<String, Vec<ParentAttachment>>,
+    ) -> Self {
+        Self::with_capacity_limits(
+            file_entries,
+            parents,
+            DEFAULT_MAX_RETAINED_SCOPES,
+            DEFAULT_MAX_RETAINED_LEAF_SCOPES,
+            DEFAULT_MAX_SECONDARY_EDITION_CELLS,
+        )
+    }
+
+    fn with_capacity_limits(
+        file_entries: impl IntoIterator<
+            Item = (
+                String,
+                PathBuf,
+                RustEdition,
+                Option<Arc<ModuleScopeSummary>>,
+            ),
+        >,
+        parents: FxHashMap<String, Vec<ParentAttachment>>,
+        max_retained_scopes: usize,
+        max_retained_leaf_scopes: usize,
+        max_secondary_edition_cells: usize,
     ) -> Self {
         let mut children: FxHashMap<String, FxHashMap<String, Vec<String>>> = FxHashMap::default();
         let mut parent_files: FxHashSet<&str> = FxHashSet::default();
@@ -84,15 +242,64 @@ impl WorkspaceScopeCache {
             }
         }
 
-        let mut files = FxHashMap::default();
+        let mut files: FxHashMap<String, CachedFileEntry> = FxHashMap::default();
+        let mut secondary_editions: FxHashMap<EditionScopeKey, Arc<ScopeCell>> =
+            FxHashMap::default();
+        let mut retained_scopes = 0usize;
+        let mut retained_leaf_scopes = 0usize;
+
         for (display_path, disk_path, edition, precomputed_scope) in file_entries {
             let has_parent = parents.get(&display_path).is_some_and(|v| !v.is_empty());
             let is_parent_or_root = !has_parent || parent_files.contains(display_path.as_str());
-            let cell = OnceLock::new();
-            if let Some(scope) = precomputed_scope
-                && scope.external_parent_key.is_some() == has_parent
+            let valid_precomputed =
+                precomputed_scope.filter(|scope| scope.external_parent_key.is_some() == has_parent);
+
+            if let Some(existing) = files.get(&display_path) {
+                if existing.edition == edition {
+                    if let Some(scope) = valid_precomputed
+                        && retained_scopes < max_retained_scopes
+                        && (existing.is_parent_or_root
+                            || retained_leaf_scopes < max_retained_leaf_scopes)
+                        && existing.cell.seed_if_empty(scope)
+                    {
+                        retained_scopes += 1;
+                        if !existing.is_parent_or_root {
+                            retained_leaf_scopes += 1;
+                        }
+                    }
+                } else if let Some(scope) = valid_precomputed
+                    && retained_scopes < max_retained_scopes
+                    && retained_leaf_scopes < max_retained_leaf_scopes
+                {
+                    let key = EditionScopeKey {
+                        display_path,
+                        edition,
+                    };
+                    if secondary_editions.contains_key(&key)
+                        || secondary_editions.len() < max_secondary_edition_cells
+                    {
+                        let cell = secondary_editions
+                            .entry(key)
+                            .or_insert_with(|| Arc::new(ScopeCell::new()));
+                        if cell.seed_if_empty(scope) {
+                            retained_scopes += 1;
+                            retained_leaf_scopes += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let cell = ScopeCell::new();
+            if let Some(scope) = valid_precomputed
+                && retained_scopes < max_retained_scopes
+                && (is_parent_or_root || retained_leaf_scopes < max_retained_leaf_scopes)
+                && cell.seed_if_empty(scope)
             {
-                let _ = cell.set(Some(scope));
+                retained_scopes += 1;
+                if !is_parent_or_root {
+                    retained_leaf_scopes += 1;
+                }
             }
             files.insert(
                 display_path,
@@ -108,8 +315,14 @@ impl WorkspaceScopeCache {
 
         Self {
             files,
+            secondary_editions: RwLock::new(secondary_editions),
             parents,
             children,
+            retained_scopes: AtomicUsize::new(retained_scopes),
+            retained_leaf_scopes: AtomicUsize::new(retained_leaf_scopes),
+            max_retained_scopes,
+            max_retained_leaf_scopes,
+            max_secondary_edition_cells,
         }
     }
 
@@ -122,36 +335,192 @@ impl WorkspaceScopeCache {
             .is_some_and(|e| e.is_parent_or_root)
     }
 
-    /// Seeds `display_path`'s root scope summary when a worker has already built it, avoiding a redundant parse.
+    /// Seeds `display_path`'s primary-edition root scope summary when a worker has already built it.
     pub(crate) fn seed_file_root_scope(&self, display_path: &str, scope: Arc<ModuleScopeSummary>) {
         if let Some(entry) = self.files.get(display_path) {
-            let _ = entry.cell.set(Some(scope));
+            self.seed_file_root_scope_for_edition(display_path, entry.edition, scope);
         }
     }
 
-    /// Gets or lazily parses and summarizes `display_path` at most once across all worker threads.
+    /// Seeds `display_path`'s root scope summary for a specific `edition`, respecting cache capacity.
+    pub(crate) fn seed_file_root_scope_for_edition(
+        &self,
+        display_path: &str,
+        edition: RustEdition,
+        scope: Arc<ModuleScopeSummary>,
+    ) {
+        let Some(entry) = self.files.get(display_path) else {
+            return;
+        };
+        if entry.edition == edition {
+            self.seed_cell_bounded(&entry.cell, scope, !entry.is_parent_or_root);
+            return;
+        }
+        if let Some(cell) = self.get_or_create_secondary_cell(display_path, edition) {
+            self.seed_cell_bounded(&cell, scope, true);
+        }
+    }
+
+    /// Gets or lazily parses and summarizes `display_path` under its primary edition at most once
+    /// across all worker threads.
     pub(crate) fn get_file_root_scope(
         &self,
         display_path: &str,
     ) -> Option<Arc<ModuleScopeSummary>> {
         let entry = self.files.get(display_path)?;
-        entry
-            .cell
-            .get_or_init(|| {
-                let Ok(raw) = read_bounded_utf8(&entry.disk_path, MAX_FILE_BYTES) else {
-                    return None;
-                };
-                let bom = Utf8BomText::new(&raw);
-                let parsed = parse_source_file(bom.body, entry.edition);
-                let ext_key = entry.has_parent.then(|| display_path.to_string());
-                Some(summarize_source_file_scopes(
-                    &parsed.root,
-                    display_path,
-                    ext_key,
-                ))
-            })
-            .clone()
+        self.get_file_root_scope_for_edition(display_path, entry.edition)
     }
+
+    /// Gets or lazily parses and summarizes `display_path` under `edition`, maintaining an
+    /// isolated cache cell when `edition` differs from the file's primary entry.
+    pub(crate) fn get_file_root_scope_for_edition(
+        &self,
+        display_path: &str,
+        edition: RustEdition,
+    ) -> Option<Arc<ModuleScopeSummary>> {
+        let entry = self.files.get(display_path)?;
+        let load =
+            || load_file_scope_from_disk(&entry.disk_path, display_path, edition, entry.has_parent);
+        if entry.edition == edition {
+            return self.load_cell_bounded(&entry.cell, !entry.is_parent_or_root, load);
+        }
+        if let Some(cell) = self.get_or_create_secondary_cell(display_path, edition) {
+            return self.load_cell_bounded(&cell, true, load);
+        }
+        match run_load_isolated(load) {
+            CachedScope::Ready(scope) => Some(scope),
+            CachedScope::LoadFailed | CachedScope::Panicked => None,
+        }
+    }
+
+    /// Returns an already-cached root `ModuleScopeSummary` for `(display_path, edition)` without
+    /// performing disk I/O or parsing.
+    pub(crate) fn get_cached_file_scope_for_edition(
+        &self,
+        display_path: &str,
+        edition: RustEdition,
+    ) -> Option<Arc<ModuleScopeSummary>> {
+        let entry = self.files.get(display_path)?;
+        if entry.edition == edition {
+            return entry.cell.get_ready();
+        }
+        let key = EditionScopeKey {
+            display_path: display_path.to_string(),
+            edition,
+        };
+        let cell = {
+            let map = self
+                .secondary_editions
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            map.get(&key).cloned()
+        }?;
+        cell.get_ready()
+    }
+
+    fn get_or_create_secondary_cell(
+        &self,
+        display_path: &str,
+        edition: RustEdition,
+    ) -> Option<Arc<ScopeCell>> {
+        let key = EditionScopeKey {
+            display_path: display_path.to_string(),
+            edition,
+        };
+        {
+            let map = self
+                .secondary_editions
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(cell) = map.get(&key) {
+                return Some(Arc::clone(cell));
+            }
+        }
+        let mut map = self
+            .secondary_editions
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cell) = map.get(&key) {
+            return Some(Arc::clone(cell));
+        }
+        if map.len() >= self.max_secondary_edition_cells {
+            return None;
+        }
+        let cell = Arc::new(ScopeCell::new());
+        map.insert(key, Arc::clone(&cell));
+        Some(cell)
+    }
+
+    fn try_acquire_permits(&self, is_leaf: bool) -> Option<ScopePermits<'_>> {
+        let total = CapacityPermit::try_acquire(&self.retained_scopes, self.max_retained_scopes)?;
+        let leaf = if is_leaf {
+            Some(CapacityPermit::try_acquire(
+                &self.retained_leaf_scopes,
+                self.max_retained_leaf_scopes,
+            )?)
+        } else {
+            None
+        };
+        Some(ScopePermits { total, leaf })
+    }
+
+    fn seed_cell_bounded(&self, cell: &ScopeCell, scope: Arc<ModuleScopeSummary>, is_leaf: bool) {
+        if matches!(cell.try_read(), CellRead::Hit(_)) {
+            return;
+        }
+        let Some(permits) = self.try_acquire_permits(is_leaf) else {
+            return;
+        };
+        if cell.seed_if_empty(scope) {
+            permits.commit();
+        }
+    }
+
+    fn load_cell_bounded(
+        &self,
+        cell: &ScopeCell,
+        is_leaf: bool,
+        loader: impl FnOnce() -> LoadAttempt,
+    ) -> Option<Arc<ModuleScopeSummary>> {
+        if let CellRead::Hit(existing) = cell.try_read() {
+            return existing;
+        }
+
+        if let Some(permits) = self.try_acquire_permits(is_leaf) {
+            let (scope, stored_ready) = cell.get_or_load(loader);
+            if stored_ready {
+                permits.commit();
+            }
+            return scope;
+        }
+
+        match run_load_isolated(loader) {
+            CachedScope::Ready(scope) => Some(scope),
+            failure @ (CachedScope::LoadFailed | CachedScope::Panicked) => {
+                cell.record_failure_if_empty(failure);
+                None
+            }
+        }
+    }
+}
+
+fn load_file_scope_from_disk(
+    disk_path: &Path,
+    display_path: &str,
+    edition: RustEdition,
+    has_parent: bool,
+) -> LoadAttempt {
+    let Ok(raw) = read_bounded_utf8(disk_path, MAX_FILE_BYTES) else {
+        return LoadAttempt::Failed;
+    };
+    let bom = Utf8BomText::new(&raw);
+    let parsed = parse_source_file(bom.body, edition);
+    let ext_key = has_parent.then(|| display_path.to_string());
+    LoadAttempt::Loaded(summarize_source_file_scopes(
+        &parsed.root,
+        display_path,
+        ext_key,
+    ))
 }
 
 impl ParentScopeLoader for WorkspaceScopeCache {
@@ -210,9 +579,229 @@ impl ParentScopeLoader for WorkspaceScopeCache {
     }
 
     fn get_cached_file_scope(&self, display_path: &str) -> Option<Arc<ModuleScopeSummary>> {
-        self.files
-            .get(display_path)
-            .and_then(|e| e.cell.get())
-            .and_then(Clone::clone)
+        let entry = self.files.get(display_path)?;
+        self.get_cached_file_scope_for_edition(display_path, entry.edition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn scope_cell_caches_panics_and_failures_without_retry_amplification() {
+        let panic_cell = ScopeCell::new();
+        let panic_calls = AtomicUsize::new(0);
+        for _ in 0..5 {
+            let (res, stored_ready) = panic_cell.get_or_load(|| {
+                panic_calls.fetch_add(1, Ordering::SeqCst);
+                panic!("simulated parser panic");
+            });
+            assert!(res.is_none());
+            assert!(!stored_ready);
+        }
+        assert_eq!(
+            panic_calls.load(Ordering::SeqCst),
+            1,
+            "panicking loader must execute once and cache Panicked state"
+        );
+
+        let fail_cell = ScopeCell::new();
+        let fail_calls = AtomicUsize::new(0);
+        for _ in 0..5 {
+            let (res, stored_ready) = fail_cell.get_or_load(|| {
+                fail_calls.fetch_add(1, Ordering::SeqCst);
+                LoadAttempt::Failed
+            });
+            assert!(res.is_none());
+            assert!(!stored_ready);
+        }
+        assert_eq!(
+            fail_calls.load(Ordering::SeqCst),
+            1,
+            "failing loader must execute once and cache LoadFailed state"
+        );
+
+        let cache = WorkspaceScopeCache::with_capacity_limits(
+            std::iter::empty(),
+            FxHashMap::default(),
+            4,
+            2,
+            2,
+        );
+        let bounded_cell = ScopeCell::new();
+        let bounded_calls = AtomicUsize::new(0);
+        for _ in 0..5 {
+            assert!(
+                cache
+                    .load_cell_bounded(&bounded_cell, true, || {
+                        bounded_calls.fetch_add(1, Ordering::SeqCst);
+                        panic!("bounded panic");
+                    })
+                    .is_none()
+            );
+        }
+        assert_eq!(bounded_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.retained_scopes.load(Ordering::Acquire), 0);
+        assert_eq!(cache.retained_leaf_scopes.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn failed_disk_load_is_cached_and_not_retried() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_path = dir.path().join("ephemeral.rs");
+
+        let cache = WorkspaceScopeCache::with_multi_parents(
+            vec![(
+                "src/ephemeral.rs".to_string(),
+                missing_path.clone(),
+                RustEdition::Edition2024,
+                None,
+            )],
+            FxHashMap::default(),
+        );
+
+        assert!(cache.get_file_root_scope("src/ephemeral.rs").is_none());
+        assert_eq!(cache.retained_scopes.load(Ordering::Acquire), 0);
+
+        fs::write(&missing_path, "use std::time::Duration;\n").expect("write after failure");
+        assert!(
+            cache.get_file_root_scope("src/ephemeral.rs").is_none(),
+            "cached LoadFailed entry must not re-read disk on subsequent queries"
+        );
+    }
+
+    #[test]
+    fn multi_edition_shared_file_maintains_distinct_cached_scopes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared_path = dir.path().join("shared.rs");
+        fs::write(
+            &shared_path,
+            "use std::time::Duration;\nmod gen {\n    pub use std::path::PathBuf;\n}\n",
+        )
+        .expect("write shared.rs");
+
+        let cache = WorkspaceScopeCache::with_multi_parents(
+            vec![(
+                "src/shared.rs".to_string(),
+                shared_path,
+                RustEdition::Edition2021,
+                None,
+            )],
+            FxHashMap::default(),
+        );
+
+        let scope_2021 = cache
+            .get_file_root_scope_for_edition("src/shared.rs", RustEdition::Edition2021)
+            .expect("Edition 2021 scope");
+        let scope_2024 = cache
+            .get_file_root_scope_for_edition("src/shared.rs", RustEdition::Edition2024)
+            .expect("Edition 2024 scope");
+
+        assert!(
+            scope_2021.inline_children.contains_key("gen"),
+            "`mod gen` must parse as an inline module in Edition 2021"
+        );
+        assert!(
+            !scope_2024.inline_children.contains_key("gen"),
+            "`gen` is a reserved keyword in Edition 2024 and must not parse as `mod gen`"
+        );
+
+        let cached_2021 = cache
+            .get_cached_file_scope_for_edition("src/shared.rs", RustEdition::Edition2021)
+            .expect("cached 2021");
+        let cached_2024 = cache
+            .get_cached_file_scope_for_edition("src/shared.rs", RustEdition::Edition2024)
+            .expect("cached 2024");
+        assert!(Arc::ptr_eq(&scope_2021, &cached_2021));
+        assert!(Arc::ptr_eq(&scope_2024, &cached_2024));
+    }
+
+    #[test]
+    fn with_multi_parents_preserves_precomputed_scopes_across_editions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared_path = dir.path().join("shared.rs");
+        let src = "mod gen { pub use std::path::PathBuf; }\n";
+        fs::write(&shared_path, src).expect("write shared.rs");
+
+        let parsed_2021 = parse_source_file(src, RustEdition::Edition2021);
+        let parsed_2024 = parse_source_file(src, RustEdition::Edition2024);
+        let pre_2021 = summarize_source_file_scopes(&parsed_2021.root, "src/shared.rs", None);
+        let pre_2024 = summarize_source_file_scopes(&parsed_2024.root, "src/shared.rs", None);
+
+        let cache = WorkspaceScopeCache::with_multi_parents(
+            vec![
+                (
+                    "src/shared.rs".to_string(),
+                    shared_path.clone(),
+                    RustEdition::Edition2021,
+                    Some(Arc::clone(&pre_2021)),
+                ),
+                (
+                    "src/shared.rs".to_string(),
+                    shared_path,
+                    RustEdition::Edition2024,
+                    Some(Arc::clone(&pre_2024)),
+                ),
+            ],
+            FxHashMap::default(),
+        );
+
+        let got_2021 = cache
+            .get_cached_file_scope_for_edition("src/shared.rs", RustEdition::Edition2021)
+            .expect("precomputed 2021");
+        let got_2024 = cache
+            .get_cached_file_scope_for_edition("src/shared.rs", RustEdition::Edition2024)
+            .expect("precomputed 2024");
+        assert!(Arc::ptr_eq(&got_2021, &pre_2021));
+        assert!(Arc::ptr_eq(&got_2024, &pre_2024));
+    }
+
+    #[test]
+    fn bounded_leaf_capacity_caps_retained_memory_while_serving_transient_loads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_path = dir.path().join("lib.rs");
+        fs::write(&root_path, "mod a;\nmod b;\nmod c;\n").expect("write lib.rs");
+
+        let mut entries = vec![(
+            "src/lib.rs".to_string(),
+            root_path,
+            RustEdition::Edition2024,
+            None,
+        )];
+        let mut parents = FxHashMap::default();
+        for name in ["a", "b", "c"] {
+            let p = dir.path().join(format!("{name}.rs"));
+            fs::write(&p, "use std::time::Duration;\n").expect("write leaf");
+            let disp = format!("src/{name}.rs");
+            entries.push((disp.clone(), p, RustEdition::Edition2024, None));
+            parents.insert(
+                disp,
+                vec![ParentAttachment {
+                    parent_display_path: "src/lib.rs".to_string(),
+                    inline_module_chain: Vec::new(),
+                    child_mod_name: name.to_string(),
+                }],
+            );
+        }
+
+        let cache = WorkspaceScopeCache::with_capacity_limits(entries, parents, 10, 2, 2);
+        assert!(!cache.should_cache_scope("src/a.rs"));
+
+        let sa = cache.get_file_root_scope("src/a.rs").expect("load a");
+        let sb = cache.get_file_root_scope("src/b.rs").expect("load b");
+        let sc = cache.get_file_root_scope("src/c.rs").expect("load c");
+
+        assert!(sa.bindings.contains_key("Duration"));
+        assert!(sb.bindings.contains_key("Duration"));
+        assert!(sc.bindings.contains_key("Duration"));
+        assert_eq!(cache.retained_leaf_scopes.load(Ordering::Acquire), 2);
+        assert!(cache.get_cached_file_scope("src/a.rs").is_some());
+        assert!(cache.get_cached_file_scope("src/b.rs").is_some());
+        assert!(
+            cache.get_cached_file_scope("src/c.rs").is_none(),
+            "leaf load past capacity must be served transiently without retaining in cache"
+        );
     }
 }

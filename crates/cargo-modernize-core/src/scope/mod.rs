@@ -1,14 +1,18 @@
-//! Scope-aware, `Send + Sync` import map, `(edition, env_tier)` prelude, and lazy `ParentScopeLoader`.
+//! Scope-aware, `Send + Sync` import map, `(edition, env_tier)` prelude, root-crate
+//! qualification, and lazy `ParentScopeLoader`.
 
 mod resolve;
+mod root_crate;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use resolve::resolve_path_at;
 pub(crate) use resolve::{
-    apply_dep_rename, resolve_path_at_in_context_with_prefix, stmt_list_has_opaque_sibling_macro,
-    stmt_list_has_scope_items,
+    ScopeResolveEnv, apply_dep_rename, resolve_path_at_in_context_with_prefix,
+    stmt_list_has_opaque_sibling_macro,
+};
+pub(crate) use root_crate::{
+    FileRole, MacroRootQuery, PreludeMode, RootCrateQualifyCtx, is_macro_root_unshadowed,
+    qualify_core_prefer, qualify_root_mod,
 };
 
 use crate::context::EnvTier;
@@ -20,6 +24,10 @@ use crate::syntax_adapter::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Deref;
 use std::sync::Arc;
+
+const MAX_PATH_SEGMENTS: usize = 128;
+const MAX_INLINE_MOD_DEPTH: usize = 64;
+const MAX_USE_TREE_DEPTH: usize = 64;
 
 /// Resolution outcome for a path expression/type at a specific AST location.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +114,14 @@ pub(crate) enum ScopeBinding {
     AmbiguousCfg,
 }
 
+/// Classification of a statement- or item-position `MACRO_CALL` for lexical shadowing analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ScopeMacroKind {
+    KnownNonItemQualified,
+    KnownNonItemBare(String),
+    Opaque,
+}
+
 /// Thread-safe lazy loader for parent, child, and crate-root module scopes.
 pub trait ParentScopeLoader: Send + Sync {
     /// Loads all parent `ModuleScopeSummary` scopes for `scope_key` (which may represent an inline
@@ -145,50 +161,59 @@ impl ParentScopeLoader for () {}
 
 /// Extracts segment names of a path-like AST node (`NAME_REF`, `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`),
 /// normalizing raw identifiers (`r#Duration` -> `Duration`) and dropping generic argument lists.
-/// Returns `None` for type-anchored paths (`<T as Trait>::Assoc`).
+/// Returns `None` for type-anchored paths (`<T as Trait>::Assoc`) or paths exceeding `MAX_PATH_SEGMENTS`.
 pub(crate) fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<String>)> {
-    match node.kind() {
+    let path_node = match node.kind() {
         SyntaxKind::NAME_REF => {
             let tok = node.first_token()?;
-            Some((false, vec![strip_raw_ident(tok.text()).to_string()]))
+            return Some((false, vec![strip_raw_ident(tok.text()).to_string()]));
         }
         SyntaxKind::PATH_EXPR | SyntaxKind::PATH_TYPE | SyntaxKind::PATH_PAT => {
-            let path = node.children().find(|c| c.kind() == SyntaxKind::PATH)?;
-            extract_path_segments(&path)
+            node.children().find(|c| c.kind() == SyntaxKind::PATH)?
         }
-        SyntaxKind::PATH => {
-            let mut segs = Vec::new();
-            let mut leading_coloncolon = false;
-            if let Some(qual) = node.children().find(|c| c.kind() == SyntaxKind::PATH) {
-                let (lc, q_segs) = extract_path_segments(&qual)?;
-                leading_coloncolon = lc;
-                segs.extend(q_segs);
-            }
-            let seg = node
-                .children()
-                .find(|c| c.kind() == SyntaxKind::PATH_SEGMENT)?;
-            // Reject `<T as Trait>` / `<T>` type anchors.
-            if seg
-                .children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::L_ANGLE)
-                && seg.children().all(|c| c.kind() != SyntaxKind::NAME_REF)
-            {
-                return None;
-            }
-            if segs.is_empty()
-                && seg
-                    .first_token()
-                    .is_some_and(|t| t.kind() == SyntaxKind::COLON2)
-            {
-                leading_coloncolon = true;
-            }
-            let name_ref = seg.children().find(|c| c.kind() == SyntaxKind::NAME_REF)?;
-            let name_tok = name_ref.first_token()?;
-            segs.push(strip_raw_ident(name_tok.text()).to_string());
-            Some((leading_coloncolon, segs))
+        SyntaxKind::PATH => node.clone(),
+        _ => return None,
+    };
+
+    let mut path_chain = Vec::new();
+    let mut cur = path_node;
+    loop {
+        if path_chain.len() >= MAX_PATH_SEGMENTS {
+            return None;
         }
-        _ => None,
+        let next_qual = cur.children().find(|c| c.kind() == SyntaxKind::PATH);
+        path_chain.push(cur);
+        match next_qual {
+            Some(qual) => cur = qual,
+            None => break,
+        }
     }
+
+    let mut segs = Vec::with_capacity(path_chain.len());
+    let mut leading_coloncolon = false;
+    for path in path_chain.iter().rev() {
+        let seg = path
+            .children()
+            .find(|c| c.kind() == SyntaxKind::PATH_SEGMENT)?;
+        if seg
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::L_ANGLE)
+            && seg.children().all(|c| c.kind() != SyntaxKind::NAME_REF)
+        {
+            return None;
+        }
+        if segs.is_empty()
+            && seg
+                .first_token()
+                .is_some_and(|t| t.kind() == SyntaxKind::COLON2)
+        {
+            leading_coloncolon = true;
+        }
+        let name_ref = seg.children().find(|c| c.kind() == SyntaxKind::NAME_REF)?;
+        let name_tok = name_ref.first_token()?;
+        segs.push(strip_raw_ident(name_tok.text()).to_string());
+    }
+    Some((leading_coloncolon, segs))
 }
 
 /// Builds a `ModuleScopeSummary` tree for a `SOURCE_FILE` (or standalone `ITEM_LIST`),
@@ -204,6 +229,7 @@ pub(crate) fn summarize_source_file_scopes(
         None,
         external_parent_key,
         false,
+        0,
     )
 }
 
@@ -213,6 +239,7 @@ pub(super) fn build_scope_summary_recursive(
     inline_parent: Option<Arc<ModuleScopeSummary>>,
     external_parent_key: Option<String>,
     forced_no_implicit_prelude: bool,
+    depth: usize,
 ) -> Arc<ModuleScopeSummary> {
     let raw = scan_scope_node(container);
     let has_no_implicit_prelude = forced_no_implicit_prelude
@@ -235,37 +262,52 @@ pub(super) fn build_scope_summary_recursive(
         has_no_implicit_prelude,
         has_opaque_item_macro: raw.has_opaque_item_macro,
     });
-    if raw.inline_mods.is_empty() {
+    if raw.inline_mods.is_empty() || depth >= MAX_INLINE_MOD_DEPTH {
         return Arc::new(ModuleScopeSummary {
             body,
             inline_children: FxHashMap::default(),
         });
     }
 
-    // Construct this scope before inline children so `use super::*` inside `mod inner { ... }`
-    // points back to the enclosing module's bindings without cloning its maps.
     let base_arc = Arc::new(ModuleScopeSummary {
         body: Arc::clone(&body),
         inline_children: FxHashMap::default(),
     });
 
     let mut inline_children = FxHashMap::default();
-    for (mod_name, item_list_node, mod_no_implicit_prelude) in raw.inline_mods {
-        let child_key = format!("{scope_key}::{mod_name}");
+    for InlineModDecl {
+        name,
+        item_list,
+        no_implicit_prelude,
+    } in raw.inline_mods
+    {
+        let child_key = format!("{scope_key}::{name}");
         let child_summary = build_scope_summary_recursive(
-            &item_list_node,
+            &item_list,
             child_key,
             Some(Arc::clone(&base_arc)),
             None,
-            mod_no_implicit_prelude,
+            no_implicit_prelude,
+            depth + 1,
         );
-        inline_children.insert(mod_name, child_summary);
+        inline_children.insert(name, child_summary);
     }
 
     Arc::new(ModuleScopeSummary {
         body,
         inline_children,
     })
+}
+
+struct ScopeCandidate {
+    cfg_guarded: bool,
+    binding: ScopeBinding,
+}
+
+struct InlineModDecl {
+    name: String,
+    item_list: SyntaxNode,
+    no_implicit_prelude: bool,
 }
 
 struct RawScannedScope {
@@ -276,7 +318,7 @@ struct RawScannedScope {
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
-    inline_mods: Vec<(String, SyntaxNode, bool)>,
+    inline_mods: Vec<InlineModDecl>,
     out_of_line_mods: FxHashSet<String>,
     has_no_implicit_prelude: bool,
     has_opaque_item_macro: bool,
@@ -284,13 +326,13 @@ struct RawScannedScope {
 
 #[derive(Default)]
 struct ScopeCollector {
-    per_name: FxHashMap<String, Vec<(bool, ScopeBinding)>>,
+    per_name: FxHashMap<String, Vec<ScopeCandidate>>,
     local_globs: Vec<Vec<String>>,
     bare_globs: Vec<Vec<String>>,
     has_glob_super: bool,
     has_unconditional_glob_super: bool,
     has_glob_other: bool,
-    inline_mods: Vec<(String, SyntaxNode, bool)>,
+    inline_mods: Vec<InlineModDecl>,
     out_of_line_mods: FxHashSet<String>,
     has_no_implicit_prelude: bool,
     has_opaque_item_macro: bool,
@@ -304,7 +346,12 @@ impl ScopeCollector {
         prefix: &str,
         prefix_leading_cc: bool,
         is_cfg: bool,
+        depth: usize,
     ) {
+        if depth > MAX_USE_TREE_DEPTH {
+            self.has_glob_other = true;
+            return;
+        }
         let is_cfg = is_cfg || item_has_cfg_guard(tree);
         let (tree_leading_cc, segs) = tree
             .children()
@@ -322,7 +369,7 @@ impl ScopeCollector {
         {
             let next_prefix = full.join("::");
             for child in list.children().filter(|c| c.kind() == SyntaxKind::USE_TREE) {
-                self.collect_use_tree(&child, &next_prefix, full_leading_cc, is_cfg);
+                self.collect_use_tree(&child, &next_prefix, full_leading_cc, is_cfg, depth + 1);
             }
             return;
         }
@@ -337,16 +384,18 @@ impl ScopeCollector {
                     self.has_unconditional_glob_super = true;
                 }
             } else if !full_leading_cc
-                && !full.is_empty()
-                && matches!(full[0], "crate" | "self" | "super")
+                && full
+                    .first()
+                    .is_some_and(|head| matches!(*head, "crate" | "self" | "super"))
             {
                 let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
                 if !self.local_globs.contains(&path_vec) {
                     self.local_globs.push(path_vec);
                 }
             } else if !full_leading_cc
-                && !full.is_empty()
-                && !matches!(full[0], "std" | "core" | "alloc")
+                && full
+                    .first()
+                    .is_some_and(|head| !matches!(*head, "std" | "core" | "alloc"))
             {
                 let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
                 if !self.bare_globs.contains(&path_vec) {
@@ -370,7 +419,10 @@ impl ScopeCollector {
             self.per_name
                 .entry(vis.to_string())
                 .or_default()
-                .push((is_cfg, ScopeBinding::Use(full.join("::"))));
+                .push(ScopeCandidate {
+                    cfg_guarded: is_cfg,
+                    binding: ScopeBinding::Use(full.join("::")),
+                });
         }
     }
 }
@@ -395,7 +447,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         match item.kind() {
             SyntaxKind::USE => {
                 if let Some(tree) = item.children().find(|c| c.kind() == SyntaxKind::USE_TREE) {
-                    col.collect_use_tree(&tree, "", false, is_cfg);
+                    col.collect_use_tree(&tree, "", false, is_cfg, 0);
                 }
             }
             SyntaxKind::EXTERN_CRATE => {
@@ -410,7 +462,10 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                         col.per_name
                             .entry(visible)
                             .or_default()
-                            .push((is_cfg, ScopeBinding::Use(orig)));
+                            .push(ScopeCandidate {
+                                cfg_guarded: is_cfg,
+                                binding: ScopeBinding::Use(orig),
+                            });
                     }
                 }
             }
@@ -424,16 +479,22 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                     col.per_name
                         .entry(mod_name.clone())
                         .or_default()
-                        .push((is_cfg, ScopeBinding::Module));
-                    let mod_no_implicit_prelude = item
+                        .push(ScopeCandidate {
+                            cfg_guarded: is_cfg,
+                            binding: ScopeBinding::Module,
+                        });
+                    let no_implicit_prelude = item
                         .children()
                         .filter(|c| c.kind() == SyntaxKind::ATTR)
                         .any(|a| attr_is_no_implicit_prelude(&a));
                     if let Some(item_list) =
                         item.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
                     {
-                        col.inline_mods
-                            .push((mod_name, item_list, mod_no_implicit_prelude));
+                        col.inline_mods.push(InlineModDecl {
+                            name: mod_name,
+                            item_list,
+                            no_implicit_prelude,
+                        });
                     } else {
                         col.out_of_line_mods.insert(mod_name);
                     }
@@ -448,10 +509,10 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                         .map_or(ScopeBinding::LocalDef, |(_lc, segs)| {
                             ScopeBinding::TypeAlias(segs)
                         });
-                    col.per_name
-                        .entry(name)
-                        .or_default()
-                        .push((is_cfg, binding));
+                    col.per_name.entry(name).or_default().push(ScopeCandidate {
+                        cfg_guarded: is_cfg,
+                        binding,
+                    });
                 }
             }
             SyntaxKind::CONST
@@ -464,14 +525,13 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
             | SyntaxKind::MACRO_RULES
             | SyntaxKind::MACRO_DEF => {
                 if let Some(name) = ast_utils::child_name_ident(&item) {
-                    col.per_name
-                        .entry(name)
-                        .or_default()
-                        .push((is_cfg, ScopeBinding::LocalDef));
+                    col.per_name.entry(name).or_default().push(ScopeCandidate {
+                        cfg_guarded: is_cfg,
+                        binding: ScopeBinding::LocalDef,
+                    });
                 }
             }
             SyntaxKind::MACRO_CALL => {
-                // Detect `mod child;` inside macro invocations such as `cfg_if! { if ... { mod child; } }`.
                 collect_macro_call_mod_decls(&item, &mut col.out_of_line_mods);
                 record_scope_macro_call(&item, &mut col);
             }
@@ -487,10 +547,13 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
     let mut bindings = FxHashMap::default();
     let mut cfg_guarded_bindings = FxHashSet::default();
     for (name, candidates) in col.per_name {
-        if candidates.iter().all(|(is_cfg, _)| *is_cfg) {
-            cfg_guarded_bindings.insert(name.clone());
+        let all_cfg_guarded = !candidates.is_empty() && candidates.iter().all(|c| c.cfg_guarded);
+        if let Some(merged) = merge_scope_candidates(candidates, reexports) {
+            if all_cfg_guarded {
+                cfg_guarded_bindings.insert(name.clone());
+            }
+            bindings.insert(name, merged);
         }
-        bindings.insert(name, merge_scope_candidates(candidates, reexports));
     }
 
     if !col.has_opaque_item_macro
@@ -504,7 +567,9 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
 
     let mut bare_local_globs = Vec::new();
     for bare_glob in col.bare_globs {
-        let head = &bare_glob[0];
+        let Some(head) = bare_glob.first() else {
+            continue;
+        };
         let is_local_mod = matches!(bindings.get(head), Some(ScopeBinding::Module))
             || col.out_of_line_mods.contains(head);
         if is_local_mod {
@@ -531,11 +596,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
     }
 }
 
-/// Classifies whether a statement/item-position `MACRO_CALL` could define shadowing types/modules/uses.
-/// Returns `None` for qualified known non-item macros (e.g. `std::assert_eq!`, `tracing::info!`),
-/// `Some(Some(bare))` for unqualified known non-item macros (opaque only if `bare` is locally shadowed),
-/// and `Some(None)` for all other (potentially item-defining) macros.
-pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> Option<Option<String>> {
+pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> ScopeMacroKind {
     const KNOWN_NON_ITEM_MACROS: &[&str] = &[
         "assert",
         "assert_eq",
@@ -594,23 +655,27 @@ pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> Option<Option<String
         "log",
     ];
 
-    let path = mc.children().find(|c| c.kind() == SyntaxKind::PATH)?;
-    let (lc, segs) = extract_path_segments(&path)?;
+    let Some(path) = mc.children().find(|c| c.kind() == SyntaxKind::PATH) else {
+        return ScopeMacroKind::Opaque;
+    };
+    let Some((lc, segs)) = extract_path_segments(&path) else {
+        return ScopeMacroKind::Opaque;
+    };
     match segs.as_slice() {
         [bare] if !lc => {
             if KNOWN_NON_ITEM_MACROS.contains(&bare.as_str())
                 || KNOWN_LOGGING_MACROS.contains(&bare.as_str())
             {
-                Some(Some(bare.clone()))
+                ScopeMacroKind::KnownNonItemBare(bare.clone())
             } else {
-                Some(None)
+                ScopeMacroKind::Opaque
             }
         }
         [root, leaf]
             if matches!(root.as_str(), "std" | "core" | "alloc")
                 && KNOWN_NON_ITEM_MACROS.contains(&leaf.as_str()) =>
         {
-            None
+            ScopeMacroKind::KnownNonItemQualified
         }
         [root, leaf]
             if matches!(
@@ -627,23 +692,23 @@ pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> Option<Option<String
                     )
             ) =>
         {
-            None
+            ScopeMacroKind::KnownNonItemQualified
         }
         [root, leaf]
             if KNOWN_LOGGING_CRATES.contains(&root.as_str())
                 && KNOWN_LOGGING_MACROS.contains(&leaf.as_str()) =>
         {
-            None
+            ScopeMacroKind::KnownNonItemQualified
         }
-        _ => Some(None),
+        _ => ScopeMacroKind::Opaque,
     }
 }
 
 fn record_scope_macro_call(mc: &SyntaxNode, col: &mut ScopeCollector) {
     match classify_scope_macro_call(mc) {
-        None => {}
-        Some(None) => col.has_opaque_item_macro = true,
-        Some(Some(bare)) => col.known_bare_macro_calls.push(bare),
+        ScopeMacroKind::KnownNonItemQualified => {}
+        ScopeMacroKind::Opaque => col.has_opaque_item_macro = true,
+        ScopeMacroKind::KnownNonItemBare(bare) => col.known_bare_macro_calls.push(bare),
     }
 }
 
@@ -689,50 +754,55 @@ fn attr_is_no_implicit_prelude(attr: &SyntaxNode) -> bool {
 }
 
 fn merge_scope_candidates(
-    candidates: Vec<(bool, ScopeBinding)>,
+    mut candidates: Vec<ScopeCandidate>,
     reexports: &ReexportsTable,
-) -> ScopeBinding {
-    // Keep `ScopeBinding::Module` when all declarations for an identifier are `mod` items
-    // (e.g. `#[cfg(unix)] mod sys; #[cfg(windows)] mod sys;`) so `sys::Item` resolves across children.
+) -> Option<ScopeBinding> {
+    let (first, rest) = candidates.split_first()?;
+    if rest.is_empty() {
+        let only = candidates.pop()?;
+        return Some(
+            if only.cfg_guarded && matches!(only.binding, ScopeBinding::LocalDef) {
+                ScopeBinding::AmbiguousCfg
+            } else {
+                only.binding
+            },
+        );
+    }
+
+    if matches!(first.binding, ScopeBinding::Module)
+        && rest
+            .iter()
+            .all(|c| matches!(c.binding, ScopeBinding::Module))
+    {
+        return Some(ScopeBinding::Module);
+    }
+
+    let first_canon = canonical_binding_key(&first.binding, reexports);
+    if first_canon.is_some()
+        && rest
+            .iter()
+            .all(|c| canonical_binding_key(&c.binding, reexports) == first_canon)
+    {
+        return candidates.into_iter().next().map(|c| c.binding);
+    }
+
+    if first.cfg_guarded || rest.iter().any(|c| c.cfg_guarded) {
+        return Some(ScopeBinding::AmbiguousCfg);
+    }
+
     if candidates
         .iter()
-        .all(|(_, b)| matches!(b, ScopeBinding::Module))
+        .any(|c| matches!(c.binding, ScopeBinding::LocalDef))
     {
-        return ScopeBinding::Module;
+        return Some(ScopeBinding::LocalDef);
     }
-
-    if candidates.len() == 1 {
-        let (is_cfg, only) = candidates.into_iter().next().unwrap();
-        if is_cfg && matches!(only, ScopeBinding::LocalDef) {
-            return ScopeBinding::AmbiguousCfg;
-        }
-        return only;
+    if candidates
+        .iter()
+        .any(|c| matches!(c.binding, ScopeBinding::Module))
+    {
+        return Some(ScopeBinding::Module);
     }
-
-    let first_canon = canonical_binding_key(&candidates[0].1, reexports);
-    let all_same = first_canon.is_some()
-        && candidates
-            .iter()
-            .all(|(_, b)| canonical_binding_key(b, reexports) == first_canon);
-    if all_same {
-        return candidates.into_iter().next().unwrap().1;
-    }
-
-    if candidates.iter().any(|(is_cfg, _)| *is_cfg) {
-        return ScopeBinding::AmbiguousCfg;
-    }
-
-    for (_, b) in &candidates {
-        if matches!(b, ScopeBinding::LocalDef) {
-            return ScopeBinding::LocalDef;
-        }
-    }
-    for (_, b) in &candidates {
-        if matches!(b, ScopeBinding::Module) {
-            return ScopeBinding::Module;
-        }
-    }
-    candidates.into_iter().last().unwrap().1
+    candidates.pop().map(|c| c.binding)
 }
 
 fn canonical_binding_key(b: &ScopeBinding, reexports: &ReexportsTable) -> Option<String> {
@@ -770,7 +840,7 @@ fn collect_macro_call_mod_decls(macro_call: &SyntaxNode, out: &mut FxHashSet<Str
         return;
     };
     let mut prev2: Option<SyntaxKind> = None;
-    let mut prev1: Option<crate::syntax_adapter::SyntaxToken> = None;
+    let mut prev1: Option<SyntaxToken> = None;
     for el in tt.descendants_with_tokens() {
         let Some(tok) = el.into_token() else {
             continue;
@@ -785,7 +855,7 @@ fn collect_macro_call_mod_decls(macro_call: &SyntaxNode, out: &mut FxHashSet<Str
         {
             out.insert(strip_raw_ident(name_tok.text()).to_string());
         }
-        prev2 = prev1.as_ref().map(|t| t.kind());
+        prev2 = prev1.as_ref().map(SyntaxToken::kind);
         prev1 = Some(tok);
     }
 }
@@ -798,7 +868,6 @@ pub(crate) fn lookup_prelude_item(
     env_tier: &EnvTier,
     msrv: RustMinorVersion,
 ) -> Option<&'static str> {
-    // 1. `core::prelude::v1` (all editions, all `env_tier`s)
     let core_v1 = match ident {
         "Option" => Some("core::option::Option"),
         "Some" => Some("core::option::Option::Some"),
@@ -846,7 +915,6 @@ pub(crate) fn lookup_prelude_item(
         return core_v1;
     }
 
-    // 2. `core::prelude::rust_2021` (Edition 2021+)
     if edition >= RustEdition::Edition2021 {
         let ed2021 = match ident {
             "TryFrom" => Some("core::convert::TryFrom"),
@@ -859,7 +927,6 @@ pub(crate) fn lookup_prelude_item(
         }
     }
 
-    // 3. `core::prelude::rust_2024` (Edition 2024+)
     if edition >= RustEdition::Edition2024 {
         let ed2024 = match ident {
             "Future" => Some("core::future::Future"),
@@ -871,7 +938,6 @@ pub(crate) fn lookup_prelude_item(
         }
     }
 
-    // 4. `std::prelude::v1` (only when `std` prelude is active, not in `#![no_std]` even with `alloc`)
     if env_tier.has_std_prelude() {
         return match ident {
             "Box" => Some("alloc::boxed::Box"),

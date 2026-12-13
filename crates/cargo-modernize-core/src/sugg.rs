@@ -2,21 +2,26 @@
 //!
 //! Explicit, composable helpers for generating and validating syntax-safe replacements:
 //! - Precedence-aware receiver parenthesization (`recv`, including float literals ending in `.`).
-//! - `NaN`-safe boolean negation (`negate`, `negate_recv` — never flips `<`/`>`/`<=`/`>=`).
-//! - Environment- and scope-aware `core::`/`std::` path qualification (`qualify`, `qualify_root_mod`).
+//! - `NaN`-safe boolean negation (`negate_recv` — never flips `<`/`>`/`<=`/`>=`).
+//! - Environment- and scope-aware `core::`/`std::` path qualification delegates (`qualify`, `qualify_root_mod`).
 //! - RFC 3137-safe `let ... else` formatting (`format_let_else`).
-//! - 2-step post-validation (`validate_replacement`, reparsing both the snippet and any enclosing `MACRO_CALL`).
-//! - Nested span disambiguation (`disambiguate_nested_spans` for `rustfix`-compatible Cargo JSON).
+//! - Bounded 2-step post-validation (`validate_replacement`, reparsing both the snippet and any enclosing `MACRO_CALL`).
+//! - `O(N log N)` nested span disambiguation (`compute_rustfix_deferred_indices` for `rustfix`-compatible Cargo JSON).
 
-use crate::context::EnvTier;
 use crate::rule::Applicability;
 use crate::rules::RuleCtx;
-use crate::scope::ScopeBinding;
+use crate::scope::{
+    FileRole, MacroRootQuery, ModuleScopeSummary, PreludeMode, RootCrateQualifyCtx,
+};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, ast, ast_utils,
     is_comment_token_kind, is_noise_kind, parse_snippet, strip_plain_parens,
 };
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
+
+const MAX_MACRO_SPLICE_BYTES: usize = 64 * 1024;
 
 /// Kind of syntactic fragment expected when post-validating a rendered replacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +31,12 @@ pub(crate) enum ReplacementKind {
     Path,
     Attr,
     RawTokens,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReindentMode {
+    Expr,
+    MacroBlock,
 }
 
 /// Formats `expr` so it can safely stand as the receiver of `.method(...)`.
@@ -72,8 +83,7 @@ pub(crate) fn reindent_multiline_expr(
         0,
         source_indent,
         target_indent,
-        false,
-        true,
+        ReindentMode::Expr,
         &mut out,
     );
     out
@@ -103,7 +113,6 @@ pub(crate) fn reindent_multiline_block(
     target_indent: &str,
     edition: RustEdition,
 ) -> String {
-    // Trim leading/trailing blank lines at exact line boundaries so `LexedBuffer` sees valid Rust tokens.
     let mut start_byte = 0usize;
     for chunk in raw.split_inclusive('\n') {
         if chunk.trim().is_empty() {
@@ -164,7 +173,6 @@ pub(crate) fn reindent_multiline_block(
     let strip_prefix = common_indent.unwrap_or("");
     let mut out = String::with_capacity(kept.len() + target_indent.len() * 4);
 
-    // Emit line 0's reindented prefix.
     let mut start_idx = 0usize;
     if !lexed.is_empty() && lexed.kind(0) == SyntaxKind::WHITESPACE && !lexed.text(0).contains('\n')
     {
@@ -182,8 +190,7 @@ pub(crate) fn reindent_multiline_block(
         start_idx,
         strip_prefix,
         target_indent,
-        true,
-        false,
+        ReindentMode::MacroBlock,
         &mut out,
     );
     out.trim_end_matches([' ', '\t']).to_string()
@@ -194,8 +201,7 @@ fn push_reindented_ws_tokens(
     start_idx: usize,
     source_indent: &str,
     target_indent: &str,
-    trim_before_first_nl: bool,
-    keep_trailing_cr_at_eof: bool,
+    mode: ReindentMode,
     out: &mut String,
 ) {
     for idx in start_idx..lexed.len() {
@@ -206,28 +212,27 @@ fn push_reindented_ws_tokens(
         }
         let mut segs = text.split('\n');
         if let Some(first) = segs.next() {
-            if trim_before_first_nl {
-                if first.ends_with('\r') {
-                    out.push('\r');
+            match mode {
+                ReindentMode::MacroBlock => {
+                    if first.ends_with('\r') {
+                        out.push('\r');
+                    }
                 }
-            } else {
-                out.push_str(first);
+                ReindentMode::Expr => out.push_str(first),
             }
         }
         let mut rest = segs.peekable();
         while let Some(seg) = rest.next() {
             out.push('\n');
             if rest.peek().is_some() {
-                // Blank line between consecutive newlines: keep `\r` if CRLF, avoid trailing spaces.
                 if seg.ends_with('\r') {
                     out.push('\r');
                 }
             } else if idx + 1 < lexed.len() {
-                // Leading indentation immediately before the next Rust token on this line.
                 let stripped = strip_indent_prefix(seg, source_indent);
                 out.push_str(target_indent);
                 out.push_str(stripped);
-            } else if keep_trailing_cr_at_eof && seg.ends_with('\r') {
+            } else if mode == ReindentMode::Expr && seg.ends_with('\r') {
                 out.push('\r');
             }
         }
@@ -248,7 +253,6 @@ fn strip_indent_prefix<'a>(line_ws: &'a str, source_indent: &str) -> &'a str {
     if let Some(rest) = line_ws.strip_prefix(source_indent) {
         return rest;
     }
-    // Strip the longest matching prefix of `source_indent` if `line_ws` is less indented.
     let matched = line_ws
         .bytes()
         .zip(source_indent.bytes())
@@ -258,15 +262,28 @@ fn strip_indent_prefix<'a>(line_ws: &'a str, source_indent: &str) -> &'a str {
 }
 
 fn wrap_parens_safely(trimmed: &str) -> String {
-    if ends_with_line_comment(trimmed) {
+    wrap_parens_safely_in_edition(trimmed, RustEdition::Edition2024)
+}
+
+fn wrap_parens_safely_in_edition(trimmed: &str, edition: RustEdition) -> String {
+    if ends_with_line_comment_in_edition(trimmed, edition) {
         format!("({trimmed}\n)")
     } else {
         format!("({trimmed})")
     }
 }
 
+/// Returns `true` when `s` ends with an unterminated Rust `//` line comment (ignoring `//` inside
+/// string literals or block comments).
 pub(crate) fn ends_with_line_comment(s: &str) -> bool {
-    let lexed = LexedBuffer::new(s, RustEdition::Edition2024);
+    ends_with_line_comment_in_edition(s, RustEdition::Edition2024)
+}
+
+fn ends_with_line_comment_in_edition(s: &str, edition: RustEdition) -> bool {
+    if !s.contains("//") {
+        return false;
+    }
+    let lexed = LexedBuffer::new(s, edition);
     for idx in (0..lexed.len()).rev() {
         let kind = lexed.kind(idx);
         if kind == SyntaxKind::WHITESPACE {
@@ -282,7 +299,6 @@ pub(crate) fn ends_with_line_comment(s: &str) -> bool {
 
 fn needs_receiver_parens(node: &SyntaxNode, text: &str) -> bool {
     if node.kind() == SyntaxKind::LITERAL && text.ends_with('.') {
-        // `1..foo()` parses as range `1..`, not `(1.).foo()`.
         return true;
     }
     matches!(
@@ -307,13 +323,7 @@ fn needs_receiver_parens(node: &SyntaxNode, text: &str) -> bool {
     )
 }
 
-/// Produces clean, `NaN`-safe negated Rust expression text:
-/// - `true` <-> `false`
-/// - `!c` -> `c`
-/// - `a == b` <-> `a != b`
-/// - Does NOT flip `<`/`>`/`<=`/`>=` because `!(NaN < x) != (NaN >= x)` on `f32`/`f64`!
-pub(crate) fn negate(expr: &SyntaxNode) -> String {
-    let stripped = strip_plain_parens(expr);
+fn negate_stripped(stripped: &SyntaxNode) -> String {
     if stripped.kind() == SyntaxKind::LITERAL {
         if stripped.text() == "true" {
             return "false".to_string();
@@ -321,14 +331,6 @@ pub(crate) fn negate(expr: &SyntaxNode) -> String {
         if stripped.text() == "false" {
             return "true".to_string();
         }
-    }
-    if stripped.kind() == SyntaxKind::PREFIX_EXPR
-        && stripped
-            .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::BANG)
-        && let Some(inner) = stripped.last_child()
-    {
-        return strip_plain_parens(&inner).text().to_string();
     }
     if stripped.kind() == SyntaxKind::BIN_EXPR {
         let mut kids = stripped
@@ -371,10 +373,7 @@ pub(crate) fn negate(expr: &SyntaxNode) -> String {
 
 /// Negates `expr` (`NaN`-safe) and parenthesizes it so it can act as a `.method(...)` receiver.
 pub(crate) fn negate_recv(expr: &SyntaxNode) -> String {
-    let neg = negate(expr);
     let stripped = strip_plain_parens(expr);
-    // Only `!x` / `a != b` / `!(...)` need wrapping before `.method()`, whereas an unwrapped
-    // `c` from `!c` may still need parens if `c` itself is a binary/prefix expression!
     if stripped.kind() == SyntaxKind::PREFIX_EXPR
         && stripped
             .children_with_tokens()
@@ -383,6 +382,7 @@ pub(crate) fn negate_recv(expr: &SyntaxNode) -> String {
     {
         return recv(&inner);
     }
+    let neg = negate_stripped(&stripped);
     if neg == "true" || neg == "false" {
         return neg;
     }
@@ -394,8 +394,12 @@ pub(crate) fn negate_recv(expr: &SyntaxNode) -> String {
 pub(crate) fn block_without_first_stmt(block: &SyntaxNode, first_stmt: &SyntaxNode) -> String {
     let body_text = block.text().to_string();
     let body_start = usize::from(block.text_range().start());
-    let first_end = usize::from(first_stmt.text_range().end()) - body_start;
-    let rest_raw = body_text.get(first_end..).unwrap_or("");
+    let Some(first_end) = usize::from(first_stmt.text_range().end()).checked_sub(body_start) else {
+        return body_text;
+    };
+    let Some(rest_raw) = body_text.get(first_end..) else {
+        return body_text;
+    };
     let rest_trimmed = rest_raw
         .strip_prefix("\r\n")
         .or_else(|| rest_raw.strip_prefix('\n'))
@@ -422,25 +426,29 @@ pub(crate) fn qualify(
     }
 }
 
-/// Like `qualify_root_mod`, preferring `core_mod` on Edition 2018+ (where `core` is always in the
-/// extern prelude) and falling back to `std_mod` on Edition 2015 in `std` crates.
+/// Like [`qualify_root_mod`], preferring `core_mod` on Edition 2018+ (where `core` is always in
+/// the extern prelude) and falling back to `std_mod` on Edition 2015 in `std` crates.
 pub(crate) fn qualify_core_prefer(
     ctx: &RuleCtx<'_>,
     at: &SyntaxNode,
     core_mod: &str,
     std_mod: &str,
 ) -> Option<String> {
-    let std_fallback = if ctx.edition() == RustEdition::Edition2015 {
-        std_mod
-    } else {
-        core_mod
+    let nctx = ctx.node_ctx(at);
+    let qctx = RootCrateQualifyCtx {
+        anchor: ctx.scope_anchor_for(at),
+        fragment_node: ctx.coord.fragment_node_for(at),
+        intermediate_hosts: ctx.coord.intermediate_hosts(),
+        file_scope: ctx.file_scope(),
+        effective_env_tier: &nctx.effective_env_tier,
+        prelude_mode: PreludeMode::from_no_implicit_prelude(nctx.no_implicit_prelude),
+        file_ctx: ctx.file_ctx,
+        parent_loader: ctx.parent_loader,
     };
-    qualify_root_mod(ctx, at, core_mod, std_fallback)
+    crate::scope::qualify_core_prefer(&qctx, core_mod, std_mod)
 }
 
-/// Safely qualifies a root crate module path (`core::ffi` vs `std::ffi`), guarding against local
-/// shadowing (`mod core {}`, glob imports, opaque macros -> `::core::ffi`), `#[no_implicit_prelude]`,
-/// and Edition 2015 without `extern crate core;` or with crate-root shadowing.
+/// Safely qualifies a root crate module path (`core::ffi` vs `std::ffi`), delegating to [`crate::scope`].
 pub(crate) fn qualify_root_mod(
     ctx: &RuleCtx<'_>,
     at: &SyntaxNode,
@@ -448,278 +456,17 @@ pub(crate) fn qualify_root_mod(
     std_mod: &str,
 ) -> Option<String> {
     let nctx = ctx.node_ctx(at);
-    let anchor = ctx.scope_anchor_for(at);
-    let frag_node = ctx.coord.fragment_node_for(at);
-    let inter_hosts = ctx.coord.intermediate_hosts();
-    let preferred = match nctx.effective_env_tier {
-        EnvTier::Std => std_mod,
-        EnvTier::NoStd { .. } | EnvTier::ConditionalNoStd { .. } => core_mod,
+    let qctx = RootCrateQualifyCtx {
+        anchor: ctx.scope_anchor_for(at),
+        fragment_node: ctx.coord.fragment_node_for(at),
+        intermediate_hosts: ctx.coord.intermediate_hosts(),
+        file_scope: ctx.file_scope(),
+        effective_env_tier: &nctx.effective_env_tier,
+        prelude_mode: PreludeMode::from_no_implicit_prelude(nctx.no_implicit_prelude),
+        file_ctx: ctx.file_ctx,
+        parent_loader: ctx.parent_loader,
     };
-    let root_crate = preferred.split("::").next().unwrap_or("core");
-    let file_scope = ctx.file_scope();
-
-    let is_crate_root_file = ctx.file_ctx.crate_root_keys.is_empty()
-        || ctx
-            .file_ctx
-            .crate_root_keys
-            .iter()
-            .any(|k| k == &ctx.file_ctx.display_path);
-    let finish = |path: &str, crate_name: &str| {
-        let needs_cc = root_crate_needs_leading_coloncolon(
-            anchor,
-            frag_node,
-            inter_hosts,
-            file_scope,
-            nctx.no_implicit_prelude,
-            crate_name,
-        );
-        if needs_cc {
-            format!("::{path}")
-        } else {
-            path.to_string()
-        }
-    };
-
-    if ctx.edition() == RustEdition::Edition2015 {
-        let crate_root_shadows = |crate_name: &str| {
-            if is_crate_root_file {
-                scope_may_shadow_root_crate(file_scope, crate_name)
-            } else {
-                ctx.file_ctx.crate_root_keys.iter().any(|k| {
-                    ctx.parent_loader
-                        .load_crate_root_scope(k)
-                        .is_none_or(|root| scope_may_shadow_root_crate(&root, crate_name))
-                })
-            }
-        };
-        if root_crate == "core" {
-            // In Edition 2015, `#![no_std]` crates (`EnvTier::NoStd`) inject `core` implicitly (and
-            // `extern crate core;` is actually rejected as a duplicate `E0259`), whereas `Std` /
-            // `ConditionalNoStd` crates require an explicit `extern crate core;`.
-            let core_available = matches!(nctx.effective_env_tier, EnvTier::NoStd { .. })
-                || scope_explicitly_imports_root_crate(file_scope, "core");
-            if core_available && !crate_root_shadows("core") {
-                return Some(finish(preferred, "core"));
-            }
-            if nctx.effective_env_tier == EnvTier::Std
-                && std_mod.starts_with("std")
-                && !crate_root_shadows("std")
-            {
-                return Some(finish(std_mod, "std"));
-            }
-            return None;
-        }
-        if crate_root_shadows(root_crate) {
-            return None;
-        }
-        return Some(finish(preferred, root_crate));
-    }
-
-    Some(finish(preferred, root_crate))
-}
-
-fn binding_shadows_root_crate(binding: &ScopeBinding, root_crate: &str) -> bool {
-    !matches!(binding, ScopeBinding::Use(p) if p == root_crate)
-}
-
-fn scope_explicitly_imports_root_crate(
-    scope: &crate::scope::ModuleScopeSummary,
-    root_crate: &str,
-) -> bool {
-    matches!(
-        scope.bindings.get(root_crate),
-        Some(ScopeBinding::Use(p)) if p == root_crate
-    ) && !scope.cfg_guarded_bindings.contains(root_crate)
-}
-
-fn scope_may_shadow_root_crate(scope: &crate::scope::ModuleScopeSummary, root_crate: &str) -> bool {
-    if let Some(binding) = scope.bindings.get(root_crate) {
-        return binding_shadows_root_crate(binding, root_crate)
-            || scope.cfg_guarded_bindings.contains(root_crate);
-    }
-    scope.has_any_glob() || scope.has_opaque_item_macro
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RootCrateState {
-    /// Definitely shadowed or potentially shadowed by globs/opaque macros/unindexed inline `mod`.
-    MayBeShadowed,
-    /// Explicitly and unconditionally bound (`extern crate core;` / `use ::core;`) with no shadowing.
-    ExplicitlyImported,
-    /// Not shadowed and not explicitly imported; relies on implicit extern prelude.
-    ImplicitPrelude,
-}
-
-fn check_stmt_list_root_crate(
-    anc: &SyntaxNode,
-    self_range: crate::syntax_adapter::TextRange,
-    scope_tag: &str,
-    current_mod: &crate::scope::ModuleScopeSummary,
-    root_crate: &str,
-) -> Option<bool> {
-    if !crate::scope::stmt_list_has_scope_items(anc, self_range) {
-        return Some(false);
-    }
-    let block_scope = crate::scope::summarize_source_file_scopes(anc, scope_tag, None);
-    if let Some(b) = block_scope.bindings.get(root_crate) {
-        if binding_shadows_root_crate(b, root_crate)
-            || block_scope.cfg_guarded_bindings.contains(root_crate)
-        {
-            return None;
-        }
-        return Some(true);
-    }
-    if block_scope.has_any_glob()
-        || crate::scope::stmt_list_has_opaque_sibling_macro(
-            anc,
-            self_range,
-            &block_scope,
-            current_mod,
-        )
-    {
-        return None;
-    }
-    Some(false)
-}
-
-fn classify_root_crate_with_prefix(
-    anchor: &SyntaxNode,
-    fragment_node: Option<&SyntaxNode>,
-    intermediate_hosts: &[SyntaxNode],
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
-    root_crate: &str,
-) -> RootCrateState {
-    let mod_info = resolve_enclosing_module_for_root(anchor, file_scope, root_crate);
-    let current_mod = match mod_info {
-        Ok(m) => m,
-        Err(()) => return RootCrateState::MayBeShadowed,
-    };
-
-    let mut explicitly_imported = false;
-
-    // Inspect fragment-local and intermediate-host blocks (innermost to outermost).
-    let prefix_nodes = fragment_node
-        .into_iter()
-        .chain(intermediate_hosts.iter().rev());
-    for frag_start in prefix_nodes {
-        let self_range = frag_start.text_range();
-        for anc in frag_start.ancestors() {
-            match anc.kind() {
-                SyntaxKind::STMT_LIST => {
-                    match check_stmt_list_root_crate(
-                        &anc,
-                        self_range,
-                        "__frag_block",
-                        &current_mod,
-                        root_crate,
-                    ) {
-                        None => return RootCrateState::MayBeShadowed,
-                        Some(imp) => explicitly_imported |= imp,
-                    }
-                }
-                SyntaxKind::MODULE => return RootCrateState::MayBeShadowed,
-                _ => {}
-            }
-        }
-    }
-
-    // Inspect enclosing blocks inside `current_mod` in the host file.
-    let anchor_range = anchor.text_range();
-    for anc in anchor.ancestors() {
-        match anc.kind() {
-            SyntaxKind::STMT_LIST => {
-                match check_stmt_list_root_crate(
-                    &anc,
-                    anchor_range,
-                    "__block",
-                    &current_mod,
-                    root_crate,
-                ) {
-                    None => return RootCrateState::MayBeShadowed,
-                    Some(imp) => explicitly_imported |= imp,
-                }
-            }
-            SyntaxKind::MODULE => break,
-            _ => {}
-        }
-    }
-
-    if explicitly_imported {
-        return RootCrateState::ExplicitlyImported;
-    }
-    if scope_explicitly_imports_root_crate(&current_mod, root_crate) {
-        return RootCrateState::ExplicitlyImported;
-    }
-    if scope_may_shadow_root_crate(&current_mod, root_crate) {
-        return RootCrateState::MayBeShadowed;
-    }
-    RootCrateState::ImplicitPrelude
-}
-
-fn resolve_enclosing_module_for_root(
-    anchor: &SyntaxNode,
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
-    root_crate: &str,
-) -> Result<std::sync::Arc<crate::scope::ModuleScopeSummary>, ()> {
-    use crate::syntax_adapter::ast::HasName;
-    let mut chain = Vec::new();
-    for anc in anchor.ancestors() {
-        if anc.kind() == SyntaxKind::MODULE
-            && let Some(m) = ast::Module::cast(anc)
-            && let Some(nm) = m.name().and_then(|n| n.ident_token())
-        {
-            chain.push(crate::syntax_adapter::strip_raw_ident(nm.text()).to_string());
-        }
-    }
-    chain.reverse();
-    let mut cur = std::sync::Arc::clone(file_scope);
-    if !chain.is_empty()
-        && cur
-            .bindings
-            .get(root_crate)
-            .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
-    {
-        return Err(());
-    }
-    for (idx, seg) in chain.iter().enumerate() {
-        if let Some(child) = cur.inline_children.get(seg) {
-            cur = std::sync::Arc::clone(child);
-            if idx + 1 < chain.len()
-                && cur
-                    .bindings
-                    .get(root_crate)
-                    .is_some_and(|b| binding_shadows_root_crate(b, root_crate))
-            {
-                return Err(());
-            }
-        } else {
-            // Inline `mod` inside a function body is not indexed in `inline_children`:
-            // conservatively treat the root crate as potentially shadowed so callers use `::root`.
-            return Err(());
-        }
-    }
-    Ok(cur)
-}
-
-fn root_crate_needs_leading_coloncolon(
-    anchor: &SyntaxNode,
-    fragment_node: Option<&SyntaxNode>,
-    intermediate_hosts: &[SyntaxNode],
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
-    no_implicit_prelude: bool,
-    root_crate: &str,
-) -> bool {
-    match classify_root_crate_with_prefix(
-        anchor,
-        fragment_node,
-        intermediate_hosts,
-        file_scope,
-        root_crate,
-    ) {
-        RootCrateState::MayBeShadowed => true,
-        RootCrateState::ExplicitlyImported => false,
-        RootCrateState::ImplicitPrelude => no_implicit_prelude,
-    }
+    crate::scope::qualify_root_mod(&qctx, core_mod, std_mod)
 }
 
 /// Returns `true` when a qualified stdlib macro path (`std::vec`, `::core::assert_eq`, `alloc::vec`)
@@ -727,65 +474,49 @@ fn root_crate_needs_leading_coloncolon(
 pub(crate) fn is_macro_root_unshadowed(
     macro_path: &str,
     anchor: &SyntaxNode,
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    file_scope: &Arc<ModuleScopeSummary>,
     edition: RustEdition,
     no_implicit_prelude: bool,
     is_crate_root_file: bool,
 ) -> bool {
-    is_macro_root_unshadowed_with_prefix(
+    crate::scope::is_macro_root_unshadowed(&MacroRootQuery {
         macro_path,
         anchor,
-        None,
-        &[],
+        fragment_node: None,
+        intermediate_hosts: &[],
         file_scope,
         edition,
-        no_implicit_prelude,
-        is_crate_root_file,
-    )
+        prelude_mode: PreludeMode::from_no_implicit_prelude(no_implicit_prelude),
+        file_role: FileRole::from_is_crate_root(is_crate_root_file),
+    })
 }
 
 /// Like [`is_macro_root_unshadowed`], also checking fragment-local and intermediate-host scopes
-/// for nested macro invocations (e.g. `core::assert_eq!({ use shadow as std; std::vec![...] })`).
-#[allow(clippy::too_many_arguments)]
+/// for nested macro invocations.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compatibility delegate for external crate::engine callers"
+)]
 pub(crate) fn is_macro_root_unshadowed_with_prefix(
     macro_path: &str,
     anchor: &SyntaxNode,
     fragment_node: Option<&SyntaxNode>,
     intermediate_hosts: &[SyntaxNode],
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
+    file_scope: &Arc<ModuleScopeSummary>,
     edition: RustEdition,
     no_implicit_prelude: bool,
     is_crate_root_file: bool,
 ) -> bool {
-    let trimmed = macro_path.trim();
-    if let Some(after_cc) = trimmed.strip_prefix("::") {
-        let Some(root) = after_cc.split("::").next().map(str::trim) else {
-            return false;
-        };
-        let root = crate::syntax_adapter::strip_raw_ident(root);
-        if !matches!(root, "std" | "core" | "alloc") {
-            return false;
-        }
-        if edition >= RustEdition::Edition2018 {
-            return true;
-        }
-        return is_crate_root_file && !scope_may_shadow_root_crate(file_scope, root);
-    }
-    let Some(root) = trimmed.split("::").next().map(str::trim) else {
-        return false;
-    };
-    let root = crate::syntax_adapter::strip_raw_ident(root);
-    if !matches!(root, "std" | "core" | "alloc") {
-        return false;
-    }
-    !root_crate_needs_leading_coloncolon(
+    crate::scope::is_macro_root_unshadowed(&MacroRootQuery {
+        macro_path,
         anchor,
         fragment_node,
         intermediate_hosts,
         file_scope,
-        no_implicit_prelude,
-        root,
-    )
+        edition,
+        prelude_mode: PreludeMode::from_no_implicit_prelude(no_implicit_prelude),
+        file_role: FileRole::from_is_crate_root(is_crate_root_file),
+    })
 }
 
 /// Formats `let <pat> = <scrut> else { <diverge> };` following RFC 3137:
@@ -813,7 +544,7 @@ pub(crate) fn format_let_else(
     let scrut_reindented = reindent_multiline_expr(scrut_raw.trim(), scrut_indent, indent, edition);
     let already_parens = scrut.kind() == SyntaxKind::PAREN_EXPR;
     let scrut_txt = if !already_parens && scrut_ends_with_brace(scrut, &scrut_reindented) {
-        wrap_parens_safely(&scrut_reindented)
+        wrap_parens_safely_in_edition(&scrut_reindented, edition)
     } else {
         scrut_reindented
     };
@@ -835,8 +566,6 @@ fn is_plain_block_expr(node: &SyntaxNode) -> bool {
     if node.kind() != SyntaxKind::BLOCK_EXPR {
         return false;
     }
-    // Reject `unsafe { ... }`, `const { ... }`, `async { ... }`, `try { ... }`, `gen { ... }`,
-    // and labeled `'a: { ... }` blocks because `let ... else` syntax requires a plain `{ ... }` block!
     !node.children_with_tokens().any(|el| {
         matches!(
             el.kind(),
@@ -868,8 +597,9 @@ fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
 
 /// 2-step syntax post-validation for rendered replacements:
 /// 1. Parses `replacement` as `kind` under `edition` (must produce zero syntax errors).
-/// 2. If the edit sits inside an enclosing `MACRO_CALL`, splices the edit into the enclosing
-///    `MACRO_CALL` source slice and verifies the whole `MACRO_CALL` still parses cleanly!
+/// 2. If the edit sits inside an enclosing `MACRO_CALL`, bounds the splice size to
+///    `MAX_MACRO_SPLICE_BYTES`, splices the edit into the enclosing `MACRO_CALL` source slice,
+///    and verifies the whole `MACRO_CALL` still parses cleanly.
 pub(crate) fn validate_replacement(
     raw_file: &str,
     disk_range: Range<usize>,
@@ -906,13 +636,21 @@ pub(crate) fn validate_replacement(
         && disk_range.end <= mac_range.end
         && let Some(mac_src) = raw_file.get(mac_range.clone())
     {
+        let replaced_len = disk_range.end.saturating_sub(disk_range.start);
+        let spliced_len = mac_src
+            .len()
+            .saturating_sub(replaced_len)
+            .saturating_add(replacement.len());
+        if mac_src.len() > MAX_MACRO_SPLICE_BYTES || spliced_len > MAX_MACRO_SPLICE_BYTES {
+            return false;
+        }
         let rel_start = disk_range.start - mac_range.start;
         let rel_end = disk_range.end - mac_range.start;
         let (Some(prefix), Some(suffix)) = (mac_src.get(..rel_start), mac_src.get(rel_end..))
         else {
             return false;
         };
-        let mut spliced = String::with_capacity(mac_src.len() + replacement.len());
+        let mut spliced = String::with_capacity(spliced_len);
         spliced.push_str(prefix);
         spliced.push_str(replacement);
         spliced.push_str(suffix);
@@ -933,6 +671,34 @@ pub struct SpanSuggestionSlot {
     pub rel_path: String,
     pub byte_range: Range<usize>,
     pub applicability: Applicability,
+}
+
+fn overlaps_accepted_interval(accepted: &BTreeMap<usize, usize>, range: &Range<usize>) -> bool {
+    if range.start == range.end {
+        return accepted
+            .range(..range.start)
+            .next_back()
+            .is_some_and(|(_, &prev_end)| range.start < prev_end);
+    }
+    if range.start > range.end {
+        return accepted
+            .range(..range.end)
+            .next_back()
+            .is_some_and(|(_, &prev_end)| range.start < prev_end);
+    }
+    if accepted
+        .range(..range.start)
+        .next_back()
+        .is_some_and(|(_, &prev_end)| range.start < prev_end)
+    {
+        return true;
+    }
+    for (&s, &e) in accepted.range(range.start..range.end) {
+        if s > range.start || range.start < e {
+            return true;
+        }
+    }
+    false
 }
 
 /// Computes the set of finding indices whose JSON replacement should be marked
@@ -960,7 +726,7 @@ pub fn compute_rustfix_deferred_indices(slots: &[SpanSuggestionSlot]) -> Vec<boo
             .then_with(|| sa.index.cmp(&sb.index))
     });
 
-    let mut accepted: Vec<&SpanSuggestionSlot> = Vec::new();
+    let mut accepted: BTreeMap<usize, usize> = BTreeMap::new();
     let mut current_rel_path: Option<&str> = None;
     for pos in order {
         let cand = &slots[pos];
@@ -968,14 +734,17 @@ pub fn compute_rustfix_deferred_indices(slots: &[SpanSuggestionSlot]) -> Vec<boo
             accepted.clear();
             current_rel_path = Some(cand.rel_path.as_str());
         }
-        let overlaps = accepted.iter().any(|prev| {
-            prev.byte_range.start < cand.byte_range.end
-                && cand.byte_range.start < prev.byte_range.end
-        });
-        if overlaps {
+        if overlaps_accepted_interval(&accepted, &cand.byte_range) {
             deferred[pos] = true;
-        } else {
-            accepted.push(cand);
+        } else if cand.byte_range.start <= cand.byte_range.end {
+            accepted
+                .entry(cand.byte_range.start)
+                .and_modify(|end| {
+                    if cand.byte_range.end > *end {
+                        *end = cand.byte_range.end;
+                    }
+                })
+                .or_insert(cand.byte_range.end);
         }
     }
     deferred
@@ -984,41 +753,80 @@ pub fn compute_rustfix_deferred_indices(slots: &[SpanSuggestionSlot]) -> Vec<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    fn quadratic_rustfix_deferred_oracle(slots: &[SpanSuggestionSlot]) -> Vec<bool> {
+        let mut deferred = vec![false; slots.len()];
+        if slots.len() <= 1 {
+            return deferred;
+        }
+        let mut order: Vec<usize> = (0..slots.len()).collect();
+        order.sort_by(|&a, &b| {
+            let sa = &slots[a];
+            let sb = &slots[b];
+            sa.rel_path
+                .cmp(&sb.rel_path)
+                .then_with(|| sa.applicability.cmp(&sb.applicability))
+                .then_with(|| sa.byte_range.len().cmp(&sb.byte_range.len()))
+                .then_with(|| sa.byte_range.start.cmp(&sb.byte_range.start))
+                .then_with(|| sa.index.cmp(&sb.index))
+        });
+        let mut accepted: Vec<&SpanSuggestionSlot> = Vec::new();
+        let mut current_rel_path: Option<&str> = None;
+        for pos in order {
+            let cand = &slots[pos];
+            if current_rel_path != Some(cand.rel_path.as_str()) {
+                accepted.clear();
+                current_rel_path = Some(cand.rel_path.as_str());
+            }
+            let overlaps = accepted.iter().any(|prev| {
+                prev.byte_range.start < cand.byte_range.end
+                    && cand.byte_range.start < prev.byte_range.end
+            });
+            if overlaps {
+                deferred[pos] = true;
+            } else {
+                accepted.push(cand);
+            }
+        }
+        deferred
+    }
 
     #[test]
     fn recv_parenthesizes_precedence_and_trailing_dot_float() {
         let ed = RustEdition::Edition2024;
-        let simple = parse_snippet("foo.bar()", FragmentEntryPoint::Expr, ed).unwrap();
+        let simple = parse_snippet("foo.bar()", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(recv(&simple), "foo.bar()");
 
-        let parens = parse_snippet("(foo)", FragmentEntryPoint::Expr, ed).unwrap();
+        let parens = parse_snippet("(foo)", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(recv(&parens), "foo");
 
-        let bin = parse_snippet("a + b", FragmentEntryPoint::Expr, ed).unwrap();
+        let bin = parse_snippet("a + b", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(recv(&bin), "(a + b)");
 
-        let cast = parse_snippet("x as u64", FragmentEntryPoint::Expr, ed).unwrap();
+        let cast = parse_snippet("x as u64", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(recv(&cast), "(x as u64)");
 
-        let float_dot = parse_snippet("1.", FragmentEntryPoint::Expr, ed).unwrap();
+        let float_dot = parse_snippet("1.", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(recv(&float_dot), "(1.)");
 
-        let rec = parse_snippet("(MyStruct { a: 1 })", FragmentEntryPoint::Expr, ed).unwrap();
+        let rec =
+            parse_snippet("(MyStruct { a: 1 })", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(recv(&rec), "(MyStruct { a: 1 })");
     }
 
     #[test]
     fn format_let_else_handles_unsafe_block_existing_parens_and_utf8_splice() {
         let ed = RustEdition::Edition2024;
-        let pat = parse_snippet("Some(x)", FragmentEntryPoint::Pattern, ed).unwrap();
-        let scrut_paren =
-            parse_snippet("(if flag { a } else { b })", FragmentEntryPoint::Expr, ed).unwrap();
+        let pat = parse_snippet("Some(x)", FragmentEntryPoint::Pattern, ed).expect("parse pat");
+        let scrut_paren = parse_snippet("(if flag { a } else { b })", FragmentEntryPoint::Expr, ed)
+            .expect("parse scrut");
         let div_unsafe = parse_snippet(
             "unsafe { core::hint::unreachable_unchecked() }",
             FragmentEntryPoint::Expr,
             ed,
         )
-        .unwrap();
+        .expect("parse div");
         let rendered = format_let_else(
             &pat,
             &scrut_paren,
@@ -1037,9 +845,8 @@ mod tests {
             "rendered let-else must parse cleanly: {rendered}"
         );
 
-        // Non-UTF-8 char boundary inside macro slice must return `false`, never panic.
         let utf8_src = "assert!(matches!(\"🦀\", _))";
-        let crab_pos = utf8_src.find('🦀').unwrap();
+        let crab_pos = utf8_src.find('🦀').expect("find crab");
         assert!(!validate_replacement(
             utf8_src,
             (crab_pos + 1)..(crab_pos + 2),
@@ -1053,24 +860,53 @@ mod tests {
     #[test]
     fn negate_fixes_nan_comparison_bug() {
         let ed = RustEdition::Edition2024;
-        let bang = parse_snippet("!flag", FragmentEntryPoint::Expr, ed).unwrap();
-        assert_eq!(negate(&bang), "flag");
+        let bang = parse_snippet("!flag", FragmentEntryPoint::Expr, ed).expect("parse");
         assert_eq!(negate_recv(&bang), "flag");
+        let bang_bin = parse_snippet("!(a + b)", FragmentEntryPoint::Expr, ed).expect("parse");
+        assert_eq!(negate_recv(&bang_bin), "(a + b)");
 
-        let eq = parse_snippet("a == b", FragmentEntryPoint::Expr, ed).unwrap();
-        assert_eq!(negate(&eq), "a != b");
+        let eq = parse_snippet("a == b", FragmentEntryPoint::Expr, ed).expect("parse");
+        assert_eq!(negate_stripped(&strip_plain_parens(&eq)), "a != b");
         assert_eq!(negate_recv(&eq), "(a != b)");
 
-        // Must NOT flip `<` into `>=` because `!(f64::NAN < 1.0) == true`, whereas `f64::NAN >= 1.0 == false`!
-        let lt = parse_snippet("x < 1.0", FragmentEntryPoint::Expr, ed).unwrap();
-        assert_eq!(negate(&lt), "!(x < 1.0)");
-        let gte = parse_snippet("x >= y", FragmentEntryPoint::Expr, ed).unwrap();
-        assert_eq!(negate(&gte), "!(x >= y)");
+        let lt = parse_snippet("x < 1.0", FragmentEntryPoint::Expr, ed).expect("parse");
+        assert_eq!(negate_stripped(&strip_plain_parens(&lt)), "!(x < 1.0)");
+        let gte = parse_snippet("x >= y", FragmentEntryPoint::Expr, ed).expect("parse");
+        assert_eq!(negate_stripped(&strip_plain_parens(&gte)), "!(x >= y)");
+    }
+
+    #[test]
+    fn block_without_first_stmt_handles_out_of_range_stmt_without_panic() {
+        let parsed = crate::syntax_adapter::parse_source_file(
+            "fn f() { let early = 1; { let inner = 2; inner } }",
+            RustEdition::Edition2024,
+        );
+        let lets: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::LET_STMT)
+            .collect();
+        let blocks: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::BLOCK_EXPR)
+            .collect();
+        let early_stmt = &lets[0];
+        let inner_block = &blocks[1];
+        assert!(early_stmt.text_range().end() < inner_block.text_range().start());
+        assert_eq!(
+            block_without_first_stmt(inner_block, early_stmt),
+            inner_block.text().to_string()
+        );
     }
 
     #[test]
     fn negate_recv_and_wrap_parens_safely_handle_trailing_line_comments() {
-        // Real trailing line comments — including tricky Rust literals & block comments containing `"`.
+        assert!(!ends_with_line_comment("plain_expr + 1"));
+        assert!(!ends_with_line_comment_in_edition(
+            r#"c"https://example.com""#,
+            RustEdition::Edition2021
+        ));
         assert_eq!(
             wrap_parens_safely("a != b // keep comment"),
             "(a != b // keep comment\n)"
@@ -1096,7 +932,6 @@ mod tests {
             "(x != /* \" */ y // block comment with quote\n)"
         );
 
-        // Non-line-comment `//` occurrences must NOT insert a bogus newline before `)`.
         assert_eq!(
             wrap_parens_safely("url != \"https://example.com\""),
             "(url != \"https://example.com\")"
@@ -1123,7 +958,7 @@ mod tests {
             r##"s == r#"a" // not a comment"#"##,
             "a == (b // comment inside rhs\n)",
         ] {
-            let expr = parse_snippet(src, FragmentEntryPoint::Expr, ed).unwrap();
+            let expr = parse_snippet(src, FragmentEntryPoint::Expr, ed).expect("parse");
             let rendered = negate_recv(&expr);
             let call = format!("{rendered}.ok_or(err)");
             assert!(
@@ -1132,7 +967,6 @@ mod tests {
             );
         }
 
-        // Verify a real `SyntaxNode` containing a trailing `//` comment stays parseable through `negate_recv`.
         let parsed_comment_expr =
             crate::syntax_adapter::parse_source_file("c == '\"' // trailing", ed);
         let rendered_comment = negate_recv(&parsed_comment_expr.root);
@@ -1148,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_replacement_reparse_catches_broken_macro_splice() {
+    fn validate_replacement_reparse_catches_broken_and_oversized_macro_splice() {
         let src = "assert!(matches!(x, Some(_)))";
         let ed = RustEdition::Edition2024;
         assert!(validate_replacement(
@@ -1166,6 +1000,20 @@ mod tests {
             ed,
             ReplacementKind::Expr,
             Some(0..src.len()),
+        ));
+
+        let mut huge_macro = String::from("vec![");
+        huge_macro.push_str(&"0, ".repeat((MAX_MACRO_SPLICE_BYTES / 3) + 64));
+        huge_macro.push_str("1]");
+        assert!(huge_macro.len() > MAX_MACRO_SPLICE_BYTES);
+        let target_start = huge_macro.len() - 2;
+        assert!(!validate_replacement(
+            &huge_macro,
+            target_start..(target_start + 1),
+            "2",
+            ed,
+            ReplacementKind::Expr,
+            Some(0..huge_macro.len()),
         ));
     }
 
@@ -1198,18 +1046,125 @@ mod tests {
             },
         ];
         let deferred = compute_rustfix_deferred_indices(&slots);
-        // Same applicability -> leaf (20..30) wins, outer (10..50) deferred.
+        assert_eq!(deferred, quadratic_rustfix_deferred_oracle(&slots));
         assert!(deferred[0]);
         assert!(!deferred[1]);
-        // MachineApplicable outer (60..90) beats MaybeIncorrect inner (70..80).
         assert!(!deferred[2]);
         assert!(deferred[3]);
     }
 
     #[test]
+    fn compute_rustfix_deferred_indices_matches_oracle_on_zero_len_and_boundary_cases() {
+        let slots = vec![
+            SpanSuggestionSlot {
+                index: 0,
+                rel_path: "a.rs".to_string(),
+                byte_range: 10..10,
+                applicability: Applicability::MachineApplicable,
+            },
+            SpanSuggestionSlot {
+                index: 1,
+                rel_path: "a.rs".to_string(),
+                byte_range: 10..10,
+                applicability: Applicability::MachineApplicable,
+            },
+            SpanSuggestionSlot {
+                index: 2,
+                rel_path: "a.rs".to_string(),
+                byte_range: 10..20,
+                applicability: Applicability::MachineApplicable,
+            },
+            SpanSuggestionSlot {
+                index: 3,
+                rel_path: "a.rs".to_string(),
+                byte_range: 15..15,
+                applicability: Applicability::MaybeIncorrect,
+            },
+            SpanSuggestionSlot {
+                index: 4,
+                rel_path: "a.rs".to_string(),
+                byte_range: 20..20,
+                applicability: Applicability::MaybeIncorrect,
+            },
+            SpanSuggestionSlot {
+                index: 5,
+                rel_path: "a.rs".to_string(),
+                byte_range: 20..30,
+                applicability: Applicability::MaybeIncorrect,
+            },
+            SpanSuggestionSlot {
+                index: 6,
+                rel_path: "a.rs".to_string(),
+                byte_range: 5..15,
+                applicability: Applicability::MaybeIncorrect,
+            },
+            SpanSuggestionSlot {
+                index: 7,
+                rel_path: "b.rs".to_string(),
+                byte_range: 15..15,
+                applicability: Applicability::MachineApplicable,
+            },
+            SpanSuggestionSlot {
+                index: 8,
+                rel_path: "b.rs".to_string(),
+                byte_range: 10..20,
+                applicability: Applicability::MachineApplicable,
+            },
+        ];
+        assert_eq!(
+            compute_rustfix_deferred_indices(&slots),
+            quadratic_rustfix_deferred_oracle(&slots)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn compute_rustfix_deferred_indices_matches_quadratic_oracle_proptest(
+            raw in prop::collection::vec((0usize..3, 0usize..40, 0usize..15, 0u8..4), 0..48)
+        ) {
+            let slots: Vec<SpanSuggestionSlot> = raw
+                .into_iter()
+                .enumerate()
+                .map(|(index, (file_idx, start, len, app_idx))| {
+                    let applicability = match app_idx {
+                        0 => Applicability::MachineApplicable,
+                        1 => Applicability::MaybeIncorrect,
+                        2 => Applicability::HasPlaceholders,
+                        _ => Applicability::Unspecified,
+                    };
+                    SpanSuggestionSlot {
+                        index,
+                        rel_path: format!("f{file_idx}.rs"),
+                        byte_range: start..(start + len),
+                        applicability,
+                    }
+                })
+                .collect();
+            prop_assert_eq!(
+                compute_rustfix_deferred_indices(&slots),
+                quadratic_rustfix_deferred_oracle(&slots)
+            );
+        }
+    }
+
+    #[test]
+    fn compute_rustfix_deferred_indices_scales_linearithmically() {
+        let slots: Vec<SpanSuggestionSlot> = (0..20_000usize)
+            .map(|i| SpanSuggestionSlot {
+                index: i,
+                rel_path: "src/big.rs".to_string(),
+                byte_range: (i * 10)..(i * 10 + 5),
+                applicability: Applicability::MachineApplicable,
+            })
+            .collect();
+        let deferred = compute_rustfix_deferred_indices(&slots);
+        assert_eq!(deferred.len(), 20_000);
+        assert!(deferred.into_iter().all(|d| !d));
+    }
+
+    #[test]
     fn reindent_multiline_expr_dedents_code_without_touching_multiline_strings() {
         let ed = RustEdition::Edition2024;
-        // Classic `bool-ok-or` extracted multi-line call (moved from 8-space indent to 4-space indent).
         let expr = "out_of_range(\n            key,\n            display(*range.start()),\n            display(value),\n        )";
         let got = reindent_multiline_expr(expr, "        ", "    ", ed);
         assert_eq!(
@@ -1217,7 +1172,6 @@ mod tests {
             "out_of_range(\n        key,\n        display(*range.start()),\n        display(value),\n    )"
         );
 
-        // Multi-line regular string and raw string literals MUST remain untouched byte-for-byte!
         let with_raw = "make_err(\n            key,\n            r#\"\n        keep raw indent\n            nested raw line\n    \"#,\n            \"regular\n        multiline string\",\n        )";
         let got_raw = reindent_multiline_expr(with_raw, "        ", "    ", ed);
         assert_eq!(
@@ -1229,7 +1183,6 @@ mod tests {
             "reindented expr must parse cleanly: {got_raw}"
         );
 
-        // Blank lines stay blank (no trailing spaces) and CRLF endings are preserved.
         let crlf_blank = "foo(\r\n            a,\r\n\r\n            // keep comment\r\n            b,\r\n        )";
         let got_crlf = reindent_multiline_expr(crlf_blank, "        ", "    ", ed);
         assert_eq!(
@@ -1248,8 +1201,6 @@ mod tests {
             "        val,\n        Err(msg) if msg == r#\"\n    raw_line_1\n        raw_line_2\n\"#,"
         );
 
-        // Tab-indented multi-line macro block MUST strip shared tab prefix instead of doubling tabs/spaces,
-        // while preserving relative nested tab indentation and raw-string contents byte-for-byte.
         let tab_raw =
             "\n\t\tval,\n\t\tErr(Inner {\n\t\t\tmsg: r#\"\n\tkeep_raw_tab\n\"#,\n\t\t}),\n\t";
         let got_tab = reindent_multiline_block(tab_raw, "\t\t", ed);
@@ -1262,14 +1213,14 @@ mod tests {
     #[test]
     fn format_let_else_reindents_multiline_diverge_block() {
         let ed = RustEdition::Edition2024;
-        let pat = parse_snippet("Some(val)", FragmentEntryPoint::Pattern, ed).unwrap();
-        let scrut = parse_snippet("opt", FragmentEntryPoint::Expr, ed).unwrap();
+        let pat = parse_snippet("Some(val)", FragmentEntryPoint::Pattern, ed).expect("parse pat");
+        let scrut = parse_snippet("opt", FragmentEntryPoint::Expr, ed).expect("parse scrut");
         let div_blk = parse_snippet(
             "{\n            log_missing();\n            return None;\n        }",
             FragmentEntryPoint::Expr,
             ed,
         )
-        .unwrap();
+        .expect("parse div");
         let rendered = format_let_else(&pat, &scrut, &div_blk, "    ", "    ", "        ", ed);
         assert_eq!(
             rendered,
