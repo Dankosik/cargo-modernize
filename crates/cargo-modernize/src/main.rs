@@ -37,6 +37,17 @@ fn main() -> ExitCode {
     }
 }
 
+pub(crate) fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    out
+}
+
 fn write_error_chain(err: &dyn std::error::Error, out: &mut impl Write) -> io::Result<()> {
     write!(out, "error: {err}")?;
     let mut source = err.source();

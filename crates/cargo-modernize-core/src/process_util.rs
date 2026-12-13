@@ -23,6 +23,7 @@ pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 const READ_CHUNK_BYTES: usize = 8192;
 const MAX_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const CLEANUP_JOIN_GRACE: Duration = Duration::from_millis(50);
 
 /// Subprocess output stream identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +267,47 @@ fn join_reader(
     })
 }
 
+fn join_single_reader_bounded(handle: JoinHandle<StreamOutcome>, grace: Duration) {
+    let start = Instant::now();
+    let mut poll_delay = Duration::from_millis(1);
+    while !handle.is_finished() {
+        let elapsed = start.elapsed();
+        if elapsed >= grace {
+            return;
+        }
+        let remaining = grace.saturating_sub(elapsed);
+        thread::sleep(poll_delay.min(remaining));
+        poll_delay = (poll_delay * 2).min(MAX_POLL_INTERVAL);
+    }
+    let _ = handle.join();
+}
+
+fn finish_readers_bounded(
+    stdout_handle: JoinHandle<StreamOutcome>,
+    stderr_handle: JoinHandle<StreamOutcome>,
+    cancel_flag: &AtomicBool,
+    grace: Duration,
+) {
+    cancel_flag.store(true, Ordering::Release);
+    let start = Instant::now();
+    let mut poll_delay = Duration::from_millis(1);
+    while !(stdout_handle.is_finished() && stderr_handle.is_finished()) {
+        let elapsed = start.elapsed();
+        if elapsed >= grace {
+            break;
+        }
+        let remaining = grace.saturating_sub(elapsed);
+        thread::sleep(poll_delay.min(remaining));
+        poll_delay = (poll_delay * 2).min(MAX_POLL_INTERVAL);
+    }
+    if stdout_handle.is_finished() {
+        let _ = stdout_handle.join();
+    }
+    if stderr_handle.is_finished() {
+        let _ = stderr_handle.join();
+    }
+}
+
 /// Spawns `program` directly with an argument vector (never through a shell), captures stdout and
 /// stderr concurrently under strict memory bounds, and enforces `opts.timeout`.
 pub fn run_command_bounded<I, S>(
@@ -346,7 +388,7 @@ where
         Err(source) => {
             cancel_flag.store(true, Ordering::Release);
             guard.kill_and_wait();
-            let _ = stdout_handle.join();
+            join_single_reader_bounded(stdout_handle, CLEANUP_JOIN_GRACE);
             return Err(ProcessError::Spawn {
                 program: prog_path,
                 source,
@@ -358,10 +400,13 @@ where
     let mut poll_delay = Duration::from_millis(1);
     let status = loop {
         if stdout_rejected.load(Ordering::Acquire) {
-            cancel_flag.store(true, Ordering::Release);
             guard.kill_and_wait();
-            let _ = stdout_handle.join();
-            let _ = stderr_handle.join();
+            finish_readers_bounded(
+                stdout_handle,
+                stderr_handle,
+                &cancel_flag,
+                CLEANUP_JOIN_GRACE,
+            );
             return Err(ProcessError::OutputTooLarge {
                 program: prog_path,
                 stream: OutputStream::Stdout,
@@ -369,10 +414,13 @@ where
             });
         }
         if stderr_rejected.load(Ordering::Acquire) {
-            cancel_flag.store(true, Ordering::Release);
             guard.kill_and_wait();
-            let _ = stdout_handle.join();
-            let _ = stderr_handle.join();
+            finish_readers_bounded(
+                stdout_handle,
+                stderr_handle,
+                &cancel_flag,
+                CLEANUP_JOIN_GRACE,
+            );
             return Err(ProcessError::OutputTooLarge {
                 program: prog_path,
                 stream: OutputStream::Stderr,
@@ -384,10 +432,13 @@ where
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(source) => {
-                cancel_flag.store(true, Ordering::Release);
                 guard.kill_and_wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
+                finish_readers_bounded(
+                    stdout_handle,
+                    stderr_handle,
+                    &cancel_flag,
+                    CLEANUP_JOIN_GRACE,
+                );
                 return Err(ProcessError::Wait {
                     program: prog_path,
                     source,
@@ -397,10 +448,13 @@ where
 
         let elapsed = start.elapsed();
         if elapsed >= opts.timeout {
-            cancel_flag.store(true, Ordering::Release);
             guard.kill_and_wait();
-            let _ = stdout_handle.join();
-            let _ = stderr_handle.join();
+            finish_readers_bounded(
+                stdout_handle,
+                stderr_handle,
+                &cancel_flag,
+                CLEANUP_JOIN_GRACE,
+            );
             return Err(ProcessError::TimedOut {
                 program: prog_path,
                 timeout: opts.timeout,
@@ -411,6 +465,50 @@ where
         thread::sleep(poll_delay.min(remaining));
         poll_delay = (poll_delay * 2).min(MAX_POLL_INTERVAL);
     };
+
+    let mut post_poll = Duration::from_millis(1);
+    loop {
+        if stdout_rejected.load(Ordering::Acquire) {
+            finish_readers_bounded(
+                stdout_handle,
+                stderr_handle,
+                &cancel_flag,
+                CLEANUP_JOIN_GRACE,
+            );
+            return Err(ProcessError::OutputTooLarge {
+                program: prog_path,
+                stream: OutputStream::Stdout,
+                limit: opts.max_stdout_bytes,
+            });
+        }
+        if stderr_rejected.load(Ordering::Acquire) {
+            finish_readers_bounded(
+                stdout_handle,
+                stderr_handle,
+                &cancel_flag,
+                CLEANUP_JOIN_GRACE,
+            );
+            return Err(ProcessError::OutputTooLarge {
+                program: prog_path,
+                stream: OutputStream::Stderr,
+                limit: opts.max_stderr_bytes,
+            });
+        }
+        if stdout_handle.is_finished() && stderr_handle.is_finished() {
+            break;
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= opts.timeout {
+            finish_readers_bounded(stdout_handle, stderr_handle, &cancel_flag, Duration::ZERO);
+            return Err(ProcessError::TimedOut {
+                program: prog_path,
+                timeout: opts.timeout,
+            });
+        }
+        let remaining = opts.timeout.saturating_sub(elapsed);
+        thread::sleep(post_poll.min(remaining));
+        post_poll = (post_poll * 2).min(MAX_POLL_INTERVAL);
+    }
 
     let stdout_res = join_reader(stdout_handle, &prog_path, OutputStream::Stdout)?;
     let stderr_res = join_reader(stderr_handle, &prog_path, OutputStream::Stderr)?;
@@ -463,16 +561,18 @@ where
 /// Sanitizes and truncates subprocess stderr for safe inclusion in diagnostics.
 ///
 /// Strips ANSI escape sequences and non-whitespace control characters, redacts URL userinfo
-/// credentials (`scheme://user:pass@host` -> `scheme://[REDACTED]@host`), and truncates safely
-/// on a UTF-8 scalar boundary at most `max_bytes` long.
+/// credentials (`scheme://user:pass@host` -> `scheme://[REDACTED]@host`, failing closed on
+/// truncated unterminated URL authorities), retains at most `max_bytes` of sanitized text on a
+/// UTF-8 scalar boundary, and appends `" [truncated]"` when truncated.
 #[must_use]
 pub fn format_stderr_diagnostic(stderr: &[u8], was_truncated: bool, max_bytes: usize) -> String {
-    let scan_cap = max_bytes.saturating_mul(4).max(256);
-    let raw_exceeded = stderr.len() > scan_cap;
-    let slice = &stderr[..stderr.len().min(scan_cap)];
+    let trimmed_bytes = trim_ascii_whitespace_bytes(stderr);
+    let scan_cap = max_bytes.saturating_mul(16).max(4096);
+    let raw_exceeded = trimmed_bytes.len() > scan_cap;
+    let slice = &trimmed_bytes[..trimmed_bytes.len().min(scan_cap)];
     let lossy = String::from_utf8_lossy(slice);
     let stripped = strip_ansi_and_controls(&lossy);
-    let mut sanitized = redact_url_userinfo(&stripped);
+    let mut sanitized = redact_url_userinfo(&stripped, was_truncated || raw_exceeded);
     let trimmed_len_before = sanitized.trim().len();
     if trimmed_len_before != sanitized.len() {
         sanitized = sanitized.trim().to_string();
@@ -501,6 +601,24 @@ pub fn format_stderr_diagnostic(stderr: &[u8], was_truncated: bool, max_bytes: u
     } else {
         sanitized
     }
+}
+
+fn trim_ascii_whitespace_bytes(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
 }
 
 fn strip_ansi_and_controls(input: &str) -> String {
@@ -540,7 +658,7 @@ fn strip_ansi_and_controls(input: &str) -> String {
     out
 }
 
-fn redact_url_userinfo(input: &str) -> String {
+fn redact_url_userinfo(input: &str, input_truncated: bool) -> String {
     if !input.contains("://") {
         return input.to_string();
     }
@@ -559,6 +677,8 @@ fn redact_url_userinfo(input: &str) -> String {
         if let Some(at_pos) = authority.rfind('@') {
             out.push_str("[REDACTED]");
             out.push_str(&authority[at_pos..]);
+        } else if input_truncated && authority_end == tail.len() {
+            out.push_str("[REDACTED]");
         } else {
             out.push_str(authority);
         }
@@ -676,7 +796,12 @@ mod tests {
             .expect_err("sleeping child must time out");
         assert!(matches!(err, ProcessError::TimedOut { .. }));
 
+        let env_override = [(
+            std::ffi::OsStr::new("RUSTUP_AUTO_INSTALL"),
+            std::ffi::OsStr::new("1"),
+        )];
         let env_opts = BoundedCommandOptions {
+            env: &env_override,
             rustup_auto_install: RustupAutoInstall::Disable,
             timeout: Duration::from_secs(5),
             ..Default::default()
@@ -689,5 +814,116 @@ mod tests {
         .expect("env inspection should succeed");
         assert!(out.status.success());
         assert_eq!(out.stdout, b"0");
+    }
+
+    #[test]
+    fn diagnostic_stderr_fails_closed_on_padded_or_truncated_url_credentials() {
+        let mut ansi_padded = Vec::new();
+        for _ in 0..44 {
+            ansi_padded.extend_from_slice(b"\x1b[31m");
+        }
+        ansi_padded.extend_from_slice(b"https://alice:s3cr3t_token_123456@example.com/repo.git");
+        let ansi_clean = format_stderr_diagnostic(&ansi_padded, false, 64);
+        assert!(
+            !ansi_clean.contains("s3cr3t_token"),
+            "ANSI-padded secret leaked: {ansi_clean}"
+        );
+        assert_eq!(ansi_clean, "https://[REDACTED]@example.com/repo.git");
+
+        let mut space_padded = vec![b' '; 230];
+        space_padded.extend_from_slice(b"https://alice:s3cr3t_token_123456@example.com/repo.git");
+        let space_clean = format_stderr_diagnostic(&space_padded, false, 64);
+        assert!(
+            !space_clean.contains("s3cr3t_token"),
+            "space-padded secret leaked: {space_clean}"
+        );
+        assert_eq!(space_clean, "https://[REDACTED]@example.com/repo.git");
+
+        let mut huge_ansi_padded = Vec::new();
+        for _ in 0..816 {
+            huge_ansi_padded.extend_from_slice(b"\x1b[31m");
+        }
+        huge_ansi_padded
+            .extend_from_slice(b"https://alice:s3cr3t_token_123456@example.com/repo.git");
+        let huge_clean = format_stderr_diagnostic(&huge_ansi_padded, false, 64);
+        assert!(
+            !huge_clean.contains("alice") && !huge_clean.contains("s3"),
+            "scan-cap-sliced ANSI-padded secret leaked: {huge_clean}"
+        );
+        assert_eq!(huge_clean, "https://[REDACTED] [truncated]");
+
+        let stream_cut = b"fatal: https://ghp_secret12345";
+        let cut_clean = format_stderr_diagnostic(stream_cut, true, 64);
+        assert!(
+            !cut_clean.contains("ghp_secret12345"),
+            "stream-truncated URL secret leaked: {cut_clean}"
+        );
+        assert_eq!(cut_clean, "fatal: https://[REDACTED] [truncated]");
+
+        let terminated_cut = b"fatal: https://github.com/org/repo-name";
+        let term_clean = format_stderr_diagnostic(terminated_cut, true, 64);
+        assert_eq!(
+            term_clean,
+            "fatal: https://github.com/org/repo-name [truncated]"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_and_overflow_do_not_hang_when_grandchild_keeps_pipes_open() {
+        let timeout_opts = BoundedCommandOptions {
+            timeout: Duration::from_millis(80),
+            ..Default::default()
+        };
+
+        let t0 = std::time::Instant::now();
+        let err_fg = run_command_bounded("/bin/sh", ["-c", "sleep 5; true"], &timeout_opts)
+            .expect_err("foreground grandchild must time out without hanging on pipe EOF");
+        let elapsed_fg = t0.elapsed();
+        assert!(matches!(err_fg, ProcessError::TimedOut { .. }));
+        assert!(
+            elapsed_fg < Duration::from_secs(1),
+            "foreground grandchild timeout blocked for {elapsed_fg:?}"
+        );
+
+        let t1 = std::time::Instant::now();
+        let err_bg = run_command_bounded("/bin/sh", ["-c", "sleep 5 &"], &timeout_opts)
+            .expect_err("background grandchild holding pipes must time out");
+        let elapsed_bg = t1.elapsed();
+        assert!(matches!(err_bg, ProcessError::TimedOut { .. }));
+        assert!(
+            elapsed_bg < Duration::from_secs(1),
+            "background grandchild timeout blocked for {elapsed_bg:?}"
+        );
+
+        let overflow_opts = BoundedCommandOptions {
+            max_stdout_bytes: 32,
+            stdout_overflow: OutputOverflow::Reject,
+            timeout: Duration::from_secs(5),
+            ..Default::default()
+        };
+        let t2 = std::time::Instant::now();
+        let err_ov = run_command_bounded(
+            "/bin/sh",
+            [
+                "-c",
+                "sleep 5 >/dev/null & head -c 4096 /dev/zero | tr '\\0' 'x'",
+            ],
+            &overflow_opts,
+        )
+        .expect_err("overflow must reject promptly even if grandchild holds stderr open");
+        let elapsed_ov = t2.elapsed();
+        assert!(matches!(
+            err_ov,
+            ProcessError::OutputTooLarge {
+                stream: OutputStream::Stdout,
+                limit: 32,
+                ..
+            }
+        ));
+        assert!(
+            elapsed_ov < Duration::from_secs(1),
+            "overflow reject with grandchild blocked for {elapsed_ov:?}"
+        );
     }
 }

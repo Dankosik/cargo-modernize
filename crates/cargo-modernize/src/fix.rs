@@ -444,10 +444,17 @@ fn rollback_on_fix_error(
     rollback_and_format(
         originals,
         primary,
-        |n, p| ModernizeError::Workspace(format!("{p} (rolled back {n} modified file(s))")),
+        |n, p| {
+            ModernizeError::Workspace(format!(
+                "{} (rolled back {n} modified file(s))",
+                crate::format_error_chain(&p)
+            ))
+        },
         |n, p, rb_err| {
             ModernizeError::Workspace(format!(
-                "{p}; FAILED to roll back {n} modified file(s): {rb_err}"
+                "{}; FAILED to roll back {n} modified file(s): {}",
+                crate::format_error_chain(&p),
+                crate::format_error_chain(&rb_err)
             ))
         },
     )
@@ -544,7 +551,9 @@ fn verify_or_rollback(
                     },
                     |n, io_err, rb_err| {
                         ModernizeError::Workspace(format!(
-                            "failed to run `cargo check` for `--verify` ({io_err}); FAILED to roll back {n} modified file(s): {rb_err}"
+                            "failed to run `cargo check` for `--verify` ({}); FAILED to roll back {n} modified file(s): {}",
+                            crate::format_error_chain(&io_err),
+                            crate::format_error_chain(&rb_err)
                         ))
                     },
                 ));
@@ -581,8 +590,9 @@ fn verify_or_rollback(
                 },
                 |n, (), rb_err| {
                     ModernizeError::Workspace(format!(
-                        "`--verify` failed (`{scope_desc}` exited with {}); FAILED to roll back {n} modified file(s) ({rb_err}):\n{tail_joined}",
-                        output.status
+                        "`--verify` failed (`{scope_desc}` exited with {}); FAILED to roll back {n} modified file(s) ({}):\n{tail_joined}",
+                        output.status,
+                        crate::format_error_chain(&rb_err)
                     ))
                 },
             ));
@@ -704,5 +714,51 @@ mod tests {
             "unexpected error: {err}"
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rollback_on_fix_error_preserves_nested_io_cause_once() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let file = dir.path().join("a.rs");
+        let orig = b"fn old() {}\n".to_vec();
+        let written = b"fn new() {}\n".to_vec();
+        fs::write(&file, &written).expect("write modified file");
+
+        let mut originals = BTreeMap::new();
+        originals.insert(file.clone(), (orig.clone(), written));
+
+        let primary = ModernizeError::io(
+            "failed to create temporary file in `src/z_ro`",
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied"),
+        );
+        let err = rollback_on_fix_error(&originals, primary);
+        let msg = crate::format_error_chain(&err);
+        assert!(msg.contains("rolled back 1 modified file(s)"), "got: {msg}");
+        assert_eq!(
+            msg.matches("permission denied").count(),
+            1,
+            "nested io cause must appear exactly once: {msg}"
+        );
+        assert_eq!(fs::read(&file).expect("read restored file"), orig);
+
+        let missing = dir.path().join("missing-dir").join("b.rs");
+        let mut failing_originals = BTreeMap::new();
+        failing_originals.insert(missing, (b"orig".to_vec(), b"written".to_vec()));
+        let primary2 = ModernizeError::io(
+            "failed to write target",
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "primary denied"),
+        );
+        let err2 = rollback_on_fix_error(&failing_originals, primary2);
+        let msg2 = crate::format_error_chain(&err2);
+        assert!(msg2.contains("FAILED to roll back"), "got: {msg2}");
+        assert_eq!(msg2.matches("primary denied").count(), 1, "got: {msg2}");
+        assert!(
+            msg2.contains("failed to verify"),
+            "expected rollback io context in: {msg2}"
+        );
+        assert!(
+            !msg2.ends_with("before rollback"),
+            "expected nested rollback io cause after context: {msg2}"
+        );
     }
 }

@@ -353,6 +353,10 @@ rust-version = "1.98"
     // Make `src/z_ro` read-only so atomic temp creation fails mid-pass after `src/a_ok.rs` is written.
     fs::set_permissions(&z_dir, fs::Permissions::from_mode(0o555)).unwrap();
 
+    let expected_perm_msg = fs::File::create(z_dir.join("probe.tmp"))
+        .expect_err("read-only dir must reject file creation")
+        .to_string();
+
     let (code, _stdout, stderr) = run_cmd(ws_dir, &["--fix"]);
     // Restore permissions before assertions so TempDir cleanup always succeeds.
     fs::set_permissions(&z_dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -364,6 +368,11 @@ rust-version = "1.98"
     assert!(
         stderr.contains("rolled back 1 modified file(s)"),
         "expected rollback confirmation in stderr:\n{stderr}"
+    );
+    assert_eq!(
+        stderr.matches(&expected_perm_msg).count(),
+        1,
+        "expected OS cause `{expected_perm_msg}` exactly once in rolled-back stderr:\n{stderr}"
     );
     assert_eq!(
         fs::read_to_string(ws_dir.join("src/a_ok.rs")).unwrap(),
