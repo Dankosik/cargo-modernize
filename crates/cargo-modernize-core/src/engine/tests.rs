@@ -1833,6 +1833,14 @@ fn cross_module_aliases_and_extern_crate_preserve_recall_and_why_parity() {
         ..Default::default()
     })
     .expect("discover pin ws");
+    let default_rep =
+        scan_workspace(&ws_pin, cat, &config, &ScanScope::all()).expect("scan pin ws default");
+    assert_eq!(
+        default_rep.stats.off_by_default_rule_sites.get("pin-macro"),
+        Some(&1),
+        "expected default scan to record 1 off-by-default `pin-macro` site: {:?}",
+        default_rep.stats.off_by_default_rule_sites
+    );
     let pin_only_cfg = EffectiveConfig {
         workspace_layer: None,
         package_layers: BTreeMap::new(),
@@ -1979,5 +1987,190 @@ pub fn from_const() -> NonZeroU32 {
     assert_eq!(
         nz_out.findings[0].suggested_replacement.as_deref(),
         Some("const { NonZeroU32::new(MY_CONST).unwrap() }")
+    );
+}
+
+#[test]
+fn leaf_file_attributes_do_not_swallow_cross_module_aliases_and_macro_why_parity() {
+    use crate::config::EffectiveConfig;
+    use crate::explain::{WhyOptions, explain_why_not_matched};
+    use crate::scan_scope::{ScanScope, scan_workspace};
+    use crate::workspace::{DiscoveryOptions, WorkspaceModel};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let config = EffectiveConfig {
+        workspace_layer: None,
+        package_layers: BTreeMap::new(),
+        cli_enable: BTreeSet::new(),
+        cli_disable: BTreeSet::new(),
+        cli_only_rules: BTreeSet::new(),
+        cli_preview: false,
+    };
+
+    let run_ws = |msrv: &str, deps_toml: &str, files: &[(&str, &str)]| {
+        let td = tempfile::TempDir::new().expect("tempdir");
+        fs::create_dir_all(td.path().join("src")).expect("mkdir src");
+        let manifest = format!(
+            "[package]\nname = \"attr-leaf-ws\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"{msrv}\"\n\n[dependencies]\n{deps_toml}\n"
+        );
+        fs::write(td.path().join("Cargo.toml"), manifest).expect("write Cargo.toml");
+        for &(rel, body) in files {
+            let path = td.path().join(rel);
+            if let Some(par) = path.parent() {
+                fs::create_dir_all(par).expect("mkdir parent");
+            }
+            fs::write(&path, body).expect("write rs file");
+        }
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(td.path().to_path_buf()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover workspace");
+        let report = scan_workspace(&ws, cat, &config, &ScanScope::all()).expect("scan workspace");
+        (td, report)
+    };
+
+    let (_td_use, rep_use) = run_ws(
+        "1.98",
+        "atty = \"0.2\"",
+        &[
+            ("src/lib.rs", "pub mod helpers;\npub mod child;\n"),
+            (
+                "src/helpers.rs",
+                "#[cfg_attr(feature = \"ts\", ts(type = \"string\"))]\npub struct ApiId {}\n\npub use atty::is as is_tty;\n",
+            ),
+            (
+                "src/child.rs",
+                "use crate::helpers::is_tty;\npub fn f() -> bool {\n    is_tty(atty::Stream::Stdout)\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        rep_use
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "std-is-terminal"
+                && f.rel_path == "src/child.rs"
+                && f.start.line == 3),
+        "expected `std-is-terminal` after leaf #[cfg_attr(..., ts(type = ...))], got: {:?}",
+        rep_use.findings
+    );
+
+    let (_td_type, rep_type) = run_ws(
+        "1.98",
+        "once_cell = \"1.19\"",
+        &[
+            ("src/lib.rs", "pub mod helpers;\npub mod child;\n"),
+            (
+                "src/helpers.rs",
+                "#[cfg_attr(any(), attr(use))]\npub struct Dummy {}\n\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\nconst _: usize = 1 as usize;\n",
+            ),
+            (
+                "src/child.rs",
+                "use crate::helpers::SharedLazy;\npub struct S(SharedLazy<u32>);\n",
+            ),
+        ],
+    );
+    assert!(
+        rep_type
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "std-lazy-lock"
+                && f.rel_path == "src/child.rs"
+                && f.start.line == 2),
+        "expected `std-lazy-lock` after leaf #[cfg_attr(any(), attr(use))], got: {:?}",
+        rep_type.findings
+    );
+
+    let (_td_nested, rep_nested) = run_ws(
+        "1.98",
+        "atty = \"0.2\"\nonce_cell = \"1.19\"\nassert_matches = \"1.5\"",
+        &[
+            ("src/lib.rs", "pub mod helpers;\npub mod child;\n"),
+            (
+                "src/helpers.rs",
+                concat!(
+                    "#![allow(unused)]\n",
+                    "#[doc = \"]\"]\n",
+                    "#[cfg_attr(any(), attr([1, [2, use]], r#\"]\"#, type = \"str\"))]\n",
+                    "pub use atty::is as is_tty;\n",
+                    "#[cfg_attr(any(), attr(extern crate, \"]\"))]\n",
+                    "pub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n",
+                    "#[cfg_attr(any(), attr(use))]\n",
+                    "pub extern crate assert_matches as am;\n",
+                    "#[cfg_attr(any(), attr(type = \"x\"))]\n",
+                    "pub use am::assert_matches as my_am;\n",
+                ),
+            ),
+            (
+                "src/child.rs",
+                concat!(
+                    "use crate::helpers::{SharedLazy, is_tty, my_am};\n",
+                    "pub struct S(SharedLazy<u32>);\n",
+                    "pub fn f(x: Option<u32>) {\n",
+                    "    my_am!(x, Some(_));\n",
+                    "}\n",
+                    "pub fn g() -> bool {\n",
+                    "    is_tty(atty::Stream::Stdout)\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    let nested_rules: BTreeSet<&str> = rep_nested
+        .findings
+        .iter()
+        .filter(|f| f.rel_path == "src/child.rs")
+        .map(|f| f.rule_id.as_str())
+        .collect();
+    assert_eq!(
+        nested_rules,
+        BTreeSet::from(["assert-matches", "std-is-terminal", "std-lazy-lock"]),
+        "nested brackets and `]` in attribute literals must not swallow leaf aliases: {:?}",
+        rep_nested.findings
+    );
+
+    let (td_why_macro, _rep_why_macro) = run_ws(
+        "1.78",
+        "memoffset = \"0.9\"",
+        &[
+            (
+                "src/lib.rs",
+                "pub use memoffset::offset_of as my_off;\npub mod child;\n",
+            ),
+            (
+                "src/child.rs",
+                concat!(
+                    "cfg_if::cfg_if! {\n",
+                    "    if #[cfg(unix)] {\n",
+                    "        pub fn f() -> usize {\n",
+                    "            super::my_off!(Outer, inner.field)\n",
+                    "        }\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    let why_macro = explain_why_not_matched(
+        cat,
+        "offset-of-macro",
+        &format!("{}:4", td_why_macro.path().join("src/child.rs").display()),
+        &WhyOptions {
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        },
+    )
+    .expect("why_macro");
+    assert!(
+        !why_macro.contains("rejected by prefilter gate"),
+        "macro-wrapped `use super::...` must not fail prefilter gate in `why`:\n{why_macro}"
+    );
+    assert!(
+        why_macro.contains("nested field paths in `core::mem::offset_of!` require Rust >= 1.82"),
+        "expected rule rejection reason inside macro fragment in `why`:\n{why_macro}"
     );
 }

@@ -1444,10 +1444,10 @@ fn trace_ast_rule_why(
             }
         }
 
-        let effective_ext_aliases = if parsed_input
-            .summary
-            .may_reference_external_module(file_ctx.edition, true)
-        {
+        let effective_ext_aliases = if parsed_input.summary.may_reference_external_module(
+            file_ctx.edition,
+            !parsed_input.summary.has_macro_or_attr_tt,
+        ) {
             scope_env.external_aliases
         } else {
             ExternalAliasSummary::NONE

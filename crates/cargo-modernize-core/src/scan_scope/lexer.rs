@@ -165,6 +165,29 @@ impl<'a> RustByteCursor<'a> {
     }
 
     #[inline]
+    fn try_skip_attribute_to_eof(&mut self) -> bool {
+        if self.peek() != Some(b'#') {
+            return false;
+        }
+        let p1 = self.ws_and_comments_end(self.pos + 1);
+        let open_bracket = match self.bytes.get(p1) {
+            Some(&b'[') => p1,
+            Some(&b'!') => {
+                let p2 = self.ws_and_comments_end(p1 + 1);
+                if self.bytes.get(p2) == Some(&b'[') {
+                    p2
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        };
+        self.pos = skip_bracket_group(self.body, open_bracket, Unclosed::ToEof)
+            .unwrap_or(self.bytes.len());
+        true
+    }
+
+    #[inline]
     fn try_scan_ascii_raw_ident(&mut self) -> Option<&'a str> {
         if self.peek() == Some(b'r')
             && self.peek_at(1) == Some(b'#')
@@ -368,19 +391,22 @@ pub(super) fn may_contain_mod_or_include(body: &str) -> bool {
     false
 }
 
-fn skip_bracket_group(body: &str, open_bracket: usize) -> Option<usize> {
+fn skip_bracket_group(body: &str, open_bracket: usize, unclosed: Unclosed) -> Option<usize> {
     let mut cur = RustByteCursor::at(body, open_bracket + 1);
     let mut depth = 1usize;
     while depth > 0 {
         let Some(b) = cur.peek() else {
             break;
         };
-        if cur.try_skip_comment(Unclosed::Fail)? || cur.try_skip_literal(Unclosed::Fail)? {
+        if cur.try_skip_comment(unclosed)? || cur.try_skip_literal(unclosed)? {
+            continue;
+        }
+        if cur.try_scan_ascii_raw_ident().is_some() {
             continue;
         }
         match b {
-            b if b.is_ascii_alphabetic() || b == b'_' => {
-                cur.scan_ascii_ident();
+            b if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 => {
+                cur.scan_utf8_ident();
             }
             b'[' => {
                 depth += 1;
@@ -393,7 +419,14 @@ fn skip_bracket_group(body: &str, open_bracket: usize) -> Option<usize> {
             _ => cur.pos += 1,
         }
     }
-    (depth == 0).then_some(cur.pos)
+    if depth == 0 {
+        Some(cur.pos)
+    } else {
+        match unclosed {
+            Unclosed::ToEof => Some(cur.bytes.len()),
+            Unclosed::Fail => None,
+        }
+    }
 }
 
 fn compact_lexed_attr(slice: &str, reject_path_ident: bool) -> Option<String> {
@@ -515,11 +548,11 @@ pub(super) fn try_fast_extract_mod_edges(
                     if cur.bytes.get(p2) != Some(&b'[') {
                         return None;
                     }
-                    let end = skip_bracket_group(body, p2)?;
+                    let end = skip_bracket_group(body, p2, Unclosed::Fail)?;
                     file_inner_attrs.push(compact_lexed_attr(&body[cur.pos..end], false)?);
                     cur.pos = end;
                 } else if cur.bytes.get(p1) == Some(&b'[') {
-                    let end = skip_bracket_group(body, p1)?;
+                    let end = skip_bracket_group(body, p1, Unclosed::Fail)?;
                     if prefix.saw_pub {
                         return None;
                     }
@@ -733,6 +766,9 @@ pub(super) fn scan_leaf_file_aliases(
 
     let mut out = ExternalAliasSummary::NONE;
     let mut cur = RustByteCursor::new(body);
+    if cur.bytes.starts_with(b"#!") && cur.bytes.get(cur.ws_and_comments_end(2)) != Some(&b'[') {
+        cur.skip_line_comment();
+    }
     let mut brace_depth = 0usize;
     let mut state = LeafAliasState::Idle;
 
@@ -748,6 +784,12 @@ pub(super) fn scan_leaf_file_aliases(
         }
         if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
             cur.pos += 1;
+            continue;
+        }
+        if cur.try_skip_attribute_to_eof() {
+            if matches!(state, LeafAliasState::ExpectExternCrate) {
+                state = LeafAliasState::Idle;
+            }
             continue;
         }
 
@@ -1016,5 +1058,78 @@ mod tests {
         assert!(aliased.may_alias_type_ident("Lazy"));
         assert!(aliased.may_alias_type_ident("OnceCell"));
         assert!(!aliased.may_alias_use_ident("pin_mut"));
+    }
+
+    #[test]
+    fn scan_leaf_file_aliases_skips_attributes_and_nested_brackets() {
+        let tbl = filter_ident_table();
+
+        let after_cfg_attr_type = scan_leaf_file_aliases(
+            "#[cfg_attr(feature = \"ts\", ts(type = \"string\"))]\npub struct ApiId {}\n\npub use atty::is as is_tty;\n",
+            tbl,
+        );
+        assert!(after_cfg_attr_type.may_alias_use_ident("is"));
+        assert!(!after_cfg_attr_type.may_alias_type_ident("Lazy"));
+
+        let direct_attr_type = scan_leaf_file_aliases(
+            "#[cfg_attr(any(), attr(type))]\npub use atty::is as is_tty;\n",
+            tbl,
+        );
+        assert!(direct_attr_type.may_alias_use_ident("is"));
+
+        let after_cfg_attr_use = scan_leaf_file_aliases(
+            "#[cfg_attr(any(), attr(use))]\npub struct Dummy {}\n\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\nconst _: usize = 1 as usize;\n",
+            tbl,
+        );
+        assert!(after_cfg_attr_use.may_alias_type_ident("Lazy"));
+        assert!(!after_cfg_attr_use.may_alias_use_ident("is"));
+
+        let after_cfg_attr_extern = scan_leaf_file_aliases(
+            "#[cfg_attr(any(), attr(extern crate))]\npub type SharedCell<T> = once_cell::sync::OnceCell<T>;\n",
+            tbl,
+        );
+        assert!(after_cfg_attr_extern.may_alias_type_ident("OnceCell"));
+
+        let path_and_extern = scan_leaf_file_aliases(
+            "#[path = \"other.rs\"]\n#[attr(use)]\npub extern crate assert_matches as am;\n",
+            tbl,
+        );
+        assert!(path_and_extern.may_alias_use_ident("assert_matches"));
+
+        let inner_and_nested = scan_leaf_file_aliases(
+            concat!(
+                "#![attr(type = \"string\")]\n",
+                "#! /* comment */ [attr(use, [1, [2, extern crate]])]\n",
+                "#[doc = \"]\"]\n",
+                "#[doc = \"\\\"]\"]\n",
+                "#[doc = r#\"]\"#]\n",
+                "#[doc = br##\"]\"##]\n",
+                "#[doc = cr#\"]\"#]\n",
+                "#[attr(']', b']', /* ] /* [ ] */ ] */ // ]\n type)]\n",
+                "#[attr([1, [2, use]], r#type)]\n",
+                "pub use atty::{ #[cfg(unix)] is as is_tty };\n",
+                "pub type SharedLazy<#[cfg(feature = \"a\")] T> = once_cell::sync::Lazy<T>;\n",
+            ),
+            tbl,
+        );
+        assert!(inner_and_nested.may_alias_use_ident("is"));
+        assert!(inner_and_nested.may_alias_type_ident("Lazy"));
+
+        let attr_only_noise = scan_leaf_file_aliases(
+            concat!(
+                "#![attr(use atty::is as is_tty;)]\n",
+                "#[cfg_attr(any(), attr(type SharedLazy = once_cell::sync::Lazy<u32>;))]\n",
+                "#[attr(extern crate assert_matches as am;)]\n",
+                "pub fn clean() {}\n",
+            ),
+            tbl,
+        );
+        assert!(!attr_only_noise.has_any_type_or_use_alias());
+
+        let with_shebang = scan_leaf_file_aliases(
+            "#!/usr/bin/env -S cargo +nightly -Zscript --use\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n",
+            tbl,
+        );
+        assert!(with_shebang.may_alias_type_ident("Lazy"));
     }
 }
