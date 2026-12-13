@@ -1,6 +1,6 @@
 use cargo_modernize_core::{
-    CrateTier, EditionInventoryFile, EntryKind, InventoryFile, ItemKind, ReleasesMdStatus,
-    RustEdition, RustMinorVersion, TriageHint,
+    CatalogBundle, CrateTier, EditionInventoryFile, EntryKind, InventoryFile, ItemKind,
+    ReleasesMdStatus, RuleDefault, RustEdition, RustMinorVersion, TriageHint, VerifiedBy,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -211,4 +211,114 @@ fn edition_inventory_files_deserialize() {
     assert!(!ed21.entries.is_empty());
     assert_eq!(ed24.edition, RustEdition::Edition2024);
     assert!(!ed24.entries.is_empty());
+}
+
+#[test]
+fn builtin_catalog_const_allowed_metadata_invariants() {
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let meta = |id: &str| {
+        cat.entries
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing passport `{id}`"))
+    };
+
+    for id in [
+        "async-fn-in-trait",
+        "async-closure",
+        "newly-unsafe-env-functions",
+        "intoiterator-box-slice",
+        "build-script-cargo-directives",
+        "build-script-cargo-error",
+        "cargo-check-cfg",
+        "cargo-lints-unused-deps",
+        "cargo-min-publish-age",
+        "split-at-checked",
+        "strict-provenance",
+        "int-format-into",
+        "slice-first-last-chunk",
+    ] {
+        assert!(
+            !meta(id).const_allowed,
+            "`{id}` must have `const_allowed == false`"
+        );
+    }
+
+    for id in [
+        "never-type",
+        "offset-of-macro",
+        "let-chains",
+        "let-else",
+        "c-str-literals",
+        "ptr-from-ref",
+        "waker-noop",
+        "exclusive-range-pattern",
+        "trait-upcasting",
+        "const-mut-refs-and-stdlib",
+        "associated-type-bounds",
+        "unsafe-attributes",
+        "unsafe-extern",
+        "precise-capturing",
+        "expect-lint-attr",
+        "if-let-guard",
+        "cfg-boolean-literals",
+        "generic-arg-infer",
+        "static-mut-references",
+        "gen-keyword-reservation",
+    ] {
+        assert!(
+            meta(id).const_allowed,
+            "`{id}` must have `const_allowed == true`"
+        );
+    }
+}
+
+#[test]
+fn builtin_catalog_crate_tier_default_and_verified_by_invariants() {
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let meta = |id: &str| {
+        cat.entries
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing passport `{id}`"))
+    };
+
+    for id in [
+        "cfg-select",
+        "trim-affix",
+        "size-of-prelude",
+        "core-range-copy",
+        "allocator-api",
+        "ptr-from-ref",
+        "waker-noop",
+        "slice-first-last-chunk",
+        "exclusive-range-pattern",
+    ] {
+        assert_eq!(meta(id).crate_tier, CrateTier::Core, "`{id}` tier");
+    }
+    for id in [
+        "intoiterator-box-slice",
+        "arc-into-inner",
+        "new-zeroed-uninit-alloc",
+        "vec-push-mut",
+    ] {
+        assert_eq!(meta(id).crate_tier, CrateTier::Alloc, "`{id}` tier");
+    }
+    for id in [
+        "newly-unsafe-env-functions",
+        "std-fs-set-times",
+        "rwlock-downgrade",
+    ] {
+        assert_eq!(meta(id).crate_tier, CrateTier::Std, "`{id}` tier");
+    }
+    assert_eq!(meta("result-option-inspect").default, RuleDefault::Off);
+    assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Build));
+    assert_eq!(
+        meta("uint-bit-width").verified_by,
+        Some(VerifiedBy::Reading)
+    );
+    assert_eq!(
+        meta("int-lowest-highest-one").verified_by,
+        Some(VerifiedBy::Reading)
+    );
 }
