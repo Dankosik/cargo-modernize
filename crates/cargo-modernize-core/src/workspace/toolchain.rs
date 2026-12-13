@@ -1010,6 +1010,14 @@ mod tests {
             Some(RustMinorVersion::new(1, 78))
         );
 
+        let bom_shebang_and_extra_literals = format!(
+            "\u{FEFF}#!/usr/bin/env rust-script\n#![custom(br#\" ] \"#, cr#\" ] \"#, b']', '\\'')]\n#![clippy::msrv = \"1.79\"]\n{filler}"
+        );
+        assert_eq!(
+            check(&bom_shebang_and_extra_literals),
+            Some(RustMinorVersion::new(1, 79))
+        );
+
         let string_in_body = format!(
             "pub fn body() -> &'static str {{ \"#![clippy::msrv = \\\"1.70\\\"]\" }}\n{filler}"
         );

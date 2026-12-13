@@ -28,10 +28,10 @@ use crate::rule::{
     SemverImpact, VerifiedBy,
 };
 use crate::rules::{
-    CompiledDetectorFilter, GreenMethodInfo, LazyFileScope, MethodShape, compiled_detector_filter,
-    filter_ident_table,
+    CompiledDetectorFilter, DepGate, GreenMethodInfo, LazyFileScope, MethodShape, RuleSpec,
+    compiled_detector_filter, filter_ident_table,
 };
-use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
+use crate::scope::{ExternalAliasSummary, ModuleScopeSummary, ParentScopeLoader};
 use crate::syntax_adapter::{
     FragmentFilter, GreenDecision, GreenNodeView, GreenTokenSummaryData, LineCol, LineIndex,
     MAX_AST_DEPTH, ParsedSource, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, TextRange,
@@ -214,29 +214,36 @@ pub(crate) fn parse_file_once(
     ParsedFileInput { parsed, summary }
 }
 
+/// Cross-module scope loader and precomputed alias summary paired for one file scan.
+#[derive(Clone, Copy)]
+pub(crate) struct ScopeScanEnv<'a> {
+    pub(crate) parent_loader: &'a dyn ParentScopeLoader,
+    pub(crate) external_aliases: ExternalAliasSummary,
+}
+
 /// Convenience entry point using `()` (`ParentScopeLoader`).
 pub fn scan_file_default(
     raw_text: &str,
     file_ctx: &FileContext,
     rules: &[CompiledRule],
 ) -> ScanFileOutput {
-    scan_file(raw_text, file_ctx, rules, &())
-}
-
-/// Primary thread-safe single-file scanning entry point.
-pub(crate) fn scan_file(
-    raw_text: &str,
-    file_ctx: &FileContext,
-    rules: &[CompiledRule],
-    parent_loader: &dyn ParentScopeLoader,
-) -> ScanFileOutput {
-    scan_file_with_options(
+    let refs: Vec<&CompiledRule> = rules.iter().collect();
+    let dual = scan_file_dual(
         raw_text,
         file_ctx,
-        rules,
-        parent_loader,
+        &refs,
+        &[],
+        ScopeScanEnv {
+            parent_loader: &(),
+            external_aliases: ExternalAliasSummary::NONE,
+        },
         ScanFileOptions::default(),
-    )
+        false,
+    );
+    ScanFileOutput {
+        findings: dual.active_findings,
+        stats: dual.stats,
+    }
 }
 
 /// Single-file scanning entry point with explicit `ScanFileOptions`.
@@ -248,7 +255,18 @@ pub fn scan_file_with_options(
     opts: ScanFileOptions,
 ) -> ScanFileOutput {
     let refs: Vec<&CompiledRule> = rules.iter().collect();
-    let dual = scan_file_dual(raw_text, file_ctx, &refs, &[], parent_loader, opts, false);
+    let dual = scan_file_dual(
+        raw_text,
+        file_ctx,
+        &refs,
+        &[],
+        ScopeScanEnv {
+            parent_loader,
+            external_aliases: ExternalAliasSummary::ALL,
+        },
+        opts,
+        false,
+    );
     ScanFileOutput {
         findings: dual.active_findings,
         stats: dual.stats,
@@ -267,7 +285,7 @@ pub(crate) fn scan_file_dual(
     file_ctx: &FileContext,
     active_rules: &[&CompiledRule],
     off_by_default_rules: &[&CompiledRule],
-    parent_loader: &dyn ParentScopeLoader,
+    scope_env: ScopeScanEnv<'_>,
     opts: ScanFileOptions,
     collect_string_ranges: bool,
 ) -> DualScanFileOutput {
@@ -334,6 +352,7 @@ pub(crate) fn scan_file_dual(
         &eligible_off,
         file_ctx,
         &main_token_summary,
+        scope_env.external_aliases,
     );
     let frag_dispatch_ref = frag_dispatch_opt.as_ref().unwrap_or(&main_dispatch);
     let should_extract_docs = opts.eager_stats
@@ -380,7 +399,8 @@ pub(crate) fn scan_file_dual(
             has_msrv_attr_in_tree,
             should_extract_docs,
             should_extract_frags,
-            parent_loader,
+            parent_loader: scope_env.parent_loader,
+            external_aliases: scope_env.external_aliases,
             opts,
         },
         stats,
@@ -395,7 +415,7 @@ pub(crate) fn scan_parsed_file_dual(
     file_ctx: &FileContext,
     active_rules: &[&CompiledRule],
     off_by_default_rules: &[&CompiledRule],
-    parent_loader: &dyn ParentScopeLoader,
+    scope_env: ScopeScanEnv<'_>,
     opts: ScanFileOptions,
 ) -> DualScanFileOutput {
     let bom = Utf8BomText::new(raw_text);
@@ -434,6 +454,7 @@ pub(crate) fn scan_parsed_file_dual(
         &eligible_off,
         file_ctx,
         &parsed_input.summary,
+        scope_env.external_aliases,
     );
     let frag_dispatch_ref = frag_dispatch_opt.as_ref().unwrap_or(&main_dispatch);
     let should_extract_docs = opts.eager_stats
@@ -471,7 +492,8 @@ pub(crate) fn scan_parsed_file_dual(
             has_msrv_attr_in_tree,
             should_extract_docs,
             should_extract_frags,
-            parent_loader,
+            parent_loader: scope_env.parent_loader,
+            external_aliases: scope_env.external_aliases,
             opts,
         },
         stats,
@@ -513,30 +535,44 @@ fn filter_eligible_rules<'a>(
     (eligible_active, eligible_off)
 }
 
+#[derive(Clone, Copy)]
+struct DispatchTarget {
+    edition: RustEdition,
+    target_kind: TargetKind,
+    prune_by_node_kinds: bool,
+}
+
 fn build_file_dispatches<'a>(
     eligible_active: &[&'a CompiledRule],
     eligible_off: &[&'a CompiledRule],
     file_ctx: &FileContext,
     summary: &FileTokenSummary,
+    external_aliases: ExternalAliasSummary,
 ) -> (DispatchTable<'a>, Option<DispatchTable<'a>>) {
     let main_dispatch = DispatchTable::build_dual(
         eligible_active,
         eligible_off,
         file_ctx,
-        file_ctx.edition,
-        file_ctx.target_kind,
+        DispatchTarget {
+            edition: file_ctx.edition,
+            target_kind: file_ctx.target_kind,
+            prune_by_node_kinds: true,
+        },
         summary,
-        true,
+        external_aliases,
     );
     let frag_dispatch_opt = if summary.has_macro_or_attr_tt {
         Some(DispatchTable::build_dual(
             eligible_active,
             eligible_off,
             file_ctx,
-            file_ctx.edition,
-            file_ctx.target_kind,
+            DispatchTarget {
+                edition: file_ctx.edition,
+                target_kind: file_ctx.target_kind,
+                prune_by_node_kinds: false,
+            },
             summary,
-            false,
+            external_aliases,
         ))
     } else {
         None
@@ -558,6 +594,7 @@ struct MaterializedScanInput<'a> {
     should_extract_docs: bool,
     should_extract_frags: bool,
     parent_loader: &'a dyn ParentScopeLoader,
+    external_aliases: ExternalAliasSummary,
     opts: ScanFileOptions,
 }
 
@@ -758,20 +795,26 @@ fn scan_materialized_file_dual(
                     input.eligible_active,
                     input.eligible_off,
                     input.file_ctx,
-                    effective_edition,
-                    TargetKind::Test,
+                    DispatchTarget {
+                        edition: effective_edition,
+                        target_kind: TargetKind::Test,
+                        prune_by_node_kinds: true,
+                    },
                     &doc_summary,
-                    true,
+                    input.external_aliases,
                 );
                 let doc_frag_dispatch = if doc_summary.has_macro_or_attr_tt {
                     Some(DispatchTable::build_dual(
                         input.eligible_active,
                         input.eligible_off,
                         input.file_ctx,
-                        effective_edition,
-                        TargetKind::Test,
+                        DispatchTarget {
+                            edition: effective_edition,
+                            target_kind: TargetKind::Test,
+                            prune_by_node_kinds: false,
+                        },
                         &doc_summary,
-                        false,
+                        input.external_aliases,
                     ))
                 } else {
                     None
@@ -1204,6 +1247,7 @@ pub(crate) struct FileTokenSummary {
     pub(crate) has_msrv_attr_ident: bool,
     pub(crate) has_named_use_alias: bool,
     pub(crate) has_scope_type_alias: bool,
+    pub(crate) has_cross_module_ref: bool,
     pub(crate) string_token_ranges: Vec<TextRange>,
     pub(crate) fenced_doc_spans: Vec<(u32, u32)>,
 }
@@ -1220,6 +1264,7 @@ impl FileTokenSummary {
             has_msrv_attr_ident: g.has_msrv_attr_ident,
             has_named_use_alias: g.has_named_use_alias,
             has_scope_type_alias: g.has_scope_type_alias,
+            has_cross_module_ref: g.has_cross_module_ref,
             string_token_ranges: g.string_token_ranges,
             fenced_doc_spans: g.fenced_doc_spans,
         }
@@ -1231,7 +1276,8 @@ impl FileTokenSummary {
             self.has_named_use_alias
         } else {
             self.has_named_use_alias
-                || (self.has_token_kind(SyntaxKind::USE_KW)
+                || ((self.has_token_kind(SyntaxKind::USE_KW)
+                    || self.has_token_kind(SyntaxKind::EXTERN_KW))
                     && self.has_token_kind(SyntaxKind::AS_KW))
         }
     }
@@ -1242,6 +1288,25 @@ impl FileTokenSummary {
             self.has_named_use_alias || self.has_scope_type_alias
         } else {
             self.has_use_alias(false) || self.has_token_kind(SyntaxKind::TYPE_KW)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn may_reference_external_module(
+        &self,
+        edition: RustEdition,
+        prune_by_node_kinds: bool,
+    ) -> bool {
+        let ed2015_ref = edition == RustEdition::Edition2015
+            && (self.has_token_kind(SyntaxKind::USE_KW) || self.has_token_kind(SyntaxKind::COLON2));
+        if prune_by_node_kinds {
+            self.has_cross_module_ref || ed2015_ref
+        } else {
+            self.has_cross_module_ref
+                || ed2015_ref
+                || self.has_token_kind(SyntaxKind::SUPER_KW)
+                || self.has_token_kind(SyntaxKind::CRATE_KW)
+                || self.has_token_kind(SyntaxKind::MOD_KW)
         }
     }
 
@@ -1269,22 +1334,30 @@ impl FileTokenSummary {
     }
 
     #[inline]
-    pub(crate) fn passes_compiled_filter(
+    pub(crate) fn passes_compiled_filter_bits(
         &self,
         filter: &CompiledDetectorFilter,
+        ident_bits: &[u64; 8],
         target_kind: TargetKind,
     ) -> bool {
-        filter.passes_bits(&self.token_kinds, &self.ident_bits, target_kind)
+        filter.passes_bits(&self.token_kinds, ident_bits, target_kind)
     }
 
     #[inline]
-    pub(crate) fn passes_rule_spec(
+    pub(crate) fn passes_rule_spec_with_aliases(
         &self,
-        spec: &'static crate::rules::RuleSpec,
+        spec: &'static RuleSpec,
         target_kind: TargetKind,
+        ext_aliases: ExternalAliasSummary,
     ) -> bool {
         let cf = compiled_detector_filter(spec);
-        self.passes_compiled_filter(&cf, target_kind)
+        let (allows_use, allows_type) = rule_external_alias_filter_mode(spec);
+        if allows_use {
+            let bits = ext_aliases.effective_ident_bits(&self.ident_bits, allows_type);
+            self.passes_compiled_filter_bits(&cf, &bits, target_kind)
+        } else {
+            self.passes_compiled_filter_bits(&cf, &self.ident_bits, target_kind)
+        }
     }
 
     pub(crate) fn string_literal_disk_ranges(&self, bom: Utf8BomText<'_>) -> Vec<Range<usize>> {
@@ -1293,6 +1366,18 @@ impl FileTokenSummary {
             .map(|tr| bom.to_disk_range(usize::from(tr.start())..usize::from(tr.end())))
             .collect()
     }
+}
+
+#[inline]
+fn rule_external_alias_filter_mode(spec: &RuleSpec) -> (bool, bool) {
+    let allows_use = spec.dispatch.widen_on_use_alias
+        || matches!(spec.dispatch.deps, DepGate::MacroDepOrIdent { .. });
+    let allows_type = spec.dispatch.widen_on_use_alias
+        && spec
+            .root_kinds
+            .iter()
+            .any(|&rk| matches!(rk, SyntaxKind::PATH_TYPE | SyntaxKind::STATIC));
+    (allows_use, allows_type)
 }
 
 /// Returns `true` when `range` lies completely within one of the sorted, non-overlapping `spans`.
@@ -1452,13 +1537,25 @@ impl<'a> DispatchTable<'a> {
         active_rules: &[&'a CompiledRule],
         off_rules: &[&'a CompiledRule],
         file_ctx: &FileContext,
-        edition: RustEdition,
-        target_kind: TargetKind,
+        target: DispatchTarget,
         summary: &FileTokenSummary,
-        prune_by_node_kinds: bool,
+        external_aliases: ExternalAliasSummary,
     ) -> Self {
-        let has_use_alias = summary.has_use_alias(prune_by_node_kinds);
-        let has_type_or_use_alias = summary.has_type_or_use_alias(prune_by_node_kinds);
+        let DispatchTarget {
+            edition,
+            target_kind,
+            prune_by_node_kinds,
+        } = target;
+        let has_local_use_alias = summary.has_use_alias(prune_by_node_kinds);
+        let has_local_type_or_use_alias = summary.has_type_or_use_alias(prune_by_node_kinds);
+        let ext_aliases = if summary.may_reference_external_module(edition, prune_by_node_kinds) {
+            external_aliases
+        } else {
+            ExternalAliasSummary::NONE
+        };
+        let ext_use_ident_bits = ext_aliases.effective_ident_bits(&summary.ident_bits, false);
+        let ext_type_or_use_ident_bits =
+            ext_aliases.effective_ident_bits(&summary.ident_bits, true);
 
         let mut generic_passed: Vec<(DispatchEntry<'a>, SyntaxKind)> = Vec::new();
         let mut kind_masks = [0u8; DISPATCH_KIND_SLOTS];
@@ -1482,7 +1579,15 @@ impl<'a> DispatchTable<'a> {
                 return;
             }
             let filter = compiled_detector_filter(rule.spec);
-            if !summary.passes_compiled_filter(&filter, target_kind) {
+            let (allows_ext_use, allows_ext_type) = rule_external_alias_filter_mode(rule.spec);
+            let ident_bits = if allows_ext_type {
+                &ext_type_or_use_ident_bits
+            } else if allows_ext_use {
+                &ext_use_ident_bits
+            } else {
+                &summary.ident_bits
+            };
+            if !summary.passes_compiled_filter_bits(&filter, ident_bits, target_kind) {
                 return;
             }
             let hints = rule.spec.dispatch;
@@ -1501,7 +1606,21 @@ impl<'a> DispatchTable<'a> {
                 {
                     continue;
                 }
-                if !hints.eligible_for_file_with(rk, file_ctx, |id| summary.has_filter_ident(id)) {
+                let kind_allows_use_alias = hints.widen_on_use_alias
+                    && matches!(
+                        rk,
+                        SyntaxKind::CALL_EXPR
+                            | SyntaxKind::MACRO_CALL
+                            | SyntaxKind::PATH_TYPE
+                            | SyntaxKind::STATIC
+                    );
+                let kind_allows_type_alias = hints.widen_on_use_alias
+                    && matches!(rk, SyntaxKind::PATH_TYPE | SyntaxKind::STATIC);
+                if !hints.eligible_for_file_with(rk, file_ctx, |id| {
+                    summary.has_filter_ident(id)
+                        || (kind_allows_use_alias && ext_aliases.may_alias_use_ident(id))
+                        || (kind_allows_type_alias && ext_aliases.may_alias_type_ident(id))
+                }) {
                     continue;
                 }
                 match rk {
@@ -1521,7 +1640,11 @@ impl<'a> DispatchTable<'a> {
                             hints.call_names.is_empty() && hints.bare_call_names.is_empty();
                         let widen = hints.widen_on_use_alias
                             && !hints.bare_call_names.is_empty()
-                            && has_use_alias;
+                            && (has_local_use_alias
+                                || hints
+                                    .bare_call_names
+                                    .iter()
+                                    .any(|&name| ext_aliases.may_alias_use_ident(name)));
                         if no_names || widen {
                             call_wildcard.push(entry);
                         } else {
@@ -1537,11 +1660,16 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::MACRO_CALL => {
+                        let macro_has_alias = has_local_use_alias
+                            || hints
+                                .macros
+                                .iter()
+                                .any(|md| ext_aliases.may_alias_use_ident(md.name));
                         if hints.macros.is_empty()
                             || hints
                                 .deps
-                                .widens_macro_dispatch_for_file(file_ctx, has_use_alias)
-                            || (hints.widen_on_use_alias && has_use_alias)
+                                .widens_macro_dispatch_for_file(file_ctx, macro_has_alias)
+                            || (hints.widen_on_use_alias && macro_has_alias)
                         {
                             macro_wildcard.push(entry);
                         } else {
@@ -1558,8 +1686,11 @@ impl<'a> DispatchTable<'a> {
                 if idx < DISPATCH_KIND_SLOTS {
                     let entry_mask = if rk == SyntaxKind::PATH_TYPE
                         && hints.widen_on_use_alias
-                        && has_type_or_use_alias
-                    {
+                        && (has_local_type_or_use_alias
+                            || hints.path_type_matches_alias(
+                                |id| ext_aliases.may_alias_type_or_use_ident(id),
+                                ext_aliases.has_any_type_or_use_alias(),
+                            )) {
                         green_masks::WILDCARD
                     } else {
                         hints.kind_mask_for(rk)

@@ -79,14 +79,28 @@ pub(crate) fn filter_ident_table() -> &'static CompiledIdentTable {
                     DepGate::PerKindAny(conds) => conds,
                     _ => &[],
                 };
+                let alias_calls: &[&'static str] = if spec.dispatch.widen_on_use_alias {
+                    spec.dispatch.bare_call_names
+                } else {
+                    &[]
+                };
+                let alias_macros: &[MacroDispatch] = if spec.dispatch.widen_on_use_alias
+                    || matches!(spec.dispatch.deps, DepGate::MacroDepOrIdent { .. })
+                {
+                    spec.dispatch.macros
+                } else {
+                    &[]
+                };
                 spec.filter
                     .required_all_idents
                     .iter()
                     .chain(spec.filter.required_any_ident.iter())
                     .chain(per_kind_idents.iter().flat_map(|c| c.any_ident.iter()))
+                    .chain(alias_calls.iter())
                     .copied()
+                    .chain(alias_macros.iter().map(|m| m.name))
             })
-            .chain(std::iter::once("matches"));
+            .chain(["matches", "Lazy", "OnceCell", "OnceLock"]);
         CompiledIdentTable::build(filter_idents, &["rustversion", "msrv"])
     })
 }
@@ -625,6 +639,31 @@ impl DispatchHints {
             }
         }
         single.map_or(&[], KindGate::extra_required_node_kinds)
+    }
+
+    /// Returns `true` when any `KindGate::PathType` target leaf ident declared on `self` matches
+    /// `has_ident_alias` (failing open to `has_any_alias` if an unmapped `PATH_TYPE` mask bit is present).
+    #[inline]
+    pub(crate) fn path_type_matches_alias(
+        &self,
+        has_ident_alias: impl Fn(&str) -> bool,
+        has_any_alias: bool,
+    ) -> bool {
+        let mut mask = 0u8;
+        for &gate in self.kind_gates {
+            if let KindGate::PathType(m) = gate {
+                mask |= m;
+            }
+        }
+        if mask == 0 {
+            return false;
+        }
+        let known = green_masks::PATH_TYPE_ONCE_CELL_LAZY | green_masks::PATH_TYPE_ONCE_CELL;
+        if (mask & !known) != 0 {
+            return has_any_alias;
+        }
+        ((mask & green_masks::PATH_TYPE_ONCE_CELL_LAZY) != 0 && has_ident_alias("Lazy"))
+            || ((mask & green_masks::PATH_TYPE_ONCE_CELL) != 0 && has_ident_alias("OnceCell"))
     }
 }
 

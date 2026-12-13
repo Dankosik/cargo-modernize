@@ -510,6 +510,7 @@ impl<'a> LexedSource<'a> {
             has_msrv_attr_ident: false,
             has_named_use_alias: false,
             has_scope_type_alias: false,
+            has_cross_module_ref: false,
             string_token_ranges: Vec::new(),
             fenced_doc_spans: Vec::new(),
         };
@@ -597,8 +598,12 @@ impl<'a> LexedSource<'a> {
             let idx = k as usize;
             idx >= 512 || (summary.token_kinds[idx / 64] & (1u64 << (idx % 64))) != 0
         };
-        summary.has_named_use_alias = has_tk(SyntaxKind::USE_KW) && has_tk(SyntaxKind::AS_KW);
+        summary.has_named_use_alias = (has_tk(SyntaxKind::USE_KW) || has_tk(SyntaxKind::EXTERN_KW))
+            && has_tk(SyntaxKind::AS_KW);
         summary.has_scope_type_alias = has_tk(SyntaxKind::TYPE_KW);
+        summary.has_cross_module_ref = has_tk(SyntaxKind::SUPER_KW)
+            || has_tk(SyntaxKind::CRATE_KW)
+            || has_tk(SyntaxKind::MOD_KW);
 
         summary
     }
@@ -757,6 +762,7 @@ impl<'a> LexedSource<'a> {
             has_msrv_attr_ident: false,
             has_named_use_alias: false,
             has_scope_type_alias: false,
+            has_cross_module_ref: false,
             string_token_ranges: Vec::new(),
             fenced_doc_spans: Vec::new(),
         };
@@ -813,6 +819,8 @@ impl<'a> LexedSource<'a> {
         let mut sink = SummaryScanSink {
             summary: &mut summary,
             stack: SmallStack::new(),
+            visibility_depth: 0,
+            token_tree_depth: 0,
             parser_errors: 0,
             saw_float_split: false,
         };
@@ -907,6 +915,8 @@ impl DocSpanTracker {
 struct SummaryScanSink<'a> {
     summary: &'a mut GreenTokenSummaryData,
     stack: SmallStack<SyntaxKind, 128>,
+    visibility_depth: usize,
+    token_tree_depth: usize,
     parser_errors: usize,
     saw_float_split: bool,
 }
@@ -916,17 +926,25 @@ impl SummaryScanSink<'_> {
     fn record_enter(&mut self, kind: SyntaxKind) -> bool {
         set_kind_bit(&mut self.summary.node_kinds, kind);
         match kind {
-            SyntaxKind::TOKEN_TREE
+            SyntaxKind::VISIBILITY => {
+                self.visibility_depth += 1;
+            }
+            SyntaxKind::TOKEN_TREE => {
+                self.token_tree_depth += 1;
                 if self
                     .stack
                     .last()
-                    .is_some_and(|&pk| pk == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(pk)) =>
-            {
-                self.summary.has_macro_or_attr_tt = true;
+                    .is_some_and(|&pk| pk == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(pk))
+                {
+                    self.summary.has_macro_or_attr_tt = true;
+                }
             }
             SyntaxKind::NAME
                 if self.stack.last() == Some(&SyntaxKind::RENAME)
-                    && self.stack.second_last() == Some(&SyntaxKind::USE_TREE) =>
+                    && matches!(
+                        self.stack.second_last(),
+                        Some(SyntaxKind::USE_TREE | SyntaxKind::EXTERN_CRATE)
+                    ) =>
             {
                 self.summary.has_named_use_alias = true;
             }
@@ -937,6 +955,17 @@ impl SummaryScanSink<'_> {
         }
         self.stack.push(kind);
         true
+    }
+
+    #[inline]
+    fn pop_node(&mut self) {
+        if let Some(popped) = self.stack.pop() {
+            if popped == SyntaxKind::VISIBILITY {
+                self.visibility_depth = self.visibility_depth.saturating_sub(1);
+            } else if popped == SyntaxKind::TOKEN_TREE {
+                self.token_tree_depth = self.token_tree_depth.saturating_sub(1);
+            }
+        }
     }
 }
 
@@ -953,7 +982,7 @@ impl OutputSink for SummaryScanSink<'_> {
 
     #[inline]
     fn exit(&mut self) -> bool {
-        self.stack.pop();
+        self.pop_node();
         true
     }
 
@@ -963,13 +992,28 @@ impl OutputSink for SummaryScanSink<'_> {
         if kind == SyntaxKind::EQ2 {
             set_kind_bit(&mut self.summary.token_kinds, SyntaxKind::EQ);
         }
+        match kind {
+            SyntaxKind::SUPER_KW | SyntaxKind::CRATE_KW
+                if self.stack.last() == Some(&SyntaxKind::NAME_REF)
+                    && self.visibility_depth == 0 =>
+            {
+                self.summary.has_cross_module_ref = true;
+            }
+            SyntaxKind::SEMICOLON if self.stack.last() == Some(&SyntaxKind::MODULE) => {
+                self.summary.has_cross_module_ref = true;
+            }
+            SyntaxKind::MOD_KW if self.token_tree_depth > 0 => {
+                self.summary.has_cross_module_ref = true;
+            }
+            _ => {}
+        }
         true
     }
 
     #[inline]
     fn float_split(&mut self, _ends_in_dot: bool) -> bool {
         self.saw_float_split = true;
-        self.stack.pop();
+        self.pop_node();
         for tk in [
             SyntaxKind::INT_NUMBER,
             SyntaxKind::DOT,
@@ -989,7 +1033,7 @@ impl OutputSink for SummaryScanSink<'_> {
 
     #[inline]
     fn finish_root(&mut self) -> bool {
-        self.stack.pop();
+        self.pop_node();
         true
     }
 }

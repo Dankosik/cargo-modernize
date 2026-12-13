@@ -3,7 +3,8 @@
 
 use super::WorkspaceScanStats;
 use super::lexer::{
-    default_mod_child_candidates, may_contain_mod_or_include, try_fast_extract_mod_edges,
+    default_mod_child_candidates, may_contain_mod_or_include, scan_leaf_file_aliases,
+    try_fast_extract_mod_edges,
 };
 use super::runner::has_generated_marker_in_first_30_lines;
 use crate::context::{EnvTier, TargetKind, compact_attr_tokens, detect_crate_root_env_tier};
@@ -13,7 +14,8 @@ use crate::fragments::{
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
 use crate::panic_util::run_with_silent_catch_unwind;
 use crate::path_util::CanonicalRoot;
-use crate::scope::{ModuleScopeSummary, summarize_source_file_scopes};
+use crate::rules::filter_ident_table;
+use crate::scope::{ExternalAliasSummary, ModuleScopeSummary, summarize_source_file_scopes};
 use crate::syntax_adapter::{
     GreenDecision, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText, ast_utils,
     parse_source_file, parse_string_token_value, strip_raw_ident, walk_green_matching,
@@ -48,11 +50,16 @@ pub(super) struct ParsedDiscoveryFile {
     pub(super) unconditional_root_lints: Vec<String>,
     pub(super) root_inner_attrs: Vec<String>,
     pub(super) precomputed_scope: Option<Arc<ModuleScopeSummary>>,
+    pub(super) alias_summary: ExternalAliasSummary,
     claiming_edge_index: Option<ClaimingEdgeIndex>,
 }
 
 impl ParsedDiscoveryFile {
-    fn non_root_fast(is_generated: bool, mod_edges: Vec<ModEdge>) -> Self {
+    fn non_root_fast(
+        is_generated: bool,
+        mod_edges: Vec<ModEdge>,
+        alias_summary: ExternalAliasSummary,
+    ) -> Self {
         Self {
             is_generated,
             parsed_as_crate_root: false,
@@ -63,6 +70,7 @@ impl ParsedDiscoveryFile {
             unconditional_root_lints: Vec::new(),
             root_inner_attrs: Vec::new(),
             precomputed_scope: None,
+            alias_summary,
             claiming_edge_index: None,
         }
     }
@@ -108,7 +116,7 @@ impl ParsedDiscoveryFile {
 
 pub(super) enum DiscoveryParseOutcome {
     Parsed {
-        file: ParsedDiscoveryFile,
+        file: Box<ParsedDiscoveryFile>,
         did_ast_parse: bool,
     },
     Skipped,
@@ -199,7 +207,7 @@ pub(super) fn get_or_parse_discovery_file_mut<'a>(
                 if did_ast_parse {
                     stats.discovery_rs_files_parsed += 1;
                 }
-                cache.insert(path.to_path_buf(), file);
+                cache.insert(path.to_path_buf(), *file);
             }
             DiscoveryParseOutcome::Panicked {
                 display_path,
@@ -261,7 +269,7 @@ pub(super) fn parse_discovery_file_caught(
         )
     }) {
         Ok((file, did_ast_parse)) => DiscoveryParseOutcome::Parsed {
-            file,
+            file: Box::new(file),
             did_ast_parse,
         },
         Err(reason) => DiscoveryParseOutcome::Panicked {
@@ -282,8 +290,9 @@ fn parse_discovery_file_inner(
 ) -> (ParsedDiscoveryFile, bool) {
     let bom = Utf8BomText::new(raw_text);
     if !is_crate_root && !may_contain_mod_or_include(bom.body) {
+        let alias_summary = scan_leaf_file_aliases(bom.body, filter_ident_table());
         return (
-            ParsedDiscoveryFile::non_root_fast(is_generated, Vec::new()),
+            ParsedDiscoveryFile::non_root_fast(is_generated, Vec::new(), alias_summary),
             false,
         );
     }
@@ -307,7 +316,11 @@ fn parse_discovery_file_inner(
         && is_generated
         && let Some(mod_edges) = try_fast_extract_mod_edges(bom.body, file_dir, &base_mod_dir)
     {
-        return (ParsedDiscoveryFile::non_root_fast(true, mod_edges), false);
+        let alias_summary = scan_leaf_file_aliases(bom.body, filter_ident_table());
+        return (
+            ParsedDiscoveryFile::non_root_fast(true, mod_edges, alias_summary),
+            false,
+        );
     }
 
     let parsed = parse_source_file(bom.body, edition);
@@ -425,6 +438,10 @@ fn parse_discovery_file_inner(
     } else {
         None
     };
+    let alias_summary = precomputed_scope.as_ref().map_or_else(
+        || scan_leaf_file_aliases(bom.body, filter_ident_table()),
+        |s| s.tree_alias_summary,
+    );
 
     (
         ParsedDiscoveryFile {
@@ -437,6 +454,7 @@ fn parse_discovery_file_inner(
             unconditional_root_lints,
             root_inner_attrs,
             precomputed_scope,
+            alias_summary,
             claiming_edge_index: None,
         },
         true,

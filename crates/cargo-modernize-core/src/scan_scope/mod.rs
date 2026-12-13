@@ -536,6 +536,7 @@ pub fn scan_workspace(
     let scope_cache = build_scope_cache(
         std::mem::take(&mut plan.all_known_mod_files),
         std::mem::take(&mut plan.precomputed_scopes),
+        std::mem::take(&mut plan.file_alias_summaries),
         std::mem::take(&mut plan.parent_attachments),
     );
 
@@ -864,6 +865,7 @@ pub(crate) fn attach_single_file_in_workspace(
             let scope_cache = build_scope_cache(
                 plan.all_known_mod_files,
                 plan.precomputed_scopes,
+                plan.file_alias_summaries,
                 plan.parent_attachments,
             );
             return SingleFileAttachment::RustModule {

@@ -4,7 +4,9 @@
 
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8};
 use crate::panic_util::run_with_silent_catch_unwind;
-use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
+use crate::scope::{
+    ExternalAliasSummary, ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes,
+};
 use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -167,11 +169,37 @@ struct EditionScopeKey {
     edition: RustEdition,
 }
 
+/// Input descriptor for seeding one discovered module file into `WorkspaceScopeCache`.
+pub(crate) struct ScopeCacheEntryInput {
+    pub display_path: String,
+    pub disk_path: PathBuf,
+    pub edition: RustEdition,
+    pub precomputed_scope: Option<Arc<ModuleScopeSummary>>,
+    pub alias_summary: Option<ExternalAliasSummary>,
+}
+
+#[derive(Default)]
+struct ComponentAliasState {
+    summary: ExternalAliasSummary,
+    file_count: u32,
+    untracked_count: u32,
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
 struct CachedFileEntry {
     disk_path: PathBuf,
     edition: RustEdition,
     has_parent: bool,
     is_parent_or_root: bool,
+    component_id: usize,
+    is_untracked_alias: bool,
     cell: ScopeCell,
 }
 
@@ -179,6 +207,7 @@ struct CachedFileEntry {
 /// primary-edition `OnceLock` singleflight and panic-retry isolation.
 pub(crate) struct WorkspaceScopeCache {
     files: FxHashMap<String, CachedFileEntry>,
+    components: Vec<ComponentAliasState>,
     secondary_editions: RwLock<FxHashMap<EditionScopeKey, Arc<ScopeCell>>>,
     parents: FxHashMap<String, Vec<ParentAttachment>>,
     children: FxHashMap<String, FxHashMap<String, Vec<String>>>,
@@ -190,6 +219,7 @@ pub(crate) struct WorkspaceScopeCache {
 }
 
 impl WorkspaceScopeCache {
+    #[cfg(test)]
     pub(crate) fn with_multi_parents(
         file_entries: impl IntoIterator<
             Item = (
@@ -199,6 +229,24 @@ impl WorkspaceScopeCache {
                 Option<Arc<ModuleScopeSummary>>,
             ),
         >,
+        parents: FxHashMap<String, Vec<ParentAttachment>>,
+    ) -> Self {
+        Self::with_alias_summaries(
+            file_entries.into_iter().map(
+                |(display_path, disk_path, edition, precomputed_scope)| ScopeCacheEntryInput {
+                    display_path,
+                    disk_path,
+                    edition,
+                    alias_summary: precomputed_scope.as_ref().map(|s| s.tree_alias_summary),
+                    precomputed_scope,
+                },
+            ),
+            parents,
+        )
+    }
+
+    pub(crate) fn with_alias_summaries(
+        file_entries: impl IntoIterator<Item = ScopeCacheEntryInput>,
         parents: FxHashMap<String, Vec<ParentAttachment>>,
     ) -> Self {
         Self::with_capacity_limits(
@@ -211,14 +259,7 @@ impl WorkspaceScopeCache {
     }
 
     fn with_capacity_limits(
-        file_entries: impl IntoIterator<
-            Item = (
-                String,
-                PathBuf,
-                RustEdition,
-                Option<Arc<ModuleScopeSummary>>,
-            ),
-        >,
+        file_entries: impl IntoIterator<Item = ScopeCacheEntryInput>,
         parents: FxHashMap<String, Vec<ParentAttachment>>,
         max_retained_scopes: usize,
         max_retained_leaf_scopes: usize,
@@ -244,18 +285,36 @@ impl WorkspaceScopeCache {
         }
 
         let mut files: FxHashMap<String, CachedFileEntry> = FxHashMap::default();
+        let mut entry_aliases: Vec<Option<ExternalAliasSummary>> = Vec::new();
         let mut secondary_editions: FxHashMap<EditionScopeKey, Arc<ScopeCell>> =
             FxHashMap::default();
         let mut retained_scopes = 0usize;
         let mut retained_leaf_scopes = 0usize;
 
-        for (display_path, disk_path, edition, precomputed_scope) in file_entries {
+        for input in file_entries {
+            let ScopeCacheEntryInput {
+                display_path,
+                disk_path,
+                edition,
+                precomputed_scope,
+                alias_summary,
+            } = input;
             let has_parent = parents.get(&display_path).is_some_and(|v| !v.is_empty());
             let is_parent_or_root = !has_parent || parent_files.contains(display_path.as_str());
+            let resolved_alias =
+                alias_summary.or_else(|| precomputed_scope.as_ref().map(|s| s.tree_alias_summary));
             let valid_precomputed =
                 precomputed_scope.filter(|scope| scope.external_parent_key.is_some() == has_parent);
 
             if let Some(existing) = files.get(&display_path) {
+                let slot = existing.component_id;
+                if let Some(acc) = entry_aliases.get_mut(slot) {
+                    match (acc.as_mut(), resolved_alias) {
+                        (Some(existing_alias), Some(extra)) => existing_alias.merge_from(&extra),
+                        (Some(_), None) => *acc = None,
+                        (None, _) => {}
+                    }
+                }
                 if existing.edition == edition {
                     if let Some(scope) = valid_precomputed
                         && retained_scopes < max_retained_scopes
@@ -302,6 +361,8 @@ impl WorkspaceScopeCache {
                     retained_leaf_scopes += 1;
                 }
             }
+            let file_index = entry_aliases.len();
+            entry_aliases.push(resolved_alias);
             files.insert(
                 display_path,
                 CachedFileEntry {
@@ -309,13 +370,58 @@ impl WorkspaceScopeCache {
                     edition,
                     has_parent,
                     is_parent_or_root,
+                    component_id: file_index,
+                    is_untracked_alias: false,
                     cell,
                 },
             );
         }
 
+        let mut uf: Vec<usize> = (0..entry_aliases.len()).collect();
+        for (child_display_path, atts) in &parents {
+            let Some(child_entry) = files.get(child_display_path) else {
+                continue;
+            };
+            let child_idx = child_entry.component_id;
+            for att in atts {
+                if let Some(parent_entry) = files.get(&att.parent_display_path) {
+                    let rc = uf_find(&mut uf, child_idx);
+                    let rp = uf_find(&mut uf, parent_entry.component_id);
+                    if rc != rp {
+                        uf[rc] = rp;
+                    }
+                }
+            }
+        }
+
+        let mut root_to_comp: FxHashMap<usize, usize> = FxHashMap::default();
+        let mut components: Vec<ComponentAliasState> = Vec::new();
+        for entry in files.values_mut() {
+            let idx = entry.component_id;
+            let root = uf_find(&mut uf, idx);
+            let comp_id = *root_to_comp.entry(root).or_insert_with(|| {
+                let id = components.len();
+                components.push(ComponentAliasState::default());
+                id
+            });
+            entry.component_id = comp_id;
+            let comp = &mut components[comp_id];
+            comp.file_count = comp.file_count.saturating_add(1);
+            match entry_aliases.get(idx).copied().flatten() {
+                Some(summary) => {
+                    entry.is_untracked_alias = false;
+                    comp.summary.merge_from(&summary);
+                }
+                None => {
+                    entry.is_untracked_alias = true;
+                    comp.untracked_count = comp.untracked_count.saturating_add(1);
+                }
+            }
+        }
+
         Self {
             files,
+            components,
             secondary_editions: RwLock::new(secondary_editions),
             parents,
             children,
@@ -325,6 +431,43 @@ impl WorkspaceScopeCache {
             max_retained_leaf_scopes,
             max_secondary_edition_cells,
         }
+    }
+
+    /// Returns a conservative `ExternalAliasSummary` covering all external modules reachable
+    /// from `display_path` (its connected module-tree component and any distinct `crate_root_keys`).
+    pub(crate) fn external_alias_summary(
+        &self,
+        display_path: &str,
+        crate_root_keys: &[String],
+    ) -> ExternalAliasSummary {
+        let mut out = ExternalAliasSummary::NONE;
+        let mut self_comp: Option<usize> = None;
+        if let Some(entry) = self.files.get(display_path)
+            && let Some(comp) = self.components.get(entry.component_id)
+        {
+            self_comp = Some(entry.component_id);
+            if comp.file_count > 1 {
+                if comp.untracked_count > u32::from(entry.is_untracked_alias) {
+                    return ExternalAliasSummary::ALL;
+                }
+                out.merge_from(&comp.summary);
+            }
+        }
+        for root_key in crate_root_keys {
+            if root_key == display_path {
+                continue;
+            }
+            if let Some(root_entry) = self.files.get(root_key.as_str())
+                && self_comp != Some(root_entry.component_id)
+                && let Some(comp) = self.components.get(root_entry.component_id)
+            {
+                if comp.untracked_count > 0 {
+                    return ExternalAliasSummary::ALL;
+                }
+                out.merge_from(&comp.summary);
+            }
+        }
+        out
     }
 
     /// Returns `true` when `display_path` is a crate root or parent module whose scope summary
@@ -765,18 +908,25 @@ mod tests {
         let root_path = dir.path().join("lib.rs");
         fs::write(&root_path, "mod a;\nmod b;\nmod c;\n").expect("write lib.rs");
 
-        let mut entries = vec![(
-            "src/lib.rs".to_string(),
-            root_path,
-            RustEdition::Edition2024,
-            None,
-        )];
+        let mut entries = vec![ScopeCacheEntryInput {
+            display_path: "src/lib.rs".to_string(),
+            disk_path: root_path,
+            edition: RustEdition::Edition2024,
+            precomputed_scope: None,
+            alias_summary: None,
+        }];
         let mut parents = FxHashMap::default();
         for name in ["a", "b", "c"] {
             let p = dir.path().join(format!("{name}.rs"));
             fs::write(&p, "use std::time::Duration;\n").expect("write leaf");
             let disp = format!("src/{name}.rs");
-            entries.push((disp.clone(), p, RustEdition::Edition2024, None));
+            entries.push(ScopeCacheEntryInput {
+                display_path: disp.clone(),
+                disk_path: p,
+                edition: RustEdition::Edition2024,
+                precomputed_scope: None,
+                alias_summary: None,
+            });
             parents.insert(
                 disp,
                 vec![ParentAttachment {
@@ -803,6 +953,82 @@ mod tests {
         assert!(
             cache.get_cached_file_scope("src/c.rs").is_none(),
             "leaf load past capacity must be served transiently without retaining in cache"
+        );
+    }
+
+    #[test]
+    fn external_alias_summary_isolates_components_and_fails_open_on_untracked_peers() {
+        let mut crate_a_alias = ExternalAliasSummary::NONE;
+        crate_a_alias.record_use_ident("is", crate::rules::filter_ident_table());
+
+        let mut parents = FxHashMap::default();
+        parents.insert(
+            "a/src/child.rs".to_string(),
+            vec![ParentAttachment {
+                parent_display_path: "a/src/lib.rs".to_string(),
+                inline_module_chain: Vec::new(),
+                child_mod_name: "child".to_string(),
+            }],
+        );
+        parents.insert(
+            "b/src/child.rs".to_string(),
+            vec![ParentAttachment {
+                parent_display_path: "b/src/lib.rs".to_string(),
+                inline_module_chain: Vec::new(),
+                child_mod_name: "child".to_string(),
+            }],
+        );
+
+        let cache = WorkspaceScopeCache::with_alias_summaries(
+            vec![
+                ScopeCacheEntryInput {
+                    display_path: "a/src/lib.rs".to_string(),
+                    disk_path: PathBuf::from("a/src/lib.rs"),
+                    edition: RustEdition::Edition2024,
+                    precomputed_scope: None,
+                    alias_summary: Some(crate_a_alias),
+                },
+                ScopeCacheEntryInput {
+                    display_path: "a/src/child.rs".to_string(),
+                    disk_path: PathBuf::from("a/src/child.rs"),
+                    edition: RustEdition::Edition2024,
+                    precomputed_scope: None,
+                    alias_summary: None,
+                },
+                ScopeCacheEntryInput {
+                    display_path: "b/src/lib.rs".to_string(),
+                    disk_path: PathBuf::from("b/src/lib.rs"),
+                    edition: RustEdition::Edition2024,
+                    precomputed_scope: None,
+                    alias_summary: Some(ExternalAliasSummary::NONE),
+                },
+                ScopeCacheEntryInput {
+                    display_path: "b/src/child.rs".to_string(),
+                    disk_path: PathBuf::from("b/src/child.rs"),
+                    edition: RustEdition::Edition2024,
+                    precomputed_scope: None,
+                    alias_summary: Some(ExternalAliasSummary::NONE),
+                },
+            ],
+            parents,
+        );
+
+        let a_child = cache.external_alias_summary("a/src/child.rs", &["a/src/lib.rs".to_string()]);
+        assert!(a_child.may_alias_use_ident("is"));
+        assert!(!a_child.may_alias_use_ident("assert_matches"));
+
+        let a_lib = cache.external_alias_summary("a/src/lib.rs", &["a/src/lib.rs".to_string()]);
+        assert_eq!(
+            a_lib,
+            ExternalAliasSummary::ALL,
+            "peer a/src/child.rs is untracked so a/src/lib.rs must fail open"
+        );
+
+        let b_child = cache.external_alias_summary("b/src/child.rs", &["b/src/lib.rs".to_string()]);
+        assert_eq!(
+            b_child,
+            ExternalAliasSummary::NONE,
+            "disjoint crate B must not inherit aliases from crate A"
         );
     }
 }

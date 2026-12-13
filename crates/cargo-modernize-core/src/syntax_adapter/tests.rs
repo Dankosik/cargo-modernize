@@ -714,31 +714,64 @@ fn f() {
 "#;
     let parsed = parse_source_file(src, RustEdition::Edition2024);
     let names = collect_static_names_green(&parsed.root);
-    assert!(names.iter().any(|s| s == "TOP"), "names={names:?}");
-    assert!(names.iter().any(|s| s == "RAW_STAT"), "names={names:?}");
-    assert!(names.iter().any(|s| s == "INNER"), "names={names:?}");
-    assert!(!names.iter().any(|s| s == "NOT_STATIC"), "names={names:?}");
-    assert!(!names.iter().any(|s| s == "IN_MACRO"), "names={names:?}");
+    assert_eq!(names.as_ref(), &["INNER", "RAW_STAT", "TOP"]);
 }
 
 #[test]
 fn summary_tracks_named_use_aliases_and_scope_type_aliases_precisely() {
     let lookup = crate::ident_table::CompiledIdentTable::build(["Lazy"], &[]);
     let cases = [
-        ("use std::future::Future as _;\n", false, false),
-        ("extern crate foo as bar;\n", false, false),
-        ("impl Future for S { type Output = (); }\n", false, false),
-        ("trait Tr { type Assoc; }\n", false, false),
-        ("use once_cell::sync::Lazy as MyLazy;\n", true, false),
-        ("use once_cell::sync::{self, Lazy as L};\n", true, false),
-        ("type MyLazy<T> = once_cell::sync::Lazy<T>;\n", false, true),
+        ("use std::future::Future as _;\n", false, false, false),
+        ("extern crate foo as _;\n", false, false, false),
+        ("extern crate foo as bar;\n", true, false, false),
+        (
+            "pub(crate) fn f() {}\npub(super) fn g() {}\nmod inner { pub fn h() {} }\n",
+            false,
+            false,
+            false,
+        ),
+        (
+            "impl Future for S { type Output = (); }\n",
+            false,
+            false,
+            false,
+        ),
+        ("trait Tr { type Assoc; }\n", false, false, false),
+        ("use once_cell::sync::Lazy as MyLazy;\n", true, false, false),
+        (
+            "use once_cell::sync::{self, Lazy as L};\n",
+            true,
+            false,
+            false,
+        ),
+        (
+            "type MyLazy<T> = once_cell::sync::Lazy<T>;\n",
+            false,
+            true,
+            false,
+        ),
         (
             "fn f() { type LocalAlias = once_cell::sync::Lazy<u32>; }\n",
             false,
             true,
+            false,
+        ),
+        ("use super::my_am;\n", false, false, true),
+        (
+            "pub fn f() { crate::helpers::is_tty(); }\n",
+            false,
+            false,
+            true,
+        ),
+        ("mod helpers;\n", false, false, true),
+        (
+            "cfg_if! { if #[cfg(unix)] { mod helpers; } }\n",
+            false,
+            false,
+            true,
         ),
     ];
-    for (src, expect_use_alias, expect_type_alias) in cases {
+    for (src, expect_use_alias, expect_type_alias, expect_cross_mod) in cases {
         let (parsed_fused, sum_fused) =
             parse_source_file_with_summary(src, RustEdition::Edition2024, false, &lookup);
         let (_lazy, sum_lazy) =
@@ -756,6 +789,10 @@ fn summary_tracks_named_use_aliases_and_scope_type_aliases_precisely() {
             assert_eq!(
                 sum.has_scope_type_alias, expect_type_alias,
                 "{label} has_scope_type_alias mismatch for {src:?}"
+            );
+            assert_eq!(
+                sum.has_cross_module_ref, expect_cross_mod,
+                "{label} has_cross_module_ref mismatch for {src:?}"
             );
         }
     }

@@ -101,6 +101,7 @@ fn test_fn() {
             has_opaque_item_macro: false,
         }),
         inline_children: FxHashMap::default(),
+        tree_alias_summary: ExternalAliasSummary::NONE,
     });
     map.insert("cycle_a".to_string(), vec![cyclic]);
 

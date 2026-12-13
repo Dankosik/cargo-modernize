@@ -1,8 +1,8 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
 use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, RuleCtx,
-    RuleSpec, pat_introduces_ident,
+    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, RuleCtx, RuleSpec,
+    pat_introduces_ident,
 };
 use crate::context::TargetKind;
 use crate::preds::Tri;
@@ -868,18 +868,6 @@ const PIN_MACRO: RuleSpec = RuleSpec {
     filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
     dispatch: DispatchHints {
         macros: &[MacroDispatch::any("pin_mut"), MacroDispatch::any("pin")],
-        deps: DepGate::PerKindAny(&[
-            KindGateCond {
-                kind: SyntaxKind::MACRO_CALL,
-                any_dep: &["tokio"],
-                any_ident: &["pin"],
-            },
-            KindGateCond {
-                kind: SyntaxKind::MACRO_CALL,
-                any_dep: &["futures", "futures-util", "pin-utils"],
-                any_ident: &["pin_mut"],
-            },
-        ]),
         widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },

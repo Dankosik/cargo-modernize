@@ -65,6 +65,33 @@ fn filter_ident_table_fits_in_bitset_and_method_call_dispatch_covers_specs() {
                 );
             }
         }
+        if spec.dispatch.widen_on_use_alias
+            || matches!(spec.dispatch.deps, DepGate::MacroDepOrIdent { .. })
+        {
+            for &name in spec.dispatch.bare_call_names {
+                assert!(
+                    tbl.get(name).is_some(),
+                    "alias-widenable bare_call_name `{name}` on `{}` must be in filter_ident_table",
+                    spec.id
+                );
+            }
+            for md in spec.dispatch.macros {
+                assert!(
+                    tbl.get(md.name).is_some(),
+                    "alias-widenable macro `{}` on `{}` must be in filter_ident_table",
+                    md.name,
+                    spec.id
+                );
+            }
+            if spec.root_kinds.contains(&SyntaxKind::PATH_TYPE) {
+                assert!(
+                    spec.dispatch
+                        .path_type_matches_alias(|id| tbl.get(id).is_some(), false),
+                    "alias-widenable PATH_TYPE rule `{}` must map to mapped target idents",
+                    spec.id
+                );
+            }
+        }
     }
     assert!(method_call_names_for_rule("unknown-future-rule").is_empty());
     assert_eq!(method_call_names_for_rule("vec-from-fn"), vec!["collect"]);

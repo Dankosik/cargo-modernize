@@ -11,8 +11,8 @@ use crate::engine::admission::{
     admit_finding_post_scan, admit_rule_config,
 };
 use crate::engine::{
-    LineTraceInput, ScanFileOptions, parse_file_once, range_in_sorted_spans, scan_parsed_file_dual,
-    trace_rule_rejects_on_line,
+    LineTraceInput, ScanFileOptions, ScopeScanEnv, parse_file_once, range_in_sorted_spans,
+    scan_parsed_file_dual, trace_rule_rejects_on_line,
 };
 use crate::filters::{
     FileInlineKeeps, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
@@ -29,7 +29,7 @@ use crate::scan_scope::{
     RuleTrack, SingleFileAttachment, attach_single_file_in_workspace,
     has_generated_marker_in_first_30_lines,
 };
-use crate::scope::ParentScopeLoader;
+use crate::scope::{ExternalAliasSummary, ParentScopeLoader};
 use crate::syntax_adapter::{
     LineIndex, NodeOrToken, RustEdition, SyntaxNode, TextRange, Utf8BomText,
 };
@@ -1145,6 +1145,15 @@ fn trace_ast_rule_why(
         Some(sc) => sc.as_ref(),
         None => &(),
     };
+    let external_aliases = scope_cache_holder
+        .as_ref()
+        .map_or(ExternalAliasSummary::NONE, |sc| {
+            sc.external_alias_summary(&file_ctx.display_path, &file_ctx.crate_root_keys)
+        });
+    let scope_env = ScopeScanEnv {
+        parent_loader,
+        external_aliases,
+    };
 
     let _ = writeln!(
         out,
@@ -1205,7 +1214,7 @@ fn trace_ast_rule_why(
         &file_ctx,
         &[rule],
         &[],
-        parent_loader,
+        scope_env,
         ScanFileOptions::default(),
     );
 
@@ -1265,7 +1274,7 @@ fn trace_ast_rule_why(
             &file_ctx,
             &active_rules,
             &[],
-            parent_loader,
+            scope_env,
             ScanFileOptions::default(),
         );
         let survived_pos = full_scan
@@ -1435,10 +1444,19 @@ fn trace_ast_rule_why(
             }
         }
 
-        if !parsed_input
+        let effective_ext_aliases = if parsed_input
             .summary
-            .passes_rule_spec(rule.spec, file_ctx.target_kind)
+            .may_reference_external_module(file_ctx.edition, true)
         {
+            scope_env.external_aliases
+        } else {
+            ExternalAliasSummary::NONE
+        };
+        if !parsed_input.summary.passes_rule_spec_with_aliases(
+            rule.spec,
+            file_ctx.target_kind,
+            effective_ext_aliases,
+        ) {
             let mut missing = Vec::new();
             for &id in rule.spec.filter.required_all_idents {
                 if !parsed_input.summary.has_filter_ident(id) {

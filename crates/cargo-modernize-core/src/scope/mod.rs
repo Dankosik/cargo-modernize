@@ -16,8 +16,10 @@ pub(crate) use root_crate::{
 };
 
 use crate::context::EnvTier;
+use crate::ident_table::CompiledIdentTable;
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
+use crate::rules::filter_ident_table;
 use crate::syntax_adapter::{
     RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, ast_utils, non_noise_tokens, strip_raw_ident,
 };
@@ -71,6 +73,166 @@ pub struct ScopeBody {
     pub(crate) has_opaque_item_macro: bool,
 }
 
+/// Compact, `Copy` summary of renamed `use`/`extern crate` targets and `type` alias RHS targets
+/// that external modules may expose to a scanned file via `ParentScopeLoader`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ExternalAliasSummary {
+    use_alias_idents: [u64; 8],
+    type_alias_idents: [u64; 8],
+    any_unmapped_use_alias: bool,
+    any_unmapped_type_alias: bool,
+    untracked_use_alias: bool,
+    untracked_type_alias: bool,
+}
+
+impl ExternalAliasSummary {
+    pub(crate) const NONE: Self = Self {
+        use_alias_idents: [0u64; 8],
+        type_alias_idents: [0u64; 8],
+        any_unmapped_use_alias: false,
+        any_unmapped_type_alias: false,
+        untracked_use_alias: false,
+        untracked_type_alias: false,
+    };
+
+    pub(crate) const ALL: Self = Self {
+        use_alias_idents: [0u64; 8],
+        type_alias_idents: [0u64; 8],
+        any_unmapped_use_alias: true,
+        any_unmapped_type_alias: true,
+        untracked_use_alias: true,
+        untracked_type_alias: true,
+    };
+
+    #[inline]
+    pub(crate) fn record_use_ident(&mut self, ident: &str, table: &CompiledIdentTable) {
+        match table.get(ident) {
+            Some(bit) => {
+                let b = bit as usize;
+                if b < 512 {
+                    self.use_alias_idents[b / 64] |= 1u64 << (b % 64);
+                } else {
+                    self.any_unmapped_use_alias = true;
+                }
+            }
+            None => {
+                self.any_unmapped_use_alias = true;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_type_ident(&mut self, ident: &str, table: &CompiledIdentTable) {
+        match table.get(ident) {
+            Some(bit) => {
+                let b = bit as usize;
+                if b < 512 {
+                    self.type_alias_idents[b / 64] |= 1u64 << (b % 64);
+                } else {
+                    self.any_unmapped_type_alias = true;
+                }
+            }
+            None => {
+                self.any_unmapped_type_alias = true;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn merge_use_bits(&mut self, bits: &[u64; 8], any_unmapped: bool) {
+        for (dst, &src) in self.use_alias_idents.iter_mut().zip(bits.iter()) {
+            *dst |= src;
+        }
+        self.any_unmapped_use_alias |= any_unmapped;
+    }
+
+    #[inline]
+    pub(crate) fn merge_from(&mut self, other: &Self) {
+        for (dst, &src) in self
+            .use_alias_idents
+            .iter_mut()
+            .zip(other.use_alias_idents.iter())
+        {
+            *dst |= src;
+        }
+        for (dst, &src) in self
+            .type_alias_idents
+            .iter_mut()
+            .zip(other.type_alias_idents.iter())
+        {
+            *dst |= src;
+        }
+        self.any_unmapped_use_alias |= other.any_unmapped_use_alias;
+        self.any_unmapped_type_alias |= other.any_unmapped_type_alias;
+        self.untracked_use_alias |= other.untracked_use_alias;
+        self.untracked_type_alias |= other.untracked_type_alias;
+    }
+
+    #[inline]
+    pub(crate) fn may_alias_use_ident(&self, ident: &str) -> bool {
+        if self.untracked_use_alias {
+            return true;
+        }
+        match filter_ident_table().get(ident) {
+            Some(bit) => {
+                let b = bit as usize;
+                b >= 512 || (self.use_alias_idents[b / 64] & (1u64 << (b % 64))) != 0
+            }
+            None => self.any_unmapped_use_alias,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn may_alias_type_ident(&self, ident: &str) -> bool {
+        if self.untracked_type_alias {
+            return true;
+        }
+        match filter_ident_table().get(ident) {
+            Some(bit) => {
+                let b = bit as usize;
+                b >= 512 || (self.type_alias_idents[b / 64] & (1u64 << (b % 64))) != 0
+            }
+            None => self.any_unmapped_type_alias,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn may_alias_type_or_use_ident(&self, ident: &str) -> bool {
+        self.may_alias_use_ident(ident) || self.may_alias_type_ident(ident)
+    }
+
+    #[inline]
+    pub(crate) fn effective_ident_bits(
+        &self,
+        local_bits: &[u64; 8],
+        include_type: bool,
+    ) -> [u64; 8] {
+        if self.untracked_use_alias || (include_type && self.untracked_type_alias) {
+            return [u64::MAX; 8];
+        }
+        let mut out = *local_bits;
+        for (dst, &src) in out.iter_mut().zip(self.use_alias_idents.iter()) {
+            *dst |= src;
+        }
+        if include_type {
+            for (dst, &src) in out.iter_mut().zip(self.type_alias_idents.iter()) {
+                *dst |= src;
+            }
+        }
+        out
+    }
+
+    #[inline]
+    pub(crate) fn has_any_type_or_use_alias(&self) -> bool {
+        self.untracked_use_alias
+            || self.untracked_type_alias
+            || self.any_unmapped_use_alias
+            || self.any_unmapped_type_alias
+            || self.use_alias_idents.iter().any(|&w| w != 0)
+            || self.type_alias_idents.iter().any(|&w| w != 0)
+    }
+}
+
 /// Compact, `Send + Sync` summary of item/import declarations in a module or block scope.
 /// Replaces passing `!Send` `SyntaxNode` across worker threads.
 #[derive(Debug, Clone)]
@@ -78,6 +240,8 @@ pub struct ModuleScopeSummary {
     pub(crate) body: Arc<ScopeBody>,
     /// Child inline modules declared with `{ ... }` inside this scope: `mod_name -> summary`.
     pub(crate) inline_children: FxHashMap<String, Arc<ModuleScopeSummary>>,
+    /// Union of renamed `use`/`extern crate` and `type` aliases across this scope and its inline children.
+    pub(crate) tree_alias_summary: ExternalAliasSummary,
 }
 
 impl Deref for ModuleScopeSummary {
@@ -298,16 +462,22 @@ pub(super) fn build_scope_summary_recursive(
         has_no_implicit_prelude,
         has_opaque_item_macro: raw.has_opaque_item_macro,
     });
+    let mut tree_alias_summary = raw.alias_summary;
     if raw.inline_mods.is_empty() || depth >= MAX_INLINE_MOD_DEPTH {
+        if !raw.inline_mods.is_empty() {
+            tree_alias_summary.merge_from(&ExternalAliasSummary::ALL);
+        }
         return Arc::new(ModuleScopeSummary {
             body,
             inline_children: FxHashMap::default(),
+            tree_alias_summary,
         });
     }
 
     let base_arc = Arc::new(ModuleScopeSummary {
         body: Arc::clone(&body),
         inline_children: FxHashMap::default(),
+        tree_alias_summary,
     });
 
     let mut inline_children = FxHashMap::default();
@@ -326,12 +496,14 @@ pub(super) fn build_scope_summary_recursive(
             no_implicit_prelude,
             depth + 1,
         );
+        tree_alias_summary.merge_from(&child_summary.tree_alias_summary);
         inline_children.insert(name, child_summary);
     }
 
     Arc::new(ModuleScopeSummary {
         body,
         inline_children,
+        tree_alias_summary,
     })
 }
 
@@ -358,6 +530,7 @@ struct RawScannedScope {
     out_of_line_mods: FxHashSet<String>,
     has_no_implicit_prelude: bool,
     has_opaque_item_macro: bool,
+    alias_summary: ExternalAliasSummary,
 }
 
 #[derive(Default)]
@@ -373,6 +546,7 @@ struct ScopeCollector {
     has_no_implicit_prelude: bool,
     has_opaque_item_macro: bool,
     known_bare_macro_calls: Vec<&'static str>,
+    alias_summary: ExternalAliasSummary,
 }
 
 impl ScopeCollector {
@@ -448,6 +622,13 @@ impl ScopeCollector {
                 && vis != "_"
                 && !full.is_empty()
             {
+                if rename.is_some()
+                    && let Some(&orig_leaf) = full.last()
+                    && orig_leaf != vis
+                {
+                    self.alias_summary
+                        .record_use_ident(orig_leaf, filter_ident_table());
+                }
                 self.per_name
                     .entry(vis.to_string())
                     .or_default()
@@ -498,8 +679,13 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                     .and_then(|n| n.first_token())
                     .map(|t| strip_raw_ident(t.text()).to_string())
                 {
-                    let visible = extract_rename(&item).unwrap_or_else(|| orig.clone());
+                    let rename = extract_rename(&item);
+                    let visible = rename.unwrap_or_else(|| orig.clone());
                     if visible != "_" {
+                        if visible != orig {
+                            col.alias_summary
+                                .record_use_ident(&orig, filter_ident_table());
+                        }
                         col.per_name
                             .entry(visible)
                             .or_default()
@@ -548,6 +734,10 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
                         .find(|c| c.kind() == SyntaxKind::PATH_TYPE)
                         .and_then(|pt| extract_path_segments(&pt))
                         .map_or(ScopeBinding::LocalDef, |(_lc, segs)| {
+                            if let Some(rhs_leaf) = segs.last() {
+                                col.alias_summary
+                                    .record_type_ident(rhs_leaf, filter_ident_table());
+                            }
                             ScopeBinding::TypeAlias(segs)
                         });
                     col.per_name.entry(name).or_default().push(ScopeCandidate {
@@ -634,6 +824,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         out_of_line_mods: col.out_of_line_mods,
         has_no_implicit_prelude: col.has_no_implicit_prelude,
         has_opaque_item_macro: col.has_opaque_item_macro,
+        alias_summary: col.alias_summary,
     }
 }
 

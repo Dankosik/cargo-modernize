@@ -20,7 +20,7 @@ use crate::context::{FileContext, TargetKind};
 use crate::fs_util::{MAX_FILE_BYTES, read_bounded_bytes};
 use crate::inventory::RustMinorVersion;
 use crate::path_util::{CanonicalRoot, ContainedPath, PathContainmentError};
-use crate::scope::ModuleScopeSummary;
+use crate::scope::{ExternalAliasSummary, ModuleScopeSummary};
 use crate::scope_cache::ParentAttachment;
 use crate::syntax_adapter::RustEdition;
 use crate::text_rules::{CompiledTextRule, is_hard_excluded_from_text_rules};
@@ -96,6 +96,7 @@ pub(super) struct ScanPlan {
     pub(super) all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
     pub(super) parent_attachments: FxHashMap<String, Vec<ParentAttachment>>,
     pub(super) precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>>,
+    pub(super) file_alias_summaries: HashMap<PathBuf, ExternalAliasSummary>,
     pub(super) file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub(super) warnings: Vec<String>,
 }
@@ -195,7 +196,7 @@ fn prefetch_discovery_batch(
                 if did_ast_parse {
                     stats.discovery_rs_files_parsed += 1;
                 }
-                parse_cache.insert(path, file);
+                parse_cache.insert(path, *file);
             }
             DiscoveryParseOutcome::Panicked {
                 display_path,
@@ -1030,10 +1031,12 @@ pub(super) fn plan_workspace_files(
 
     let mut generated_paths: FxHashSet<PathBuf> = FxHashSet::default();
     let mut precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>> = HashMap::new();
+    let mut file_alias_summaries: HashMap<PathBuf, ExternalAliasSummary> = HashMap::new();
     for (p, d) in planner.parse_cache {
         if d.is_generated {
             generated_paths.insert(p.clone());
         }
+        file_alias_summaries.insert(p.clone(), d.alias_summary);
         if let Some(scope) = d.precomputed_scope {
             precomputed_scopes.insert(p, scope);
         }
@@ -1090,6 +1093,7 @@ pub(super) fn plan_workspace_files(
         all_known_mod_files: planner.all_known_mod_files,
         parent_attachments: planner.parent_attachments,
         precomputed_scopes,
+        file_alias_summaries,
         file_manifests,
         warnings: planner.plan_warnings,
     }

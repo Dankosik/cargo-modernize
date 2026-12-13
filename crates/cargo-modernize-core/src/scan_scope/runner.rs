@@ -9,7 +9,7 @@ use super::{
 use crate::catalog::CatalogBundle;
 use crate::config::{EffectiveConfig, RuleEnablement};
 use crate::context::{SemverPosition, TargetKind};
-use crate::engine::{FileScanStats, FindingOrigin, ScanFileOptions, scan_file_dual};
+use crate::engine::{FileScanStats, FindingOrigin, ScanFileOptions, ScopeScanEnv, scan_file_dual};
 use crate::filters::{
     FileInlineKeeps, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
 };
@@ -25,8 +25,8 @@ use crate::rule::{
     Applicability, BehaviorSpec, ClippyLintSpec, CompiledRule, Confidence, RuleDefault, RuleStatus,
     SemverImpact, VerifiedBy,
 };
-use crate::scope::ModuleScopeSummary;
-use crate::scope_cache::{ParentAttachment, WorkspaceScopeCache};
+use crate::scope::{ExternalAliasSummary, ModuleScopeSummary};
+use crate::scope_cache::{ParentAttachment, ScopeCacheEntryInput, WorkspaceScopeCache};
 use crate::syntax_adapter::{LineCol, LineIndex, RustEdition};
 use crate::text_rules::{CompiledTextRule, TextFinding, scan_text_file_with_index};
 use crate::workspace::WorkspaceModel;
@@ -302,10 +302,6 @@ struct PkgRulePartition<'a> {
     rs_text_off: Vec<&'a CompiledTextRule>,
 }
 
-fn sort_task_indices_by_desc_size(order: &mut [(usize, u64)]) {
-    order.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-}
-
 fn run_single_rust_on_worker_stack(
     planned: PlannedRustFile,
     pkg_rules: &PkgRulePartition<'_>,
@@ -429,85 +425,23 @@ pub(super) fn run_parallel_rust_scans(
 
     let desired_workers = pool_work_hint.max(files.len());
     let pool = shared_pool.get_or_init(desired_workers)?;
-    let workers = pool.current_num_threads();
-    if files.len() <= workers || workers <= 1 {
-        return Ok(pool.install(|| {
-            files
-                .into_par_iter()
-                .map(|planned| {
-                    let pkg_rules = rules_by_pkg
-                        .get(&planned.pkg_dir)
-                        .unwrap_or(&empty_partition);
-                    execute_single_rust_file(
-                        planned,
-                        pkg_rules,
-                        has_config_keeps,
-                        scope_cache.as_ref(),
-                        rule_slots,
-                    )
-                })
-                .collect()
-        }));
-    }
-
-    let total_len = files.len();
-    let mut order: Vec<(usize, u64)> = pool.install(|| {
+    Ok(pool.install(|| {
         files
-            .par_iter()
-            .enumerate()
-            .map(|(orig_idx, planned)| {
-                let len = std::fs::metadata(&planned.disk_path)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                (orig_idx, len)
+            .into_par_iter()
+            .map(|planned| {
+                let pkg_rules = rules_by_pkg
+                    .get(&planned.pkg_dir)
+                    .unwrap_or(&empty_partition);
+                execute_single_rust_file(
+                    planned,
+                    pkg_rules,
+                    has_config_keeps,
+                    scope_cache.as_ref(),
+                    rule_slots,
+                )
             })
             .collect()
-    });
-    sort_task_indices_by_desc_size(&mut order);
-
-    let mut slots: Vec<Option<PlannedRustFile>> = files.into_iter().map(Some).collect();
-    let mut ordered_tasks = Vec::with_capacity(total_len);
-    for (orig_idx, _) in order {
-        if let Some(planned) = slots.get_mut(orig_idx).and_then(Option::take) {
-            ordered_tasks.push((orig_idx, planned));
-        }
-    }
-
-    let queue = std::sync::Mutex::new(ordered_tasks.into_iter());
-    let per_worker: Vec<Vec<(usize, RustTaskResult)>> = pool.broadcast(|_| {
-        let mut local = Vec::new();
-        loop {
-            let next = match queue.lock() {
-                Ok(mut guard) => guard.next(),
-                Err(poisoned) => poisoned.into_inner().next(),
-            };
-            let Some((orig_idx, planned)) = next else {
-                break;
-            };
-            let pkg_rules = rules_by_pkg
-                .get(&planned.pkg_dir)
-                .unwrap_or(&empty_partition);
-            let result = execute_single_rust_file(
-                planned,
-                pkg_rules,
-                has_config_keeps,
-                scope_cache.as_ref(),
-                rule_slots,
-            );
-            local.push((orig_idx, result));
-        }
-        local
-    });
-
-    let mut results: Vec<Option<RustTaskResult>> = (0..total_len).map(|_| None).collect();
-    for worker_results in per_worker {
-        for (orig_idx, result) in worker_results {
-            if let Some(slot) = results.get_mut(orig_idx) {
-                *slot = Some(result);
-            }
-        }
-    }
-    Ok(results.into_iter().flatten().collect())
+    }))
 }
 
 fn execute_single_rust_file(
@@ -584,12 +518,19 @@ fn execute_single_rust_file_inner(
     });
     let collect_string_ranges = has_inline_keep_marker || any_text_rule_hit;
 
+    let external_aliases = scope_cache.external_alias_summary(
+        &planned.file_ctx.display_path,
+        &planned.file_ctx.crate_root_keys,
+    );
     let dual = scan_file_dual(
         raw_text,
         &planned.file_ctx,
         active_rules,
         off_rules,
-        scope_cache,
+        ScopeScanEnv {
+            parent_loader: scope_cache,
+            external_aliases,
+        },
         ScanFileOptions { eager_stats: false },
         collect_string_ranges,
     );
@@ -886,12 +827,20 @@ struct TextEvalSink<'a> {
 pub(super) fn build_scope_cache(
     all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
     precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>>,
+    file_alias_summaries: HashMap<PathBuf, ExternalAliasSummary>,
     parent_attachments: rustc_hash::FxHashMap<String, Vec<ParentAttachment>>,
 ) -> Arc<WorkspaceScopeCache> {
-    Arc::new(WorkspaceScopeCache::with_multi_parents(
+    Arc::new(WorkspaceScopeCache::with_alias_summaries(
         all_known_mod_files.into_iter().map(|(disp, (path, ed))| {
-            let precomputed = precomputed_scopes.get(&path).cloned();
-            (disp, path, ed, precomputed)
+            let precomputed_scope = precomputed_scopes.get(&path).cloned();
+            let alias_summary = file_alias_summaries.get(&path).copied();
+            ScopeCacheEntryInput {
+                display_path: disp,
+                disk_path: path,
+                edition: ed,
+                precomputed_scope,
+                alias_summary,
+            }
         }),
         parent_attachments,
     ))
@@ -1532,17 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn sort_task_indices_by_desc_size_orders_largest_first_with_index_tiebreak() {
-        let mut order = vec![(0, 100), (1, 5_000), (2, 100), (3, 5_000), (4, 0)];
-        sort_task_indices_by_desc_size(&mut order);
-        assert_eq!(
-            order,
-            vec![(1, 5_000), (3, 5_000), (0, 100), (2, 100), (4, 0)]
-        );
-    }
-
-    #[test]
-    fn descending_size_lpt_scheduling_preserves_deterministic_findings_and_task_order() {
+    fn parallel_rust_scans_preserve_deterministic_findings_and_task_order() {
         use crate::scan_scope::{ScanScope, scan_workspace};
         use crate::workspace::{DiscoveryOptions, WorkspaceModel};
         use std::fmt::Write as _;
@@ -1644,7 +1583,7 @@ mod tests {
             assert_eq!(
                 extract_sig(&next),
                 baseline_sig,
-                "parallel LPT run {run_idx} diverged from baseline"
+                "parallel scan run {run_idx} diverged from baseline"
             );
         }
     }

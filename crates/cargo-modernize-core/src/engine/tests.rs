@@ -843,12 +843,16 @@ fn lazy_float_split_preserves_exact_parse_error_counts_for_tuples_and_invalid_fl
     let scope = ();
 
     let valid_tuple = "pub fn tuple_chain(t: ((i32, i32),)) -> i32 { t.0.1 }\n";
+    let scope_env = ScopeScanEnv {
+        parent_loader: &scope,
+        external_aliases: ExternalAliasSummary::NONE,
+    };
     let dual_valid = scan_file_dual(
         valid_tuple,
         &fc,
         &[&rules[0]],
         &[],
-        &scope,
+        scope_env,
         ScanFileOptions { eager_stats: false },
         false,
     );
@@ -861,7 +865,7 @@ fn lazy_float_split_preserves_exact_parse_error_counts_for_tuples_and_invalid_fl
         &fc,
         &[&rules[0]],
         &[],
-        &scope,
+        scope_env,
         ScanFileOptions { eager_stats: false },
         false,
     );
@@ -1281,10 +1285,13 @@ fn green_dispatch_eliminates_wildcard_pollution_on_non_aliased_files() {
             &active,
             &[],
             &fc,
-            RustEdition::Edition2024,
-            TargetKind::Lib,
+            DispatchTarget {
+                edition: RustEdition::Edition2024,
+                target_kind: TargetKind::Lib,
+                prune_by_node_kinds: true,
+            },
             &summary,
-            true,
+            ExternalAliasSummary::NONE,
         );
         let mut hits = Vec::new();
         walk_green_matching(
@@ -1480,6 +1487,21 @@ fn aliased_imports_and_type_aliases_preserve_full_rule_recall() {
             &["assert_matches"],
             "use assert_matches::assert_matches as my_am;\npub fn f(x: Option<u32>) { my_am!(x, Some(_)); }\n",
         ),
+        (
+            "std-lazy-lock",
+            &["once_cell"],
+            "extern crate once_cell as oc;\npub struct S(oc::sync::Lazy<u32>);\n",
+        ),
+        (
+            "std-is-terminal",
+            &["atty"],
+            "extern crate atty as a;\npub fn f() -> bool { a::is(a::Stream::Stdout) }\n",
+        ),
+        (
+            "assert-matches",
+            &["assert_matches"],
+            "extern crate assert_matches as am;\npub fn f(x: Option<u32>) { am::assert_matches!(x, Some(_)); }\n",
+        ),
     ];
 
     for &(rule_id, deps, src) in cases {
@@ -1497,6 +1519,404 @@ fn aliased_imports_and_type_aliases_preserve_full_rule_recall() {
             out.findings
         );
     }
+
+    let path_type_cases: &[(&str, &str, usize)] = &[
+        (
+            "std-lazy-lock",
+            "type AliasLazy<T> = once_cell::sync::Lazy<T>;\npub struct S(AliasLazy<u32>);\n",
+            2,
+        ),
+        (
+            "std-lazy-lock",
+            "use once_cell::sync::Lazy as MyLazy;\npub struct S(MyLazy<u32>);\n",
+            2,
+        ),
+        (
+            "std-once-lock",
+            "type AliasCell<T> = once_cell::sync::OnceCell<T>;\npub struct C(AliasCell<u32>);\n",
+            2,
+        ),
+        (
+            "std-once-lock",
+            "use once_cell::sync::OnceCell as MyCell;\npub struct C(MyCell<u32>);\n",
+            2,
+        ),
+    ];
+    for &(rule_id, src, expected_line) in path_type_cases {
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.known_deps = Some(Arc::new(BTreeSet::from(["once_cell".to_string()])));
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.rule_id == rule_id && f.start.line == expected_line),
+            "expected `{rule_id}` PATH_TYPE finding on line {expected_line} for:\n{src}\ngot: {:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
+fn cross_module_aliases_and_extern_crate_preserve_recall_and_why_parity() {
+    use crate::config::EffectiveConfig;
+    use crate::explain::{WhyOptions, explain_why_not_matched};
+    use crate::scan_scope::{ScanScope, scan_workspace};
+    use crate::workspace::{DiscoveryOptions, WorkspaceModel};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let config = EffectiveConfig {
+        workspace_layer: None,
+        package_layers: BTreeMap::new(),
+        cli_enable: BTreeSet::new(),
+        cli_disable: BTreeSet::new(),
+        cli_only_rules: BTreeSet::new(),
+        cli_preview: false,
+    };
+
+    let run_ws = |deps_toml: &str, files: &[(&str, &str)]| {
+        let td = tempfile::TempDir::new().expect("tempdir");
+        fs::create_dir_all(td.path().join("src")).expect("mkdir src");
+        let manifest = format!(
+            "[package]\nname = \"alias-ws\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[dependencies]\n{deps_toml}\n"
+        );
+        fs::write(td.path().join("Cargo.toml"), manifest).expect("write Cargo.toml");
+        for &(rel, body) in files {
+            let path = td.path().join(rel);
+            if let Some(par) = path.parent() {
+                fs::create_dir_all(par).expect("mkdir parent");
+            }
+            fs::write(&path, body).expect("write rs file");
+        }
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(td.path().to_path_buf()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover workspace");
+        let report = scan_workspace(&ws, cat, &config, &ScanScope::all()).expect("scan workspace");
+        (td, report)
+    };
+
+    let (td1, rep1) = run_ws(
+        "assert_matches = \"1.5\"",
+        &[
+            (
+                "src/lib.rs",
+                "pub use assert_matches::assert_matches as my_am;\npub mod child;\n",
+            ),
+            (
+                "src/child.rs",
+                "use super::my_am;\npub fn f(x: Option<u32>) {\n    assert!(true);\n    my_am!(x, Some(_));\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        rep1.findings.iter().any(|f| f.rule_id == "assert-matches"
+            && f.rel_path == "src/child.rs"
+            && f.start.line == 4),
+        "Counterexample #1 failed: expected `assert-matches` at src/child.rs:4, got: {:?}",
+        rep1.findings
+    );
+    let why1 = explain_why_not_matched(
+        cat,
+        "assert-matches",
+        &format!("{}:4", td1.path().join("src/child.rs").display()),
+        &WhyOptions {
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        },
+    )
+    .expect("why1");
+    assert!(
+        why1.contains("MATCHED on line 4"),
+        "Counterexample #1 why mismatch:\n{why1}"
+    );
+
+    let (td2, rep2) = run_ws(
+        "atty = \"0.2\"",
+        &[
+            (
+                "src/lib.rs",
+                "pub use atty::is as is_tty;\npub mod child;\n",
+            ),
+            (
+                "src/child.rs",
+                "use super::is_tty;\npub fn f() -> bool {\n    is_tty(atty::Stream::Stdout)\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        rep2.findings.iter().any(|f| f.rule_id == "std-is-terminal"
+            && f.rel_path == "src/child.rs"
+            && f.start.line == 3),
+        "Counterexample #2 failed: expected `std-is-terminal` at src/child.rs:3, got: {:?}",
+        rep2.findings
+    );
+    let why2 = explain_why_not_matched(
+        cat,
+        "std-is-terminal",
+        &format!("{}:3", td2.path().join("src/child.rs").display()),
+        &WhyOptions {
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        },
+    )
+    .expect("why2");
+    assert!(
+        why2.contains("MATCHED on line 3"),
+        "Counterexample #2 why mismatch:\n{why2}"
+    );
+
+    let (td3a, rep3a) = run_ws(
+        "once_cell = \"1.19\"",
+        &[
+            (
+                "src/lib.rs",
+                "pub type SharedLazy<T> = once_cell::sync::Lazy<T>;\npub type SharedCell<T> = once_cell::sync::OnceCell<T>;\npub mod child;\n",
+            ),
+            (
+                "src/child.rs",
+                "use super::{SharedCell, SharedLazy};\npub struct S {\n    pub field: SharedLazy<u32>,\n}\npub struct C {\n    pub cell: SharedCell<u32>,\n}\nstatic OTHER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();\n",
+            ),
+        ],
+    );
+    assert!(
+        rep3a.findings.iter().any(|f| f.rule_id == "std-lazy-lock"
+            && f.rel_path == "src/child.rs"
+            && f.start.line == 3),
+        "Counterexample #3a failed: expected `std-lazy-lock` at src/child.rs:3, got: {:?}",
+        rep3a.findings
+    );
+    assert!(
+        rep3a.findings.iter().any(|f| f.rule_id == "std-once-lock"
+            && f.rel_path == "src/child.rs"
+            && f.start.line == 6),
+        "Counterexample #3a-cell failed: expected `std-once-lock` at src/child.rs:6, got: {:?}",
+        rep3a.findings
+    );
+    let why3a = explain_why_not_matched(
+        cat,
+        "std-lazy-lock",
+        &format!("{}:3", td3a.path().join("src/child.rs").display()),
+        &WhyOptions {
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        },
+    )
+    .expect("why3a");
+    assert!(
+        why3a.contains("MATCHED on line 3"),
+        "Counterexample #3a why mismatch:\n{why3a}"
+    );
+
+    let (_td3b, rep3b) = run_ws(
+        "once_cell = \"1.19\"",
+        &[
+            (
+                "src/lib.rs",
+                "pub use once_cell::sync::Lazy as SharedLazy;\npub mod child;\n",
+            ),
+            (
+                "src/child.rs",
+                "pub struct S {\n    pub field: crate::SharedLazy<u32>,\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        rep3b.findings.iter().any(|f| f.rule_id == "std-lazy-lock"
+            && f.rel_path == "src/child.rs"
+            && f.start.line == 2),
+        "Counterexample #3b failed: expected `std-lazy-lock` at src/child.rs:2, got: {:?}",
+        rep3b.findings
+    );
+
+    let (_td4, rep4) = run_ws(
+        "atty = \"0.2\"",
+        &[
+            ("src/lib.rs", "pub mod helpers;\npub mod child;\n"),
+            ("src/helpers.rs", "pub use atty::is as is_tty;\n"),
+            (
+                "src/child.rs",
+                "use crate::helpers::is_tty;\npub fn f() -> bool {\n    is_tty(atty::Stream::Stdout)\n}\npub fn g() -> bool {\n    crate::helpers::is_tty(atty::Stream::Stderr)\n}\n",
+            ),
+        ],
+    );
+    let child4_lines: Vec<usize> = rep4
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "std-is-terminal" && f.rel_path == "src/child.rs")
+        .map(|f| f.start.line)
+        .collect();
+    assert_eq!(
+        child4_lines,
+        vec![3, 6],
+        "Sibling leaf re-export failed: got findings {:?}",
+        rep4.findings
+    );
+
+    let (_td5, rep5) = run_ws(
+        "atty = \"0.2\"",
+        &[
+            (
+                "src/lib.rs",
+                "mod helpers;\npub fn f() -> bool {\n    helpers::is_tty(atty::Stream::Stdout)\n}\n",
+            ),
+            ("src/helpers.rs", "pub use atty::is as is_tty;\n"),
+        ],
+    );
+    assert!(
+        rep5.findings.iter().any(|f| f.rule_id == "std-is-terminal"
+            && f.rel_path == "src/lib.rs"
+            && f.start.line == 3),
+        "Child out-of-line module re-export failed: got {:?}",
+        rep5.findings
+    );
+
+    let (td6, rep6) = run_ws(
+        "once_cell = \"1.19\"\natty = \"0.2\"\nassert_matches = \"1.5\"",
+        &[
+            (
+                "src/lib.rs",
+                "pub extern crate once_cell as oc;\nextern crate atty as a;\npub use a::is as is_tty;\nextern crate assert_matches as am;\npub use am::assert_matches as my_am;\npub mod child;\n",
+            ),
+            (
+                "src/child.rs",
+                "use super::{is_tty, my_am, oc};\npub struct S(oc::sync::Lazy<u32>);\npub fn f(x: Option<u32>) {\n    my_am!(x, Some(_));\n}\npub fn g() -> bool {\n    is_tty(atty::Stream::Stdout)\n}\n",
+            ),
+        ],
+    );
+    let why6 = explain_why_not_matched(
+        cat,
+        "std-is-terminal",
+        &format!("{}:7", td6.path().join("src/child.rs").display()),
+        &WhyOptions {
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        },
+    )
+    .expect("why6");
+    assert!(
+        why6.contains("MATCHED on line 7"),
+        "Cross-module extern crate why mismatch:\n{why6}"
+    );
+    let child6_rules: BTreeSet<&str> = rep6
+        .findings
+        .iter()
+        .filter(|f| f.rel_path == "src/child.rs")
+        .map(|f| f.rule_id.as_str())
+        .collect();
+    assert_eq!(
+        child6_rules,
+        BTreeSet::from(["assert-matches", "std-is-terminal", "std-lazy-lock"]),
+        "Cross-module extern crate aliases failed:\nwhy6={why6}\ngot {:?}",
+        rep6.findings
+    );
+
+    let td_pin = tempfile::TempDir::new().expect("tempdir");
+    fs::create_dir_all(td_pin.path().join("src")).expect("mkdir src");
+    fs::write(
+        td_pin.path().join("Cargo.toml"),
+        "[package]\nname = \"pin-nodep\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        td_pin.path().join("src/lib.rs"),
+        "pub fn f(x: u32) {\n    tokio::pin!(x);\n}\n",
+    )
+    .expect("write lib.rs");
+    let ws_pin = WorkspaceModel::discover(&DiscoveryOptions {
+        cwd: Some(td_pin.path().to_path_buf()),
+        ignore_clippy_conf_dir: true,
+        ..Default::default()
+    })
+    .expect("discover pin ws");
+    let pin_only_cfg = EffectiveConfig {
+        workspace_layer: None,
+        package_layers: BTreeMap::new(),
+        cli_enable: BTreeSet::new(),
+        cli_disable: BTreeSet::new(),
+        cli_only_rules: BTreeSet::from(["pin-macro".to_string()]),
+        cli_preview: false,
+    };
+    let pin_rep =
+        scan_workspace(&ws_pin, cat, &pin_only_cfg, &ScanScope::all()).expect("scan pin ws");
+    assert!(
+        pin_rep
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "pin-macro" && f.start.line == 2),
+        "expected `pin-macro` finding without direct `tokio` Cargo.toml dep: {:?}",
+        pin_rep.findings
+    );
+    let pin_why = explain_why_not_matched(
+        cat,
+        "pin-macro",
+        &format!("{}:2", td_pin.path().join("src/lib.rs").display()),
+        &WhyOptions {
+            enable: vec!["pin-macro".to_string()],
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        },
+    )
+    .expect("why pin");
+    assert!(
+        pin_why.contains("MATCHED on line 2"),
+        "expected `why pin-macro` match without direct `tokio` dep:\n{pin_why}"
+    );
+}
+
+#[test]
+fn unrelated_external_aliases_do_not_widen_dispatch_to_wildcards() {
+    use crate::syntax_adapter::parse_source_file_with_summary;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let active: Vec<&CompiledRule> = cat.ast_rules.iter().collect();
+    let mut fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+    fc.known_deps = Some(Arc::new(BTreeSet::from([
+        "assert_matches".to_string(),
+        "atty".to_string(),
+        "once_cell".to_string(),
+    ])));
+
+    let mut unrelated_ext = ExternalAliasSummary::NONE;
+    unrelated_ext.record_use_ident("FmtResult", filter_ident_table());
+    unrelated_ext.record_type_ident("Result", filter_ident_table());
+
+    let src = "use crate::helpers::Config;\npub struct Holder(Config, std::sync::OnceLock<u32>);\npub fn f() {\n    assert!(true);\n    println!(\"hi\");\n    let _ = helper_call(atty::Stream::Stdout);\n}\n";
+    let (_parsed, green_sum) =
+        parse_source_file_with_summary(src, RustEdition::Edition2024, false, filter_ident_table());
+    let summary = FileTokenSummary::from_green_data(green_sum);
+    let dispatch = DispatchTable::build_dual(
+        &active,
+        &[],
+        &fc,
+        DispatchTarget {
+            edition: RustEdition::Edition2024,
+            target_kind: TargetKind::Lib,
+            prune_by_node_kinds: true,
+        },
+        &summary,
+        unrelated_ext,
+    );
+    assert!(
+        !dispatch.macros.has_wildcard(),
+        "unrelated external aliases must not widen MACRO_CALL dispatch to wildcard"
+    );
+    assert!(
+        !dispatch.calls.has_wildcard(),
+        "unrelated external aliases must not widen CALL_EXPR dispatch to wildcard"
+    );
+    assert_eq!(
+        dispatch.kind_masks[SyntaxKind::PATH_TYPE as usize] & green_masks::WILDCARD,
+        0,
+        "unrelated external aliases must not widen PATH_TYPE dispatch to wildcard"
+    );
 }
 
 #[test]

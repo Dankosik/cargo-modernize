@@ -519,6 +519,7 @@ pub(crate) struct GreenTokenSummaryData {
     pub has_msrv_attr_ident: bool,
     pub has_named_use_alias: bool,
     pub has_scope_type_alias: bool,
+    pub has_cross_module_ref: bool,
     pub string_token_ranges: Vec<TextRange>,
     /// Sorted, non-overlapping `(start, end)` byte spans of contiguous doc-comment groups containing
     /// a fenced code block marker (` ``` ` or `~~~`). Empty when `has_fenced_doc_comment == false`

@@ -27,6 +27,7 @@ pub(crate) fn scan_green_tree_summary(
         has_msrv_attr_ident: false,
         has_named_use_alias: false,
         has_scope_type_alias: false,
+        has_cross_module_ref: false,
         string_token_ranges: Vec::new(),
         fenced_doc_spans: Vec::new(),
     };
@@ -38,12 +39,20 @@ pub(crate) fn scan_green_tree_summary(
         out.node_kinds[rk_idx / 64] |= 1u64 << (rk_idx % 64);
     }
     let mut stack = Vec::with_capacity(64);
+    let mut visibility_depth: usize = usize::from(root_kind == SyntaxKind::VISIBILITY);
+    let mut token_tree_depth: usize = usize::from(root_kind == SyntaxKind::TOKEN_TREE);
     stack.push((SyntaxKind::TOMBSTONE, root_kind, green.children()));
     let mut offset: u32 = 0;
 
     while let Some((grandparent_kind, parent_kind, iter)) = stack.last_mut() {
         let Some(child) = iter.next() else {
-            stack.pop();
+            if let Some((_, popped_kind, _)) = stack.pop() {
+                if popped_kind == SyntaxKind::VISIBILITY {
+                    visibility_depth = visibility_depth.saturating_sub(1);
+                } else if popped_kind == SyntaxKind::TOKEN_TREE {
+                    token_tree_depth = token_tree_depth.saturating_sub(1);
+                }
+            }
             continue;
         };
         match child {
@@ -54,15 +63,23 @@ pub(crate) fn scan_green_tree_summary(
                     out.node_kinds[nk_idx / 64] |= 1u64 << (nk_idx % 64);
                 }
                 match kind {
-                    SyntaxKind::TOKEN_TREE
+                    SyntaxKind::VISIBILITY => {
+                        visibility_depth += 1;
+                    }
+                    SyntaxKind::TOKEN_TREE => {
+                        token_tree_depth += 1;
                         if *parent_kind == SyntaxKind::MACRO_CALL
-                            || ast::Meta::can_cast(*parent_kind) =>
-                    {
-                        out.has_macro_or_attr_tt = true;
+                            || ast::Meta::can_cast(*parent_kind)
+                        {
+                            out.has_macro_or_attr_tt = true;
+                        }
                     }
                     SyntaxKind::NAME
                         if *parent_kind == SyntaxKind::RENAME
-                            && *grandparent_kind == SyntaxKind::USE_TREE =>
+                            && matches!(
+                                *grandparent_kind,
+                                SyntaxKind::USE_TREE | SyntaxKind::EXTERN_CRATE
+                            ) =>
                     {
                         out.has_named_use_alias = true;
                     }
@@ -84,6 +101,20 @@ pub(crate) fn scan_green_tree_summary(
                 if kind == SyntaxKind::EQ2 {
                     let eq_idx = SyntaxKind::EQ as usize;
                     out.token_kinds[eq_idx / 64] |= 1u64 << (eq_idx % 64);
+                }
+                match kind {
+                    SyntaxKind::SUPER_KW | SyntaxKind::CRATE_KW
+                        if *parent_kind == SyntaxKind::NAME_REF && visibility_depth == 0 =>
+                    {
+                        out.has_cross_module_ref = true;
+                    }
+                    SyntaxKind::SEMICOLON if *parent_kind == SyntaxKind::MODULE => {
+                        out.has_cross_module_ref = true;
+                    }
+                    SyntaxKind::MOD_KW if token_tree_depth > 0 => {
+                        out.has_cross_module_ref = true;
+                    }
+                    _ => {}
                 }
                 match kind {
                     k if is_ident_like(k) => {
@@ -1706,7 +1737,9 @@ pub(crate) fn collect_static_names_green(root: &SyntaxNode) -> Box<[String]> {
         }
     }
 
-    names.into_iter().map(str::to_string).collect()
+    let mut sorted: Vec<String> = names.into_iter().map(str::to_string).collect();
+    sorted.sort_unstable();
+    sorted.into_boxed_slice()
 }
 
 fn green_enum_name(en: &rowan::GreenNodeData) -> Option<&str> {

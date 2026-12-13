@@ -2,6 +2,8 @@
 //! `include!(...)`, and straightforward top-level `@generated` module index files).
 
 use super::mod_tree::ModEdge;
+use crate::ident_table::CompiledIdentTable;
+use crate::scope::ExternalAliasSummary;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -654,9 +656,295 @@ pub(super) fn try_fast_extract_mod_edges(
     Some(mod_edges)
 }
 
+#[inline]
+fn next_token_is_named_alias(cur: &RustByteCursor<'_>) -> bool {
+    let mut p = cur.ws_and_comments_end(cur.pos);
+    if cur.bytes.get(p..p + 2) == Some(b"r#") {
+        p += 2;
+    }
+    let Some(&b) = cur.bytes.get(p) else {
+        return false;
+    };
+    if b == b'_' {
+        return cur
+            .bytes
+            .get(p + 1)
+            .is_some_and(|&nb| nb.is_ascii_alphanumeric() || nb == b'_' || nb >= 0x80);
+    }
+    b.is_ascii_alphabetic() || b >= 0x80
+}
+
+#[inline]
+fn record_stmt_ident(
+    ident: &str,
+    table: &CompiledIdentTable,
+    bits: &mut [u64; 8],
+    any_unmapped: &mut bool,
+) {
+    match table.get(ident) {
+        Some(bit) => {
+            let b = bit as usize;
+            if b < 512 {
+                bits[b / 64] |= 1u64 << (b % 64);
+            } else {
+                *any_unmapped = true;
+            }
+        }
+        None => {
+            *any_unmapped = true;
+        }
+    }
+}
+
+enum LeafAliasState {
+    Idle,
+    InUse {
+        start_depth: usize,
+        saw_named_as: bool,
+        idents: [u64; 8],
+        any_unmapped: bool,
+    },
+    ExpectExternCrate,
+    InExternCrate {
+        start_depth: usize,
+        saw_named_as: bool,
+        idents: [u64; 8],
+        any_unmapped: bool,
+    },
+    InTypeHeader {
+        start_depth: usize,
+    },
+    InTypeRhs {
+        start_depth: usize,
+    },
+}
+
+/// Zero-allocation lexical pre-scanner summarizing renamed `use`/`extern crate` targets and
+/// `type` alias RHS targets in leaf `.rs` files skipped by discovery AST parsing.
+pub(super) fn scan_leaf_file_aliases(
+    body: &str,
+    table: &CompiledIdentTable,
+) -> ExternalAliasSummary {
+    let maybe_use_alias = body.contains("as") && (body.contains("use") || body.contains("extern"));
+    let maybe_type_alias = body.contains("type");
+    if !maybe_use_alias && !maybe_type_alias {
+        return ExternalAliasSummary::NONE;
+    }
+
+    let mut out = ExternalAliasSummary::NONE;
+    let mut cur = RustByteCursor::new(body);
+    let mut brace_depth = 0usize;
+    let mut state = LeafAliasState::Idle;
+
+    while let Some(b) = cur.peek() {
+        if cur.try_skip_comment(Unclosed::ToEof) == Some(true) {
+            continue;
+        }
+        if cur.try_skip_literal(Unclosed::ToEof) == Some(true) {
+            if matches!(state, LeafAliasState::ExpectExternCrate) {
+                state = LeafAliasState::Idle;
+            }
+            continue;
+        }
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            cur.pos += 1;
+            continue;
+        }
+
+        if let Some(raw_ident) = cur.try_scan_ascii_raw_ident() {
+            match &mut state {
+                LeafAliasState::InUse {
+                    idents,
+                    any_unmapped,
+                    ..
+                }
+                | LeafAliasState::InExternCrate {
+                    idents,
+                    any_unmapped,
+                    ..
+                } => record_stmt_ident(raw_ident, table, idents, any_unmapped),
+                LeafAliasState::InTypeRhs { .. } => out.record_type_ident(raw_ident, table),
+                LeafAliasState::ExpectExternCrate => state = LeafAliasState::Idle,
+                LeafAliasState::Idle | LeafAliasState::InTypeHeader { .. } => {}
+            }
+            continue;
+        }
+
+        if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 {
+            let start = cur.pos;
+            let _ = cur.scan_utf8_ident();
+            let word = &body[start..cur.pos];
+            match &mut state {
+                LeafAliasState::Idle => match word {
+                    "use" if maybe_use_alias => {
+                        let next_pos = cur.ws_and_comments_end(cur.pos);
+                        if cur.bytes.get(next_pos) != Some(&b'<') {
+                            state = LeafAliasState::InUse {
+                                start_depth: brace_depth,
+                                saw_named_as: false,
+                                idents: [0u64; 8],
+                                any_unmapped: false,
+                            };
+                        }
+                    }
+                    "extern" if maybe_use_alias => {
+                        state = LeafAliasState::ExpectExternCrate;
+                    }
+                    "type" if maybe_type_alias => {
+                        state = LeafAliasState::InTypeHeader {
+                            start_depth: brace_depth,
+                        };
+                    }
+                    _ => {}
+                },
+                LeafAliasState::ExpectExternCrate => {
+                    if word == "crate" {
+                        state = LeafAliasState::InExternCrate {
+                            start_depth: brace_depth,
+                            saw_named_as: false,
+                            idents: [0u64; 8],
+                            any_unmapped: false,
+                        };
+                    } else {
+                        state = LeafAliasState::Idle;
+                    }
+                }
+                LeafAliasState::InUse {
+                    saw_named_as,
+                    idents,
+                    any_unmapped,
+                    ..
+                }
+                | LeafAliasState::InExternCrate {
+                    saw_named_as,
+                    idents,
+                    any_unmapped,
+                    ..
+                } => {
+                    if word == "as" {
+                        if next_token_is_named_alias(&cur) {
+                            *saw_named_as = true;
+                        }
+                    } else if !matches!(word, "self" | "super" | "crate") {
+                        record_stmt_ident(word, table, idents, any_unmapped);
+                    }
+                }
+                LeafAliasState::InTypeHeader { .. } => {}
+                LeafAliasState::InTypeRhs { .. } => {
+                    if !matches!(
+                        word,
+                        "self" | "super" | "crate" | "dyn" | "impl" | "fn" | "for" | "where"
+                    ) {
+                        out.record_type_ident(word, table);
+                    }
+                }
+            }
+            continue;
+        }
+
+        cur.pos += 1;
+        match b {
+            b'{' => {
+                brace_depth += 1;
+                if matches!(state, LeafAliasState::ExpectExternCrate) {
+                    state = LeafAliasState::Idle;
+                }
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                match state {
+                    LeafAliasState::InUse {
+                        start_depth,
+                        saw_named_as,
+                        idents,
+                        any_unmapped,
+                    }
+                    | LeafAliasState::InExternCrate {
+                        start_depth,
+                        saw_named_as,
+                        idents,
+                        any_unmapped,
+                    } if brace_depth < start_depth => {
+                        if saw_named_as {
+                            out.merge_use_bits(&idents, any_unmapped);
+                        }
+                        state = LeafAliasState::Idle;
+                    }
+                    LeafAliasState::InTypeHeader { start_depth }
+                    | LeafAliasState::InTypeRhs { start_depth }
+                        if brace_depth < start_depth =>
+                    {
+                        state = LeafAliasState::Idle;
+                    }
+                    LeafAliasState::ExpectExternCrate => state = LeafAliasState::Idle,
+                    _ => {}
+                }
+            }
+            b';' => match state {
+                LeafAliasState::InUse {
+                    start_depth,
+                    saw_named_as,
+                    idents,
+                    any_unmapped,
+                }
+                | LeafAliasState::InExternCrate {
+                    start_depth,
+                    saw_named_as,
+                    idents,
+                    any_unmapped,
+                } if brace_depth <= start_depth => {
+                    if saw_named_as {
+                        out.merge_use_bits(&idents, any_unmapped);
+                    }
+                    state = LeafAliasState::Idle;
+                }
+                LeafAliasState::InTypeHeader { start_depth }
+                | LeafAliasState::InTypeRhs { start_depth }
+                    if brace_depth <= start_depth =>
+                {
+                    state = LeafAliasState::Idle;
+                }
+                LeafAliasState::ExpectExternCrate => state = LeafAliasState::Idle,
+                _ => {}
+            },
+            b'=' => {
+                if let LeafAliasState::InTypeHeader { start_depth } = state {
+                    state = LeafAliasState::InTypeRhs { start_depth };
+                } else if matches!(state, LeafAliasState::ExpectExternCrate) {
+                    state = LeafAliasState::Idle;
+                }
+            }
+            _ => {
+                if matches!(state, LeafAliasState::ExpectExternCrate) {
+                    state = LeafAliasState::Idle;
+                }
+            }
+        }
+    }
+
+    if let LeafAliasState::InUse {
+        saw_named_as: true,
+        idents,
+        any_unmapped,
+        ..
+    }
+    | LeafAliasState::InExternCrate {
+        saw_named_as: true,
+        idents,
+        any_unmapped,
+        ..
+    } = state
+    {
+        out.merge_use_bits(&idents, any_unmapped);
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::may_contain_mod_or_include;
+    use super::{may_contain_mod_or_include, scan_leaf_file_aliases};
+    use crate::rules::filter_ident_table;
 
     #[test]
     fn lexical_mod_or_include_scanner_skips_noise_and_catches_real_decls() {
@@ -696,5 +984,37 @@ mod tests {
             "let s = \"foo\\\\\"; mod child;"
         ));
         assert!(may_contain_mod_or_include("my_macro!(var#mod child;);"));
+    }
+
+    #[test]
+    fn scan_leaf_file_aliases_distinguishes_real_aliases_from_noise() {
+        let tbl = filter_ident_table();
+
+        let clean = scan_leaf_file_aliases(
+            "use atty::is;\nuse std::io::Write as _;\nextern \"C\" fn c_fn(x: u32) -> usize { x as usize }\npub fn precise<'a>(s: &'a str) -> impl Iterator<Item = char> + use<'a> { let _ = s.len() as u64; s.chars() }\ntrait Tr { type Assoc; }\nstruct Raw { r#type: u32 }\n",
+            tbl,
+        );
+        assert!(!clean.may_alias_use_ident("is"));
+        assert!(!clean.may_alias_type_ident("Lazy"));
+        assert!(!clean.has_any_type_or_use_alias());
+
+        let unrelated = scan_leaf_file_aliases(
+            "pub use std::fmt::Result as FmtResult;\npub type Result<T> = std::result::Result<T, MyErr>;\n",
+            tbl,
+        );
+        assert!(!unrelated.may_alias_use_ident("is"));
+        assert!(!unrelated.may_alias_use_ident("assert_matches"));
+        assert!(!unrelated.may_alias_type_ident("Lazy"));
+        assert!(!unrelated.may_alias_type_ident("OnceCell"));
+
+        let aliased = scan_leaf_file_aliases(
+            "pub use atty::{r#is as is_tty, Stream};\npub extern crate assert_matches as am;\npub type SharedLazy<T> where T: Send = once_cell::sync::Lazy<T>;\nmod inner { pub type SharedCell<T> = once_cell::sync::OnceCell<T>; }\n",
+            tbl,
+        );
+        assert!(aliased.may_alias_use_ident("is"));
+        assert!(aliased.may_alias_use_ident("assert_matches"));
+        assert!(aliased.may_alias_type_ident("Lazy"));
+        assert!(aliased.may_alias_type_ident("OnceCell"));
+        assert!(!aliased.may_alias_use_ident("pin_mut"));
     }
 }
