@@ -33,6 +33,38 @@ fn filter_ident_table_fits_in_bitset_and_method_call_dispatch_covers_specs() {
                 spec.id
             );
         }
+        if spec.root_kinds.contains(&SyntaxKind::CALL_EXPR) {
+            assert!(
+                !spec.dispatch.call_names.is_empty() || !spec.dispatch.bare_call_names.is_empty(),
+                "CALL_EXPR rule `{}` must declare `dispatch.call_names` or `dispatch.bare_call_names`",
+                spec.id
+            );
+        }
+        if spec.root_kinds.contains(&SyntaxKind::MACRO_CALL) {
+            assert!(
+                !spec.dispatch.macros.is_empty(),
+                "MACRO_CALL rule `{}` must declare `dispatch.macros`",
+                spec.id
+            );
+        }
+        for &gated_kind in &[
+            SyntaxKind::PATH,
+            SyntaxKind::PATH_TYPE,
+            SyntaxKind::ATTR,
+            SyntaxKind::BIN_EXPR,
+            SyntaxKind::IF_EXPR,
+            SyntaxKind::MATCH_EXPR,
+            SyntaxKind::STMT_LIST,
+        ] {
+            if spec.root_kinds.contains(&gated_kind) {
+                assert_ne!(
+                    spec.dispatch.kind_mask_for(gated_kind),
+                    crate::syntax_adapter::green_masks::WILDCARD,
+                    "{gated_kind:?} rule `{}` must declare an explicit `KindGate`",
+                    spec.id
+                );
+            }
+        }
     }
     assert!(method_call_names_for_rule("unknown-future-rule").is_empty());
     assert_eq!(method_call_names_for_rule("vec-from-fn"), vec!["collect"]);

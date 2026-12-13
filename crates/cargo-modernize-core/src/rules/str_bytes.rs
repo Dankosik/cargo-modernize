@@ -1,8 +1,8 @@
 //! String, `char`, `CStr`, and byte-slice modernization rules.
 
 use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, MethodDispatch, MethodShape,
-    RecvShape, RuleCtx, RuleSpec, expr_needs_trailing_semi, is_else_if_branch,
+    DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, MethodDispatch,
+    MethodShape, RecvShape, RuleCtx, RuleSpec, expr_needs_trailing_semi, is_else_if_branch,
     is_option_variant_path, is_result_variant_path, pat_introduces_ident, with_optional_semi,
 };
 use crate::engine::subtree_has_escaping_control_flow;
@@ -767,8 +767,14 @@ const C_STR_LITERALS: RuleSpec = RuleSpec {
             },
         ],
         call_names: &["from_bytes_with_nul_unchecked"],
+        macros: &[MacroDispatch::any("cstr")],
         kind_gates: &[KindGate::CStrBlock],
-        deps: DepGate::PerKind(&[(SyntaxKind::MACRO_CALL, &["cstr"])]),
+        deps: DepGate::PerKindAny(&[KindGateCond {
+            kind: SyntaxKind::MACRO_CALL,
+            any_dep: &["cstr"],
+            any_ident: &["cstr"],
+        }]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_c_str_literals,
@@ -1872,15 +1878,42 @@ const OS_STR_DISPLAY: RuleSpec = RuleSpec {
     filter: DetectorFilter::all_idents(&["to_string_lossy"]),
     dispatch: DispatchHints {
         macros: &[
-            MacroDispatch::any("format"),
-            MacroDispatch::any("format_args"),
-            MacroDispatch::any("write"),
-            MacroDispatch::any("writeln"),
-            MacroDispatch::any("print"),
-            MacroDispatch::any("println"),
-            MacroDispatch::any("eprint"),
-            MacroDispatch::any("eprintln"),
-            MacroDispatch::any("panic"),
+            MacroDispatch {
+                name: "format",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "format_args",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "write",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "writeln",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "print",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "println",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "eprint",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "eprintln",
+                required_tt_ident: Some("to_string_lossy"),
+            },
+            MacroDispatch {
+                name: "panic",
+                required_tt_ident: Some("to_string_lossy"),
+            },
         ],
         ..DispatchHints::DEFAULT
     },
@@ -2235,6 +2268,9 @@ fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(interior) = ctx.tree_text.get(inner_range) else {
         return;
     };
+    if !interior.contains("to_string_lossy") {
+        return;
+    }
     let arg_spans = ast_utils::split_top_level_comma_spans(interior, ctx.edition());
     let Some(&(fmt_s, fmt_e)) = arg_spans.get(fmt_idx) else {
         return;
@@ -2319,8 +2355,17 @@ mod tests {
         );
         assert_eq!(
             C_STR_LITERALS.dispatch.deps,
-            DepGate::PerKind(&[(SyntaxKind::MACRO_CALL, &["cstr"])])
+            DepGate::PerKindAny(&[KindGateCond {
+                kind: SyntaxKind::MACRO_CALL,
+                any_dep: &["cstr"],
+                any_ident: &["cstr"],
+            }])
         );
+        assert_eq!(
+            C_STR_LITERALS.dispatch.macros,
+            &[MacroDispatch::any("cstr")]
+        );
+        const { assert!(C_STR_LITERALS.dispatch.widen_on_use_alias) };
     }
 
     #[test]

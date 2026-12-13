@@ -1,14 +1,17 @@
 //! Lazy and one-time initialization modernization rules (`std-lazy-lock`, `std-once-lock`)
 //! with static capture and shadowing analysis.
 
-use super::{DepGate, DetectorFilter, DispatchHints, RuleCtx, RuleSpec, pat_introduces_ident};
+use super::{
+    DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, RuleCtx,
+    RuleSpec, pat_introduces_ident,
+};
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
 use crate::syntax_adapter::ast::{HasGenericParams, HasLoopBody, HasName, HasVisibility};
 use crate::syntax_adapter::{
     AstNode, MAX_AST_DEPTH, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, ast_utils,
-    non_noise_tokens, parse_string_token_value, strip_raw_ident,
+    green_masks, non_noise_tokens, parse_string_token_value, strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
 
@@ -23,10 +26,31 @@ const STD_LAZY_LOCK: RuleSpec = RuleSpec {
     ],
     filter: DetectorFilter::any_ident(&["Lazy", "OnceLock", "lazy_static"]),
     dispatch: DispatchHints {
-        deps: DepGate::PerKind(&[
-            (SyntaxKind::MACRO_CALL, &["lazy_static"]),
-            (SyntaxKind::PATH_TYPE, &["once_cell"]),
+        macros: &[MacroDispatch::any("lazy_static")],
+        kind_gates: &[KindGate::PathType(green_masks::PATH_TYPE_ONCE_CELL_LAZY)],
+        deps: DepGate::PerKindAny(&[
+            KindGateCond {
+                kind: SyntaxKind::STATIC,
+                any_dep: &[],
+                any_ident: &["OnceLock"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::STATIC,
+                any_dep: &["once_cell"],
+                any_ident: &["Lazy"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::MACRO_CALL,
+                any_dep: &["lazy_static"],
+                any_ident: &["lazy_static"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::PATH_TYPE,
+                any_dep: &["once_cell"],
+                any_ident: &["Lazy"],
+            },
         ]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_std_lazy_lock,
@@ -38,7 +62,9 @@ const STD_ONCE_LOCK: RuleSpec = RuleSpec {
     filter: DetectorFilter::all_idents(&["OnceCell"]),
     dispatch: DispatchHints {
         call_names: &["new", "with_value"],
+        kind_gates: &[KindGate::PathType(green_masks::PATH_TYPE_ONCE_CELL)],
         deps: DepGate::Any(&["once_cell"]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_std_once_lock,
@@ -1292,27 +1318,37 @@ mod tests {
         assert!(STD_LAZY_LOCK.dispatch.eligible_for_file_with(
             SyntaxKind::STATIC,
             &no_deps,
-            |_| false
+            |id| id == "OnceLock"
         ));
         assert!(!STD_LAZY_LOCK.dispatch.eligible_for_file_with(
             SyntaxKind::MACRO_CALL,
             &no_deps,
-            |_| false
+            |id| id == "lazy_static"
         ));
         assert!(STD_LAZY_LOCK.dispatch.eligible_for_file_with(
             SyntaxKind::MACRO_CALL,
             &lazy_static_only,
-            |_| false
+            |id| id == "lazy_static"
+        ));
+        assert!(!STD_LAZY_LOCK.dispatch.eligible_for_file_with(
+            SyntaxKind::MACRO_CALL,
+            &lazy_static_only,
+            |id| id == "OnceLock"
         ));
         assert!(!STD_LAZY_LOCK.dispatch.eligible_for_file_with(
             SyntaxKind::PATH_TYPE,
             &lazy_static_only,
-            |_| false
+            |id| id == "Lazy"
         ));
         assert!(STD_LAZY_LOCK.dispatch.eligible_for_file_with(
             SyntaxKind::PATH_TYPE,
             &once_cell_only,
-            |_| false
+            |id| id == "Lazy"
+        ));
+        assert!(!STD_LAZY_LOCK.dispatch.eligible_for_file_with(
+            SyntaxKind::PATH_TYPE,
+            &once_cell_only,
+            |id| id == "OnceLock"
         ));
 
         assert!(!STD_ONCE_LOCK.dispatch.eligible_for_file_with(

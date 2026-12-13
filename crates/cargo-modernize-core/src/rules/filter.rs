@@ -75,10 +75,15 @@ pub(crate) fn filter_ident_table() -> &'static CompiledIdentTable {
         let filter_idents = all_rule_specs()
             .iter()
             .flat_map(|spec| {
+                let per_kind_idents: &[KindGateCond] = match spec.dispatch.deps {
+                    DepGate::PerKindAny(conds) => conds,
+                    _ => &[],
+                };
                 spec.filter
                     .required_all_idents
                     .iter()
                     .chain(spec.filter.required_any_ident.iter())
+                    .chain(per_kind_idents.iter().flat_map(|c| c.any_ident.iter()))
                     .copied()
             })
             .chain(std::iter::once("matches"));
@@ -352,13 +357,15 @@ pub(crate) enum KindGate {
     BinExpr(u8),
     StmtList(u8),
     IfExpr(u8),
+    Path(u8),
+    PathType(u8),
+    MatchExpr(u8),
     WhileLetChain,
     LetElse,
     PtrFromRef,
     IfLetGuard,
     CStrBlock,
     NonZeroTry,
-    CoreFfiPath,
 }
 
 impl KindGate {
@@ -370,27 +377,34 @@ impl KindGate {
                 | (Self::BinExpr(_), SyntaxKind::BIN_EXPR)
                 | (Self::StmtList(_), SyntaxKind::STMT_LIST)
                 | (Self::IfExpr(_), SyntaxKind::IF_EXPR)
+                | (Self::Path(_), SyntaxKind::PATH)
+                | (Self::PathType(_), SyntaxKind::PATH_TYPE)
+                | (Self::MatchExpr(_), SyntaxKind::MATCH_EXPR)
                 | (Self::WhileLetChain, SyntaxKind::WHILE_EXPR)
                 | (Self::LetElse, SyntaxKind::LET_STMT)
                 | (Self::PtrFromRef, SyntaxKind::CAST_EXPR)
                 | (Self::IfLetGuard, SyntaxKind::MATCH_ARM)
                 | (Self::CStrBlock, SyntaxKind::BLOCK_EXPR)
                 | (Self::NonZeroTry, SyntaxKind::TRY_EXPR)
-                | (Self::CoreFfiPath, SyntaxKind::PATH)
         )
     }
 
     #[inline]
     pub(crate) const fn green_mask(self) -> u8 {
         match self {
-            Self::Attr(m) | Self::BinExpr(m) | Self::StmtList(m) | Self::IfExpr(m) => m,
+            Self::Attr(m)
+            | Self::BinExpr(m)
+            | Self::StmtList(m)
+            | Self::IfExpr(m)
+            | Self::Path(m)
+            | Self::PathType(m)
+            | Self::MatchExpr(m) => m,
             Self::WhileLetChain => green_masks::WILDCARD,
             Self::LetElse
             | Self::PtrFromRef
             | Self::IfLetGuard
             | Self::CStrBlock
-            | Self::NonZeroTry
-            | Self::CoreFfiPath => 1,
+            | Self::NonZeroTry => 1,
         }
     }
 
@@ -405,6 +419,9 @@ impl KindGate {
                 green_masks::IF_TRIM_AFFIX => &[SyntaxKind::LET_EXPR, SyntaxKind::METHOD_CALL_EXPR],
                 green_masks::IF_CONDITIONAL_POP_OR_TAKE => &[SyntaxKind::METHOD_CALL_EXPR],
                 green_masks::IF_INT_LOWEST_HIGHEST_ONE => &[SyntaxKind::BIN_EXPR],
+                green_masks::IF_SLICE_SPLIT_OFF => {
+                    &[SyntaxKind::LET_EXPR, SyntaxKind::METHOD_CALL_EXPR]
+                }
                 _ => &[],
             },
             Self::WhileLetChain => &[
@@ -418,7 +435,9 @@ impl KindGate {
                 green_masks::BIN_UINT_BIT_WIDTH => {
                     &[SyntaxKind::PATH_EXPR, SyntaxKind::METHOD_CALL_EXPR]
                 }
-                green_masks::BIN_STRIP_CIRCUMFIX => &[SyntaxKind::METHOD_CALL_EXPR],
+                green_masks::BIN_STRIP_CIRCUMFIX | green_masks::BIN_IO_ERROR_KIND_MORE => {
+                    &[SyntaxKind::METHOD_CALL_EXPR]
+                }
                 _ => &[],
             },
             Self::StmtList(m) => match m {
@@ -431,11 +450,28 @@ impl KindGate {
                 }
                 _ => &[],
             },
+            Self::MatchExpr(m) => match m {
+                green_masks::MATCH_RESULT_FLATTEN | green_masks::MATCH_OPTION_AS_SLICE => {
+                    &[SyntaxKind::CALL_EXPR]
+                }
+                green_masks::MATCH_OPTION_UNZIP => &[SyntaxKind::TUPLE_EXPR],
+                green_masks::MATCH_CONST_OPTION_UNWRAP => &[SyntaxKind::MACRO_EXPR],
+                green_masks::MATCH_TASK_READY => &[SyntaxKind::RETURN_EXPR],
+                _ => &[],
+            },
             Self::CStrBlock => &[SyntaxKind::CALL_EXPR],
             Self::NonZeroTry => &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::CALL_EXPR],
-            Self::Attr(_) | Self::CoreFfiPath => &[],
+            Self::Attr(_) | Self::Path(_) | Self::PathType(_) => &[],
         }
     }
+}
+
+/// One disjunctive `(deps, idents)` condition for a specific `SyntaxKind` inside `DepGate::PerKindAny`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KindGateCond {
+    pub(crate) kind: SyntaxKind,
+    pub(crate) any_dep: &'static [&'static str],
+    pub(crate) any_ident: &'static [&'static str],
 }
 
 /// Declarative per-file external dependency gate.
@@ -444,6 +480,7 @@ pub(crate) enum DepGate {
     None,
     Any(&'static [&'static str]),
     PerKind(&'static [(SyntaxKind, &'static [&'static str])]),
+    PerKindAny(&'static [KindGateCond]),
     MacroDepOrIdent {
         dep: &'static str,
         fallback_ident: &'static str,
@@ -469,6 +506,25 @@ impl DepGate {
                 }
                 true
             }
+            Self::PerKindAny(conds) => {
+                let mut saw_kind = false;
+                for c in conds {
+                    if c.kind != kind {
+                        continue;
+                    }
+                    saw_kind = true;
+                    let dep_ok = c.any_dep.is_empty()
+                        || c.any_dep
+                            .iter()
+                            .any(|&d| file_ctx.has_dependency_anywhere(d));
+                    let ident_ok =
+                        c.any_ident.is_empty() || c.any_ident.iter().any(|&id| has_ident(id));
+                    if dep_ok && ident_ok {
+                        return true;
+                    }
+                }
+                !saw_kind
+            }
             Self::MacroDepOrIdent {
                 dep,
                 fallback_ident,
@@ -481,8 +537,16 @@ impl DepGate {
     }
 
     #[inline]
-    pub(crate) fn widens_macro_dispatch_for_file(self, file_ctx: &FileContext) -> bool {
-        matches!(self, Self::MacroDepOrIdent { dep, .. } if file_ctx.has_dependency_anywhere(dep))
+    pub(crate) fn widens_macro_dispatch_for_file(
+        self,
+        file_ctx: &FileContext,
+        has_use_alias: bool,
+    ) -> bool {
+        matches!(
+            self,
+            Self::MacroDepOrIdent { dep, .. }
+                if has_use_alias && file_ctx.has_dependency_anywhere(dep)
+        )
     }
 }
 
@@ -491,18 +555,22 @@ impl DepGate {
 pub(crate) struct DispatchHints {
     pub(crate) methods: &'static [MethodDispatch],
     pub(crate) call_names: &'static [&'static str],
+    pub(crate) bare_call_names: &'static [&'static str],
     pub(crate) macros: &'static [MacroDispatch],
     pub(crate) kind_gates: &'static [KindGate],
     pub(crate) deps: DepGate,
+    pub(crate) widen_on_use_alias: bool,
 }
 
 impl DispatchHints {
     pub(crate) const DEFAULT: Self = Self {
         methods: &[],
         call_names: &[],
+        bare_call_names: &[],
         macros: &[],
         kind_gates: &[],
         deps: DepGate::None,
+        widen_on_use_alias: false,
     };
 
     #[inline]

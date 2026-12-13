@@ -26,8 +26,9 @@ pub(crate) use green_builder::FragmentNodeCache;
 #[cfg(test)]
 pub(crate) use green_view::scan_green_tree_summary;
 pub(crate) use green_view::{
-    GreenNodeView, call_expr_qualified_leaf_name_fast, collect_path_name_into,
-    macro_call_leaf_name_fast, method_call_name_fast, pat_green_introduces_ident,
+    GreenNodeView, LocalEnumDebugIndex, call_expr_leaf_info_fast, collect_path_name_into,
+    collect_static_names_green, macro_call_leaf_name_fast, method_call_name_fast,
+    pat_green_introduces_ident,
 };
 pub(crate) use green_walk::{
     GreenDecision, for_each_fenced_doc_group_green_in_spans, walk_green_matching,
@@ -87,6 +88,19 @@ impl<T, const N: usize> SmallStack<T, N> {
     }
 
     #[inline]
+    pub(super) fn second_last(&self) -> Option<&T> {
+        if self.overflow.len() >= 2 {
+            return self.overflow.get(self.overflow.len() - 2);
+        }
+        if self.overflow.len() == 1 {
+            let idx = self.inline_len.checked_sub(1)?;
+            return self.inline[idx].as_ref();
+        }
+        let idx = self.inline_len.checked_sub(2)?;
+        self.inline[idx].as_ref()
+    }
+
+    #[inline]
     pub(super) fn last_mut(&mut self) -> Option<&mut T> {
         if let Some(value) = self.overflow.last_mut() {
             return Some(value);
@@ -140,11 +154,13 @@ pub(crate) mod green_masks {
 
     pub(crate) const ATTR_CFG_BOOLEAN_LITERALS: u8 = 1 << 0;
     pub(crate) const ATTR_UNSAFE_ATTRIBUTES: u8 = 1 << 1;
+    pub(crate) const ATTR_ALLOW_DEPRECATED: u8 = 1 << 2;
 
     pub(crate) const BIN_BOOL_TOGGLE: u8 = 1 << 0;
     pub(crate) const BIN_PTR_ADDR_EQ: u8 = 1 << 1;
     pub(crate) const BIN_UINT_BIT_WIDTH: u8 = 1 << 2;
     pub(crate) const BIN_STRIP_CIRCUMFIX: u8 = 1 << 3;
+    pub(crate) const BIN_IO_ERROR_KIND_MORE: u8 = 1 << 4;
 
     pub(crate) const STMT_LIST_BOOL_OK_OR: u8 = 1 << 0;
     pub(crate) const STMT_LIST_IO_READ_TO_STRING: u8 = 1 << 1;
@@ -155,6 +171,20 @@ pub(crate) mod green_masks {
     pub(crate) const IF_TRIM_AFFIX: u8 = 1 << 2;
     pub(crate) const IF_CONDITIONAL_POP_OR_TAKE: u8 = 1 << 3;
     pub(crate) const IF_INT_LOWEST_HIGHEST_ONE: u8 = 1 << 4;
+    pub(crate) const IF_SLICE_SPLIT_OFF: u8 = 1 << 5;
+
+    pub(crate) const PATH_CORE_FFI_C_TYPE: u8 = 1 << 0;
+    pub(crate) const PATH_FUTURE_PRELUDE: u8 = 1 << 1;
+    pub(crate) const PATH_STD_HASH_EXPORTS: u8 = 1 << 2;
+
+    pub(crate) const PATH_TYPE_ONCE_CELL_LAZY: u8 = 1 << 0;
+    pub(crate) const PATH_TYPE_ONCE_CELL: u8 = 1 << 1;
+
+    pub(crate) const MATCH_RESULT_FLATTEN: u8 = 1 << 0;
+    pub(crate) const MATCH_OPTION_AS_SLICE: u8 = 1 << 1;
+    pub(crate) const MATCH_OPTION_UNZIP: u8 = 1 << 2;
+    pub(crate) const MATCH_CONST_OPTION_UNWRAP: u8 = 1 << 3;
+    pub(crate) const MATCH_TASK_READY: u8 = 1 << 4;
 }
 
 /// Default maximum AST nesting depth before subtrees are skipped.
@@ -487,6 +517,8 @@ pub(crate) struct GreenTokenSummaryData {
     pub has_macro_or_attr_tt: bool,
     pub has_fenced_doc_comment: bool,
     pub has_msrv_attr_ident: bool,
+    pub has_named_use_alias: bool,
+    pub has_scope_type_alias: bool,
     pub string_token_ranges: Vec<TextRange>,
     /// Sorted, non-overlapping `(start, end)` byte spans of contiguous doc-comment groups containing
     /// a fenced code block marker (` ``` ` or `~~~`). Empty when `has_fenced_doc_comment == false`

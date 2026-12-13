@@ -606,3 +606,157 @@ fn lexed_source_must_wrap_matches_standalone_source_file_parse() {
         );
     }
 }
+
+#[test]
+fn local_enum_debug_index_matches_exact_visibility_derive_impl_macro_and_fn_body_rules() {
+    let src = r#"
+enum PrivateNoDebug { A }
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+#[cfg(unix)]
+#[cfg_attr(unix, repr(u8))]
+enum SafeAttrsOnly { A }
+
+pub enum PubNoDebug { A }
+pub(crate) enum CrateNoDebug { A }
+
+enum Dup { A }
+mod inner {
+    enum Dup { B }
+}
+
+#[derive(Debug)]
+enum DerivedDebug { A }
+
+#[derive(Clone, CustomMacro)]
+enum UnknownDerive { A }
+
+#[cfg_attr(test, derive(Debug))]
+enum CfgAttrDebug { A }
+
+#[cfg_attr(test, derive(CustomDerive))]
+enum CfgAttrCustomDerive { A }
+
+#[cfg_attr(test, my_proc_macro)]
+enum CfgAttrCustomAttr { A }
+
+#[my_attr]
+enum UnknownAttr { A }
+
+enum ManualDebug { A }
+impl std::fmt::Debug for ManualDebug {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ManualDebug")
+    }
+}
+
+enum ItemMacroMentioned { A }
+my_item_macro!(ItemMacroMentioned);
+
+enum FmtMentioned { A }
+my_item_macro!("{FmtMentioned}");
+
+#[test]
+fn fn_body_local_enum_is_indexed_and_fn_macros_do_not_disqualify() {
+    enum LocalInTestFn { A }
+    let x = LocalInTestFn::A;
+    assert!(matches!(x, LocalInTestFn::A));
+}
+"#;
+    let parsed = parse_source_file(src, RustEdition::Edition2024);
+    let idx = LocalEnumDebugIndex::from_source_file(&parsed.root);
+    assert!(!idx.is_empty());
+    assert!(idx.private_enum_lacks_debug("PrivateNoDebug"));
+    assert!(idx.private_enum_lacks_debug("SafeAttrsOnly"));
+    assert!(idx.private_enum_lacks_debug("LocalInTestFn"));
+    for excluded in [
+        "PubNoDebug",
+        "CrateNoDebug",
+        "Dup",
+        "DerivedDebug",
+        "UnknownDerive",
+        "CfgAttrDebug",
+        "CfgAttrCustomDerive",
+        "CfgAttrCustomAttr",
+        "UnknownAttr",
+        "ManualDebug",
+        "ItemMacroMentioned",
+        "FmtMentioned",
+        "Missing",
+    ] {
+        assert!(
+            !idx.private_enum_lacks_debug(excluded),
+            "expected `{excluded}` to be excluded from LocalEnumDebugIndex"
+        );
+    }
+
+    let out_of_line = parse_source_file(
+        "mod external_sub;\nenum Unreachable { A }\n",
+        RustEdition::Edition2024,
+    );
+    assert!(LocalEnumDebugIndex::from_source_file(&out_of_line.root).is_empty());
+
+    let no_enums = parse_source_file("pub fn f() -> u32 { 1 }\n", RustEdition::Edition2024);
+    assert!(LocalEnumDebugIndex::from_source_file(&no_enums.root).is_empty());
+}
+
+#[test]
+fn collect_static_names_green_finds_top_level_nested_and_raw_statics() {
+    let src = r#"
+static TOP: u32 = 1;
+static r#RAW_STAT: u32 = 2;
+const NOT_STATIC: u32 = 3;
+fn f() {
+    static INNER: u32 = 4;
+    foo!(static IN_MACRO: u32 = 5);
+}
+"#;
+    let parsed = parse_source_file(src, RustEdition::Edition2024);
+    let names = collect_static_names_green(&parsed.root);
+    assert!(names.iter().any(|s| s == "TOP"), "names={names:?}");
+    assert!(names.iter().any(|s| s == "RAW_STAT"), "names={names:?}");
+    assert!(names.iter().any(|s| s == "INNER"), "names={names:?}");
+    assert!(!names.iter().any(|s| s == "NOT_STATIC"), "names={names:?}");
+    assert!(!names.iter().any(|s| s == "IN_MACRO"), "names={names:?}");
+}
+
+#[test]
+fn summary_tracks_named_use_aliases_and_scope_type_aliases_precisely() {
+    let lookup = crate::ident_table::CompiledIdentTable::build(["Lazy"], &[]);
+    let cases = [
+        ("use std::future::Future as _;\n", false, false),
+        ("extern crate foo as bar;\n", false, false),
+        ("impl Future for S { type Output = (); }\n", false, false),
+        ("trait Tr { type Assoc; }\n", false, false),
+        ("use once_cell::sync::Lazy as MyLazy;\n", true, false),
+        ("use once_cell::sync::{self, Lazy as L};\n", true, false),
+        ("type MyLazy<T> = once_cell::sync::Lazy<T>;\n", false, true),
+        (
+            "fn f() { type LocalAlias = once_cell::sync::Lazy<u32>; }\n",
+            false,
+            true,
+        ),
+    ];
+    for (src, expect_use_alias, expect_type_alias) in cases {
+        let (parsed_fused, sum_fused) =
+            parse_source_file_with_summary(src, RustEdition::Edition2024, false, &lookup);
+        let (_lazy, sum_lazy) =
+            parse_source_file_lazy(src, RustEdition::Edition2024, false, &lookup);
+        let sum_green = scan_green_tree_summary(&parsed_fused.root, false, &lookup);
+        for (label, sum) in [
+            ("fused", &sum_fused),
+            ("lazy", &sum_lazy),
+            ("green", &sum_green),
+        ] {
+            assert_eq!(
+                sum.has_named_use_alias, expect_use_alias,
+                "{label} has_named_use_alias mismatch for {src:?}"
+            );
+            assert_eq!(
+                sum.has_scope_type_alias, expect_type_alias,
+                "{label} has_scope_type_alias mismatch for {src:?}"
+            );
+        }
+    }
+}

@@ -615,13 +615,16 @@ fn check_bool_ok_or_if_expr(n: &SyntaxNode, ctx: &mut RuleCtx<'_>, in_fragment: 
     ) else {
         return;
     };
-    if is_let_condition(cond.syntax()) {
-        ctx.reject(n, "`if let` condition cannot use `bool::ok_or`");
-        return;
-    }
-    if cond_contains_temp_guard_call(cond.syntax()) {
-        ctx.reject(n, TEMP_GUARD_REJECT_MSG);
-        return;
+    let is_why = ctx.why_rejects.is_some();
+    if is_why {
+        if is_let_condition(cond.syntax()) {
+            ctx.reject(n, "`if let` condition cannot use `bool::ok_or`");
+            return;
+        }
+        if cond_contains_temp_guard_call(cond.syntax()) {
+            ctx.reject(n, TEMP_GUARD_REJECT_MSG);
+            return;
+        }
     }
     let (negate, err_expr) = if is_ok_unit(then_b.syntax())
         && let Some(e) = extract_err_arg(else_b.syntax())
@@ -634,6 +637,10 @@ fn check_bool_ok_or_if_expr(n: &SyntaxNode, ctx: &mut RuleCtx<'_>, in_fragment: 
     } else {
         return;
     };
+    if !is_why && (is_let_condition(cond.syntax()) || cond_contains_temp_guard_call(cond.syntax()))
+    {
+        return;
+    }
     if ctx.is_unshadowed_prelude("Ok", n) == Tri::No
         || ctx.is_unshadowed_prelude("Err", n) == Tri::No
     {
@@ -729,7 +736,10 @@ const TASK_READY: RuleSpec = RuleSpec {
     id: "task-ready",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Ready", "Pending"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        kind_gates: &[KindGate::MatchExpr(green_masks::MATCH_TASK_READY)],
+        ..DispatchHints::DEFAULT
+    },
     check: check_task_ready,
 };
 
@@ -1216,17 +1226,14 @@ const CONST_OPTION_UNWRAP: RuleSpec = RuleSpec {
     id: "const-option-unwrap",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Some", "None", "panic"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        kind_gates: &[KindGate::MatchExpr(green_masks::MATCH_CONST_OPTION_UNWRAP)],
+        ..DispatchHints::DEFAULT
+    },
     check: check_const_option_unwrap,
 };
 
 fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) != Some(true)
-        || ctx.is_unshadowed_prelude("Some", n) == Tri::No
-        || ctx.is_unshadowed_prelude("None", n) == Tri::No
-    {
-        return;
-    }
     let Some(scrut) = ast::MatchExpr::cast(n.clone()).and_then(|m| m.expr()) else {
         return;
     };
@@ -1285,6 +1292,12 @@ fn check_const_option_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         None
     };
     let Some(msg) = msg_opt else { return };
+    if ctx.in_const(n) != Some(true)
+        || ctx.is_unshadowed_prelude("Some", n) == Tri::No
+        || ctx.is_unshadowed_prelude("None", n) == Tri::No
+    {
+        return;
+    }
     let recv = sugg::recv(scrut.syntax());
     let base_repl = match msg {
         None => format!("{recv}.unwrap()"),

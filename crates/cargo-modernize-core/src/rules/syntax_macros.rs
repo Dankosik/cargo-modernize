@@ -1,15 +1,15 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
 use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, RuleCtx, RuleSpec,
-    pat_introduces_ident,
+    DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, RuleCtx,
+    RuleSpec, pat_introduces_ident,
 };
 use crate::context::TargetKind;
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasName, HasVisibility};
+use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, MAX_AST_DEPTH, NodeOrToken, RustEdition, SyntaxKind,
@@ -46,6 +46,8 @@ const ASSERT_MATCHES: RuleSpec = RuleSpec {
                 name: "debug_assert",
                 required_tt_ident: Some("matches"),
             },
+            MacroDispatch::any("assert_matches"),
+            MacroDispatch::any("debug_assert_matches"),
         ],
         deps: DepGate::MacroDepOrIdent {
             dep: "assert_matches",
@@ -152,8 +154,10 @@ fn emit_assert_matches_rewrite(
     ctx: &mut RuleCtx<'_>,
 ) {
     let edition = ctx.edition();
-    if let Some(enum_name) = extract_matches_enum_name(m_args_raw, edition)
-        && same_file_private_enum_lacks_debug(n, &enum_name)
+    if ctx.coord.fragment_node_for(n).is_none()
+        && ctx.file_scope.has_any_private_non_debug_enum()
+        && let Some(enum_name) = extract_matches_enum_name(m_args_raw, edition)
+        && ctx.file_scope.private_enum_lacks_debug(&enum_name)
     {
         ctx.reject(
             n,
@@ -349,135 +353,6 @@ fn extract_uniform_enum_from_pat(pat: &SyntaxNode) -> Option<String> {
     common
 }
 
-fn find_unique_local_enum_without_debug_impl(
-    root: &SyntaxNode,
-    enum_name: &str,
-) -> Option<ast::Enum> {
-    let mut matched_enum: Option<ast::Enum> = None;
-    for desc in root.descendants() {
-        match desc.kind() {
-            SyntaxKind::MODULE => {
-                if ast::Module::cast(desc).is_some_and(|m| m.item_list().is_none()) {
-                    return None;
-                }
-            }
-            SyntaxKind::ENUM => {
-                if let Some(en) = ast::Enum::cast(desc)
-                    && en
-                        .name()
-                        .and_then(|n| n.ident_token())
-                        .is_some_and(|t| strip_raw_ident(t.text()) == enum_name)
-                {
-                    if matched_enum.is_some() {
-                        return None;
-                    }
-                    matched_enum = Some(en);
-                }
-            }
-            SyntaxKind::IMPL => {
-                if let Some(imp) = ast::Impl::cast(desc)
-                    && let Some(tr) = imp.trait_()
-                    && tr.syntax().text().to_string().contains("Debug")
-                    && imp
-                        .self_ty()
-                        .is_some_and(|st| ast_utils::mentions_ident(st.syntax(), enum_name))
-                {
-                    return None;
-                }
-            }
-            SyntaxKind::MACRO_CALL
-                if !desc.ancestors().any(|a| a.kind() == SyntaxKind::FN)
-                    && ast_utils::mentions_ident(&desc, enum_name) =>
-            {
-                return None;
-            }
-            _ => {}
-        }
-    }
-    matched_enum
-}
-
-fn enum_attrs_exclude_debug(en: &ast::Enum) -> bool {
-    const SAFE_NON_DEBUG_DERIVES: &[&str] = &[
-        "Clone",
-        "Copy",
-        "PartialEq",
-        "Eq",
-        "PartialOrd",
-        "Ord",
-        "Hash",
-        "Default",
-    ];
-    const SAFE_BUILTIN_ATTRS: &[&str] = &[
-        "doc",
-        "allow",
-        "warn",
-        "deny",
-        "expect",
-        "cfg",
-        "cfg_attr",
-        "derive",
-        "repr",
-        "non_exhaustive",
-        "must_use",
-        "deprecated",
-    ];
-    for attr in en.syntax().children().filter_map(ast::Attr::cast) {
-        let Some(meta) = attr.meta() else {
-            return false;
-        };
-        let Some(ap) = meta.path() else {
-            return false;
-        };
-        let Some((_, segs)) = extract_path_segments(ap.syntax()) else {
-            return false;
-        };
-        let attr_leaf = segs.last().map(String::as_str).unwrap_or("");
-        if !SAFE_BUILTIN_ATTRS.contains(&attr_leaf) {
-            return false;
-        }
-        if attr_leaf == "derive" {
-            let Some(tt) = meta
-                .syntax()
-                .descendants()
-                .find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
-            else {
-                return false;
-            };
-            for el in tt.descendants_with_tokens() {
-                let Some(tok) = el.into_token() else {
-                    continue;
-                };
-                if tok.kind() == SyntaxKind::IDENT {
-                    let id = strip_raw_ident(tok.text());
-                    if id == "Debug" || !SAFE_NON_DEBUG_DERIVES.contains(&id) {
-                        return false;
-                    }
-                }
-            }
-        } else if attr_leaf == "cfg_attr" && meta.syntax().text().to_string().contains("Debug") {
-            return false;
-        }
-    }
-    true
-}
-
-fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> bool {
-    let Some(root) = site.ancestors().last() else {
-        return false;
-    };
-    if root.kind() != SyntaxKind::SOURCE_FILE {
-        return false;
-    }
-    let Some(en) = find_unique_local_enum_without_debug_impl(&root, enum_name) else {
-        return false;
-    };
-    if en.visibility().is_some() {
-        return false;
-    }
-    enum_attrs_exclude_debug(&en)
-}
-
 const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "rerun-if-changed",
     "rerun-if-env-changed",
@@ -523,32 +398,10 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_println && !is_writeln {
         return;
     }
-    let mut downgrade_reason: Option<&'static str> = None;
-    if ast_utils::path_eq_segments(&path, &["std", "println"])
-        || ast_utils::path_eq_segments(&path, &["std", "writeln"])
-    {
-        match ctx.resolves_to(&path, &["std::println", "std::writeln"]) {
-            Tri::No => return,
-            Tri::Yes => {}
-            Tri::Unknown => {
-                downgrade_reason = Some(
-                    "glob import or opaque macro in scope; verify `std::println!` / `std::writeln!` is not shadowed",
-                );
-            }
-        }
-    } else {
-        let leaf = if is_println { "println" } else { "writeln" };
-        match bare_std_macro_shadow_state(n, leaf, ctx) {
-            BareMacroState::Shadowed => return,
-            BareMacroState::Ambiguous(reason) => downgrade_reason = Some(reason),
-            BareMacroState::Unshadowed => {}
-        }
-    }
-
     let Some(tt) = n.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE) else {
         return;
     };
-    let Some(fmt_tok) = find_format_string_token_in_tt(&tt, is_writeln, n, ctx) else {
+    let Some((fmt_tok, writer_src)) = extract_cargo_fmt_token_and_writer(&tt, is_writeln) else {
         return;
     };
     let Some(unescaped) = parse_string_token_value(&fmt_tok) else {
@@ -576,6 +429,39 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_standard_instruction && !is_links_metadata {
         return;
     }
+    if let Some(writer_src) = writer_src {
+        let Ok(writer_expr) =
+            parse_snippet(writer_src.trim(), FragmentEntryPoint::Expr, ctx.edition())
+        else {
+            return;
+        };
+        if !writer_expr_is_std_io_stdout(&writer_expr, n, ctx) {
+            return;
+        }
+    }
+
+    let mut downgrade_reason: Option<&'static str> = None;
+    if ast_utils::path_eq_segments(&path, &["std", "println"])
+        || ast_utils::path_eq_segments(&path, &["std", "writeln"])
+    {
+        match ctx.resolves_to(&path, &["std::println", "std::writeln"]) {
+            Tri::No => return,
+            Tri::Yes => {}
+            Tri::Unknown => {
+                downgrade_reason = Some(
+                    "glob import or opaque macro in scope; verify `std::println!` / `std::writeln!` is not shadowed",
+                );
+            }
+        }
+    } else {
+        let leaf = if is_println { "println" } else { "writeln" };
+        match bare_std_macro_shadow_state(n, leaf, ctx) {
+            BareMacroState::Shadowed => return,
+            BareMacroState::Ambiguous(reason) => downgrade_reason = Some(reason),
+            BareMacroState::Unshadowed => {}
+        }
+    }
+
     if let Some(rewritten) = rewrite_cargo_literal_token_text(fmt_tok.text(), is_links_metadata) {
         let eb = ctx
             .emit(fmt_tok.text_range(), Some(rewritten))
@@ -586,12 +472,10 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 }
 
-fn find_format_string_token_in_tt(
+fn extract_cargo_fmt_token_and_writer(
     tt: &SyntaxNode,
     is_writeln: bool,
-    site: &SyntaxNode,
-    ctx: &RuleCtx<'_>,
-) -> Option<SyntaxToken> {
+) -> Option<(SyntaxToken, Option<String>)> {
     let all: Vec<_> = tt.children_with_tokens().collect();
     let [_open, middle @ .., _close] = all.as_slice() else {
         return None;
@@ -602,13 +486,17 @@ fn find_format_string_token_in_tt(
     }
     if !is_writeln {
         return match interior.first()? {
-            NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some(t.clone()),
+            NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some((t.clone(), None)),
             _ => None,
         };
     }
     let comma_pos = interior
         .iter()
         .position(|e| e.kind() == SyntaxKind::COMMA)?;
+    let fmt_tok = match interior.get(comma_pos.checked_add(1)?)? {
+        NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => t.clone(),
+        _ => return None,
+    };
     let writer_tokens = interior.get(..comma_pos)?;
     let writer_src: String = writer_tokens
         .iter()
@@ -617,15 +505,7 @@ fn find_format_string_token_in_tt(
             NodeOrToken::Node(sub) => sub.text().to_string(),
         })
         .collect();
-    let writer_expr =
-        parse_snippet(writer_src.trim(), FragmentEntryPoint::Expr, ctx.edition()).ok()?;
-    if !writer_expr_is_std_io_stdout(&writer_expr, site, ctx) {
-        return None;
-    }
-    match interior.get(comma_pos.checked_add(1)?)? {
-        NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some(t.clone()),
-        _ => None,
-    }
+    Some((fmt_tok, Some(writer_src)))
 }
 
 fn scope_binding_shadows_std_macro(binding: &crate::scope::ScopeBinding, ident: &str) -> bool {
@@ -986,7 +866,23 @@ const PIN_MACRO: RuleSpec = RuleSpec {
     id: "pin-macro",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        macros: &[MacroDispatch::any("pin_mut"), MacroDispatch::any("pin")],
+        deps: DepGate::PerKindAny(&[
+            KindGateCond {
+                kind: SyntaxKind::MACRO_CALL,
+                any_dep: &["tokio"],
+                any_ident: &["pin"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::MACRO_CALL,
+                any_dep: &["futures", "futures-util", "pin-utils"],
+                any_ident: &["pin_mut"],
+            },
+        ]),
+        widen_on_use_alias: true,
+        ..DispatchHints::DEFAULT
+    },
     check: check_pin_macro,
 };
 
@@ -1464,6 +1360,8 @@ mod tests {
                     name: "debug_assert",
                     required_tt_ident: Some("matches"),
                 },
+                MacroDispatch::any("assert_matches"),
+                MacroDispatch::any("debug_assert_matches"),
             ]
         );
         assert_eq!(
@@ -1485,7 +1383,7 @@ mod tests {
             !ASSERT_MATCHES
                 .dispatch
                 .deps
-                .widens_macro_dispatch_for_file(&no_deps)
+                .widens_macro_dispatch_for_file(&no_deps, true)
         );
         let with_dep = FileContext::builder(
             "src/lib.rs",
@@ -1498,10 +1396,16 @@ mod tests {
         )
         .build();
         assert!(
+            !ASSERT_MATCHES
+                .dispatch
+                .deps
+                .widens_macro_dispatch_for_file(&with_dep, false)
+        );
+        assert!(
             ASSERT_MATCHES
                 .dispatch
                 .deps
-                .widens_macro_dispatch_for_file(&with_dep)
+                .widens_macro_dispatch_for_file(&with_dep, true)
         );
 
         assert_eq!(

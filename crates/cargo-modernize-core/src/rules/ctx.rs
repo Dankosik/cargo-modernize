@@ -13,17 +13,24 @@ use crate::scope::{
     lookup_prelude_item, summarize_source_file_scopes, with_path_segments,
 };
 use crate::sugg::ReplacementKind;
-use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode, TextRange};
+use crate::syntax_adapter::{
+    LocalEnumDebugIndex, RustEdition, SyntaxKind, SyntaxNode, TextRange, collect_static_names_green,
+};
 use std::cell::OnceCell;
 use std::sync::Arc;
 
-/// Lazily initialized `ModuleScopeSummary`, per-file block-scope memoization cache, and
-/// per-file dev-dependency diff cache for the currently scanned file/doctest tree.
+/// Lazily initialized `ModuleScopeSummary`, per-file block-scope memoization cache,
+/// per-file dev-dependency diff cache, and lazy green-CST enum/static indexes for the
+/// currently scanned file/doctest tree.
 /// Pre-seeded from `WorkspaceScopeCache` when available (zero re-walk) and dropped at file end.
 pub(crate) struct LazyFileScope<'a> {
     cell: OnceCell<Arc<ModuleScopeSummary>>,
     block_cache: BlockScopeCache,
     dev_deps_diff: OnceCell<(bool, bool)>,
+    local_enum_debug: OnceCell<LocalEnumDebugIndex>,
+    static_names: OnceCell<Box<[String]>>,
+    may_have_enum: bool,
+    may_have_static: bool,
     root: &'a SyntaxNode,
     display_path: &'a str,
     has_external_parent: bool,
@@ -44,6 +51,10 @@ impl<'a> LazyFileScope<'a> {
             cell,
             block_cache: BlockScopeCache::new(),
             dev_deps_diff: OnceCell::new(),
+            local_enum_debug: OnceCell::new(),
+            static_names: OnceCell::new(),
+            may_have_enum: true,
+            may_have_static: true,
             root,
             display_path,
             has_external_parent,
@@ -57,10 +68,26 @@ impl<'a> LazyFileScope<'a> {
             cell,
             block_cache: BlockScopeCache::new(),
             dev_deps_diff: OnceCell::new(),
+            local_enum_debug: OnceCell::new(),
+            static_names: OnceCell::new(),
+            may_have_enum: true,
+            may_have_static: true,
             root,
             display_path: "",
             has_external_parent: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn with_tree_hints(mut self, may_have_enum: bool, may_have_static: bool) -> Self {
+        self.may_have_enum = may_have_enum;
+        self.may_have_static = may_have_static;
+        self
+    }
+
+    #[inline]
+    pub(crate) fn root(&self) -> &'a SyntaxNode {
+        self.root
     }
 
     #[inline]
@@ -83,6 +110,36 @@ impl<'a> LazyFileScope<'a> {
         *self
             .dev_deps_diff
             .get_or_init(|| file_ctx.dev_deps_diff_parts())
+    }
+
+    #[inline]
+    pub(crate) fn has_any_private_non_debug_enum(&self) -> bool {
+        if !self.may_have_enum || self.root.kind() != SyntaxKind::SOURCE_FILE {
+            return false;
+        }
+        !self
+            .local_enum_debug
+            .get_or_init(|| LocalEnumDebugIndex::from_source_file(self.root))
+            .is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn private_enum_lacks_debug(&self, enum_name: &str) -> bool {
+        if !self.may_have_enum || self.root.kind() != SyntaxKind::SOURCE_FILE {
+            return false;
+        }
+        self.local_enum_debug
+            .get_or_init(|| LocalEnumDebugIndex::from_source_file(self.root))
+            .private_enum_lacks_debug(enum_name)
+    }
+
+    #[inline]
+    pub(crate) fn static_names(&self) -> &[String] {
+        if !self.may_have_static {
+            return &[];
+        }
+        self.static_names
+            .get_or_init(|| collect_static_names_green(self.root))
     }
 
     pub(crate) fn into_inner(self) -> Option<Arc<ModuleScopeSummary>> {

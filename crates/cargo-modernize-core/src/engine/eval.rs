@@ -26,9 +26,9 @@ use crate::sugg::validate_replacement;
 use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
     AstNode, GreenDecision, LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind,
-    SyntaxNode, Utf8BomText, WalkEvent, call_expr_qualified_leaf_name_fast,
-    macro_call_leaf_name_fast, method_call_name_fast, non_noise_tokens, scan_skeleton_flags,
-    strip_raw_ident, walk_green_matching,
+    SyntaxNode, Utf8BomText, WalkEvent, call_expr_leaf_info_fast, macro_call_leaf_name_fast,
+    method_call_name_fast, non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
+    walk_green_matching,
 };
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -72,6 +72,7 @@ pub(super) fn scan_syntax_tree(
     off_out: &mut Vec<Finding>,
 ) -> usize {
     let mut emissions = Vec::new();
+    let matched_mask = std::cell::Cell::new(0u8);
 
     walk_green_matching(
         root,
@@ -80,7 +81,9 @@ pub(super) fn scan_syntax_tree(
             if matches!(view.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
                 return GreenDecision::Skip;
             }
-            if dispatch.matches_green(view) {
+            let mask = dispatch.match_green_mask(view);
+            if mask != 0 {
+                matched_mask.set(mask);
                 GreenDecision::MatchAndDescend
             } else {
                 GreenDecision::Descend
@@ -98,8 +101,8 @@ pub(super) fn scan_syntax_tree(
                 }
             }
             SyntaxKind::CALL_EXPR => {
-                if let Some(name) = call_expr_qualified_leaf_name_fast(&node) {
-                    for entry in dispatch.call_entries_for(name) {
+                if let Some((name, is_qualified)) = call_expr_leaf_info_fast(&node) {
+                    for entry in dispatch.call_entries_for_info(name, is_qualified) {
                         run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
                     }
                 }
@@ -118,8 +121,12 @@ pub(super) fn scan_syntax_tree(
                 }
             }
             kind => {
+                let hit_mask = matched_mask.get();
+                debug_assert_ne!(hit_mask, 0);
                 for entry in dispatch.slice_for(kind) {
-                    run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                    if (entry.kind_mask & hit_mask) != 0 {
+                        run_rule_on_node(entry, &node, env, &mut emissions, active_out, off_out);
+                    }
                 }
             }
         },
@@ -233,6 +240,7 @@ pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineT
         }
         candidate_count += candidates.len();
         let wctx = WhyEvalCtx {
+            tree_root,
             raw_text: input.raw_text,
             tree_text,
             line_index: input.line_index,
@@ -381,6 +389,7 @@ pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineT
 }
 
 struct WhyEvalCtx<'a> {
+    tree_root: &'a SyntaxNode,
     raw_text: &'a str,
     tree_text: &'a str,
     line_index: &'a LineIndex,
@@ -399,7 +408,7 @@ fn run_rule_on_node_for_why(
     let mut rejects = Vec::new();
     let resolve_notes = std::cell::RefCell::new(Vec::new());
     let mut emissions = Vec::new();
-    let lazy_scope = LazyFileScope::ready(node, Arc::clone(wctx.file_scope));
+    let lazy_scope = LazyFileScope::ready(wctx.tree_root, Arc::clone(wctx.file_scope));
     let mut rctx = RuleCtx {
         file_ctx: wctx.file_ctx,
         file_scope: &lazy_scope,

@@ -2,8 +2,8 @@
 
 use super::{
     DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, ModuleReexportMigration,
-    RecvShape, RuleCtx, RuleSpec, check_conditional_pop_or_take, check_module_reexport_migration,
-    is_else_if_branch, pat_introduces_ident,
+    RecvShape, RuleCtx, RuleSpec, TargetPrefixMode, check_conditional_pop_or_take,
+    check_module_reexport_migration, is_else_if_branch, pat_introduces_ident,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice};
@@ -1101,7 +1101,10 @@ const STD_HASH_EXPORTS: RuleSpec = RuleSpec {
     id: "std-hash-exports",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
     filter: DetectorFilter::all_idents(&["std", "collections", "hash_map"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        kind_gates: &[KindGate::Path(green_masks::PATH_STD_HASH_EXPORTS)],
+        ..DispatchHints::DEFAULT
+    },
     check: check_std_hash_exports,
 };
 
@@ -1115,16 +1118,16 @@ fn check_std_hash_exports(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    let Some(target_prefix) = sugg::qualify_root_mod(ctx, n, "std::hash", "std::hash") else {
-        return;
-    };
     check_module_reexport_migration(
         n,
         ctx,
         &ModuleReexportMigration {
             source_segs: ["std", "collections", "hash_map"],
             source_path: "std::collections::hash_map",
-            target_prefix,
+            target_prefix: TargetPrefixMode::RootMod {
+                core_path: "std::hash",
+                std_path: "std::hash",
+            },
             items: STD_HASH_REEXPORT_NAMES,
             glob_downgrade_note: None,
         },
@@ -1135,7 +1138,10 @@ const SLICE_SPLIT_OFF: RuleSpec = RuleSpec {
     id: "slice-split-off",
     root_kinds: &[SyntaxKind::WHILE_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["split_first", "split_last"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        kind_gates: &[KindGate::IfExpr(green_masks::IF_SLICE_SPLIT_OFF)],
+        ..DispatchHints::DEFAULT
+    },
     check: check_slice_split_off,
 };
 

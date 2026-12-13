@@ -1250,3 +1250,314 @@ fn msrv_attr_guard_avoids_false_positive_materialization_on_ordinary_msrv_ident(
         "#[rustversion::attr(since(1.91), allow(dead_code))]\npub fn f() {}\n"
     ));
 }
+
+#[test]
+fn green_dispatch_eliminates_wildcard_pollution_on_non_aliased_files() {
+    use crate::syntax_adapter::{
+        GreenDecision, parse_source_file_with_summary, walk_green_matching,
+    };
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let active: Vec<&CompiledRule> = cat.ast_rules.iter().collect();
+
+    let matched_texts = |src: &str, deps: &[&str], kind: SyntaxKind| -> Vec<String> {
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.known_deps = Some(Arc::new(
+            deps.iter()
+                .map(|s| (*s).to_string())
+                .collect::<BTreeSet<_>>(),
+        ));
+        let (parsed, green_sum) = parse_source_file_with_summary(
+            src,
+            RustEdition::Edition2024,
+            false,
+            filter_ident_table(),
+        );
+        let summary = FileTokenSummary::from_green_data(green_sum);
+        let dispatch = DispatchTable::build_dual(
+            &active,
+            &[],
+            &fc,
+            RustEdition::Edition2024,
+            TargetKind::Lib,
+            &summary,
+            true,
+        );
+        let mut hits = Vec::new();
+        walk_green_matching(
+            &parsed.root,
+            MAX_AST_DEPTH,
+            |view| {
+                if view.kind() == kind && dispatch.matches_green(view) {
+                    GreenDecision::MatchAndDescend
+                } else {
+                    GreenDecision::Descend
+                }
+            },
+            |n| hits.push(n.text().to_string()),
+        );
+        hits
+    };
+
+    let oncelock_hits = matched_texts(
+        "use std::sync::OnceLock;\nstatic X: OnceLock<u32> = OnceLock::new();\npub fn f(a: String, b: Vec<u32>) {}\n",
+        &["once_cell"],
+        SyntaxKind::PATH_TYPE,
+    );
+    assert!(
+        oncelock_hits.is_empty(),
+        "OnceLock + once_cell dep must not pollute PATH_TYPE dispatch: {oncelock_hits:?}"
+    );
+
+    let lazy_hits = matched_texts(
+        "use once_cell::sync::Lazy;\nstatic X: Lazy<u32> = Lazy::new(|| 1);\npub fn f(a: String, b: usize) {}\n",
+        &["once_cell"],
+        SyntaxKind::PATH_TYPE,
+    );
+    assert_eq!(lazy_hits, vec!["Lazy<u32>"]);
+
+    let pin_var_hits = matched_texts(
+        "pub fn f() { let pin = 1; println!(\"{pin}\"); let _ = vec![1, 2]; }\n",
+        &["futures", "tokio"],
+        SyntaxKind::MACRO_CALL,
+    );
+    assert!(
+        pin_var_hits.is_empty(),
+        "local var `pin` with futures/tokio deps must not pollute MACRO_CALL dispatch: {pin_var_hits:?}"
+    );
+
+    let atty_call_hits = matched_texts(
+        "use atty::is;\npub fn f() { let _ = is(atty::Stream::Stdout); let _ = foo(1); let _ = Some(1); }\n",
+        &["atty"],
+        SyntaxKind::CALL_EXPR,
+    );
+    assert_eq!(atty_call_hits, vec!["is(atty::Stream::Stdout)"]);
+
+    let path_hits = matched_texts(
+        "pub fn f() { let _ = std::collections::hash_map::DefaultHasher::new(); let _ = foo::bar; let _ = String::new(); }\npub fn g<T: std::future::Future>() {}\n",
+        &[],
+        SyntaxKind::PATH,
+    );
+    assert!(
+        path_hits.iter().any(|s| s == "std::future::Future"),
+        "expected Future path match: {path_hits:?}"
+    );
+    assert!(
+        path_hits
+            .iter()
+            .any(|s| s == "std::collections::hash_map::DefaultHasher"),
+        "expected hash_map path match: {path_hits:?}"
+    );
+    assert!(
+        !path_hits.iter().any(|s| s == "foo::bar" || s == "String"),
+        "unrelated PATH nodes must not materialize: {path_hits:?}"
+    );
+
+    let os_str_hits = matched_texts(
+        "pub fn f(p: &std::path::Path, x: u32) { let _ = format!(\"plain {x}\"); let _ = format!(\"{}\", p.to_string_lossy()); }\n",
+        &[],
+        SyntaxKind::MACRO_CALL,
+    );
+    assert_eq!(os_str_hits, vec!["format!(\"{}\", p.to_string_lossy())"]);
+
+    let io_err_macro_hits = matched_texts(
+        "pub fn f(e: &std::io::Error, a: u32) { let _ = matches!(a, 1); let _ = matches!(e.raw_os_error(), Some(1)); }\n",
+        &["libc"],
+        SyntaxKind::MACRO_CALL,
+    );
+    assert_eq!(
+        io_err_macro_hits,
+        vec!["matches!(e.raw_os_error(), Some(1))"]
+    );
+
+    let io_err_bin_hits = matched_texts(
+        "pub fn f(e: &std::io::Error, a: u32) -> bool { let _ = a + 1; e.raw_os_error() == Some(1) }\n",
+        &["libc"],
+        SyntaxKind::BIN_EXPR,
+    );
+    assert_eq!(io_err_bin_hits, vec!["e.raw_os_error() == Some(1)"]);
+
+    let home_attr_hits = matched_texts(
+        "#[derive(Debug)]\npub struct S;\n#[allow(deprecated)]\npub fn f() { let _ = std::env::home_dir(); }\n",
+        &["home"],
+        SyntaxKind::ATTR,
+    );
+    assert_eq!(home_attr_hits, vec!["#[allow(deprecated)]"]);
+
+    let unrelated_match_hits = matched_texts(
+        "pub fn f(a: Option<u32>, b: Result<u32, u32>, c: u32, flag: bool) -> u32 {\n    let _ = (Some(1), None::<u32>, Ok::<u32, u32>(1), Err::<u32, u32>(1));\n    if false { panic!(); }\n    let x = match c { 1 => 1, 2 => 2, _ => 3 };\n    let y = match flag { true => 1, false => 2 };\n    x + y\n}\n",
+        &[],
+        SyntaxKind::MATCH_EXPR,
+    );
+    assert!(
+        unrelated_match_hits.is_empty(),
+        "unrelated match expressions must not materialize: {unrelated_match_hits:?}"
+    );
+}
+
+#[test]
+fn aliased_imports_and_type_aliases_preserve_full_rule_recall() {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    let cat = CatalogBundle::builtin().expect("builtin catalog");
+    let cases: &[(&str, &[&str], &str)] = &[
+        (
+            "std-lazy-lock",
+            &["once_cell"],
+            "use once_cell::sync::Lazy as MyLazy;\nstatic A: MyLazy<u32> = MyLazy::new(|| 1);\n",
+        ),
+        (
+            "std-lazy-lock",
+            &["once_cell"],
+            "type AliasLazy<T> = once_cell::sync::Lazy<T>;\nstatic B: AliasLazy<u32> = AliasLazy::new(|| 1);\n",
+        ),
+        (
+            "std-once-lock",
+            &["once_cell"],
+            "use once_cell::sync::OnceCell as MyCell;\nstatic C: MyCell<u32> = MyCell::new();\n",
+        ),
+        (
+            "std-is-terminal",
+            &["atty"],
+            "use atty::is as my_is;\npub fn f() -> bool { my_is(atty::Stream::Stdout) }\n",
+        ),
+        (
+            "std-is-terminal",
+            &["atty"],
+            "use atty::is;\npub fn f() -> bool { is(atty::Stream::Stdout) }\n",
+        ),
+        (
+            "pin-macro",
+            &["pin-utils"],
+            "use pin_utils::pin_mut as my_pin;\npub fn f(x: u32) { my_pin!(x); }\n",
+        ),
+        (
+            "pin-macro",
+            &["futures"],
+            "use futures::pin_mut as fp;\npub fn f(x: u32) { fp!(x); }\n",
+        ),
+        (
+            "pin-macro",
+            &["tokio"],
+            "use tokio::pin as tp;\npub fn f(x: u32) { tp!(x); }\n",
+        ),
+        (
+            "raw-ref-op",
+            &[],
+            "use core::ptr::addr_of as my_addr;\npub fn f(x: &u32) -> *const u32 { my_addr!(*x) }\n",
+        ),
+        (
+            "drop-guard",
+            &["scopeguard"],
+            "use scopeguard::defer as my_defer;\npub fn f() { my_defer! { (); } }\n",
+        ),
+        (
+            "drop-guard",
+            &["scopeguard"],
+            "use scopeguard::guard as my_guard;\npub fn f(x: u32) { let _g = my_guard(x, |_| {}); }\n",
+        ),
+        (
+            "std-io-pipe",
+            &["os_pipe"],
+            "use os_pipe::pipe as my_pipe;\npub fn f() { let _ = my_pipe(); }\n",
+        ),
+        (
+            "waker-noop",
+            &["futures"],
+            "use futures::task::noop_waker as nw;\npub fn f() { let _ = nw(); }\n",
+        ),
+        (
+            "c-str-literals",
+            &["cstr"],
+            "use cstr::cstr as my_cstr;\npub fn f() { let _ = my_cstr!(\"hi\"); }\n",
+        ),
+        (
+            "assert-matches",
+            &["assert_matches"],
+            "use assert_matches::assert_matches as my_am;\npub fn f(x: Option<u32>) { my_am!(x, Some(_)); }\n",
+        ),
+    ];
+
+    for &(rule_id, deps, src) in cases {
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.known_deps = Some(Arc::new(
+            deps.iter()
+                .map(|s| (*s).to_string())
+                .collect::<BTreeSet<_>>(),
+        ));
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            out.findings.iter().any(|f| f.rule_id == rule_id),
+            "expected `{rule_id}` finding for aliased case:\n{src}\ngot: {:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
+fn puzzle_a_local_enum_in_fn_body_and_why_trace_and_static_cache() {
+    use crate::syntax_adapter::{LineIndex, Utf8BomText, parse_source_file_with_summary};
+
+    let fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+    let assert_rule = builtin_rule("assert-matches");
+    let enum_src = "#[test]\nfn t() {\n    enum LocalNoDebug { A }\n    let x = LocalNoDebug::A;\n    assert!(matches!(x, LocalNoDebug::A));\n}\n";
+    let out = scan_file_default(enum_src, &fc, std::slice::from_ref(&assert_rule));
+    assert!(
+        out.findings.is_empty(),
+        "local private non-Debug enum inside #[test] fn must suppress assert-matches: {:?}",
+        out.findings
+    );
+
+    let (parsed, sum) = parse_source_file_with_summary(
+        enum_src,
+        RustEdition::Edition2024,
+        false,
+        filter_ident_table(),
+    );
+    let li = LineIndex::new(enum_src);
+    let line_range = li.line_content_range(enum_src, 5).expect("line 5 range");
+    let trace = trace_rule_rejects_on_line(&LineTraceInput {
+        root: &parsed.root,
+        bom: Utf8BomText::new(enum_src),
+        raw_text: enum_src,
+        line_index: &li,
+        line_range: Some(&line_range),
+        fenced_doc_spans: &sum.fenced_doc_spans,
+        file_ctx: &fc,
+        rule: &assert_rule,
+        parent_loader: &(),
+    });
+    assert!(
+        trace
+            .rejects
+            .iter()
+            .any(|(_, msg)| msg.contains("private enum `LocalNoDebug` does not implement `Debug`")),
+        "why trace must report LocalNoDebug rejection: {:?}",
+        trace.rejects
+    );
+
+    let nz_rule = builtin_rule("nonzero-const-block");
+    let nz_src = r#"
+use core::num::NonZeroU32;
+static MY_STATIC: u32 = 1;
+const MY_CONST: u32 = 1;
+pub fn from_static() -> NonZeroU32 {
+    NonZeroU32::new(MY_STATIC).unwrap()
+}
+pub fn from_const() -> NonZeroU32 {
+    NonZeroU32::new(MY_CONST).unwrap()
+}
+"#;
+    let nz_out = scan_file_default(nz_src, &fc, std::slice::from_ref(&nz_rule));
+    assert_eq!(nz_out.findings.len(), 1, "{:?}", nz_out.findings);
+    assert_eq!(
+        nz_out.findings[0].suggested_replacement.as_deref(),
+        Some("const { NonZeroU32::new(MY_CONST).unwrap() }")
+    );
+}

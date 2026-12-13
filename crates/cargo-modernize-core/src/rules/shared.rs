@@ -619,12 +619,40 @@ pub(crate) fn is_result_variant_path(path: &SyntaxNode, variant: &str, ctx: &Rul
         || ast_utils::path_eq_segments(path, &["std", "result", "Result", variant])
 }
 
+/// Lazy target module qualification strategy for `ModuleReexportMigration`.
+#[derive(Clone, Copy)]
+pub(crate) enum TargetPrefixMode {
+    RootMod {
+        core_path: &'static str,
+        std_path: &'static str,
+    },
+    CorePrefer {
+        core_path: &'static str,
+        std_path: &'static str,
+    },
+}
+
+impl TargetPrefixMode {
+    fn resolve(self, ctx: &RuleCtx<'_>, n: &SyntaxNode) -> Option<String> {
+        match self {
+            Self::RootMod {
+                core_path,
+                std_path,
+            } => crate::sugg::qualify_root_mod(ctx, n, core_path, std_path),
+            Self::CorePrefer {
+                core_path,
+                std_path,
+            } => crate::sugg::qualify_core_prefer(ctx, n, core_path, std_path),
+        }
+    }
+}
+
 /// Specification for migrating paths and `use` trees from a deprecated stdlib module prefix
 /// (e.g. `std::os::raw` -> `core::ffi`, `std::collections::hash_map` -> `std::hash`).
 pub(crate) struct ModuleReexportMigration<'a> {
     pub source_segs: [&'a str; 3],
     pub source_path: &'a str,
-    pub target_prefix: String,
+    pub target_prefix: TargetPrefixMode,
     pub items: &'a [&'a str],
     pub glob_downgrade_note: Option<&'static str>,
 }
@@ -636,15 +664,16 @@ pub(crate) fn check_module_reexport_migration(
     ctx: &mut RuleCtx<'_>,
     spec: &ModuleReexportMigration<'_>,
 ) {
-    let emit_migrated = |ctx: &mut RuleCtx<'_>, range: TextRange, source_res: Tri| {
-        let eb = ctx
-            .emit(range, Some(spec.target_prefix.clone()))
-            .replacement_kind(ReplacementKind::Path)
-            .downgrade_on_unknown(source_res, spec.source_path);
-        if source_res == Tri::Unknown {
-            eb.verified_by(VerifiedBy::Build);
-        }
-    };
+    let emit_migrated =
+        |ctx: &mut RuleCtx<'_>, range: TextRange, source_res: Tri, target_prefix: String| {
+            let eb = ctx
+                .emit(range, Some(target_prefix))
+                .replacement_kind(ReplacementKind::Path)
+                .downgrade_on_unknown(source_res, spec.source_path);
+            if source_res == Tri::Unknown {
+                eb.verified_by(VerifiedBy::Build);
+            }
+        };
 
     if let Some(path) = ast::Path::cast(n.clone()) {
         if n.ancestors().any(|a| a.kind() == SyntaxKind::USE_TREE) {
@@ -665,7 +694,10 @@ pub(crate) fn check_module_reexport_migration(
                 ctx.reject(n, format!("`{}` is shadowed in scope", spec.source_path));
                 return;
             }
-            emit_migrated(ctx, qual.syntax().text_range(), source_res);
+            let Some(target_prefix) = spec.target_prefix.resolve(ctx, n) else {
+                return;
+            };
+            emit_migrated(ctx, qual.syntax().text_range(), source_res, target_prefix);
         }
         return;
     }
@@ -701,12 +733,18 @@ pub(crate) fn check_module_reexport_migration(
     };
     if is_glob {
         if let Some(glob_note) = spec.glob_downgrade_note {
-            ctx.emit(prefix_range, Some(spec.target_prefix.clone()))
+            let Some(target_prefix) = spec.target_prefix.resolve(ctx, n) else {
+                return;
+            };
+            ctx.emit(prefix_range, Some(target_prefix))
                 .replacement_kind(ReplacementKind::Path)
                 .downgrade_to_check(glob_note);
         }
     } else {
-        emit_migrated(ctx, prefix_range, source_res);
+        let Some(target_prefix) = spec.target_prefix.resolve(ctx, n) else {
+            return;
+        };
+        emit_migrated(ctx, prefix_range, source_res, target_prefix);
     }
 }
 

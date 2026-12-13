@@ -1,8 +1,8 @@
 //! `std::io`, `std::fs`, `std::path`, and terminal detection modernization rules.
 
 use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, MethodDispatch, MethodShape,
-    RecvShape, RuleCtx, RuleSpec, UseTreeMatch, classify_top_level_use_tree,
+    DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, MethodDispatch,
+    MethodShape, RecvShape, RuleCtx, RuleSpec, UseTreeMatch, classify_top_level_use_tree,
     is_option_variant_path,
 };
 use crate::inventory::RustMinorVersion;
@@ -340,10 +340,26 @@ const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
     filter: DetectorFilter::any_ident(&["atty", "is", "is_terminal", "IsTerminal"]),
     dispatch: DispatchHints {
-        deps: DepGate::PerKind(&[
-            (SyntaxKind::USE_TREE, &["is-terminal"]),
-            (SyntaxKind::CALL_EXPR, &["atty", "is-terminal"]),
+        call_names: &["is_terminal"],
+        bare_call_names: &["is"],
+        deps: DepGate::PerKindAny(&[
+            KindGateCond {
+                kind: SyntaxKind::USE_TREE,
+                any_dep: &["is-terminal"],
+                any_ident: &["is_terminal", "IsTerminal"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::CALL_EXPR,
+                any_dep: &["atty"],
+                any_ident: &["is"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::CALL_EXPR,
+                any_dep: &["is-terminal"],
+                any_ident: &["is_terminal"],
+            },
         ]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_std_is_terminal,
@@ -642,7 +658,9 @@ const STD_IO_PIPE: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["pipe"]),
     dispatch: DispatchHints {
+        bare_call_names: &["pipe"],
         deps: DepGate::Any(&["os_pipe"]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_std_io_pipe,
@@ -784,6 +802,7 @@ const STD_ENV_HOME_DIR: RuleSpec = RuleSpec {
     filter: DetectorFilter::all_idents(&["home_dir"]),
     dispatch: DispatchHints {
         call_names: &["home_dir"],
+        kind_gates: &[KindGate::Attr(green_masks::ATTR_ALLOW_DEPRECATED)],
         deps: DepGate::PerKind(&[
             (SyntaxKind::USE_TREE, &["home"]),
             (SyntaxKind::CALL_EXPR, &["home"]),
@@ -793,17 +812,14 @@ const STD_ENV_HOME_DIR: RuleSpec = RuleSpec {
     check: check_std_env_home_dir,
 };
 
-fn check_std_env_home_dir_use_tree(
-    ut: &ast::UseTree,
-    n: &SyntaxNode,
-    std_env: String,
-    ctx: &mut RuleCtx<'_>,
-) {
+fn check_std_env_home_dir_use_tree(ut: &ast::UseTree, n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     match classify_top_level_use_tree(n, &[&["home"]], &["home_dir"]) {
         Some(UseTreeMatch::SingleItem { prefix_range, .. }) => {
             let Some(path) = ut.path() else { return };
             let res = ctx.resolves_to_external_dep(path.syntax(), &["home::home_dir"]);
-            if res != Tri::No {
+            if res != Tri::No
+                && let Some(std_env) = sugg::qualify_root_mod(ctx, n, "std::env", "std::env")
+            {
                 ctx.emit(prefix_range, Some(std_env))
                     .replacement_kind(ReplacementKind::Path)
                     .verified_by(VerifiedBy::Build)
@@ -812,7 +828,9 @@ fn check_std_env_home_dir_use_tree(
         }
         Some(UseTreeMatch::AllMatchingList { prefix_range, .. }) => {
             let res = ctx.resolves_crate_root_to_external_dep("home", n);
-            if res != Tri::No {
+            if res != Tri::No
+                && let Some(std_env) = sugg::qualify_root_mod(ctx, n, "std::env", "std::env")
+            {
                 ctx.emit(prefix_range, Some(std_env))
                     .replacement_kind(ReplacementKind::Path)
                     .verified_by(VerifiedBy::Build)
@@ -829,7 +847,7 @@ fn check_std_env_home_dir_use_tree(
     }
 }
 
-fn check_std_env_home_dir_call(n: &SyntaxNode, std_env: String, ctx: &mut RuleCtx<'_>) {
+fn check_std_env_home_dir_call(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
@@ -849,6 +867,9 @@ fn check_std_env_home_dir_call(n: &SyntaxNode, std_env: String, ctx: &mut RuleCt
     if res == Tri::No {
         return;
     }
+    let Some(std_env) = sugg::qualify_root_mod(ctx, n, "std::env", "std::env") else {
+        return;
+    };
     ctx.emit(qual.syntax().text_range(), Some(std_env))
         .replacement_kind(ReplacementKind::Path)
         .verified_by(VerifiedBy::Build)
@@ -873,14 +894,11 @@ fn check_std_env_home_dir(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.has_dependency("home", n) {
         return;
     }
-    let Some(std_env) = sugg::qualify_root_mod(ctx, n, "std::env", "std::env") else {
-        return;
-    };
 
     if let Some(ut) = ast::UseTree::cast(n.clone()) {
-        check_std_env_home_dir_use_tree(&ut, n, std_env, ctx);
+        check_std_env_home_dir_use_tree(&ut, n, ctx);
     } else {
-        check_std_env_home_dir_call(n, std_env, ctx);
+        check_std_env_home_dir_call(n, ctx);
     }
 }
 
@@ -983,7 +1001,15 @@ const STD_FS_SET_TIMES: RuleSpec = RuleSpec {
         "set_symlink_file_times",
     ]),
     dispatch: DispatchHints {
+        bare_call_names: &[
+            "set_file_handle_times",
+            "set_file_times",
+            "set_file_mtime",
+            "set_file_atime",
+            "set_symlink_file_times",
+        ],
         deps: DepGate::Any(&["filetime"]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_std_fs_set_times,
@@ -1237,7 +1263,11 @@ const IO_ERROR_KIND_MORE: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::BIN_EXPR, SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["raw_os_error"]),
     dispatch: DispatchHints {
-        macros: &[MacroDispatch::any("matches")],
+        macros: &[MacroDispatch {
+            name: "matches",
+            required_tt_ident: Some("raw_os_error"),
+        }],
+        kind_gates: &[KindGate::BinExpr(green_masks::BIN_IO_ERROR_KIND_MORE)],
         deps: DepGate::Any(&["libc"]),
         ..DispatchHints::DEFAULT
     },
@@ -1440,6 +1470,9 @@ fn check_io_error_kind_more_macro(mc: &ast::MacroCall, n: &SyntaxNode, ctx: &mut
     let Some(inner) = ast_utils::macro_tt_interior(mc) else {
         return;
     };
+    if !inner.contains("raw_os_error") {
+        return;
+    }
     let (scrut_src, pat_opt) = ast_utils::split_first_top_comma(&inner, ctx.edition());
     let Some(pat_src) = pat_opt else { return };
     let pat_trimmed = pat_src.trim().trim_end_matches(',').trim();
@@ -1585,16 +1618,31 @@ mod tests {
         ));
 
         let atty_only = file_ctx_with_deps(100, &["atty"]);
-        assert!(!STD_IS_TERMINAL.dispatch.eligible_for_file(
+        assert!(!STD_IS_TERMINAL.dispatch.eligible_for_file_with(
             SyntaxKind::USE_TREE,
             &atty_only,
-            false
+            |id| id == "IsTerminal"
         ));
-        assert!(STD_IS_TERMINAL.dispatch.eligible_for_file(
+        assert!(STD_IS_TERMINAL.dispatch.eligible_for_file_with(
             SyntaxKind::CALL_EXPR,
             &atty_only,
-            false
+            |id| id == "is"
         ));
+        assert!(!STD_IS_TERMINAL.dispatch.eligible_for_file_with(
+            SyntaxKind::CALL_EXPR,
+            &atty_only,
+            |id| id == "is_terminal"
+        ));
+        assert_eq!(
+            STD_ENV_HOME_DIR.dispatch.kind_mask_for(SyntaxKind::ATTR),
+            green_masks::ATTR_ALLOW_DEPRECATED
+        );
+        assert_eq!(
+            IO_ERROR_KIND_MORE
+                .dispatch
+                .kind_mask_for(SyntaxKind::BIN_EXPR),
+            green_masks::BIN_IO_ERROR_KIND_MORE
+        );
     }
 
     #[test]

@@ -12,8 +12,8 @@ use crate::sugg;
 use crate::syntax_adapter::ast::{HasGenericArgs, HasGenericParams, HasLoopBody, HasName};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
-    AstNode, MAX_AST_DEPTH, SyntaxKind, SyntaxNode, ast, ast_utils, is_noise_kind,
-    parse_int_literal_node, parse_string_literal_value, strip_raw_ident,
+    AstNode, MAX_AST_DEPTH, SyntaxKind, SyntaxNode, ast, ast_utils, collect_static_names_green,
+    is_noise_kind, parse_int_literal_node, parse_string_literal_value, strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
 
@@ -477,6 +477,7 @@ fn collect_cond_let_pat_names(cond: &SyntaxNode, disallowed: &mut FxHashSet<Stri
 
 fn collect_non_const_path_idents_from_tree(
     anchor: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
     disallowed: &mut FxHashSet<String>,
 ) {
     let mut root = anchor.clone();
@@ -550,22 +551,22 @@ fn collect_non_const_path_idents_from_tree(
         prev = Some(anc);
     }
 
-    for st in root.descendants().filter_map(ast::Static::cast) {
-        if let Some(name) = st.name() {
-            disallowed.insert(strip_raw_ident(name.text()).to_string());
-        }
+    if &root == ctx.file_scope.root() {
+        disallowed.extend(ctx.file_scope.static_names().iter().cloned());
+    } else {
+        disallowed.extend(collect_static_names_green(&root));
     }
 }
 
 fn collect_non_const_path_idents(node: &SyntaxNode, ctx: &RuleCtx<'_>) -> FxHashSet<String> {
     let mut disallowed = FxHashSet::default();
-    collect_non_const_path_idents_from_tree(node, &mut disallowed);
+    collect_non_const_path_idents_from_tree(node, ctx, &mut disallowed);
     for ih in ctx.intermediate_hosts() {
-        collect_non_const_path_idents_from_tree(ih, &mut disallowed);
+        collect_non_const_path_idents_from_tree(ih, ctx, &mut disallowed);
     }
     let host_anchor = ctx.scope_anchor_for(node);
     if host_anchor != node {
-        collect_non_const_path_idents_from_tree(host_anchor, &mut disallowed);
+        collect_non_const_path_idents_from_tree(host_anchor, ctx, &mut disallowed);
     }
     disallowed
 }
@@ -716,6 +717,9 @@ fn inspect_const_path_expr(node: &SyntaxNode, disallowed: &FxHashSet<String>) ->
 }
 
 fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some((nz, is_try)) = extract_nonzero_site(n) else {
+        return;
+    };
     let in_const = ctx.in_const(n);
     if in_const != Some(false) {
         if in_const == Some(true) {
@@ -735,11 +739,6 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-
-    let needs_parens = const_block_needs_parens(n);
-    let Some((nz, is_try)) = extract_nonzero_site(n) else {
-        return;
-    };
     let gen_prim_res = nz
         .generic_prim
         .as_ref()
@@ -759,6 +758,7 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
+    let needs_parens = const_block_needs_parens(n);
     if is_try {
         emit_nonzero_const_block_try(n, &nz, needs_parens, ctx);
     } else {
@@ -1221,11 +1221,6 @@ fn check_int_lowest_highest_one_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ) else {
         return;
     };
-    if ctx.is_unshadowed_prelude("None", n) == Tri::No
-        || ctx.is_unshadowed_prelude("Some", n) == Tri::No
-    {
-        return;
-    }
     let (target_x, zero_node, some_node) = if let Some(x) = match_nonzero_cond(cond.syntax(), true)
     {
         (x, then_blk.syntax(), else_blk.syntax())
@@ -1234,6 +1229,11 @@ fn check_int_lowest_highest_one_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         return;
     };
+    if ctx.is_unshadowed_prelude("None", n) == Tri::No
+        || ctx.is_unshadowed_prelude("Some", n) == Tri::No
+    {
+        return;
+    }
     let zero_peeled = ast_utils::peel_blocks_and_parens(zero_node);
     let zero_is_none = ast::PathExpr::cast(zero_peeled.clone())
         .and_then(|pe| pe.path())

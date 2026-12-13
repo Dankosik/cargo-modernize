@@ -628,6 +628,10 @@ fn scan_materialized_file_dual(
         &input.file_ctx.display_path,
         has_ext_parent,
         cached_scope,
+    )
+    .with_tree_hints(
+        input.main_token_summary.has_node_kind(SyntaxKind::ENUM),
+        input.main_token_summary.has_node_kind(SyntaxKind::STATIC),
     );
 
     let mut raw_active_findings: Vec<Finding> = Vec::new();
@@ -786,7 +790,11 @@ fn scan_materialized_file_dual(
                 let doc_has_msrv_attr = input.has_msrv_attr_in_tree
                     || body_may_contain_msrv_attr(&doc_block.parse_src, &doc_summary);
                 let doc_scope_key = format!("{}#doctest", input.file_ctx.display_path);
-                let doc_scope = LazyFileScope::new(&doc_block.root, &doc_scope_key, false, None);
+                let doc_scope = LazyFileScope::new(&doc_block.root, &doc_scope_key, false, None)
+                    .with_tree_hints(
+                        doc_summary.has_node_kind(SyntaxKind::ENUM),
+                        doc_summary.has_node_kind(SyntaxKind::STATIC),
+                    );
                 let mut doc_raw_active = Vec::new();
 
                 if !doc_dispatch.is_empty() {
@@ -1194,6 +1202,8 @@ pub(crate) struct FileTokenSummary {
     pub(crate) has_macro_or_attr_tt: bool,
     pub(crate) has_fenced_doc_comment: bool,
     pub(crate) has_msrv_attr_ident: bool,
+    pub(crate) has_named_use_alias: bool,
+    pub(crate) has_scope_type_alias: bool,
     pub(crate) string_token_ranges: Vec<TextRange>,
     pub(crate) fenced_doc_spans: Vec<(u32, u32)>,
 }
@@ -1208,8 +1218,30 @@ impl FileTokenSummary {
             has_macro_or_attr_tt: g.has_macro_or_attr_tt,
             has_fenced_doc_comment: g.has_fenced_doc_comment,
             has_msrv_attr_ident: g.has_msrv_attr_ident,
+            has_named_use_alias: g.has_named_use_alias,
+            has_scope_type_alias: g.has_scope_type_alias,
             string_token_ranges: g.string_token_ranges,
             fenced_doc_spans: g.fenced_doc_spans,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_use_alias(&self, prune_by_node_kinds: bool) -> bool {
+        if prune_by_node_kinds {
+            self.has_named_use_alias
+        } else {
+            self.has_named_use_alias
+                || (self.has_token_kind(SyntaxKind::USE_KW)
+                    && self.has_token_kind(SyntaxKind::AS_KW))
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_type_or_use_alias(&self, prune_by_node_kinds: bool) -> bool {
+        if prune_by_node_kinds {
+            self.has_named_use_alias || self.has_scope_type_alias
+        } else {
+            self.has_use_alias(false) || self.has_token_kind(SyntaxKind::TYPE_KW)
         }
     }
 
@@ -1274,6 +1306,7 @@ pub(crate) fn range_in_sorted_spans(range: &Range<usize>, spans: &[Range<usize>]
 pub(super) struct DispatchEntry<'a> {
     pub(super) rule: &'a CompiledRule,
     pub(super) is_off_probe: bool,
+    pub(super) kind_mask: u8,
 }
 
 impl DispatchEntry<'_> {
@@ -1300,26 +1333,6 @@ impl<'a> NameDispatch<'a> {
             entries: Vec::new(),
             wildcard: Vec::new(),
         }
-    }
-
-    fn build(
-        items: &[(DispatchEntry<'a>, &'static [&'static str])],
-        wildcard: Vec<DispatchEntry<'a>>,
-    ) -> Self {
-        if items.is_empty() {
-            return Self {
-                ranges: Vec::new(),
-                entries: Vec::new(),
-                wildcard,
-            };
-        }
-        let mut pairs: Vec<(DispatchEntry<'a>, &'static str)> = Vec::new();
-        for &(entry, names) in items {
-            for &name in names {
-                pairs.push((entry, name));
-            }
-        }
-        Self::build_from_pairs(&pairs, wildcard)
     }
 
     fn build_from_pairs(
@@ -1389,13 +1402,18 @@ impl<'a> NameDispatch<'a> {
     }
 
     #[inline]
+    fn entries_at(&self, idx: usize) -> &[DispatchEntry<'a>] {
+        let (_, start, len) = self.ranges[idx];
+        let s = start as usize;
+        &self.entries[s..s + len as usize]
+    }
+
+    #[inline]
     fn entries_for(&self, name: &str) -> &[DispatchEntry<'a>] {
         let Some(idx) = self.index_of(name) else {
             return &[];
         };
-        let (_, start, len) = self.ranges[idx];
-        let s = start as usize;
-        &self.entries[s..s + len as usize]
+        self.entries_at(idx)
     }
 }
 
@@ -1413,7 +1431,8 @@ enum CompiledMacroGate {
 }
 
 /// Contiguous direct-indexed dispatch table (`SyntaxKind as usize -> (start, len)` into `entries`)
-/// plus unified 512-byte `kind_masks` and compiled declarative per-method / per-macro green gates.
+/// plus unified 512-byte `kind_masks` and compiled declarative per-method / per-call / per-macro
+/// green gates.
 pub(super) struct DispatchTable<'a> {
     entries: Vec<DispatchEntry<'a>>,
     ranges: [(u16, u16); DISPATCH_KIND_SLOTS],
@@ -1422,6 +1441,7 @@ pub(super) struct DispatchTable<'a> {
     method_gates: Vec<CompiledMethodGate>,
     method_shapes: Vec<MethodShape>,
     calls: NameDispatch<'a>,
+    call_allows_bare: Vec<bool>,
     macros: NameDispatch<'a>,
     macro_gates: Vec<CompiledMacroGate>,
     macro_tt_idents: Vec<&'static str>,
@@ -1437,6 +1457,9 @@ impl<'a> DispatchTable<'a> {
         summary: &FileTokenSummary,
         prune_by_node_kinds: bool,
     ) -> Self {
+        let has_use_alias = summary.has_use_alias(prune_by_node_kinds);
+        let has_type_or_use_alias = summary.has_type_or_use_alias(prune_by_node_kinds);
+
         let mut generic_passed: Vec<(DispatchEntry<'a>, SyntaxKind)> = Vec::new();
         let mut kind_masks = [0u8; DISPATCH_KIND_SLOTS];
 
@@ -1444,7 +1467,8 @@ impl<'a> DispatchTable<'a> {
         let mut method_raw_shapes: Vec<(&'static str, MethodShape)> = Vec::new();
         let mut method_wildcard: Vec<DispatchEntry<'a>> = Vec::new();
 
-        let mut call_named: Vec<(DispatchEntry<'a>, &'static [&'static str])> = Vec::new();
+        let mut call_pairs: Vec<(DispatchEntry<'a>, &'static str)> = Vec::new();
+        let mut call_raw_bare: Vec<(&'static str, bool)> = Vec::new();
         let mut call_wildcard: Vec<DispatchEntry<'a>> = Vec::new();
 
         let mut macro_pairs: Vec<(DispatchEntry<'a>, &'static str)> = Vec::new();
@@ -1462,7 +1486,11 @@ impl<'a> DispatchTable<'a> {
                 return;
             }
             let hints = rule.spec.dispatch;
-            let entry = DispatchEntry { rule, is_off_probe };
+            let entry = DispatchEntry {
+                rule,
+                is_off_probe,
+                kind_mask: green_masks::WILDCARD,
+            };
             for &rk in rule.spec.root_kinds {
                 if prune_by_node_kinds
                     && (!summary.has_node_kind(rk)
@@ -1489,17 +1517,31 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::CALL_EXPR => {
-                        let names = hints.call_names;
-                        if names.is_empty() {
+                        let no_names =
+                            hints.call_names.is_empty() && hints.bare_call_names.is_empty();
+                        let widen = hints.widen_on_use_alias
+                            && !hints.bare_call_names.is_empty()
+                            && has_use_alias;
+                        if no_names || widen {
                             call_wildcard.push(entry);
                         } else {
-                            call_named.push((entry, names));
+                            for &name in hints.call_names {
+                                call_pairs.push((entry, name));
+                                call_raw_bare.push((name, false));
+                            }
+                            for &name in hints.bare_call_names {
+                                call_pairs.push((entry, name));
+                                call_raw_bare.push((name, true));
+                            }
                         }
                         continue;
                     }
                     SyntaxKind::MACRO_CALL => {
                         if hints.macros.is_empty()
-                            || hints.deps.widens_macro_dispatch_for_file(file_ctx)
+                            || hints
+                                .deps
+                                .widens_macro_dispatch_for_file(file_ctx, has_use_alias)
+                            || (hints.widen_on_use_alias && has_use_alias)
                         {
                             macro_wildcard.push(entry);
                         } else {
@@ -1514,8 +1556,23 @@ impl<'a> DispatchTable<'a> {
                 }
                 let idx = rk as usize;
                 if idx < DISPATCH_KIND_SLOTS {
-                    kind_masks[idx] |= hints.kind_mask_for(rk);
-                    generic_passed.push((entry, rk));
+                    let entry_mask = if rk == SyntaxKind::PATH_TYPE
+                        && hints.widen_on_use_alias
+                        && has_type_or_use_alias
+                    {
+                        green_masks::WILDCARD
+                    } else {
+                        hints.kind_mask_for(rk)
+                    };
+                    kind_masks[idx] |= entry_mask;
+                    generic_passed.push((
+                        DispatchEntry {
+                            rule,
+                            is_off_probe,
+                            kind_mask: entry_mask,
+                        },
+                        rk,
+                    ));
                 }
             }
         };
@@ -1528,7 +1585,7 @@ impl<'a> DispatchTable<'a> {
         }
 
         let methods = NameDispatch::build_from_pairs(&method_pairs, method_wildcard);
-        let calls = NameDispatch::build(&call_named, call_wildcard);
+        let calls = NameDispatch::build_from_pairs(&call_pairs, call_wildcard);
         let macros = NameDispatch::build_from_pairs(&macro_pairs, macro_wildcard);
 
         if !methods.is_empty() {
@@ -1539,6 +1596,14 @@ impl<'a> DispatchTable<'a> {
         }
         if !macros.is_empty() {
             kind_masks[SyntaxKind::MACRO_CALL as usize] = green_masks::WILDCARD;
+        }
+
+        let mut call_allows_bare = Vec::with_capacity(calls.ranges.len());
+        for &(name, _, _) in &calls.ranges {
+            let allows_bare = call_raw_bare
+                .iter()
+                .any(|&(c_name, bare)| c_name == name && bare);
+            call_allows_bare.push(allows_bare);
         }
 
         let mut method_gates = Vec::with_capacity(methods.ranges.len());
@@ -1614,6 +1679,7 @@ impl<'a> DispatchTable<'a> {
                 method_gates: Vec::new(),
                 method_shapes: Vec::new(),
                 calls: NameDispatch::empty(),
+                call_allows_bare: Vec::new(),
                 macros: NameDispatch::empty(),
                 macro_gates: Vec::new(),
                 macro_tt_idents: Vec::new(),
@@ -1647,6 +1713,7 @@ impl<'a> DispatchTable<'a> {
             method_gates,
             method_shapes,
             calls,
+            call_allows_bare,
             macros,
             macro_gates,
             macro_tt_idents,
@@ -1683,8 +1750,19 @@ impl<'a> DispatchTable<'a> {
     }
 
     #[inline]
-    pub(super) fn call_entries_for(&self, leaf_name: &str) -> &[DispatchEntry<'a>] {
-        self.calls.entries_for(leaf_name)
+    pub(super) fn call_entries_for_info(
+        &self,
+        leaf_name: &str,
+        is_qualified: bool,
+    ) -> &[DispatchEntry<'a>] {
+        let Some(idx) = self.calls.index_of(leaf_name) else {
+            return &[];
+        };
+        if is_qualified || self.call_allows_bare[idx] {
+            self.calls.entries_at(idx)
+        } else {
+            &[]
+        }
     }
 
     #[inline]
@@ -1698,34 +1776,54 @@ impl<'a> DispatchTable<'a> {
     }
 
     /// Zero-red-allocation green predicate deciding whether `view` could possibly match any
-    /// active rule in `self`. Compiled purely from per-rule declarative dispatch hints.
+    /// active rule in `self`.
+    #[cfg(test)]
     #[inline]
     pub(super) fn matches_green(&self, view: GreenNodeView<'_>) -> bool {
+        self.match_green_mask(view) != 0
+    }
+
+    /// Zero-red-allocation green predicate returning the matched rule bitmask for `view`
+    /// (`0` when no active rule can match). Compiled purely from per-rule declarative dispatch hints.
+    #[inline]
+    pub(super) fn match_green_mask(&self, view: GreenNodeView<'_>) -> u8 {
         let kind = view.kind();
         let idx = kind as usize;
         if idx >= DISPATCH_KIND_SLOTS {
-            return false;
+            return 0;
         }
         let mask = self.kind_masks[idx];
         if mask == 0 {
-            return false;
+            return 0;
         }
+        let hit_or_zero = |ok: bool| if ok { green_masks::WILDCARD } else { 0 };
+        let apply_bitmask = |compute: fn(GreenNodeView<'_>) -> u8| -> u8 {
+            if mask == green_masks::WILDCARD {
+                return u8::MAX;
+            }
+            let node_mask = compute(view);
+            if (mask & green_masks::WILDCARD) != 0 {
+                green_masks::WILDCARD | (node_mask & mask)
+            } else {
+                node_mask & mask
+            }
+        };
         match kind {
             SyntaxKind::METHOD_CALL_EXPR => {
                 if self.methods.has_wildcard() {
-                    return true;
+                    return green_masks::WILDCARD;
                 }
                 let Some(name) = view.method_call_name() else {
-                    return false;
+                    return 0;
                 };
                 let Some(gate_idx) = self.methods.index_of(name) else {
-                    return false;
+                    return 0;
                 };
-                match self.method_gates[gate_idx] {
+                hit_or_zero(match self.method_gates[gate_idx] {
                     CompiledMethodGate::Always => true,
                     CompiledMethodGate::One(shape) => {
                         let Some(raw) = view.method_call_green_info_for_name(name) else {
-                            return false;
+                            return 0;
                         };
                         debug_assert_eq!(raw.name, name);
                         shape.matches(GreenMethodInfo {
@@ -1738,7 +1836,7 @@ impl<'a> DispatchTable<'a> {
                     }
                     CompiledMethodGate::AnyOf(start, len) => {
                         let Some(raw) = view.method_call_green_info_for_name(name) else {
-                            return false;
+                            return 0;
                         };
                         debug_assert_eq!(raw.name, name);
                         let info = GreenMethodInfo {
@@ -1753,26 +1851,29 @@ impl<'a> DispatchTable<'a> {
                             .iter()
                             .any(|shape| shape.matches(info))
                     }
-                }
+                })
             }
             SyntaxKind::CALL_EXPR => {
                 if self.calls.has_wildcard() {
-                    return true;
+                    return green_masks::WILDCARD;
                 }
-                view.call_expr_qualified_leaf_name()
-                    .is_some_and(|name| !self.calls.entries_for(name).is_empty())
+                hit_or_zero(view.call_expr_leaf_info().is_some_and(|(name, is_qual)| {
+                    self.calls
+                        .index_of(name)
+                        .is_some_and(|ci| is_qual || self.call_allows_bare[ci])
+                }))
             }
             SyntaxKind::MACRO_CALL => {
                 if self.macros.has_wildcard() {
-                    return true;
+                    return green_masks::WILDCARD;
                 }
                 let Some(name) = view.macro_call_leaf_name() else {
-                    return false;
+                    return 0;
                 };
                 let Some(gate_idx) = self.macros.index_of(name) else {
-                    return false;
+                    return 0;
                 };
-                match self.macro_gates[gate_idx] {
+                hit_or_zero(match self.macro_gates[gate_idx] {
                     CompiledMacroGate::Always => true,
                     CompiledMacroGate::AnyTtIdent(start, len) => {
                         let s = start as usize;
@@ -1780,20 +1881,22 @@ impl<'a> DispatchTable<'a> {
                             .iter()
                             .any(|&ident| view.macro_call_tt_contains_ident(ident))
                     }
-                }
+                })
             }
-            _ if (mask & green_masks::WILDCARD) != 0 => true,
-            SyntaxKind::LET_STMT => view.let_stmt_is_match_without_else_or_ty(),
-            SyntaxKind::CAST_EXPR => view.cast_expr_is_ref_to_ptr(),
-            SyntaxKind::MATCH_ARM => view.match_arm_is_unguarded_if_let_no_else(),
-            SyntaxKind::ATTR => (view.attr_green_mask() & mask) != 0,
-            SyntaxKind::BIN_EXPR => (view.bin_expr_green_mask() & mask) != 0,
-            SyntaxKind::STMT_LIST => (view.stmt_list_green_mask() & mask) != 0,
-            SyntaxKind::IF_EXPR => (view.if_expr_green_mask() & mask) != 0,
-            SyntaxKind::BLOCK_EXPR => view.block_expr_is_plain_unsafe_single_call(),
-            SyntaxKind::TRY_EXPR => view.try_expr_wraps_ok_or_method(),
-            SyntaxKind::PATH => view.path_is_std_os_raw_c_type(),
-            _ => true,
+            SyntaxKind::ATTR => apply_bitmask(|v| v.attr_green_mask()),
+            SyntaxKind::BIN_EXPR => apply_bitmask(|v| v.bin_expr_green_mask()),
+            SyntaxKind::STMT_LIST => apply_bitmask(|v| v.stmt_list_green_mask()),
+            SyntaxKind::IF_EXPR => apply_bitmask(|v| v.if_expr_green_mask()),
+            SyntaxKind::PATH => apply_bitmask(|v| v.path_green_mask()),
+            SyntaxKind::PATH_TYPE => apply_bitmask(|v| v.path_type_green_mask()),
+            SyntaxKind::MATCH_EXPR => apply_bitmask(|v| v.match_expr_green_mask()),
+            _ if (mask & green_masks::WILDCARD) != 0 => u8::MAX,
+            SyntaxKind::LET_STMT => u8::from(view.let_stmt_is_match_without_else_or_ty()),
+            SyntaxKind::CAST_EXPR => u8::from(view.cast_expr_is_ref_to_ptr()),
+            SyntaxKind::MATCH_ARM => u8::from(view.match_arm_is_unguarded_if_let_no_else()),
+            SyntaxKind::BLOCK_EXPR => u8::from(view.block_expr_is_plain_unsafe_single_call()),
+            SyntaxKind::TRY_EXPR => u8::from(view.try_expr_wraps_ok_or_method()),
+            _ => u8::MAX,
         }
     }
 

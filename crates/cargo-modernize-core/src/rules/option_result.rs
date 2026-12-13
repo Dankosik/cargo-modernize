@@ -37,20 +37,27 @@ const RESULT_FLATTEN: RuleSpec = RuleSpec {
             name: "and_then",
             shape: MethodShape::args(1),
         }],
+        kind_gates: &[KindGate::MatchExpr(green_masks::MATCH_RESULT_FLATTEN)],
         ..DispatchHints::DEFAULT
     },
     check: check_result_flatten,
 };
 
-fn extract_result_tuple_pat_ident(
+fn is_result_variant_path_syntactic(path: &SyntaxNode, variant: &str) -> bool {
+    ast_utils::path_eq_segments(path, &[variant])
+        || ast_utils::path_eq_segments(path, &["Result", variant])
+        || ast_utils::path_eq_segments(path, &["core", "result", "Result", variant])
+        || ast_utils::path_eq_segments(path, &["std", "result", "Result", variant])
+}
+
+fn extract_result_tuple_pat_syntactic(
     pat: &SyntaxNode,
     variant: &str,
-    ctx: &RuleCtx<'_>,
-) -> Option<String> {
+) -> Option<(ast::Path, String)> {
     let stripped = ast_utils::peel_parens(pat);
     let tp = ast::TupleStructPat::cast(stripped)?;
     let path = tp.path()?;
-    if !is_result_variant_path(path.syntax(), variant, ctx) {
+    if !is_result_variant_path_syntactic(path.syntax(), variant) {
         return None;
     }
     let mut fields = tp.fields();
@@ -69,7 +76,7 @@ fn extract_result_tuple_pat_ident(
     if ident == "_" {
         return None;
     }
-    Some(ident.to_string())
+    Some((path, ident.to_string()))
 }
 
 fn check_result_flatten_match(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -85,26 +92,32 @@ fn check_result_flatten_match(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if arms.len() != 2 {
         return;
     }
-    let mut saw_ok = false;
-    let mut saw_err = false;
+    let mut ok_pat_path: Option<ast::Path> = None;
+    let mut err_pair: Option<(ast::Path, SyntaxNode)> = None;
     for (pat, body) in &arms {
         let body_inner = ast_utils::peel_blocks_and_parens(body);
-        if let Some(ok_var) = extract_result_tuple_pat_ident(pat, "Ok", ctx)
+        if let Some((path, ok_var)) = extract_result_tuple_pat_syntactic(pat, "Ok")
             && ast_utils::path_eq_segments(&body_inner, &[&ok_var])
         {
-            saw_ok = true;
-        } else if let Some(err_var) = extract_result_tuple_pat_ident(pat, "Err", ctx)
+            ok_pat_path = Some(path);
+        } else if let Some((path, err_var)) = extract_result_tuple_pat_syntactic(pat, "Err")
             && let Some((callee, c_args)) = ast_utils::match_call(&body_inner)
             && let [err_arg] = c_args.as_slice()
-            && is_result_variant_path(&callee, "Err", ctx)
+            && is_result_variant_path_syntactic(&callee, "Err")
             && ast_utils::path_eq_segments(&ast_utils::peel_parens(err_arg), &[&err_var])
         {
-            saw_err = true;
+            err_pair = Some((path, callee));
         } else {
             return;
         }
     }
-    if !saw_ok || !saw_err {
+    let (Some(ok_path), Some((err_path, err_callee))) = (ok_pat_path, err_pair) else {
+        return;
+    };
+    if !is_result_variant_path(ok_path.syntax(), "Ok", ctx)
+        || !is_result_variant_path(err_path.syntax(), "Err", ctx)
+        || !is_result_variant_path(&err_callee, "Err", ctx)
+    {
         return;
     }
     let repl = format!("{}.flatten()", sugg::recv(scrutinee.syntax()));
@@ -1021,6 +1034,7 @@ const OPTION_AS_SLICE: RuleSpec = RuleSpec {
                 shape: MethodShape::args(0).with_recv(RecvShape::MethodCallOrCall),
             },
         ],
+        kind_gates: &[KindGate::MatchExpr(green_masks::MATCH_OPTION_AS_SLICE)],
         ..DispatchHints::DEFAULT
     },
     check: check_option_as_slice,
@@ -1155,21 +1169,22 @@ fn check_option_as_slice_match(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let [arm0, arm1] = arms.as_slice() else {
         return;
     };
-    if ctx.is_unshadowed_prelude("Some", n) == Tri::No
-        || ctx.is_unshadowed_prelude("None", n) == Tri::No
-    {
-        return;
-    }
     let matched = match_option_as_slice_some_arm(&arm0.0, &arm0.1, ctx)
         .filter(|&mutability| match_option_as_slice_none_arm(&arm1.0, &arm1.1, mutability))
         .or_else(|| {
             match_option_as_slice_some_arm(&arm1.0, &arm1.1, ctx)
                 .filter(|&mutability| match_option_as_slice_none_arm(&arm0.0, &arm0.1, mutability))
         });
-    if let Some(mutability) = matched {
-        let base = peel_borrow_recv(scrut.syntax(), mutability);
-        emit_option_as_slice(n, &base, mutability, ctx);
+    let Some(mutability) = matched else {
+        return;
+    };
+    if ctx.is_unshadowed_prelude("Some", n) == Tri::No
+        || ctx.is_unshadowed_prelude("None", n) == Tri::No
+    {
+        return;
     }
+    let base = peel_borrow_recv(scrut.syntax(), mutability);
+    emit_option_as_slice(n, &base, mutability, ctx);
 }
 
 fn match_option_as_slice_mapped_unwrap(
@@ -1596,7 +1611,10 @@ const OPTION_UNZIP: RuleSpec = RuleSpec {
     id: "option-unzip",
     root_kinds: &[SyntaxKind::MATCH_EXPR],
     filter: DetectorFilter::all_idents(&["Some", "None"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        kind_gates: &[KindGate::MatchExpr(green_masks::MATCH_OPTION_UNZIP)],
+        ..DispatchHints::DEFAULT
+    },
     check: check_option_unzip,
 };
 

@@ -508,6 +508,8 @@ impl<'a> LexedSource<'a> {
             has_macro_or_attr_tt: false,
             has_fenced_doc_comment: false,
             has_msrv_attr_ident: false,
+            has_named_use_alias: false,
+            has_scope_type_alias: false,
             string_token_ranges: Vec::new(),
             fenced_doc_spans: Vec::new(),
         };
@@ -590,6 +592,13 @@ impl<'a> LexedSource<'a> {
             prev_was_joint = true;
             prev_kind = kind;
         }
+
+        let has_tk = |k: SyntaxKind| {
+            let idx = k as usize;
+            idx >= 512 || (summary.token_kinds[idx / 64] & (1u64 << (idx % 64))) != 0
+        };
+        summary.has_named_use_alias = has_tk(SyntaxKind::USE_KW) && has_tk(SyntaxKind::AS_KW);
+        summary.has_scope_type_alias = has_tk(SyntaxKind::TYPE_KW);
 
         summary
     }
@@ -746,6 +755,8 @@ impl<'a> LexedSource<'a> {
             has_macro_or_attr_tt: false,
             has_fenced_doc_comment: false,
             has_msrv_attr_ident: false,
+            has_named_use_alias: false,
+            has_scope_type_alias: false,
             string_token_ranges: Vec::new(),
             fenced_doc_spans: Vec::new(),
         };
@@ -904,11 +915,25 @@ impl SummaryScanSink<'_> {
     #[inline]
     fn record_enter(&mut self, kind: SyntaxKind) -> bool {
         set_kind_bit(&mut self.summary.node_kinds, kind);
-        if kind == SyntaxKind::TOKEN_TREE
-            && let Some(&parent_kind) = self.stack.last()
-            && (parent_kind == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(parent_kind))
-        {
-            self.summary.has_macro_or_attr_tt = true;
+        match kind {
+            SyntaxKind::TOKEN_TREE
+                if self
+                    .stack
+                    .last()
+                    .is_some_and(|&pk| pk == SyntaxKind::MACRO_CALL || ast::Meta::can_cast(pk)) =>
+            {
+                self.summary.has_macro_or_attr_tt = true;
+            }
+            SyntaxKind::NAME
+                if self.stack.last() == Some(&SyntaxKind::RENAME)
+                    && self.stack.second_last() == Some(&SyntaxKind::USE_TREE) =>
+            {
+                self.summary.has_named_use_alias = true;
+            }
+            SyntaxKind::TYPE_ALIAS if self.stack.last() != Some(&SyntaxKind::ASSOC_ITEM_LIST) => {
+                self.summary.has_scope_type_alias = true;
+            }
+            _ => {}
         }
         self.stack.push(kind);
         true

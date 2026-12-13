@@ -27,11 +27,11 @@ use crate::syntax_adapter::RustEdition;
 pub(crate) use ctx::{LazyFileScope, RawEmission, RemovedImportUse, RuleCtx, WhyReject};
 pub(crate) use filter::{
     Arg0Shape, CompiledDetectorFilter, DepGate, DetectorFilter, DispatchHints, GreenMethodInfo,
-    KindGate, MacroDispatch, MethodDispatch, MethodShape, RecvShape, compiled_detector_filter,
-    filter_ident_table,
+    KindGate, KindGateCond, MacroDispatch, MethodDispatch, MethodShape, RecvShape,
+    compiled_detector_filter, filter_ident_table,
 };
 pub(crate) use shared::{
-    ModuleReexportMigration, UseTreeMatch, check_conditional_pop_or_take,
+    ModuleReexportMigration, TargetPrefixMode, UseTreeMatch, check_conditional_pop_or_take,
     check_module_reexport_migration, classify_top_level_use_tree, expr_needs_trailing_semi,
     find_import_scope_root, import_may_become_unused_in_scope, is_bound_as_local_value,
     is_else_if_branch, is_option_variant_path, is_option_variant_path_syntactic,

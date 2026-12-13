@@ -1,9 +1,10 @@
 //! Memory, pointer, cell, synchronization, and `core::ffi` modernization rules.
 
 use super::{
-    Arg0Shape, DepGate, DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape,
-    ModuleReexportMigration, RecvShape, RuleCtx, RuleSpec, UseTreeMatch,
-    check_module_reexport_migration, classify_top_level_use_tree, is_bound_as_local_value,
+    Arg0Shape, DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch,
+    MethodDispatch, MethodShape, ModuleReexportMigration, RecvShape, RuleCtx, RuleSpec,
+    TargetPrefixMode, UseTreeMatch, check_module_reexport_migration, classify_top_level_use_tree,
+    is_bound_as_local_value,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::inventory::RustMinorVersion;
@@ -869,7 +870,7 @@ const CORE_FFI_C_TYPES: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::PATH],
     filter: DetectorFilter::all_idents(&["std", "os", "raw"]),
     dispatch: DispatchHints {
-        kind_gates: &[KindGate::CoreFfiPath],
+        kind_gates: &[KindGate::Path(green_masks::PATH_CORE_FFI_C_TYPE)],
         ..DispatchHints::DEFAULT
     },
     check: check_core_ffi_c_types,
@@ -893,16 +894,16 @@ const C_FFI_TYPE_NAMES: &[&str] = &[
 ];
 
 fn check_core_ffi_c_types(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    let Some(target_prefix) = sugg::qualify_core_prefer(ctx, n, "core::ffi", "std::ffi") else {
-        return;
-    };
     check_module_reexport_migration(
         n,
         ctx,
         &ModuleReexportMigration {
             source_segs: ["std", "os", "raw"],
             source_path: "std::os::raw",
-            target_prefix,
+            target_prefix: TargetPrefixMode::CorePrefer {
+                core_path: "core::ffi",
+                std_path: "std::ffi",
+            },
             items: C_FFI_TYPE_NAMES,
             glob_downgrade_note: Some(
                 "`core::ffi::*` also exports `CStr`/`FromBytesWithNulError`; check for name clashes",
@@ -916,7 +917,21 @@ const DROP_GUARD: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["guard", "defer"]),
     dispatch: DispatchHints {
-        deps: DepGate::Any(&["scopeguard"]),
+        bare_call_names: &["guard"],
+        macros: &[MacroDispatch::any("defer")],
+        deps: DepGate::PerKindAny(&[
+            KindGateCond {
+                kind: SyntaxKind::CALL_EXPR,
+                any_dep: &["scopeguard"],
+                any_ident: &["guard"],
+            },
+            KindGateCond {
+                kind: SyntaxKind::MACRO_CALL,
+                any_dep: &["scopeguard"],
+                any_ident: &["defer"],
+            },
+        ]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_drop_guard,
@@ -950,7 +965,14 @@ const RAW_REF_OP: RuleSpec = RuleSpec {
     id: "raw-ref-op",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["addr_of", "addr_of_mut"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        macros: &[
+            MacroDispatch::any("addr_of"),
+            MacroDispatch::any("addr_of_mut"),
+        ],
+        widen_on_use_alias: true,
+        ..DispatchHints::DEFAULT
+    },
     check: check_raw_ref_op,
 };
 
@@ -1310,7 +1332,9 @@ const OFFSET_OF_MACRO: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["offset_of"]),
     dispatch: DispatchHints {
+        macros: &[MacroDispatch::any("offset_of")],
         deps: DepGate::Any(&["memoffset"]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_offset_of_macro,
@@ -1361,7 +1385,9 @@ const WAKER_NOOP: RuleSpec = RuleSpec {
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["noop_waker", "noop_waker_ref"]),
     dispatch: DispatchHints {
+        bare_call_names: &["noop_waker", "noop_waker_ref"],
         deps: DepGate::Any(&["futures", "futures-task", "futures-util"]),
+        widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
     },
     check: check_waker_noop,
@@ -1423,7 +1449,10 @@ const FUTURE_PRELUDE: RuleSpec = RuleSpec {
     id: "future-prelude",
     root_kinds: &[SyntaxKind::USE, SyntaxKind::PATH],
     filter: DetectorFilter::any_ident(&["Future", "IntoFuture"]),
-    dispatch: DispatchHints::DEFAULT,
+    dispatch: DispatchHints {
+        kind_gates: &[KindGate::Path(green_masks::PATH_FUTURE_PRELUDE)],
+        ..DispatchHints::DEFAULT
+    },
     check: check_future_prelude,
 };
 
@@ -1621,22 +1650,14 @@ fn check_std_future_primitives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !(ctx.has_dependency("futures", n) || ctx.has_dependency("futures-util", n)) {
         return;
     }
-    let Some(future_mod) = sugg::qualify_core_prefer(ctx, n, "core::future", "std::future") else {
-        return;
-    };
     if let Some(ut) = ast::UseTree::cast(n.clone()) {
-        check_std_future_primitives_use_tree(ut, n, future_mod, ctx);
+        check_std_future_primitives_use_tree(ut, n, ctx);
     } else {
-        check_std_future_primitives_call(n, future_mod, ctx);
+        check_std_future_primitives_call(n, ctx);
     }
 }
 
-fn check_std_future_primitives_use_tree(
-    ut: ast::UseTree,
-    n: &SyntaxNode,
-    future_mod: String,
-    ctx: &mut RuleCtx<'_>,
-) {
+fn check_std_future_primitives_use_tree(ut: ast::UseTree, n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if n.ancestors()
         .skip(1)
         .any(|a| a.kind() == SyntaxKind::USE_TREE)
@@ -1656,7 +1677,10 @@ fn check_std_future_primitives_use_tree(
             },
         ) => {
             let res = ctx.resolves_to_external_dep(&prefix_node, FUTURE_PRIMITIVE_TARGETS);
-            if res != Tri::No {
+            if res != Tri::No
+                && let Some(future_mod) =
+                    sugg::qualify_core_prefer(ctx, n, "core::future", "std::future")
+            {
                 ctx.emit(prefix_range, Some(future_mod))
                     .replacement_kind(ReplacementKind::Path)
                     .downgrade_on_unknown(res, "futures / futures_util");
@@ -1689,7 +1713,7 @@ fn check_std_future_primitives_use_tree(
     }
 }
 
-fn check_std_future_primitives_call(n: &SyntaxNode, future_mod: String, ctx: &mut RuleCtx<'_>) {
+fn check_std_future_primitives_call(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, _args)) = ast_utils::match_call(n) else {
         return;
     };
@@ -1709,6 +1733,9 @@ fn check_std_future_primitives_call(n: &SyntaxNode, future_mod: String, ctx: &mu
     if res == Tri::No {
         return;
     }
+    let Some(future_mod) = sugg::qualify_core_prefer(ctx, n, "core::future", "std::future") else {
+        return;
+    };
     ctx.emit(qual.syntax().text_range(), Some(future_mod))
         .replacement_kind(ReplacementKind::Path)
         .downgrade_on_unknown(res, "futures / futures_util");
