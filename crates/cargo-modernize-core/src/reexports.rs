@@ -4,6 +4,7 @@ use crate::syntax_adapter::strip_raw_ident;
 use cargo_modernize_catalog::{PRECOMPUTED_REEXPORTS, PrecomputedReexports};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 #[derive(Debug, serde::Deserialize)]
@@ -120,7 +121,89 @@ impl ReexportsTable {
             ));
         }
 
-        let mut prefix_rewrites = FxHashMap::default();
+        let check_unique_non_empty = |list: &[String], field: &str| -> Result<(), String> {
+            if list.is_empty() {
+                return Err(format!("reexports.toml `{field}` must not be empty"));
+            }
+            let mut seen = BTreeSet::new();
+            for item in list {
+                let trimmed = item.trim();
+                if trimmed.is_empty() {
+                    return Err(format!("reexports.toml `{field}` contains an empty entry"));
+                }
+                if !seen.insert(trimmed) {
+                    return Err(format!(
+                        "reexports.toml `{field}` contains duplicate entry `{trimmed}`"
+                    ));
+                }
+            }
+            Ok(())
+        };
+
+        check_unique_non_empty(&parsed.exceptions, "exceptions")?;
+        check_unique_non_empty(&parsed.std_to_core_modules, "std_to_core_modules")?;
+        check_unique_non_empty(&parsed.alloc_to_core_modules, "alloc_to_core_modules")?;
+        check_unique_non_empty(&parsed.std_to_alloc_modules, "std_to_alloc_modules")?;
+
+        if !parsed
+            .exceptions
+            .iter()
+            .any(|e| e == "std::panic::PanicInfo")
+        {
+            return Err(
+                "reexports.toml `exceptions` must protect `std::panic::PanicInfo`".to_string(),
+            );
+        }
+
+        let mut seen_from = BTreeSet::new();
+        for (section, entries) in [
+            ("prefix_map", &parsed.prefix_map),
+            ("ecosystem_reexport", &parsed.ecosystem_reexport),
+        ] {
+            if entries.is_empty() {
+                return Err(format!("reexports.toml `{section}` must not be empty"));
+            }
+            for entry in entries {
+                let from = entry.from.trim();
+                let to = entry.to.trim();
+                if from.is_empty() || to.is_empty() {
+                    return Err(format!(
+                        "reexports.toml `{section}` contains empty `from` or `to`"
+                    ));
+                }
+                if from == to {
+                    return Err(format!(
+                        "reexports.toml `{section}` has no-op rewrite `{from}` -> `{to}`"
+                    ));
+                }
+                if !seen_from.insert(from) {
+                    return Err(format!(
+                        "reexports.toml contains duplicate rewrite source `{from}`"
+                    ));
+                }
+                if !(to.starts_with("core::")
+                    || to.starts_with("alloc::")
+                    || to.starts_with("std::"))
+                {
+                    return Err(format!(
+                        "reexports.toml `{section}` target `{to}` must start with `core::`, `alloc::`, or `std::`"
+                    ));
+                }
+                if from.starts_with("core::")
+                    || (from.starts_with("alloc::") && !to.starts_with("core::"))
+                    || (from.starts_with("std::") && to.starts_with("std::"))
+                {
+                    return Err(format!(
+                        "reexports.toml `{section}` violates one-way tier rewrite: `{from}` -> `{to}`"
+                    ));
+                }
+            }
+        }
+
+        let mut prefix_rewrites = FxHashMap::with_capacity_and_hasher(
+            parsed.prefix_map.len() + parsed.ecosystem_reexport.len(),
+            Default::default(),
+        );
         for entry in parsed
             .prefix_map
             .into_iter()

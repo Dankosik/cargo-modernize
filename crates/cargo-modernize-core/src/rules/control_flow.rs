@@ -1,7 +1,7 @@
 //! Control-flow and branching modernization rules (`let-else`, `let-chains`, `bool-ok-or`, `task-ready`, `if-let-guard`, `const-option-unwrap`, `bool-toggle`).
 
 use super::{
-    DetectorFilter, DispatchHints, EmitBuilder, KindGate, MethodDispatch, MethodShape, RecvShape,
+    DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, RawEmission, RecvShape,
     RuleCtx, RuleSpec, expr_needs_trailing_semi, is_else_if_branch, pat_introduces_ident,
     with_optional_semi,
 };
@@ -782,7 +782,7 @@ fn resolve_poll_pending_and_qual(
     Some((res, qual))
 }
 
-fn track_removed_pat_import<'a>(eb: EmitBuilder<'a>, pat: &SyntaxNode) -> EmitBuilder<'a> {
+fn track_removed_pat_import<'a>(eb: &'a mut RawEmission, pat: &SyntaxNode) -> &'a mut RawEmission {
     if let Some(tsp) = ast::TupleStructPat::cast(pat.clone())
         && let Some(path) = tsp.path()
     {
@@ -792,10 +792,10 @@ fn track_removed_pat_import<'a>(eb: EmitBuilder<'a>, pat: &SyntaxNode) -> EmitBu
 }
 
 fn track_task_ready_pat_imports<'a>(
-    mut eb: EmitBuilder<'a>,
+    mut eb: &'a mut RawEmission,
     pats: impl IntoIterator<Item = SyntaxNode>,
     pending_ret: &SyntaxNode,
-) -> EmitBuilder<'a> {
+) -> &'a mut RawEmission {
     for pat in pats {
         eb = track_removed_pat_import(eb, &pat);
     }

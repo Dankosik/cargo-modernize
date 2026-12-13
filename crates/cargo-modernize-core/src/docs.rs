@@ -152,6 +152,16 @@ impl ExtractedDocBlock {
     }
 }
 
+/// Read-only inputs for streaming fenced Rust doc-example blocks from a parsed file.
+#[derive(Clone, Copy)]
+pub(crate) struct DocScanInput<'a> {
+    pub(crate) file_root: &'a SyntaxNode,
+    pub(crate) fenced_spans: &'a [(u32, u32)],
+    pub(crate) target_edition: RustEdition,
+    pub(crate) ident_table: &'a CompiledIdentTable,
+    pub(crate) eager_stats: bool,
+}
+
 /// Extracts and parses all fenced Rust doc-example blocks from `file_root`.
 #[cfg(test)]
 pub(crate) fn extract_doc_blocks(
@@ -161,11 +171,13 @@ pub(crate) fn extract_doc_blocks(
 ) -> Vec<ExtractedDocBlock> {
     let mut out = Vec::new();
     for_each_doc_block_lazy(
-        file_root,
-        &[],
-        target_edition,
-        crate::rules::filter_ident_table(),
-        true,
+        DocScanInput {
+            file_root,
+            fenced_spans: &[],
+            target_edition,
+            ident_table: crate::rules::filter_ident_table(),
+            eager_stats: true,
+        },
         stats,
         |_, _| true,
         |_, _| Some(()),
@@ -174,29 +186,21 @@ pub(crate) fn extract_doc_blocks(
     out
 }
 
-/// Streams fenced Rust doc-example blocks from `file_root` using `LexedSource` and
+/// Streams fenced Rust doc-example blocks from `input.file_root` using `LexedSource` and
 /// `parse_source_file_lazy`, avoiding `GreenNode` allocation for failed unwrapped parses and for
-/// blocks where `decide` returns `None`, and (when `!eager_stats`) using `lex_precheck` to skip
-/// `ra_ap_parser` completely for blocks whose tokens cannot match any rule.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "compatibility signature called by engine/mod.rs outside T2 writable scope"
-)]
+/// blocks where `decide` returns `None`, and (when `!input.eager_stats`) using `lex_precheck` to
+/// skip `ra_ap_parser` completely for blocks whose tokens cannot match any rule.
 pub(crate) fn for_each_doc_block_lazy<S>(
-    file_root: &SyntaxNode,
-    fenced_spans: &[(u32, u32)],
-    target_edition: RustEdition,
-    ident_table: &CompiledIdentTable,
-    eager_stats: bool,
+    input: DocScanInput<'_>,
     stats: &mut DocScanStats,
     lex_precheck: impl FnMut(RustEdition, &GreenTokenSummaryData) -> bool,
     decide: impl FnMut(RustEdition, GreenTokenSummaryData) -> Option<S>,
     on_block: impl FnMut(ExtractedDocBlock, S),
 ) {
     let mut emitter = DocBlockEmitter {
-        target_edition,
-        ident_table,
-        eager_stats,
+        target_edition: input.target_edition,
+        ident_table: input.ident_table,
+        eager_stats: input.eager_stats,
         stats,
         lex_precheck,
         decide,
@@ -205,8 +209,8 @@ pub(crate) fn for_each_doc_block_lazy<S>(
     };
     let mut raw_lines: Vec<RawDocLine<'_>> = Vec::new();
     for_each_fenced_doc_group_green_in_spans(
-        file_root,
-        fenced_spans,
+        input.file_root,
+        input.fenced_spans,
         MAX_AST_DEPTH,
         |materialize_host, tokens| {
             raw_lines.clear();
@@ -669,11 +673,13 @@ mod tests {
         let mut lazy_stats = DocScanStats::default();
         let mut lazy_blocks = Vec::new();
         for_each_doc_block_lazy(
-            &parsed.root,
-            &[],
-            RustEdition::Edition2024,
-            crate::rules::filter_ident_table(),
-            false,
+            DocScanInput {
+                file_root: &parsed.root,
+                fenced_spans: &[],
+                target_edition: RustEdition::Edition2024,
+                ident_table: crate::rules::filter_ident_table(),
+                eager_stats: false,
+            },
             &mut lazy_stats,
             |_, _| true,
             |_, _| Some(()),

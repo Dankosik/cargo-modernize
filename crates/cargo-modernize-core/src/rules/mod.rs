@@ -24,9 +24,7 @@ mod tests;
 use crate::context::{FileContext, TargetKind};
 #[cfg(test)]
 use crate::syntax_adapter::RustEdition;
-pub(crate) use ctx::{
-    EmitBuilder, LazyFileScope, RawEmission, RemovedImportUse, RuleCtx, WhyReject,
-};
+pub(crate) use ctx::{LazyFileScope, RawEmission, RemovedImportUse, RuleCtx, WhyReject};
 pub(crate) use filter::{
     Arg0Shape, CompiledDetectorFilter, DepGate, DetectorFilter, DispatchHints, GreenMethodInfo,
     KindGate, MacroDispatch, MethodDispatch, MethodShape, RecvShape, compiled_detector_filter,

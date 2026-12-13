@@ -17,7 +17,7 @@ use eval::{LineIndexSlot, TreeScanEnv, scan_syntax_tree};
 
 use crate::conflicts::resolve_file_conflicts;
 use crate::context::{FileContext, SemverPosition, TargetKind, check_in_const};
-use crate::docs::{DocScanStats, for_each_doc_block_lazy};
+use crate::docs::{DocScanInput, DocScanStats, for_each_doc_block_lazy};
 use crate::fragments::{
     ExtractedFragment, FragmentExtractOpts, FragmentScratch, FragmentSourceKind, FragmentStats,
     FragmentTreeInput, MAX_FRAGMENT_DEPTH, for_each_fragment_in_tree_with_opts,
@@ -574,11 +574,13 @@ fn scan_materialized_file_dual(
         if input.should_extract_docs {
             let mut doc_stats = DocScanStats::default();
             for_each_doc_block_lazy(
-                &input.parsed.root,
-                &input.main_token_summary.fenced_doc_spans,
-                input.file_ctx.edition,
-                filter_ident_table(),
-                input.opts.eager_stats,
+                DocScanInput {
+                    file_root: &input.parsed.root,
+                    fenced_spans: &input.main_token_summary.fenced_doc_spans,
+                    target_edition: input.file_ctx.edition,
+                    ident_table: filter_ident_table(),
+                    eager_stats: input.opts.eager_stats,
+                },
                 &mut doc_stats,
                 |_, _| false,
                 |_, _| None::<()>,
@@ -722,11 +724,13 @@ fn scan_materialized_file_dual(
     if input.should_extract_docs {
         let mut doc_stats = DocScanStats::default();
         for_each_doc_block_lazy(
-            &input.parsed.root,
-            &input.main_token_summary.fenced_doc_spans,
-            input.file_ctx.edition,
-            filter_ident_table(),
-            input.opts.eager_stats,
+            DocScanInput {
+                file_root: &input.parsed.root,
+                fenced_spans: &input.main_token_summary.fenced_doc_spans,
+                target_edition: input.file_ctx.edition,
+                ident_table: filter_ident_table(),
+                eager_stats: input.opts.eager_stats,
+            },
             &mut doc_stats,
             |effective_edition, lex_summary| {
                 input

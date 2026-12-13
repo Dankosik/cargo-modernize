@@ -416,11 +416,9 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             NonZeroPrimRef::Qualified(_) => None,
         });
     let eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
-    let eb = if let Some(prim_path) = removed_prim_path {
-        eb.track_removed_import(prim_path)
-    } else {
-        eb
-    };
+    if let Some(prim_path) = removed_prim_path {
+        eb.track_removed_import(prim_path);
+    }
     if res != Tri::Yes || gen_prim_res != Tri::Yes || arg_prim_res != Tri::Yes {
         eb.downgrade_to_check(
             "verify `NonZero*` and primitive integer type resolve to exact standard library items",

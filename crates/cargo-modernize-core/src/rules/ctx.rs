@@ -1,5 +1,5 @@
-//! Per-rule execution context (`RuleCtx`, `LazyFileScope`), emission builders (`RawEmission`,
-//! `EmitBuilder`), and `why` rejection provenance (`WhyReject`).
+//! Per-rule execution context (`RuleCtx`, `LazyFileScope`), emission builder (`RawEmission`),
+//! and `why` rejection provenance (`WhyReject`).
 
 use super::shared::{is_bound_as_local_value, removed_import_from_path};
 use crate::context::{EnvTier, FileContext, NodeEffectiveContext};
@@ -259,83 +259,6 @@ pub(crate) struct WhyReject {
     pub reason: String,
 }
 
-/// Fluent builder over `&mut RawEmission` returned by `RuleCtx::emit`.
-pub(crate) struct EmitBuilder<'a> {
-    emission: &'a mut RawEmission,
-}
-
-impl EmitBuilder<'_> {
-    pub(crate) fn verified_by(self, v: VerifiedBy) -> Self {
-        self.emission.verified_by(v);
-        self
-    }
-
-    pub(crate) fn replacement_kind(self, kind: ReplacementKind) -> Self {
-        self.emission.replacement_kind(kind);
-        self
-    }
-
-    pub(crate) fn downgrade_to_check(self, note: impl Into<String>) -> Self {
-        self.emission.downgrade_to_check(note);
-        self
-    }
-
-    pub(crate) fn downgrade_if(self, cond: bool, note: &'static str) -> Self {
-        self.emission.downgrade_if(cond, note);
-        self
-    }
-
-    pub(crate) fn downgrade_if_with(self, cond: bool, note: impl FnOnce() -> String) -> Self {
-        self.emission.downgrade_if_with(cond, note);
-        self
-    }
-
-    pub(crate) fn downgrade_on_unknown(self, res: Tri, target_desc: &str) -> Self {
-        self.emission.downgrade_on_unknown(res, target_desc);
-        self
-    }
-
-    pub(crate) fn downgrade_with_notes(self, notes: &[String], verified_by: VerifiedBy) -> Self {
-        self.emission.downgrade_with_notes(notes, verified_by);
-        self
-    }
-
-    pub(crate) fn const_ok(self, allowed: bool) -> Self {
-        self.emission.const_ok(allowed);
-        self
-    }
-
-    pub(crate) fn preserved_holes(self, ranges: Vec<TextRange>) -> Self {
-        self.emission.preserved_holes(ranges);
-        self
-    }
-
-    pub(crate) fn specificity(self, score: usize) -> Self {
-        self.emission.specificity(score);
-        self
-    }
-
-    pub(crate) fn via_ufcs(self, yes: bool) -> Self {
-        self.emission.via_ufcs(yes);
-        self
-    }
-
-    pub(crate) fn via_return_pair(self, yes: bool) -> Self {
-        self.emission.via_return_pair(yes);
-        self
-    }
-
-    pub(crate) fn message(self, msg: impl Into<String>) -> Self {
-        self.emission.message(msg);
-        self
-    }
-
-    pub(crate) fn track_removed_import(self, path: &SyntaxNode) -> Self {
-        self.emission.track_removed_import(path);
-        self
-    }
-}
-
 /// Semantic, scope, and emission context passed to every Rust CST rule function.
 pub(crate) struct RuleCtx<'a> {
     pub file_ctx: &'a FileContext,
@@ -361,11 +284,9 @@ impl<'a> RuleCtx<'a> {
         &mut self,
         tree_range: TextRange,
         replacement: Option<String>,
-    ) -> EmitBuilder<'_> {
-        let emission = self
-            .emissions
-            .push_mut(RawEmission::new(tree_range, replacement));
-        EmitBuilder { emission }
+    ) -> &mut RawEmission {
+        self.emissions
+            .push_mut(RawEmission::new(tree_range, replacement))
     }
 
     /// Records a human-readable rejection reason for `cargo modernize why` (no-op during normal scanning).

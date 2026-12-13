@@ -8,7 +8,7 @@ use super::{
 use crate::context::{
     FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
 };
-use crate::docs::{DocScanStats, for_each_doc_block_lazy};
+use crate::docs::{DocScanInput, DocScanStats, for_each_doc_block_lazy};
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
 use crate::fragments::{
     FragmentExtractOpts, FragmentStats, FragmentTreeInput, is_allowlisted_control_flow_macro,
@@ -297,11 +297,13 @@ pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineT
     if let Some(lr) = input.line_range {
         let mut doc_stats = DocScanStats::default();
         for_each_doc_block_lazy(
-            input.root,
-            input.fenced_doc_spans,
-            input.file_ctx.edition,
-            filter_ident_table(),
-            true,
+            DocScanInput {
+                file_root: input.root,
+                fenced_spans: input.fenced_doc_spans,
+                target_edition: input.file_ctx.edition,
+                ident_table: filter_ident_table(),
+                eager_stats: true,
+            },
             &mut doc_stats,
             |_, _| true,
             |_, _| Some(()),

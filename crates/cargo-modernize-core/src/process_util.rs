@@ -411,6 +411,7 @@ where
 
     let start = Instant::now();
     let mut poll_delay = Duration::from_millis(1);
+    let mut eof_poll = Duration::from_micros(250);
     let status = loop {
         if stdout_rejected.load(Ordering::Acquire) {
             guard.kill_and_wait();
@@ -476,7 +477,9 @@ where
 
         let remaining = opts.timeout.saturating_sub(elapsed);
         let delay = if stdout_handle.is_finished() && stderr_handle.is_finished() {
-            Duration::from_micros(250).min(remaining)
+            let d = eof_poll.min(remaining);
+            eof_poll = (eof_poll * 2).min(MAX_POLL_INTERVAL);
+            d
         } else {
             let d = poll_delay.min(remaining);
             poll_delay = (poll_delay * 2).min(MAX_POLL_INTERVAL);

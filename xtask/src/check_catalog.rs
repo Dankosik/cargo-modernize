@@ -12,7 +12,6 @@ use cargo_modernize_core::{
     TextRulesFile, TriageFile, all_rule_specs, find_rule_spec, run_command_bounded,
     scan_file_default, validate_rule_metas,
 };
-use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -411,123 +410,10 @@ fn validate_triage(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DiskReexportsFile {
-    schema_version: u32,
-    #[serde(default)]
-    exceptions: Vec<String>,
-    #[serde(default)]
-    std_to_core_modules: Vec<String>,
-    #[serde(default)]
-    alloc_to_core_modules: Vec<String>,
-    #[serde(default)]
-    std_to_alloc_modules: Vec<String>,
-    #[serde(default)]
-    prefix_map: Vec<DiskPathRewriteEntry>,
-    #[serde(default)]
-    ecosystem_reexport: Vec<DiskPathRewriteEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DiskPathRewriteEntry {
-    from: String,
-    to: String,
-}
-
 fn validate_reexports_file(path: &Path) -> Result<ReexportsTable, String> {
     let raw =
         fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    validate_reexports_toml(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
     ReexportsTable::from_toml_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn validate_reexports_toml(raw: &str) -> Result<(), String> {
-    let parsed: DiskReexportsFile =
-        toml::from_str(raw).map_err(|e| format!("invalid reexports.toml: {e}"))?;
-    if parsed.schema_version != 1 {
-        return Err(format!(
-            "unsupported reexports.toml schema_version {} (expected 1)",
-            parsed.schema_version
-        ));
-    }
-
-    let check_unique_non_empty = |list: &[String], field: &str| -> Result<(), String> {
-        if list.is_empty() {
-            return Err(format!("reexports.toml `{field}` must not be empty"));
-        }
-        let mut seen = BTreeSet::new();
-        for item in list {
-            let trimmed = item.trim();
-            if trimmed.is_empty() {
-                return Err(format!("reexports.toml `{field}` contains an empty entry"));
-            }
-            if !seen.insert(trimmed) {
-                return Err(format!(
-                    "reexports.toml `{field}` contains duplicate entry `{trimmed}`"
-                ));
-            }
-        }
-        Ok(())
-    };
-
-    check_unique_non_empty(&parsed.exceptions, "exceptions")?;
-    check_unique_non_empty(&parsed.std_to_core_modules, "std_to_core_modules")?;
-    check_unique_non_empty(&parsed.alloc_to_core_modules, "alloc_to_core_modules")?;
-    check_unique_non_empty(&parsed.std_to_alloc_modules, "std_to_alloc_modules")?;
-
-    if !parsed
-        .exceptions
-        .iter()
-        .any(|e| e == "std::panic::PanicInfo")
-    {
-        return Err("reexports.toml `exceptions` must protect `std::panic::PanicInfo`".to_string());
-    }
-
-    let mut seen_from = BTreeSet::new();
-    for (section, entries) in [
-        ("prefix_map", &parsed.prefix_map),
-        ("ecosystem_reexport", &parsed.ecosystem_reexport),
-    ] {
-        if entries.is_empty() {
-            return Err(format!("reexports.toml `{section}` must not be empty"));
-        }
-        for entry in entries {
-            let from = entry.from.trim();
-            let to = entry.to.trim();
-            if from.is_empty() || to.is_empty() {
-                return Err(format!(
-                    "reexports.toml `{section}` contains empty `from` or `to`"
-                ));
-            }
-            if from == to {
-                return Err(format!(
-                    "reexports.toml `{section}` has no-op rewrite `{from}` -> `{to}`"
-                ));
-            }
-            if !seen_from.insert(from) {
-                return Err(format!(
-                    "reexports.toml contains duplicate rewrite source `{from}`"
-                ));
-            }
-            if !(to.starts_with("core::") || to.starts_with("alloc::") || to.starts_with("std::")) {
-                return Err(format!(
-                    "reexports.toml `{section}` target `{to}` must start with `core::`, `alloc::`, or `std::`"
-                ));
-            }
-            if from.starts_with("core::")
-                || (from.starts_with("alloc::") && !to.starts_with("core::"))
-                || (from.starts_with("std::") && to.starts_with("std::"))
-            {
-                return Err(format!(
-                    "reexports.toml `{section}` violates one-way tier rewrite: `{from}` -> `{to}`"
-                ));
-            }
-        }
-    }
-
-    Ok(())
 }
 
 fn verify_disk_builtin_parity(
@@ -1238,37 +1124,37 @@ to = "core::time::Duration"
 from = "tokio::time::Duration"
 to = "core::time::Duration"
 "#;
-        validate_reexports_toml(valid).expect("valid reexports must pass");
+        ReexportsTable::from_toml_str(valid).expect("valid reexports must pass");
 
         let bad_upward = valid.replace(
             "from = \"std::time::Duration\"\nto = \"core::time::Duration\"",
             "from = \"core::time::Duration\"\nto = \"std::time::Duration\"",
         );
-        let err =
-            validate_reexports_toml(&bad_upward).expect_err("upward core -> std rewrite must fail");
+        let err = ReexportsTable::from_toml_str(&bad_upward)
+            .expect_err("upward core -> std rewrite must fail");
         assert!(err.contains("one-way"), "got: {err}");
 
         let missing_panic = valid.replace("std::panic::PanicInfo", "std::fmt::format");
-        let err = validate_reexports_toml(&missing_panic)
+        let err = ReexportsTable::from_toml_str(&missing_panic)
             .expect_err("missing PanicInfo exception must fail");
         assert!(err.contains("PanicInfo"), "got: {err}");
 
         let unknown_field = format!("{valid}\nextra_unknown = true\n");
         assert!(
-            validate_reexports_toml(&unknown_field).is_err(),
+            ReexportsTable::from_toml_str(&unknown_field).is_err(),
             "unknown field must be rejected"
         );
 
         let bad_schema = valid.replace("schema_version = 1", "schema_version = 2");
-        let err =
-            validate_reexports_toml(&bad_schema).expect_err("unsupported schema_version must fail");
+        let err = ReexportsTable::from_toml_str(&bad_schema)
+            .expect_err("unsupported schema_version must fail");
         assert!(err.contains("schema_version"), "got: {err}");
 
         let dup_from = format!(
             "{valid}\n[[prefix_map]]\nfrom = \"std::time::Duration\"\nto = \"core::time::Duration\"\n"
         );
-        let err =
-            validate_reexports_toml(&dup_from).expect_err("duplicate rewrite source must fail");
+        let err = ReexportsTable::from_toml_str(&dup_from)
+            .expect_err("duplicate rewrite source must fail");
         assert!(err.contains("duplicate rewrite source"), "got: {err}");
     }
 
@@ -1312,6 +1198,14 @@ to = "core::time::Duration"
 schema_version = 1
 exceptions = ["std::panic::PanicInfo"]
 std_to_core_modules = ["time"]
+alloc_to_core_modules = ["str"]
+std_to_alloc_modules = ["vec"]
+[[prefix_map]]
+from = "std::time::Duration"
+to = "core::time::Duration"
+[[ecosystem_reexport]]
+from = "tokio::time::Duration"
+to = "core::time::Duration"
 "#,
         )
         .expect("parse drifted reexports");

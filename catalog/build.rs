@@ -2,6 +2,15 @@
 //! `catalog/triage.toml`, `catalog/manifest-rules.toml`, and `catalog/text-rules.toml` into
 //! typed `#![no_std]` `&'static` tables at build time with recursive `cargo::rerun-if-changed`.
 
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented
+)]
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;

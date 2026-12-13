@@ -9,6 +9,7 @@ use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::path_util::{CanonicalRoot, PathContainmentError, normalize_rel_path_unix};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
@@ -162,6 +163,24 @@ pub(crate) struct ResolvedKeepRule {
     pub verdict: KeepVerdict,
 }
 
+fn anchor_to_base_if_relative<'a>(path: &'a Path, base: Option<&Path>) -> Cow<'a, Path> {
+    if path.is_absolute() {
+        Cow::Borrowed(path)
+    } else if let Some(b) = base {
+        Cow::Owned(b.join(path))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+fn anchor_to_cwd_if_relative(path: &Path) -> io::Result<Cow<'_, Path>> {
+    if path.is_absolute() {
+        Ok(Cow::Borrowed(path))
+    } else {
+        Ok(Cow::Owned(std::env::current_dir()?.join(path)))
+    }
+}
+
 impl ResolvedKeepRule {
     fn from_validated_input(input: KeepEntryInput<'_>) -> Result<Self, ConfigValidationError> {
         let rel_path_pattern = input.raw_path.replace('\\', "/");
@@ -223,7 +242,8 @@ impl ResolvedKeepRule {
         }
         let canon_root = CanonicalRoot::try_new(workspace_root).ok()?;
         let full = self.base_dir.join(&self.norm_rel_path_pattern);
-        let contained = canon_root.contain(&full).ok()?;
+        let anchored = anchor_to_cwd_if_relative(&full).ok()?;
+        let contained = canon_root.contain(anchored.as_ref()).ok()?;
         let rel = contained.relative_to(&canon_root)?;
         Some(normalize_rel_path_unix(&rel.to_string_lossy()))
     }
@@ -269,8 +289,31 @@ impl ConfigLayer {
         workspace_root: &Path,
         current_tool_version: &str,
     ) -> Result<Option<Self>, ModernizeError> {
+        let cwd = if !dir.is_absolute() || !workspace_root.is_absolute() {
+            Some(std::env::current_dir().map_err(|e| {
+                ModernizeError::io(
+                    format!(
+                        "failed to resolve current directory while loading `{}`",
+                        dir.join(CONFIG_FILE_NAME).display()
+                    ),
+                    e,
+                )
+            })?)
+        } else {
+            None
+        };
+        Self::load_if_exists_with_base(dir, workspace_root, cwd.as_deref(), current_tool_version)
+    }
+
+    fn load_if_exists_with_base(
+        dir: &Path,
+        workspace_root: &Path,
+        base_cwd: Option<&Path>,
+        current_tool_version: &str,
+    ) -> Result<Option<Self>, ModernizeError> {
         let cfg_path = dir.join(CONFIG_FILE_NAME);
-        match fs::symlink_metadata(&cfg_path) {
+        let anchored_cfg_path = anchor_to_base_if_relative(&cfg_path, base_cwd);
+        match fs::symlink_metadata(anchored_cfg_path.as_ref()) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
@@ -280,7 +323,8 @@ impl ConfigLayer {
                 ));
             }
         }
-        let canon_root = CanonicalRoot::try_new(workspace_root).map_err(|source| {
+        let anchored_ws_root = anchor_to_base_if_relative(workspace_root, base_cwd);
+        let canon_root = CanonicalRoot::try_new(anchored_ws_root.as_ref()).map_err(|source| {
             ModernizeError::path_containment(
                 format!(
                     "failed to canonicalize workspace root `{}` while loading `{}`",
@@ -290,21 +334,23 @@ impl ConfigLayer {
                 source,
             )
         })?;
-        let contained = canon_root.contain(&cfg_path).map_err(|source| {
-            let context = match &source {
-                PathContainmentError::EscapesRoot { .. } => format!(
-                    "refusing to read config `{}` because it escapes workspace root `{}`",
-                    cfg_path.display(),
-                    canon_root.as_path().display()
-                ),
-                _ => format!(
-                    "refusing to read config `{}` within workspace root `{}`",
-                    cfg_path.display(),
-                    canon_root.as_path().display()
-                ),
-            };
-            ModernizeError::path_containment(context, source)
-        })?;
+        let contained = canon_root
+            .contain(anchored_cfg_path.as_ref())
+            .map_err(|source| {
+                let context = match &source {
+                    PathContainmentError::EscapesRoot { .. } => format!(
+                        "refusing to read config `{}` because it escapes workspace root `{}`",
+                        cfg_path.display(),
+                        canon_root.as_path().display()
+                    ),
+                    _ => format!(
+                        "refusing to read config `{}` within workspace root `{}`",
+                        cfg_path.display(),
+                        canon_root.as_path().display()
+                    ),
+                };
+                ModernizeError::path_containment(context, source)
+            })?;
         let raw_str = read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES)
             .map_err(|source| ModernizeError::bounded_read(&cfg_path, source))?;
         Self::from_toml_str(
@@ -1572,5 +1618,123 @@ reason = "explicit"
             layer.keep_rules[1].exact_workspace_rel_path(&ws).as_deref(),
             Some("src/inside.rs")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_workspace_and_package_roots_do_not_double_path_or_bypass_escape_checks() {
+        use std::os::unix::fs::symlink;
+        use std::path::Component;
+
+        let cwd = std::env::current_dir().expect("cwd");
+        let cwd_depth = cwd
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let mut deep_parent = outer.path().to_path_buf();
+        for i in 0..=cwd_depth {
+            deep_parent.push(format!("d{i}"));
+        }
+        let ws_abs = deep_parent.join("ws");
+        let pkg_abs = ws_abs.join("crates/sub");
+        fs::create_dir_all(pkg_abs.join("src")).expect("mkdir pkg/src");
+        fs::write(pkg_abs.join("src/lib.rs"), "pub fn ok() {}\n").expect("write lib.rs");
+        fs::write(
+            ws_abs.join(CONFIG_FILE_NAME),
+            "disable = [\"duration-units\"]\n[keep.\"crates/sub/src/lib.rs\"]\nbool-ok-or = \"keep\"\n",
+        )
+        .expect("write ws config");
+        fs::write(pkg_abs.join(CONFIG_FILE_NAME), "disable = [\"let-else\"]\n")
+            .expect("write pkg config");
+
+        let ws_canon = fs::canonicalize(&ws_abs).expect("canon ws");
+        let mut rel_ws = PathBuf::new();
+        for _ in 0..cwd_depth {
+            rel_ws.push("..");
+        }
+        for comp in ws_canon.components() {
+            if let Component::Normal(seg) = comp {
+                rel_ws.push(seg);
+            }
+        }
+        assert!(!rel_ws.is_absolute());
+        let rel_pkg = rel_ws.join("crates/sub");
+
+        let loaded = EffectiveConfig::load(
+            &rel_ws,
+            std::slice::from_ref(&rel_pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("relative workspace_root and package_dirs must load without path doubling");
+        let ws_layer = loaded.workspace_layer.as_ref().expect("ws layer");
+        assert!(ws_layer.disable.contains("duration-units"));
+        assert_eq!(
+            ws_layer.keep_rules[0]
+                .exact_workspace_rel_path(&rel_ws)
+                .as_deref(),
+            Some("crates/sub/src/lib.rs")
+        );
+        assert!(
+            loaded
+                .package_layers
+                .get(&rel_pkg)
+                .is_some_and(|l| l.disable.contains("let-else"))
+        );
+
+        let decoy_parent = tempfile::TempDir::new().expect("decoy temp dir");
+        let decoy_ws = decoy_parent.path().join("ws");
+        let decoy_nested = decoy_ws.join("ws");
+        let decoy_pkg = decoy_ws.join("crates/sub");
+        fs::create_dir_all(&decoy_nested).expect("mkdir ws/ws");
+        fs::create_dir_all(&decoy_pkg).expect("mkdir ws/crates/sub");
+        fs::write(
+            decoy_nested.join(CONFIG_FILE_NAME),
+            "disable = [\"decoy-rule\"]\n",
+        )
+        .expect("write decoy ws/ws/.cargo-modernize.toml");
+        fs::write(
+            decoy_pkg.join(CONFIG_FILE_NAME),
+            "disable = [\"pkg-rule\"]\n",
+        )
+        .expect("write valid pkg config");
+        let outside = decoy_parent.path().join("outside.toml");
+        fs::write(&outside, "disable = [\"outside-rule\"]\n").expect("write outside");
+        symlink(&outside, decoy_ws.join(CONFIG_FILE_NAME)).expect("create escaping ws symlink");
+
+        let escape_err = ConfigLayer::load_if_exists_with_base(
+            Path::new("ws"),
+            Path::new("ws"),
+            Some(decoy_parent.path()),
+            "0.1.0",
+        )
+        .expect_err(
+            "escaping ./ws/.cargo-modernize.toml must not read decoy ./ws/ws/.cargo-modernize.toml",
+        );
+        assert!(
+            matches!(
+                escape_err,
+                ModernizeError::PathContainment {
+                    source: PathContainmentError::EscapesRoot { .. },
+                    ..
+                }
+            ),
+            "expected EscapesRoot, got: {escape_err:?}"
+        );
+
+        let pkg_layer = ConfigLayer::load_if_exists_with_base(
+            Path::new("ws/crates/sub"),
+            Path::new("ws"),
+            Some(decoy_parent.path()),
+            "0.1.0",
+        )
+        .expect("relative package dir under relative workspace root must load")
+        .expect("package config present");
+        assert!(pkg_layer.disable.contains("pkg-rule"));
     }
 }
