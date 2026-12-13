@@ -1,57 +1,15 @@
-//! Integration tests for opt-in `--fix` mode:
-//! - `--dry-run` immutability,
-//! - `MachineApplicable`-only default vs `--allow-maybe-incorrect`,
-//! - Git clean-tree guard and `--allow-dirty`,
-//! - multi-pass nested deferred edits,
-//! - symlink workspace-root escape rejection,
-//! - transactional `--verify` happy path and rollback on `cargo check` failure,
-//! - invalid CLI flag combination rejections.
+//! Integration tests for opt-in `--fix` mode, transactional `--verify` rollback, containment,
+//! symlink aliasing, and CLI flag validation.
 
+mod common;
+
+use common::{
+    ClippySpanFixture, init_clean_git_repo, make_clippy_json_envelope, run_git, run_modernize,
+    run_modernize_with_env, write_file_all,
+};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use tempfile::TempDir;
-
-fn cargo_modernize_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_cargo-modernize"))
-}
-
-fn write_file_all(path: &Path, contents: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create parent dirs");
-    }
-    fs::write(path, contents).expect("write file");
-}
-
-fn run_cmd(dir: &Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(cargo_modernize_bin())
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run cargo-modernize");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-fn init_clean_git_repo(dir: &Path) {
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.name", "Test User"][..],
-        &["config", "user.email", "test@example.com"][..],
-        &["add", "."][..],
-        &["commit", "-q", "-m", "init"][..],
-    ] {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .expect("run git");
-        assert!(status.success(), "git {args:?} failed");
-    }
-}
 
 fn create_sample_workspace() -> TempDir {
     let td = TempDir::new().expect("tempdir");
@@ -97,29 +55,35 @@ fn fix_dry_run_and_machine_applicable_only_vs_allow_maybe_incorrect() {
     let lib_rs = td.path().join("src/lib.rs");
     let before = fs::read_to_string(&lib_rs).unwrap();
 
-    // 1. `--fix --dry-run` leaves files byte-for-byte untouched.
-    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix", "--dry-run"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let dry = run_modernize(td.path(), &["--fix", "--dry-run"]);
+    assert_eq!(dry.code, 0, "stderr: {}", dry.stderr);
     assert!(
-        stdout.contains("dry-run: would apply 3 fixes across 1 file"),
-        "stdout: {stdout}"
+        dry.stdout
+            .contains("dry-run: would apply 3 fixes across 1 file"),
+        "stdout: {}",
+        dry.stdout
     );
     assert!(
-        stdout.contains("skipped 2 maybe-incorrect (pass --allow-maybe-incorrect)"),
-        "stdout: {stdout}"
+        dry.stdout
+            .contains("skipped 2 maybe-incorrect (pass --allow-maybe-incorrect)"),
+        "stdout: {}",
+        dry.stdout
     );
     assert_eq!(fs::read_to_string(&lib_rs).unwrap(), before);
 
-    // 2. `--fix` applies ONLY MachineApplicable edits, leaving MaybeIncorrect untouched.
-    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let applied = run_modernize(td.path(), &["--fix"]);
+    assert_eq!(applied.code, 0, "stderr: {}", applied.stderr);
     assert!(
-        stdout.contains("applied 3 fixes across 1 file (3 rules)"),
-        "stdout: {stdout}"
+        applied
+            .stdout
+            .contains("applied 3 fixes across 1 file (3 rules)"),
+        "stdout: {}",
+        applied.stdout
     );
     assert!(
-        stdout.contains("skipped 2 maybe-incorrect"),
-        "stdout: {stdout}"
+        applied.stdout.contains("skipped 2 maybe-incorrect"),
+        "stdout: {}",
+        applied.stdout
     );
     let after = fs::read_to_string(&lib_rs).unwrap();
     assert!(after.contains("use std::hash::DefaultHasher;"), "{after}");
@@ -132,29 +96,49 @@ fn fix_dry_run_and_machine_applicable_only_vs_allow_maybe_incorrect() {
 }
 
 #[test]
-fn fix_enforces_clean_git_tree_unless_allow_dirty() {
+fn fix_enforces_clean_git_tree_unless_allow_dirty_without_mutating_git_index() {
     let td = create_sample_workspace();
     init_clean_git_repo(td.path());
 
-    // Dirty the tracked file.
     let lib_rs = td.path().join("src/lib.rs");
     let mut dirty_src = fs::read_to_string(&lib_rs).unwrap();
     dirty_src.push_str("\n// local uncommitted edit\n");
     fs::write(&lib_rs, &dirty_src).unwrap();
 
-    // Without `--allow-dirty`, `--fix` refuses with exit 2 and leaves file untouched.
-    let (code, _stdout, stderr) = run_cmd(td.path(), &["--fix"]);
-    assert_eq!(code, 2);
+    let git_index = td.path().join(".git/index");
+    let index_before = fs::read(&git_index).expect("read .git/index before");
+    let mtime_before = fs::metadata(&git_index)
+        .expect("stat .git/index before")
+        .modified()
+        .expect("mtime before");
+
+    let dirty_res = run_modernize(td.path(), &["--fix"]);
+    assert_eq!(dirty_res.code, 2);
     assert!(
-        stderr.contains("dirty Git working tree"),
-        "expected dirty-tree error, got stderr: {stderr}"
+        dirty_res.stderr.contains("dirty Git working tree"),
+        "expected dirty-tree error, got stderr: {}",
+        dirty_res.stderr
     );
     assert_eq!(fs::read_to_string(&lib_rs).unwrap(), dirty_src);
+    assert_eq!(
+        fs::read(&git_index).expect("read .git/index after"),
+        index_before
+    );
+    assert_eq!(
+        fs::metadata(&git_index)
+            .expect("stat .git/index after")
+            .modified()
+            .expect("mtime after"),
+        mtime_before
+    );
 
-    // With `--allow-dirty`, `--fix` succeeds.
-    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix", "--allow-dirty"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("applied 3 fixes"), "stdout: {stdout}");
+    let ok_res = run_modernize(td.path(), &["--fix", "--allow-dirty"]);
+    assert_eq!(ok_res.code, 0, "stderr: {}", ok_res.stderr);
+    assert!(
+        ok_res.stdout.contains("applied 3 fixes"),
+        "stdout: {}",
+        ok_res.stdout
+    );
     assert!(
         fs::read_to_string(&lib_rs)
             .unwrap()
@@ -178,18 +162,16 @@ fn fix_verify_passes_for_valid_edits_and_rolls_back_all_files_on_compile_failure
     let orig_lib = fs::read(&lib_rs).unwrap();
     let orig_extra = fs::read(&extra_rs).unwrap();
 
-    // 1. Rollback path: `--allow-maybe-incorrect --verify` rewrites `assert!(matches!(res, Ok(_)))`
-    //    on `NoDebug` (which lacks `Debug`), causing `cargo check` to fail — BOTH `src/lib.rs` and
-    //    `src/extra.rs` must roll back byte-for-byte!
-    let (code, _stdout, stderr) =
-        run_cmd(td.path(), &["--fix", "--allow-maybe-incorrect", "--verify"]);
+    let fail_res = run_modernize(td.path(), &["--fix", "--allow-maybe-incorrect", "--verify"]);
     assert_eq!(
-        code, 2,
-        "expected exit 2 on failed --verify; stderr: {stderr}"
+        fail_res.code, 2,
+        "expected exit 2 on failed --verify; stderr: {}",
+        fail_res.stderr
     );
     assert!(
-        stderr.contains("rolled back 2 modified file(s)"),
-        "expected rollback message, got stderr:\n{stderr}"
+        fail_res.stderr.contains("rolled back 2 modified file(s)"),
+        "expected rollback message, got stderr:\n{}",
+        fail_res.stderr
     );
     assert_eq!(
         fs::read(&lib_rs).unwrap(),
@@ -202,18 +184,124 @@ fn fix_verify_passes_for_valid_edits_and_rolls_back_all_files_on_compile_failure
         "src/extra.rs must be restored byte-for-byte on rollback"
     );
 
-    // 2. Happy path: default `--fix --verify` applies only MachineApplicable edits, which compile cleanly!
-    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix", "--verify"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let ok_res = run_modernize(td.path(), &["--fix", "--verify"]);
+    assert_eq!(ok_res.code, 0, "stderr: {}", ok_res.stderr);
     assert!(
-        stdout.contains("applied 4 fixes across 2 files")
-            && stdout.contains("verified: cargo check passed"),
-        "stdout: {stdout}"
+        ok_res.stdout.contains("applied 4 fixes across 2 files")
+            && ok_res.stdout.contains("verified: cargo check passed"),
+        "stdout: {}",
+        ok_res.stdout
     );
     assert!(
         fs::read_to_string(&extra_rs)
             .unwrap()
             .contains("Duration::from_mins(2)")
+    );
+}
+
+#[test]
+fn fix_verify_spawn_failure_rolls_back_all_modified_files() {
+    let td = create_sample_workspace();
+    let lib_rs = td.path().join("src/lib.rs");
+    let extra_rs = td.path().join("src/extra.rs");
+    write_file_all(
+        &extra_rs,
+        "pub fn extra() -> std::time::Duration { std::time::Duration::from_secs(120) }\n",
+    );
+    let mut lib_with_mod = fs::read_to_string(&lib_rs).unwrap();
+    lib_with_mod.insert_str(0, "pub mod extra;\n");
+    fs::write(&lib_rs, &lib_with_mod).unwrap();
+
+    let orig_lib = fs::read(&lib_rs).unwrap();
+    let orig_extra = fs::read(&extra_rs).unwrap();
+
+    let res = run_modernize_with_env(
+        td.path(),
+        &["--fix", "--verify"],
+        &[(
+            "CARGO_MODERNIZE_CARGO_BIN",
+            "/nonexistent/cargo-verify-missing",
+        )],
+    );
+    assert_eq!(
+        res.code, 2,
+        "missing cargo binary under --verify must exit 2; stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
+    assert!(
+        res.stderr
+            .contains("failed to run `cargo check` for `--verify`")
+            && res.stderr.contains("rolled back 2 modified file(s)")
+            && res.stderr.contains("failed to spawn"),
+        "expected spawn failure and rollback confirmation in stderr:\n{}",
+        res.stderr
+    );
+    assert_eq!(
+        fs::read(&lib_rs).unwrap(),
+        orig_lib,
+        "src/lib.rs must roll back byte-for-byte when cargo fails to spawn"
+    );
+    assert_eq!(
+        fs::read(&extra_rs).unwrap(),
+        orig_extra,
+        "src/extra.rs must roll back byte-for-byte when cargo fails to spawn"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fix_verify_rollback_refuses_external_edit_and_restores_untouched_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let td = create_sample_workspace();
+    let lib_rs = td.path().join("src/lib.rs");
+    let extra_rs = td.path().join("src/extra.rs");
+    write_file_all(
+        &extra_rs,
+        "pub fn extra() -> std::time::Duration { std::time::Duration::from_secs(120) }\n",
+    );
+    let mut lib_with_mod = fs::read_to_string(&lib_rs).unwrap();
+    lib_with_mod.insert_str(0, "pub mod extra;\n");
+    fs::write(&lib_rs, &lib_with_mod).unwrap();
+
+    let orig_extra = fs::read(&extra_rs).unwrap();
+    let external_marker = "// external concurrent edit during cargo check\n";
+
+    let fake_cargo = td.path().join("fake-cargo.sh");
+    write_file_all(
+        &fake_cargo,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"metadata\" ]; then\n  exit 1\nfi\nprintf '%s' '{}' > '{}'\necho 'synthetic verify failure' >&2\nexit 1\n",
+            external_marker,
+            lib_rs.display()
+        ),
+    );
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let res = run_modernize_with_env(
+        td.path(),
+        &["--fix", "--verify"],
+        &[("CARGO_MODERNIZE_CARGO_BIN", fake_cargo.as_os_str())],
+    );
+    assert_eq!(
+        res.code, 2,
+        "expected exit 2 when rollback hits external edit; stderr:\n{}",
+        res.stderr
+    );
+    assert!(
+        res.stderr.contains("FAILED to roll back") && res.stderr.contains("changed externally"),
+        "expected external-edit rollback refusal in stderr:\n{}",
+        res.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(&lib_rs).unwrap(),
+        external_marker,
+        "rollback must refuse to overwrite concurrent external edits"
+    );
+    assert_eq!(
+        fs::read(&extra_rs).unwrap(),
+        orig_extra,
+        "other modified files that were not externally edited must still roll back cleanly"
     );
 }
 
@@ -229,9 +317,6 @@ edition = "2024"
 rust-version = "1.98"
 "#,
     );
-    // Outer `let-else` preserves its diverging `return Duration::from_secs(300)` hole, so Pass 1
-    // emits both overlapping edits, applies inner `Duration::from_mins(5)` while deferring
-    // `let-else`, and Pass 2 applies `let Some(v) = opt else { return Duration::from_mins(5); };`.
     let lib_rs = td.path().join("src/lib.rs");
     write_file_all(
         &lib_rs,
@@ -246,12 +331,12 @@ pub fn get_or_default(opt: Option<Duration>) -> Duration {
 }
 "#,
     );
-    let (code, stdout, stderr) =
-        run_cmd(td.path(), &["--fix", "--allow-maybe-incorrect", "--verify"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let res = run_modernize(td.path(), &["--fix", "--allow-maybe-incorrect", "--verify"]);
+    assert_eq!(res.code, 0, "stderr: {}", res.stderr);
     assert!(
-        stdout.contains("applied 2 fixes across 1 file") && stdout.contains("in 2 passes"),
-        "expected 2 passes for nested edits, got stdout: {stdout}"
+        res.stdout.contains("applied 2 fixes across 1 file") && res.stdout.contains("in 2 passes"),
+        "expected 2 passes for nested edits, got stdout: {}",
+        res.stdout
     );
     let after = fs::read_to_string(&lib_rs).unwrap();
     assert!(after.contains("let Some(v) = opt else"), "{after}");
@@ -282,22 +367,25 @@ rust-version = "1.98"
     write_file_all(&ws_dir.join("src/lib.rs"), "pub mod escaped;\n");
     symlink(&outside_file, ws_dir.join("src/escaped.rs")).expect("create symlink");
 
-    let (scan_code, scan_stdout, scan_stderr) = run_cmd(&ws_dir, &[]);
-    assert_eq!(scan_code, 0, "scan stderr: {scan_stderr}");
+    let scan = run_modernize(&ws_dir, &[]);
+    assert_eq!(scan.code, 0, "scan stderr: {}", scan.stderr);
     assert!(
-        scan_stdout.contains("escapes workspace root"),
-        "expected workspace-root escape warning during scan, got stdout:\n{scan_stdout}"
+        scan.stdout.contains("escapes workspace root"),
+        "expected workspace-root escape warning during scan, got stdout:\n{}",
+        scan.stdout
     );
     assert!(
-        !scan_stdout.contains("from_secs(120)"),
-        "read-only scan must never leak contents of external symlinked file:\n{scan_stdout}"
+        !scan.stdout.contains("from_secs(120)"),
+        "read-only scan must never leak contents of external symlinked file:\n{}",
+        scan.stdout
     );
 
-    let (code, _stdout, stderr) = run_cmd(&ws_dir, &["--fix"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let fix_res = run_modernize(&ws_dir, &["--fix"]);
+    assert_eq!(fix_res.code, 0, "stderr: {}", fix_res.stderr);
     assert!(
-        stderr.contains("escapes workspace root"),
-        "expected workspace-root escape warning in stderr:\n{stderr}"
+        fix_res.stderr.contains("escapes workspace root"),
+        "expected workspace-root escape warning in stderr:\n{}",
+        fix_res.stderr
     );
     assert_eq!(
         fs::read_to_string(&outside_file).unwrap(),
@@ -306,8 +394,79 @@ rust-version = "1.98"
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn fix_rejects_invalid_flag_combinations() {
+fn fix_handles_in_workspace_symlink_alias_without_double_applying() {
+    use std::os::unix::fs::symlink;
+
+    let td = TempDir::new().expect("tempdir");
+    let ws_dir = td.path();
+    write_file_all(
+        &ws_dir.join("Cargo.toml"),
+        r#"[package]
+name = "symlink-alias-fix"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+"#,
+    );
+    let real_rs = ws_dir.join("src/real.rs");
+    let alias_rs = ws_dir.join("src/alias.rs");
+    write_file_all(
+        &ws_dir.join("src/lib.rs"),
+        "pub mod real;\npub mod alias;\n",
+    );
+    write_file_all(
+        &real_rs,
+        "pub fn timeout() -> std::time::Duration { std::time::Duration::from_secs(120) }\n",
+    );
+    symlink(&real_rs, &alias_rs).expect("symlink alias.rs -> real.rs");
+
+    let makefile = ws_dir.join("Makefile");
+    let makefile_alias = ws_dir.join("justfile");
+    write_file_all(&makefile, "test:\n\tcargo test -- --nocapture\n");
+    symlink(&makefile, &makefile_alias).expect("symlink justfile -> Makefile");
+
+    let res = run_modernize(ws_dir, &["--fix", "--allow-maybe-incorrect", "--verify"]);
+    assert_eq!(
+        res.code, 0,
+        "in-workspace symlink aliases must fix cleanly; stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
+    assert!(
+        res.stdout.contains("applied 2 fixes across 2 files")
+            && res.stdout.contains("verified: cargo check passed"),
+        "expected exactly 1 Rust fix + 1 text fix across 2 canonical files:\n{}",
+        res.stdout
+    );
+    assert!(
+        fs::symlink_metadata(&alias_rs)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "src/alias.rs must remain a symlink"
+    );
+    assert!(
+        fs::symlink_metadata(&makefile_alias)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "justfile alias must remain a symlink"
+    );
+    assert!(
+        fs::read_to_string(&real_rs)
+            .unwrap()
+            .contains("Duration::from_mins(2)")
+    );
+    assert!(
+        fs::read_to_string(&makefile)
+            .unwrap()
+            .contains("--no-capture")
+    );
+}
+
+#[test]
+fn fix_and_write_keep_reject_invalid_flag_combinations() {
     let td = create_sample_workspace();
     for bad_args in [
         &["--dry-run"][..],
@@ -317,12 +476,20 @@ fn fix_rejects_invalid_flag_combinations() {
         &["--fix", "--check"][..],
         &["--fix", "--write-keep", "--reason", "x"][..],
         &["--fix", "--dry-run", "--verify"][..],
+        &["--fix", "--format", "json"][..],
+        &["--fix", "--format", "text"][..],
+        &["--fix", "--summary"][..],
         &["--fix", "explain", "duration-units"][..],
+        &["--write-keep", "--reason", "ok", "--format", "json"][..],
+        &["--write-keep", "--reason", "ok", "--summary"][..],
+        &["--write-keep", "--reason", "   "][..],
+        &["--write-keep", "--reason", "\t\n"][..],
     ] {
-        let (code, _stdout, stderr) = run_cmd(td.path(), bad_args);
+        let res = run_modernize(td.path(), bad_args);
         assert_eq!(
-            code, 2,
-            "expected exit 2 for {bad_args:?}, got {code}; stderr: {stderr}"
+            res.code, 2,
+            "expected exit 2 for {bad_args:?}, got {}; stderr: {}",
+            res.code, res.stderr
         );
     }
 }
@@ -350,29 +517,30 @@ rust-version = "1.98"
     write_file_all(&ws_dir.join("src/a_ok.rs"), a_orig);
     let z_dir = ws_dir.join("src/z_ro");
     write_file_all(&z_dir.join("mod.rs"), z_orig);
-    // Make `src/z_ro` read-only so atomic temp creation fails mid-pass after `src/a_ok.rs` is written.
     fs::set_permissions(&z_dir, fs::Permissions::from_mode(0o555)).unwrap();
 
     let expected_perm_msg = fs::File::create(z_dir.join("probe.tmp"))
         .expect_err("read-only dir must reject file creation")
         .to_string();
 
-    let (code, _stdout, stderr) = run_cmd(ws_dir, &["--fix"]);
-    // Restore permissions before assertions so TempDir cleanup always succeeds.
+    let res = run_modernize(ws_dir, &["--fix"]);
     fs::set_permissions(&z_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
     assert_eq!(
-        code, 2,
-        "expected exit 2 on mid-pass write error; stderr: {stderr}"
+        res.code, 2,
+        "expected exit 2 on mid-pass write error; stderr: {}",
+        res.stderr
     );
     assert!(
-        stderr.contains("rolled back 1 modified file(s)"),
-        "expected rollback confirmation in stderr:\n{stderr}"
+        res.stderr.contains("rolled back 1 modified file(s)"),
+        "expected rollback confirmation in stderr:\n{}",
+        res.stderr
     );
     assert_eq!(
-        stderr.matches(&expected_perm_msg).count(),
+        res.stderr.matches(&expected_perm_msg).count(),
         1,
-        "expected OS cause `{expected_perm_msg}` exactly once in rolled-back stderr:\n{stderr}"
+        "expected OS cause `{expected_perm_msg}` exactly once in rolled-back stderr:\n{}",
+        res.stderr
     );
     assert_eq!(
         fs::read_to_string(ws_dir.join("src/a_ok.rs")).unwrap(),
@@ -387,7 +555,7 @@ rust-version = "1.98"
 }
 
 #[test]
-fn fix_audit_soundness_regressions_preserve_compilation_and_semantics() {
+fn fix_soundness_regressions_preserve_compilation_and_semantics() {
     let td = TempDir::new().expect("tempdir");
     write_file_all(
         &td.path().join("Cargo.toml"),
@@ -398,13 +566,6 @@ edition = "2024"
 rust-version = "1.98"
 "#,
     );
-    // Combines all audit MachineApplicable soundness regressions into one crate with
-    // `#![deny(unused_imports, unused_unsafe)]`:
-    // - inline `mod` inside `fn` shadowing `Error` (`scope/resolve.rs`)
-    // - shadowed `mod core` (`str-from-utf8`) and `mod std` (`std-hash-exports`, `core-ffi-c-types`)
-    // - shadowed `macro_rules! vec` (`vec!(Duration::from_secs(60))`)
-    // - strict-build unused import / unused unsafe (`io-error-other`, `task-ready`, `c-str-literals`)
-    // - `box-into-non-null` with unsafe inner expr (`make_box()`)
     let lib_rs = td.path().join("src/lib.rs");
     let orig = r#"#![deny(unused_imports, unused_unsafe)]
 
@@ -509,16 +670,19 @@ pub fn check_box_unsafe_inner() -> NonNull<i32> {
 "#;
     write_file_all(&lib_rs, orig);
 
-    // Run `--fix --verify` with `--assume-rust-version 1.100`: NONE of the unsafe/shadowed/strict
-    // cases may be applied as `MachineApplicable`, and `cargo check` must stay green.
-    let (code, stdout, stderr) = run_cmd(
+    let res = run_modernize(
         td.path(),
         &["--fix", "--verify", "--assume-rust-version", "1.100"],
     );
-    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        res.code, 0,
+        "stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
     assert!(
-        stdout.contains("no applicable fixes"),
-        "all soundness regressions must either be rejected or downgraded to MaybeIncorrect, got:\n{stdout}"
+        res.stdout.contains("no applicable fixes"),
+        "all soundness regressions must either be rejected or downgraded to MaybeIncorrect, got:\n{}",
+        res.stdout
     );
     assert_eq!(fs::read_to_string(&lib_rs).unwrap(), orig);
 }
@@ -550,51 +714,24 @@ pub fn get_or_default(opt: Option<Duration>) -> (Duration, Duration) {
     let dur_1200_start = src.find("Duration::from_secs(1200)").unwrap();
     let dur_1200_end = dur_1200_start + "Duration::from_secs(1200)".len();
     let clippy_json = td.path().join("clippy.json");
-    let manifest_str = td.path().join("Cargo.toml").display().to_string();
-    let src_str = lib_rs.display().to_string();
-    let env = serde_json::json!({
-        "reason": "compiler-message",
-        "package_id": "path+file:///tmp/clippy-pass2-guard#clippy-pass2-guard@0.1.0",
-        "manifest_path": manifest_str,
-        "target": {
-            "kind": ["lib"],
-            "crate_types": ["lib"],
-            "name": "clippy_pass2_guard",
-            "src_path": src_str,
-            "edition": "2024",
-            "doc": true,
-            "doctest": true,
-            "test": true
+    let env = make_clippy_json_envelope(
+        &td.path().join("Cargo.toml"),
+        &lib_rs,
+        &ClippySpanFixture {
+            file_name: "src/lib.rs",
+            line_start: 8,
+            line_end: 8,
+            byte_start: dur_1200_start,
+            byte_end: dur_1200_end,
+            lint_code: "clippy::duration_suboptimal_units",
+            level: "warning",
+            suggested_replacement: None,
         },
-        "message": {
-            "message": "suboptimal duration units",
-            "code": {
-                "code": "clippy::duration_suboptimal_units",
-                "explanation": null
-            },
-            "level": "warning",
-            "spans": [{
-                "file_name": "src/lib.rs",
-                "byte_start": dur_1200_start,
-                "byte_end": dur_1200_end,
-                "line_start": 8,
-                "line_end": 8,
-                "column_start": 9,
-                "column_end": 34,
-                "is_primary": true,
-                "text": [],
-                "label": null,
-                "suggested_replacement": null,
-                "suggestion_applicability": null,
-                "expansion": null
-            }],
-            "children": [],
-            "rendered": null
-        }
-    });
-    write_file_all(&clippy_json, &serde_json::to_string(&env).unwrap());
+        Vec::new(),
+    );
+    write_file_all(&clippy_json, serde_json::to_string(&env).unwrap());
 
-    let (code, stdout, stderr) = run_cmd(
+    let res = run_modernize(
         td.path(),
         &[
             "--fix",
@@ -603,9 +740,11 @@ pub fn get_or_default(opt: Option<Duration>) -> (Duration, Duration) {
             clippy_json.to_str().unwrap(),
         ],
     );
-    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
-    // Pass 1 applies `Duration::from_mins(5)` and leaves the Clippy-suppressed `from_secs(1200)`
-    // untouched; Pass 2 MUST NOT run with stale byte spans and un-suppress `from_secs(1200)`.
+    assert_eq!(
+        res.code, 0,
+        "stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
     let after = fs::read_to_string(&lib_rs).unwrap();
     assert!(after.contains("Duration::from_mins(5)"), "{after}");
     assert!(
@@ -615,44 +754,53 @@ pub fn get_or_default(opt: Option<Duration>) -> (Duration, Duration) {
 }
 
 #[test]
-fn v034_audit_soundness_security_and_cli_regressions() {
-    // 1. Self-looping `#[path = "lib.rs"]` under disabled `#[cfg]` must terminate cleanly.
-    let td_loop = TempDir::new().unwrap();
+fn self_looping_path_attr_terminates_and_limit_zero_preserves_sites_found() {
+    let td = TempDir::new().unwrap();
     write_file_all(
-        &td_loop.path().join("Cargo.toml"),
+        &td.path().join("Cargo.toml"),
         "[package]\nname = \"mod-loop\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
     );
     write_file_all(
-        &td_loop.path().join("src/lib.rs"),
+        &td.path().join("src/lib.rs"),
         "#[cfg(feature = \"never\")]\n#[path = \"lib.rs\"]\nmod self_loop;\npub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
     );
-    let (code, stdout, stderr) = run_cmd(td_loop.path(), &["--format", "json"]);
+
+    let json_res = run_modernize(td.path(), &["--format", "json"]);
     assert_eq!(
-        code, 0,
-        "self-loop scan must terminate cleanly; stderr: {stderr}"
+        json_res.code, 0,
+        "self-loop scan must terminate cleanly; stderr: {}",
+        json_res.stderr
     );
-    assert!(stdout.contains("\"sites_found\":1"), "{stdout}");
-
-    // 2. `--check --limit 0` surfaces `sites_found` in JSON and `shown of N found` in text.
-    let (code, stdout_json, _) = run_cmd(
-        td_loop.path(),
-        &["--check", "--limit", "0", "--format", "json"],
-    );
-    assert_eq!(code, 1);
     assert!(
-        stdout_json.contains("\"sites_found\":1") && stdout_json.contains("\"sites_reported\":0"),
-        "{stdout_json}"
-    );
-    let (code, stdout_txt, _) = run_cmd(td_loop.path(), &["--check", "--limit", "0"]);
-    assert_eq!(code, 1);
-    assert!(
-        stdout_txt.contains("0 sites shown of 1 found"),
-        "{stdout_txt}"
+        json_res.stdout.contains("\"sites_found\":1"),
+        "{}",
+        json_res.stdout
     );
 
-    // 3. `guidelines list` rejects explicit missing `--manifest-path` and unknown `-p`.
-    let (code, _, stderr) = run_cmd(
-        td_loop.path(),
+    let limit_json = run_modernize(td.path(), &["--check", "--limit", "0", "--format", "json"]);
+    assert_eq!(limit_json.code, 1);
+    assert!(
+        limit_json.stdout.contains("\"sites_found\":1")
+            && limit_json.stdout.contains("\"sites_reported\":0"),
+        "{}",
+        limit_json.stdout
+    );
+
+    let limit_txt = run_modernize(td.path(), &["--check", "--limit", "0"]);
+    assert_eq!(limit_txt.code, 1);
+    assert!(
+        limit_txt.stdout.contains("0 sites shown of 1 found"),
+        "{}",
+        limit_txt.stdout
+    );
+}
+
+#[test]
+fn guidelines_list_rejects_missing_manifest_and_unknown_package() {
+    let td = create_sample_workspace();
+
+    let bad_manifest = run_modernize(
+        td.path(),
         &[
             "guidelines",
             "list",
@@ -661,45 +809,66 @@ fn v034_audit_soundness_security_and_cli_regressions() {
         ],
     );
     assert_eq!(
-        code, 2,
-        "invalid --manifest-path must fail; stderr: {stderr}"
+        bad_manifest.code, 2,
+        "invalid --manifest-path must fail; stderr: {}",
+        bad_manifest.stderr
     );
-    let (code, _, stderr) = run_cmd(td_loop.path(), &["guidelines", "list", "-p", "no-such-pkg"]);
-    assert_eq!(code, 2, "unknown -p must fail; stderr: {stderr}");
 
-    // 4. External positional `[PATH]` pointing to another workspace must be rejected with exit 2.
+    let bad_pkg = run_modernize(td.path(), &["guidelines", "list", "-p", "no-such-pkg"]);
+    assert_eq!(
+        bad_pkg.code, 2,
+        "unknown -p must fail; stderr: {}",
+        bad_pkg.stderr
+    );
+}
+
+#[test]
+fn external_positional_path_rejected_with_manifest_path_hint() {
+    let td = create_sample_workspace();
     let td_other = TempDir::new().unwrap();
     write_file_all(
         &td_other.path().join("Cargo.toml"),
         "[package]\nname = \"other-ws\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
     );
     write_file_all(&td_other.path().join("src/lib.rs"), "pub fn x() {}\n");
-    let (code, _, stderr) = run_cmd(td_loop.path(), &[td_other.path().to_str().unwrap()]);
+
+    let res = run_modernize(td.path(), &[td_other.path().to_str().unwrap()]);
     assert_eq!(
-        code, 2,
-        "external positional path must fail; stderr: {stderr}"
+        res.code, 2,
+        "external positional path must fail; stderr: {}",
+        res.stderr
     );
     assert!(
-        stderr.contains("outside workspace root") && stderr.contains("--manifest-path"),
-        "{stderr}"
+        res.stderr.contains("outside workspace root") && res.stderr.contains("--manifest-path"),
+        "{}",
+        res.stderr
     );
+}
 
-    // 5. `non-null-from-ref` custom `From<&Local>` is NOT auto-applied by default `--fix`.
-    let td_nn = TempDir::new().unwrap();
+#[test]
+fn non_null_from_custom_ref_not_auto_applied_under_default_fix() {
+    let td = TempDir::new().unwrap();
     write_file_all(
-        &td_nn.path().join("Cargo.toml"),
+        &td.path().join("Cargo.toml"),
         "[package]\nname = \"nn-from\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
     );
     let nn_src = "use std::ptr::NonNull;\npub struct Local;\nimpl From<&Local> for NonNull<u8> { fn from(_: &Local) -> Self { Self::dangling() } }\npub fn f() -> NonNull<u8> { NonNull::from(&Local) }\n";
-    write_file_all(&td_nn.path().join("src/lib.rs"), nn_src);
-    let (code, stdout, stderr) = run_cmd(td_nn.path(), &["--fix", "--verify"]);
-    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    write_file_all(&td.path().join("src/lib.rs"), nn_src);
+
+    let res = run_modernize(td.path(), &["--fix", "--verify"]);
     assert_eq!(
-        fs::read_to_string(td_nn.path().join("src/lib.rs")).unwrap(),
+        res.code, 0,
+        "stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(td.path().join("src/lib.rs")).unwrap(),
         nn_src
     );
+}
 
-    // 6. Backticked `` `@generated` `` in doc comment must NOT skip the file.
+#[test]
+fn backticked_generated_marker_and_aliased_rule_scoping() {
     let td_gen = TempDir::new().unwrap();
     write_file_all(
         &td_gen.path().join("Cargo.toml"),
@@ -709,16 +878,15 @@ fn v034_audit_soundness_security_and_cli_regressions() {
         &td_gen.path().join("src/lib.rs"),
         "//! Implements `@generated` marker detection.\npub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
     );
-    let (code, stdout, stderr) = run_cmd(td_gen.path(), &["--format", "json"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let gen_res = run_modernize(td_gen.path(), &["--format", "json"]);
+    assert_eq!(gen_res.code, 0, "stderr: {}", gen_res.stderr);
     assert!(
-        stdout.contains("\"rust_files_scanned\":1") && stdout.contains("\"sites_found\":1"),
-        "{stdout}"
+        gen_res.stdout.contains("\"rust_files_scanned\":1")
+            && gen_res.stdout.contains("\"sites_found\":1"),
+        "{}",
+        gen_res.stdout
     );
 
-    // 7. `file-create-new` alias (`pub use std::fs::OpenOptions as Create`) passes prefilter,
-    //    `std-env-home-dir` braced `use home::{home_dir}` ignores local `mod home`, and
-    //    `cfg-select` ignores local `macro_rules! cfg_if` without `cfg-if` dependency.
     let td_rules = TempDir::new().unwrap();
     write_file_all(
         &td_rules.path().join("Cargo.toml"),
@@ -732,109 +900,125 @@ fn v034_audit_soundness_security_and_cli_regressions() {
         &td_rules.path().join("src/child.rs"),
         "pub fn create(p: &std::path::Path) -> std::io::Result<std::fs::File> {\n    crate::Create::new().read(true).write(true).create_new(true).open(p)\n}\n",
     );
-    let (code, stdout, stderr) = run_cmd(td_rules.path(), &["--format", "compact"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    let rule_res = run_modernize(td_rules.path(), &["--format", "compact"]);
+    assert_eq!(rule_res.code, 0, "stderr: {}", rule_res.stderr);
     assert!(
-        stdout.contains("file-create-new"),
-        "expected aliased OpenOptions match:\n{stdout}"
+        rule_res.stdout.contains("file-create-new"),
+        "expected aliased OpenOptions match:\n{}",
+        rule_res.stdout
     );
     assert!(
-        !stdout.contains("std-env-home-dir"),
-        "unexpected local mod home match:\n{stdout}"
+        !rule_res.stdout.contains("std-env-home-dir"),
+        "unexpected local mod home match:\n{}",
+        rule_res.stdout
     );
     assert!(
-        !stdout.contains("cfg-select"),
-        "unexpected local macro_rules! cfg_if match:\n{stdout}"
+        !rule_res.stdout.contains("cfg-select"),
+        "unexpected local macro_rules! cfg_if match:\n{}",
+        rule_res.stdout
     );
+}
 
-    // 8. `--clippy-messages` auxiliary child `note` span must NOT suppress unrelated finding.
-    let clippy_note_json = td_loop.path().join("clippy_note.json");
-    let lib_text = fs::read_to_string(td_loop.path().join("src/lib.rs")).unwrap();
-    let dur_start = lib_text.find("std::time::Duration::from_secs(60)").unwrap();
-    let dur_end = dur_start + "std::time::Duration::from_secs(60)".len();
-    let note_env = serde_json::json!({
-        "reason": "compiler-message",
-        "package_id": "path+file:///tmp/mod-loop#mod-loop@0.1.0",
-        "manifest_path": td_loop.path().join("Cargo.toml").display().to_string(),
-        "target": {
-            "kind": ["lib"], "crate_types": ["lib"], "name": "mod_loop",
-            "src_path": td_loop.path().join("src/lib.rs").display().to_string(),
-            "edition": "2024", "doc": true, "doctest": true, "test": true
-        },
-        "message": {
-            "message": "suboptimal duration units",
-            "code": { "code": "clippy::duration_suboptimal_units", "explanation": null },
-            "level": "warning",
-            "spans": [{
-                "file_name": "src/lib.rs", "byte_start": 0, "byte_end": 10,
-                "line_start": 1, "line_end": 1, "column_start": 1, "column_end": 11,
-                "is_primary": true, "text": [], "label": null,
-                "suggested_replacement": null, "suggestion_applicability": null, "expansion": null
-            }],
-            "children": [{
-                "message": "the lint level is defined here",
-                "code": null, "level": "note",
-                "spans": [{
-                    "file_name": "src/lib.rs", "byte_start": dur_start, "byte_end": dur_end,
-                    "line_start": 4, "line_end": 4, "column_start": 37, "column_end": 71,
-                    "is_primary": true, "text": [], "label": null,
-                    "suggested_replacement": null, "suggestion_applicability": null, "expansion": null
-                }],
-                "children": [], "rendered": null
-            }],
-            "rendered": null
-        }
-    });
+#[test]
+fn clippy_messages_auxiliary_note_span_does_not_suppress_finding() {
+    let td = TempDir::new().unwrap();
     write_file_all(
-        &clippy_note_json,
-        &serde_json::to_string(&note_env).unwrap(),
+        &td.path().join("Cargo.toml"),
+        "[package]\nname = \"clippy-note\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
     );
-    let (code, stdout, stderr) = run_cmd(
-        td_loop.path(),
+    let lib_src = "pub fn unused() {}\npub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n";
+    let lib_rs = td.path().join("src/lib.rs");
+    write_file_all(&lib_rs, lib_src);
+
+    let dur_start = lib_src.find("std::time::Duration::from_secs(60)").unwrap();
+    let dur_end = dur_start + "std::time::Duration::from_secs(60)".len();
+    let note_child = serde_json::json!({
+        "message": "the lint level is defined here",
+        "code": null,
+        "level": "note",
+        "spans": [{
+            "file_name": "src/lib.rs",
+            "byte_start": dur_start,
+            "byte_end": dur_end,
+            "line_start": 2,
+            "line_end": 2,
+            "column_start": 37,
+            "column_end": 71,
+            "is_primary": true,
+            "text": [],
+            "label": null,
+            "suggested_replacement": null,
+            "suggestion_applicability": null,
+            "expansion": null
+        }],
+        "children": [],
+        "rendered": null
+    });
+    let env = make_clippy_json_envelope(
+        &td.path().join("Cargo.toml"),
+        &lib_rs,
+        &ClippySpanFixture {
+            file_name: "src/lib.rs",
+            line_start: 1,
+            line_end: 1,
+            byte_start: 0,
+            byte_end: 10,
+            lint_code: "clippy::duration_suboptimal_units",
+            level: "warning",
+            suggested_replacement: None,
+        },
+        vec![note_child],
+    );
+    let clippy_json = td.path().join("clippy_note.json");
+    write_file_all(&clippy_json, serde_json::to_string(&env).unwrap());
+
+    let res = run_modernize(
+        td.path(),
         &[
             "--check",
             "--clippy-messages",
-            clippy_note_json.to_str().unwrap(),
+            clippy_json.to_str().unwrap(),
         ],
     );
     assert_eq!(
-        code, 1,
-        "child note span must not suppress real finding; stdout: {stdout}\nstderr: {stderr}"
+        res.code, 1,
+        "child note span must not suppress real finding; stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn v034_symlink_glob_and_write_keep_containment() {
+fn guidelines_list_terminates_on_symlink_directory_cycle() {
     use std::os::unix::fs::symlink;
 
-    // 1. Symlinked directory cycle inside `members = ["crates/*"]` must not hang `guidelines list`.
-    let td_sym = TempDir::new().unwrap();
+    let td = TempDir::new().unwrap();
     write_file_all(
-        &td_sym.path().join("Cargo.toml"),
+        &td.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
     );
     write_file_all(
-        &td_sym.path().join("crates/a/Cargo.toml"),
+        &td.path().join("crates/a/Cargo.toml"),
         "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.90\"\n",
     );
-    write_file_all(
-        &td_sym.path().join("crates/a/src/lib.rs"),
-        "pub fn f() {}\n",
-    );
-    symlink(".", td_sym.path().join("crates/a/loop_x")).unwrap();
-    symlink(".", td_sym.path().join("crates/a/loop_y")).unwrap();
-    let (code, stdout, stderr) = run_cmd(
-        td_sym.path(),
-        &["guidelines", "list", "--format", "compact"],
-    );
-    assert_eq!(
-        code, 0,
-        "symlink glob cycle must terminate cleanly; stderr: {stderr}"
-    );
-    assert!(!stdout.is_empty());
+    write_file_all(&td.path().join("crates/a/src/lib.rs"), "pub fn f() {}\n");
+    symlink(".", td.path().join("crates/a/loop_x")).unwrap();
+    symlink(".", td.path().join("crates/a/loop_y")).unwrap();
 
-    // 2. `--write-keep` refuses `.cargo-modernize.toml` symlink escaping workspace root.
+    let res = run_modernize(td.path(), &["guidelines", "list", "--format", "compact"]);
+    assert_eq!(
+        res.code, 0,
+        "symlink glob cycle must terminate cleanly; stderr: {}",
+        res.stderr
+    );
+    assert!(!res.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn write_keep_refuses_escaping_config_symlink() {
+    use std::os::unix::fs::symlink;
+
     let parent = TempDir::new().unwrap();
     let outside_toml = parent.path().join("outside.toml");
     write_file_all(&outside_toml, "# untouched\n");
@@ -848,17 +1032,23 @@ fn v034_symlink_glob_and_write_keep_containment() {
         "pub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
     );
     symlink(&outside_toml, ws.join(".cargo-modernize.toml")).unwrap();
-    let (code, _, stderr) = run_cmd(&ws, &["--write-keep", "--reason", "audit"]);
+
+    let res = run_modernize(&ws, &["--write-keep", "--reason", "audit"]);
     assert_eq!(
-        code, 2,
-        "escaping --write-keep symlink must fail; stderr: {stderr}"
+        res.code, 2,
+        "escaping --write-keep symlink must fail; stderr: {}",
+        res.stderr
     );
-    assert!(stderr.contains("escapes workspace root"), "{stderr}");
+    assert!(
+        res.stderr.contains("escapes workspace root"),
+        "{}",
+        res.stderr
+    );
     assert_eq!(fs::read_to_string(&outside_toml).unwrap(), "# untouched\n");
 }
 
 #[test]
-fn v034_fix_verify_checks_standalone_nested_crate() {
+fn fix_verify_checks_standalone_nested_crate() {
     let td = TempDir::new().unwrap();
     write_file_all(
         &td.path().join("Cargo.toml"),
@@ -870,9 +1060,6 @@ fn v034_fix_verify_checks_standalone_nested_crate() {
     );
     write_file_all(&td.path().join("root_pkg/src/lib.rs"), "pub fn ok() {}\n");
 
-    // Standalone nested crate (`is_workspace_member == false`) with a deliberate compile error
-    // alongside a `MachineApplicable` fix: `--fix --verify` MUST check the standalone manifest
-    // and roll back the edit!
     write_file_all(
         &td.path().join("standalone/Cargo.toml"),
         "[package]\nname = \"standalone\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
@@ -881,12 +1068,13 @@ fn v034_fix_verify_checks_standalone_nested_crate() {
     let standalone_lib = td.path().join("standalone/src/lib.rs");
     write_file_all(&standalone_lib, broken_orig);
 
-    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix", "--verify"]);
+    let res = run_modernize(td.path(), &["--fix", "--verify"]);
     assert_eq!(
-        code, 2,
-        "standalone nested crate compile error must fail --verify; stdout: {stdout}\nstderr: {stderr}"
+        res.code, 2,
+        "standalone nested crate compile error must fail --verify; stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
     );
-    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert!(res.stderr.contains("rolled back"), "{}", res.stderr);
     assert_eq!(
         fs::read_to_string(&standalone_lib).unwrap(),
         broken_orig,
@@ -895,7 +1083,7 @@ fn v034_fix_verify_checks_standalone_nested_crate() {
 }
 
 #[test]
-fn v035_fix_verify_checks_standalone_consumer_via_path_attr() {
+fn fix_verify_checks_standalone_consumer_via_path_attr() {
     let td = TempDir::new().unwrap();
     write_file_all(
         &td.path().join("Cargo.toml"),
@@ -906,8 +1094,6 @@ fn v035_fix_verify_checks_standalone_consumer_via_path_attr() {
     let shared_path = td.path().join("src/shared.rs");
     write_file_all(&shared_path, shared_orig);
 
-    // Standalone nested crate pulling in `../../src/shared.rs` via `#[path]` and failing to compile:
-    // `--fix --verify` MUST also verify `standalone/Cargo.toml` and roll back `src/shared.rs`.
     write_file_all(
         &td.path().join("standalone/Cargo.toml"),
         "[package]\nname = \"standalone\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
@@ -917,12 +1103,13 @@ fn v035_fix_verify_checks_standalone_consumer_via_path_attr() {
         "#[path = \"../../src/shared.rs\"]\npub mod shared;\npub fn broken() -> u32 { \"bad\" }\n",
     );
 
-    let (code, stdout, stderr) = run_cmd(td.path(), &["--fix", "--allow-dirty", "--verify"]);
+    let res = run_modernize(td.path(), &["--fix", "--allow-dirty", "--verify"]);
     assert_eq!(
-        code, 2,
-        "broken standalone #[path] consumer must fail --verify; stdout: {stdout}\nstderr: {stderr}"
+        res.code, 2,
+        "broken standalone #[path] consumer must fail --verify; stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
     );
-    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert!(res.stderr.contains("rolled back"), "{}", res.stderr);
     assert_eq!(
         fs::read_to_string(&shared_path).unwrap(),
         shared_orig,
@@ -931,9 +1118,7 @@ fn v035_fix_verify_checks_standalone_consumer_via_path_attr() {
 }
 
 #[test]
-fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
-    // 1. B7: Crate-root `#![no_implicit_prelude]` must propagate to out-of-line `src/sub.rs`
-    //    so `--enable size-of-prelude --enable future-prelude --fix --verify` keeps cargo check green.
+fn fix_verify_respects_no_implicit_prelude_in_out_of_line_submodule() {
     let td = TempDir::new().unwrap();
     write_file_all(
         &td.path().join("Cargo.toml"),
@@ -947,7 +1132,7 @@ fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
     let sub_path = td.path().join("src/sub.rs");
     write_file_all(&sub_path, sub_orig);
 
-    let (code, stdout, stderr) = run_cmd(
+    let res = run_modernize(
         td.path(),
         &[
             "--enable",
@@ -959,28 +1144,33 @@ fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
             "--verify",
         ],
     );
-    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        res.code, 0,
+        "stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
     assert_eq!(
         fs::read_to_string(&sub_path).unwrap(),
         sub_orig,
         "out-of-line submodule under #![no_implicit_prelude] must not be broken by prelude rules"
     );
+}
 
-    // 2. B5 + B6: Real Cargo check passes after `--fix --verify` on nested crate with sole
-    //    `workspace.resolver = "2"` and workspace member with `readme = false`.
-    let td2 = TempDir::new().unwrap();
+#[test]
+fn fix_verify_preserves_local_readme_false_and_nested_workspace_table() {
+    let td = TempDir::new().unwrap();
     write_file_all(
-        &td2.path().join("Cargo.toml"),
+        &td.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n\n[workspace.package]\nedition = \"2024\"\nrust-version = \"1.98\"\nreadme = false\n",
     );
     write_file_all(
-        &td2.path().join("crates/a/Cargo.toml"),
+        &td.path().join("crates/a/Cargo.toml"),
         "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\nreadme = false\n",
     );
-    write_file_all(&td2.path().join("crates/a/src/lib.rs"), "pub fn a() {}\n");
+    write_file_all(&td.path().join("crates/a/src/lib.rs"), "pub fn a() {}\n");
 
-    let (code2, stdout2, stderr2) = run_cmd(
-        td2.path(),
+    let member_res = run_modernize(
+        td.path(),
         &[
             "--rule",
             "cargo-workspace-pkg-inherit",
@@ -989,21 +1179,24 @@ fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
             "--verify",
         ],
     );
-    assert_eq!(code2, 0, "stdout: {stdout2}\nstderr: {stderr2}");
-    let member_after = fs::read_to_string(td2.path().join("crates/a/Cargo.toml")).unwrap();
+    assert_eq!(
+        member_res.code, 0,
+        "stdout: {}\nstderr: {}",
+        member_res.stdout, member_res.stderr
+    );
+    let member_after = fs::read_to_string(td.path().join("crates/a/Cargo.toml")).unwrap();
     assert!(
         member_after.contains("readme = false") && !member_after.contains("readme.workspace"),
         "readme = false must remain local:\n{member_after}"
     );
 
-    // Nested standalone crate with sole `workspace.resolver = "2"` inside parent workspace.
     write_file_all(
-        &td2.path().join("nested/Cargo.toml"),
+        &td.path().join("nested/Cargo.toml"),
         "workspace.resolver = \"2\"\n\n[package]\nname = \"nested\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.98\"\n",
     );
-    write_file_all(&td2.path().join("nested/src/lib.rs"), "pub fn n() {}\n");
-    let (code3, stdout3, stderr3) = run_cmd(
-        &td2.path().join("nested"),
+    write_file_all(&td.path().join("nested/src/lib.rs"), "pub fn n() {}\n");
+    let nested_res = run_modernize(
+        &td.path().join("nested"),
         &[
             "--rule",
             "cargo-redundant-resolver-v2",
@@ -1012,8 +1205,12 @@ fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
             "--verify",
         ],
     );
-    assert_eq!(code3, 0, "stdout: {stdout3}\nstderr: {stderr3}");
-    let nested_after = fs::read_to_string(td2.path().join("nested/Cargo.toml")).unwrap();
+    assert_eq!(
+        nested_res.code, 0,
+        "stdout: {}\nstderr: {}",
+        nested_res.stdout, nested_res.stderr
+    );
+    let nested_after = fs::read_to_string(td.path().join("nested/Cargo.toml")).unwrap();
     assert!(
         nested_after.contains("[workspace]") && !nested_after.contains("resolver"),
         "nested standalone crate must preserve [workspace] table:\n{nested_after}"
@@ -1021,7 +1218,7 @@ fn v035_no_implicit_prelude_out_of_line_and_manifest_fix_verify() {
 }
 
 #[test]
-fn v035_git_commit_range_diff_rejects_dirty_overlapping_file() {
+fn git_commit_range_diff_rejects_dirty_overlapping_file() {
     let td = TempDir::new().unwrap();
     write_file_all(
         &td.path().join("Cargo.toml"),
@@ -1033,70 +1230,53 @@ fn v035_git_commit_range_diff_rejects_dirty_overlapping_file() {
     );
     write_file_all(&td.path().join("src/other.rs"), "pub fn o() {}\n");
 
-    let run_git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(td.path())
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run_git(&["init", "-q"]);
-    run_git(&["add", "."]);
-    run_git(&["commit", "-q", "-m", "init"]);
+    init_clean_git_repo(td.path());
 
-    // Commit a change to `src/lib.rs`.
     write_file_all(
         &td.path().join("src/lib.rs"),
         "pub fn a() -> std::time::Duration { std::time::Duration::from_secs(60) }\npub mod other;\n",
     );
-    run_git(&["add", "src/lib.rs"]);
-    run_git(&["commit", "-q", "-m", "add duration"]);
+    run_git(td.path(), &["add", "src/lib.rs"]);
+    run_git(td.path(), &["commit", "-q", "-m", "add duration"]);
 
-    // Dirty an UNRELATED file (`src/other.rs`): `HEAD~1..HEAD` still matches `src/lib.rs` on disk.
     write_file_all(&td.path().join("src/other.rs"), "pub fn o() -> u32 { 1 }\n");
-    let (code_ok, stdout_ok, stderr_ok) = run_cmd(
+    let ok_res = run_modernize(
         td.path(),
         &["--diff", "HEAD~1..HEAD", "--format", "compact"],
     );
     assert_eq!(
-        code_ok, 0,
-        "unrelated dirty file must not fail; stdout: {stdout_ok}\nstderr: {stderr_ok}"
+        ok_res.code, 0,
+        "unrelated dirty file must not fail; stdout: {}\nstderr: {}",
+        ok_res.stdout, ok_res.stderr
     );
-    assert!(stdout_ok.contains("duration-units"), "stdout: {stdout_ok}");
+    assert!(
+        ok_res.stdout.contains("duration-units"),
+        "stdout: {}",
+        ok_res.stdout
+    );
 
-    // Dirty `src/lib.rs` (shifting line numbers relative to committed HEAD): must fail with exit 2.
     write_file_all(
         &td.path().join("src/lib.rs"),
         "// inserted line 1\n// inserted line 2\npub fn a() -> std::time::Duration { std::time::Duration::from_secs(60) }\npub mod other;\n",
     );
-    let (code_err, stdout_err, stderr_err) = run_cmd(
+    let err_res = run_modernize(
         td.path(),
         &["--diff", "HEAD~1..HEAD", "--format", "compact"],
     );
     assert_eq!(
-        code_err, 2,
-        "dirty overlapping file must fail --diff HEAD~1..HEAD; stdout: {stdout_err}\nstderr: {stderr_err}"
+        err_res.code, 2,
+        "dirty overlapping file must fail --diff HEAD~1..HEAD; stdout: {}\nstderr: {}",
+        err_res.stdout, err_res.stderr
     );
     assert!(
-        stderr_err.contains("uncommitted changes"),
-        "stderr: {stderr_err}"
+        err_res.stderr.contains("uncommitted changes"),
+        "stderr: {}",
+        err_res.stderr
     );
 }
 
 #[test]
-fn v036_audit_fix_verify_abi_shared_msrv_expect_and_manifest_comments() {
-    // 1. B1: Edition 2024 glob shadowing `core` must rewrite to `::core::ffi::c_int` and preserve
-    //    the 4-byte C ABI size assertion under `--fix --verify`.
+fn fix_verify_preserves_c_abi_under_ed2024_glob_and_ed2015_no_std_shadowing() {
     let td_glob = TempDir::new().unwrap();
     write_file_all(
         &td_glob.path().join("Cargo.toml"),
@@ -1119,16 +1299,18 @@ pub mod m {
 const _: [(); 4] = [(); ::core::mem::size_of::<m::Wire>()];
 "#,
     );
-    let (code_g, out_g, err_g) = run_cmd(td_glob.path(), &["--fix", "--allow-dirty", "--verify"]);
-    assert_eq!(code_g, 0, "stdout: {out_g}\nstderr: {err_g}");
+    let glob_res = run_modernize(td_glob.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(
+        glob_res.code, 0,
+        "stdout: {}\nstderr: {}",
+        glob_res.stdout, glob_res.stderr
+    );
     let lib_g = fs::read_to_string(td_glob.path().join("src/lib.rs")).unwrap();
     assert!(
         lib_g.contains("pub type Wire = ::core::ffi::c_int;"),
         "expected leading `::core::ffi::c_int` to preserve ABI:\n{lib_g}"
     );
 
-    // 2. B2: Edition 2015 `#![no_std]` crate with `pub mod std` must leave `::std::os::raw::c_int`
-    //    untouched so its 8-byte `Wire` ABI assertion stays intact under `--fix --verify`.
     let td_ed15 = TempDir::new().unwrap();
     write_file_all(
         &td_ed15.path().join("Cargo.toml"),
@@ -1149,48 +1331,57 @@ pub type Wire = ::std::os::raw::c_int;
 const _: [(); 8] = [(); core::mem::size_of::<Wire>()];
 "#,
     );
-    let (code_15, out_15, err_15) =
-        run_cmd(td_ed15.path(), &["--fix", "--allow-dirty", "--verify"]);
-    assert_eq!(code_15, 0, "stdout: {out_15}\nstderr: {err_15}");
+    let ed15_res = run_modernize(td_ed15.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(
+        ed15_res.code, 0,
+        "stdout: {}\nstderr: {}",
+        ed15_res.stdout, ed15_res.stderr
+    );
     let lib_15 = fs::read_to_string(td_ed15.path().join("src/lib.rs")).unwrap();
     assert!(
         lib_15.contains("pub type Wire = ::std::os::raw::c_int;"),
         "Edition 2015 crate-root `pub mod std` must NOT be rewritten:\n{lib_15}"
     );
+}
 
-    // 3. B3: `-p new_pkg --fix --verify` on a shared `../shared.rs` file must intersect MSRV with
-    //    sibling `old_pkg` (`1.85`) and never introduce Rust 1.91 `Duration::from_mins`.
-    let td_shared = TempDir::new().unwrap();
+#[test]
+fn fix_verify_intersects_shared_file_msrv_across_workspace_members() {
+    let td = TempDir::new().unwrap();
     write_file_all(
-        &td_shared.path().join("Cargo.toml"),
+        &td.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"new_pkg\", \"old_pkg\"]\nresolver = \"2\"\n",
     );
     write_file_all(
-        &td_shared.path().join("new_pkg/Cargo.toml"),
+        &td.path().join("new_pkg/Cargo.toml"),
         "[package]\nname = \"new_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[lib]\npath = \"../shared.rs\"\n",
     );
     write_file_all(
-        &td_shared.path().join("old_pkg/Cargo.toml"),
+        &td.path().join("old_pkg/Cargo.toml"),
         "[package]\nname = \"old_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.85\"\n\n[lib]\npath = \"../shared.rs\"\n",
     );
     write_file_all(
-        &td_shared.path().join("shared.rs"),
+        &td.path().join("shared.rs"),
         "pub fn one_min() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
     );
-    let (code_sh, out_sh, err_sh) = run_cmd(
-        td_shared.path(),
+    let res = run_modernize(
+        td.path(),
         &["-p", "new_pkg", "--fix", "--allow-dirty", "--verify"],
     );
-    assert_eq!(code_sh, 0, "stdout: {out_sh}\nstderr: {err_sh}");
-    let shared_after = fs::read_to_string(td_shared.path().join("shared.rs")).unwrap();
+    assert_eq!(
+        res.code, 0,
+        "stdout: {}\nstderr: {}",
+        res.stdout, res.stderr
+    );
+    let shared_after = fs::read_to_string(td.path().join("shared.rs")).unwrap();
     assert!(
         shared_after.contains("Duration::from_secs(60)")
             && !shared_after.contains("Duration::from_mins"),
         "-p new_pkg must respect old_pkg's 1.85 MSRV on shared.rs:\n{shared_after}"
     );
+}
 
-    // 4. S4 + S5 + M4: Statement-position `task-ready` without `;`, `#![no_implicit_prelude]`,
-    //    and multiline manifest `features = [...]` with inline comments all pass `--fix --verify`.
+#[test]
+fn fix_verify_handles_no_implicit_prelude_ready_macro_and_manifest_feature_comments() {
     let td_combo = TempDir::new().unwrap();
     write_file_all(
         &td_combo.path().join("Cargo.toml"),
@@ -1198,9 +1389,8 @@ const _: [(); 8] = [(); core::mem::size_of::<Wire>()];
     );
     write_file_all(
         &td_combo.path().join("member/Cargo.toml"),
-        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[dependencies]\n# fake dep is skipped from verify because we check rust-only crate below\n",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[dependencies]\n",
     );
-    // Keep member self-contained (offline cargo check) while verifying manifest rule via scan.
     write_file_all(
         &td_combo.path().join("member/src/lib.rs"),
         r#"#![no_implicit_prelude]
@@ -1216,8 +1406,12 @@ pub fn step(p: Poll<()>) -> Poll<()> {
 }
 "#,
     );
-    let (code_c, out_c, err_c) = run_cmd(td_combo.path(), &["--fix", "--allow-dirty", "--verify"]);
-    assert_eq!(code_c, 0, "stdout: {out_c}\nstderr: {err_c}");
+    let combo_res = run_modernize(td_combo.path(), &["--fix", "--allow-dirty", "--verify"]);
+    assert_eq!(
+        combo_res.code, 0,
+        "stdout: {}\nstderr: {}",
+        combo_res.stdout, combo_res.stderr
+    );
     let lib_c = fs::read_to_string(td_combo.path().join("member/src/lib.rs")).unwrap();
     assert!(
         lib_c.contains("pub type Wire = ::core::ffi::c_int;")
@@ -1225,8 +1419,6 @@ pub fn step(p: Poll<()>) -> Poll<()> {
         "expected leading `::` under no_implicit_prelude and trailing `;` on statement ready!:\n{lib_c}"
     );
 
-    // 5. M4: Manifest inline comments inside `features = [...]` downgrade `cargo-workspace-dep-inherit`
-    //    so default `--fix` does not strip comments.
     let td_m4 = TempDir::new().unwrap();
     write_file_all(
         &td_m4.path().join("Cargo.toml"),
@@ -1235,7 +1427,7 @@ pub fn step(p: Poll<()>) -> Poll<()> {
     let member_toml = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n\n[dependencies]\nserde = { version = \"1.0\", features = [\n    # important feature comment\n    \"std\",\n    \"derive\",\n] }\n";
     write_file_all(&td_m4.path().join("a/Cargo.toml"), member_toml);
     write_file_all(&td_m4.path().join("a/src/lib.rs"), "pub fn a() {}\n");
-    let (code_m4, out_m4, err_m4) = run_cmd(
+    let m4_res = run_modernize(
         td_m4.path(),
         &[
             "--rule",
@@ -1244,8 +1436,12 @@ pub fn step(p: Poll<()>) -> Poll<()> {
             "--allow-dirty",
         ],
     );
-    assert_eq!(code_m4, 0, "stdout: {out_m4}\nstderr: {err_m4}");
-    let after_m4 = fs::read_to_string(td_m4.path().join("a/Cargo.toml")).unwrap();
+    assert_eq!(
+        m4_res.code, 0,
+        "stdout: {}\nstderr: {}",
+        m4_res.stdout, m4_res.stderr
+    );
+    let after_m4 = fs::read_to_string(Path::new(&td_m4.path().join("a/Cargo.toml"))).unwrap();
     assert!(
         after_m4.contains("# important feature comment"),
         "default --fix must not strip inline comments inside features array:\n{after_m4}"
