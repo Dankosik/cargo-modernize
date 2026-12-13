@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.7] - 2026-12-14
+
+### Performance
+
+- **Discovery, VCS, manifest walking, and `--fix` startup**:
+  - `ClaimingEdgeIndex` (`scan_scope/mod_tree.rs`): eliminates `O(F × E)` repeated canonicalization during `--diff` and positional-path scans.
+  - Batched VCS & manifest discovery (`vcs/diff_parse.rs`, `vcs/runner.rs`, `workspace/static_manifest.rs`, `workspace/toolchain.rs`): batches `ChangedLines` parsing, executes `--no-optional-locks` Git commands in parallel, discovers nested packages directly from `Cargo.toml`, and reads `#![clippy::msrv]` via a bounded 8 KiB preamble peek.
+  - `--fix` fast path (`crates/cargo-modernize/src/fix.rs`): runs the clean-tree guard before scanning and switches multi-edit file assembly to an `O(N)` forward pass.
+- **Memory footprint, worker scheduling, and post-scan filtering**:
+  - `ScannedFileRules` bitset, indexed `apply_keeps`, and hoisted `CanonicalRoot` (`scan_scope/mod.rs`, `filters.rs`, `config.rs`): reduces peak RSS by ~29 MiB on 3,000-file baselined workspaces and avoids repeated path canonicalization.
+  - Worker pool & cache lifetimes (`scan_scope/runner.rs`, `scope_cache.rs`): safely clamps `RAYON_NUM_THREADS`, adds a `LazyWorkerPool` small-batch floor, and drops workspace-lifetime caches early once scanning finishes.
+- **AST/CST dispatch, context evaluation, and scope memoization**:
+  - Zero-allocation `is_under_cfg_test` / lazy `LazyCfgTest` & attribute-head prefiltering (`context/mod.rs`, `context/attrs.rs`, `engine/coord.rs`, `scope/resolve.rs`): skips eager attribute/context construction on non-matching nodes.
+  - Single-pass `analyze_stmt_list` & per-file `BlockScopeCache` (`scope/resolve.rs`): memoizes enclosing block scopes per file.
+  - Wildcard-free green CST dispatch, green-only lazy `LocalEnumDebugIndex` / `collect_static_names_green`, `ExternalAliasSummary` cross-module alias tracking, and S8 guard reordering (`syntax_adapter/green_view.rs`, `engine/mod.rs`, `scope/mod.rs`, `rules/`): cuts inner-loop CST traversal overhead while preserving cross-module alias recall.
+
+### Changed
+
+- **Internal crate modularization and strict no-panic lint ratchet (`P1`–`P12`, `#4`)**:
+  - Decomposed `cargo-modernize-core`, `cargo-modernize`, `cargo-modernize-catalog`, and `xtask` (`syntax_adapter`, `engine`, `scope`, `preds`, `scan_scope`, `workspace`, `rules`, `report`, and shared atomic file writer) around declarative `DispatchHints` / green-CST dispatch, typed `#![no_std]` catalog APIs, and parse-don't-validate CLI boundaries.
+  - Enforced strict no-panic Clippy lints (`unwrap_used`, `expect_used`, `panic`, `unreachable`, `todo`, `unimplemented`) on all libraries and binaries and eliminated subprocess polling latency.
+
+### Fixed
+
+- **Rule, CLI, `why`, and alias-prescan hardening**:
+  - Hardened `iter-repeat-n` import handling, format-string and `cfg_attr` edge cases, CLI error/precedence handling, and `why` reporting (`664764d`).
+  - Fixed cross-module and `extern crate` `pub type` alias detection (including balanced-attribute skipping in the leaf alias prescan) and aligned macro-wrapped `why` prefilter parity.
+
 ## [0.3.6] - 2026-12-06
 
 ### Fixed
