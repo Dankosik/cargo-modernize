@@ -9,19 +9,21 @@ use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
-    ModuleScopeSummary, ParentScopeLoader, Res, extract_path_segments, lookup_prelude_item,
-    summarize_source_file_scopes,
+    BlockScopeCache, LazyCfgTest, ModuleScopeSummary, ParentScopeLoader, Res, ScopeResolveEnv,
+    lookup_prelude_item, summarize_source_file_scopes, with_path_segments,
 };
 use crate::sugg::ReplacementKind;
 use crate::syntax_adapter::{RustEdition, SyntaxKind, SyntaxNode, TextRange};
 use std::cell::OnceCell;
 use std::sync::Arc;
 
-/// Lazily initialized `ModuleScopeSummary` for the currently scanned file/doctest tree.
-/// Pre-seeded from `WorkspaceScopeCache` when available (zero re-walk) and only summarized from
-/// `root` on demand when a rule actually queries scope/prelude resolution.
+/// Lazily initialized `ModuleScopeSummary`, per-file block-scope memoization cache, and
+/// per-file dev-dependency diff cache for the currently scanned file/doctest tree.
+/// Pre-seeded from `WorkspaceScopeCache` when available (zero re-walk) and dropped at file end.
 pub(crate) struct LazyFileScope<'a> {
     cell: OnceCell<Arc<ModuleScopeSummary>>,
+    block_cache: BlockScopeCache,
+    dev_deps_diff: OnceCell<(bool, bool)>,
     root: &'a SyntaxNode,
     display_path: &'a str,
     has_external_parent: bool,
@@ -40,6 +42,8 @@ impl<'a> LazyFileScope<'a> {
         }
         Self {
             cell,
+            block_cache: BlockScopeCache::new(),
+            dev_deps_diff: OnceCell::new(),
             root,
             display_path,
             has_external_parent,
@@ -51,6 +55,8 @@ impl<'a> LazyFileScope<'a> {
         let _ = cell.set(scope);
         Self {
             cell,
+            block_cache: BlockScopeCache::new(),
+            dev_deps_diff: OnceCell::new(),
             root,
             display_path: "",
             has_external_parent: false,
@@ -65,6 +71,18 @@ impl<'a> LazyFileScope<'a> {
                 .then(|| self.display_path.to_string());
             summarize_source_file_scopes(self.root, self.display_path, ext_parent_key)
         })
+    }
+
+    #[inline]
+    pub(crate) fn block_cache(&self) -> &BlockScopeCache {
+        &self.block_cache
+    }
+
+    #[inline]
+    fn dev_deps_diff(&self, file_ctx: &FileContext) -> (bool, bool) {
+        *self
+            .dev_deps_diff
+            .get_or_init(|| file_ctx.dev_deps_diff_parts())
     }
 
     pub(crate) fn into_inner(self) -> Option<Arc<ModuleScopeSummary>> {
@@ -378,21 +396,25 @@ impl<'a> RuleCtx<'a> {
         if self.file_ctx.has_dependency(dep) {
             return true;
         }
-        if self.file_ctx.has_dev_only_dependency(dep) {
-            return self.node_ctx(at_node).under_cfg_test;
+        if self.file_ctx.inherited.under_cfg_test {
+            return self.file_ctx.has_dev_only_dependency(dep);
+        }
+        let (known_diff, _) = self.file_scope.dev_deps_diff(self.file_ctx);
+        if known_diff && self.file_ctx.has_dev_only_dependency(dep) {
+            return self.coord.is_under_cfg_test(at_node, self.file_ctx);
         }
         false
     }
 
     #[inline]
-    fn effective_under_cfg_test(&self, at_node: &SyntaxNode) -> bool {
-        if self.file_ctx.inherited.under_cfg_test {
-            return true;
-        }
-        if self.file_ctx.has_dev_deps_diff() {
-            return self.node_ctx(at_node).under_cfg_test;
-        }
-        false
+    fn lazy_cfg_test<'b>(&'b self, eval: &'b dyn Fn() -> bool) -> LazyCfgTest<'b> {
+        let (known_diff, rename_diff) = self.file_scope.dev_deps_diff(self.file_ctx);
+        LazyCfgTest::lazy(
+            self.file_ctx.inherited.under_cfg_test,
+            known_diff,
+            rename_diff,
+            eval,
+        )
     }
 
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
@@ -402,15 +424,17 @@ impl<'a> RuleCtx<'a> {
             self.file_ctx,
             self.has_msrv_attr_in_tree,
         );
-        let under_cfg_test = self.effective_under_cfg_test(path_or_expr);
+        let eval_cfg_test = || self.coord.is_under_cfg_test(path_or_expr, self.file_ctx);
+        let under_cfg_test = self.lazy_cfg_test(&eval_cfg_test);
         let to_main = |n: &SyntaxNode| self.scope_anchor_for(n).clone();
         let to_frag = |n: &SyntaxNode| self.coord.fragment_node_for(n).cloned();
         let pred_ctx = PredEvalContext {
             file_scope: self.file_scope.get(),
+            block_cache: Some(self.file_scope.block_cache()),
             effective_env_tier: &effective_env_tier,
             effective_msrv,
             file_ctx: self.file_ctx,
-            under_cfg_test,
+            under_cfg_test: &under_cfg_test,
             parent_loader: self.parent_loader,
             to_main_node: &to_main,
             to_fragment_node: &to_frag,
@@ -421,27 +445,28 @@ impl<'a> RuleCtx<'a> {
             && let Some(notes) = self.why_resolve_notes
         {
             let stripped = crate::syntax_adapter::strip_plain_parens(path_or_expr);
-            if let Some((leading_cc, segs)) = extract_path_segments(&stripped) {
-                let raw = segs.join("::");
-                let last = segs.last().map(String::as_str).unwrap_or_default();
+            with_path_segments(&stripped, |leading_cc, segs| {
+                let last = segs.last().copied().unwrap_or_default();
                 let leaf_matches_target = targets.iter().any(|t| {
                     let tail = t.rsplit("::").next().unwrap_or_default();
                     tail.strip_suffix('*')
                         .map_or(tail == last, |prefix| last.starts_with(prefix))
                 });
                 if leaf_matches_target {
+                    let raw = segs.join("::");
                     let anchor = self.scope_anchor_for(&stripped);
-                    let resolved = crate::scope::ScopeResolveEnv {
+                    let resolved = ScopeResolveEnv {
                         file_scope: self.file_scope.get(),
                         effective_env_tier: &effective_env_tier,
                         effective_msrv,
                         file_ctx: self.file_ctx,
-                        under_cfg_test,
+                        under_cfg_test: &under_cfg_test,
                         parent_loader: self.parent_loader,
+                        block_cache: Some(self.file_scope.block_cache()),
                     }
-                    .resolve_path(
+                    .resolve_path_strs(
                         leading_cc,
-                        &segs,
+                        segs,
                         anchor,
                         self.coord.fragment_node_for(&stripped),
                         self.coord.intermediate_hosts(),
@@ -463,7 +488,7 @@ impl<'a> RuleCtx<'a> {
                         reason,
                     });
                 }
-            }
+            });
         }
         res
     }
@@ -482,10 +507,11 @@ impl<'a> RuleCtx<'a> {
             Tri::No => Tri::No,
             Tri::Unknown => {
                 let stripped = crate::syntax_adapter::strip_plain_parens(path_or_expr);
-                if let Some((false, segs)) = extract_path_segments(&stripped)
-                    && segs.len() >= 2
-                    && !matches!(segs[0].as_str(), "self" | "super" | "crate")
-                {
+                let qualified_external = with_path_segments(&stripped, |leading_cc, segs| {
+                    !leading_cc && segs.len() >= 2 && !matches!(segs[0], "self" | "super" | "crate")
+                })
+                .unwrap_or(false);
+                if qualified_external {
                     Tri::Unknown
                 } else {
                     Tri::No
@@ -502,17 +528,19 @@ impl<'a> RuleCtx<'a> {
         effective_env_tier: &EnvTier,
         effective_msrv: RustMinorVersion,
     ) -> Res {
-        let under_cfg_test = self.effective_under_cfg_test(at_node);
+        let eval_cfg_test = || self.coord.is_under_cfg_test(at_node, self.file_ctx);
+        let under_cfg_test = self.lazy_cfg_test(&eval_cfg_test);
         let anchor = self.scope_anchor_for(at_node);
-        crate::scope::ScopeResolveEnv {
+        ScopeResolveEnv {
             file_scope: self.file_scope.get(),
             effective_env_tier,
             effective_msrv,
             file_ctx: self.file_ctx,
-            under_cfg_test,
+            under_cfg_test: &under_cfg_test,
             parent_loader: self.parent_loader,
+            block_cache: Some(self.file_scope.block_cache()),
         }
-        .resolve_path(
+        .resolve_path_strs(
             leading_cc,
             segs,
             anchor,
@@ -657,7 +685,8 @@ impl<'a> RuleCtx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax_adapter::{RustEdition, parse_source_file};
+    use crate::syntax_adapter::{RustEdition, Utf8BomText, parse_source_file};
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn raw_emission_downgrade_notes_are_additive_and_deduplicated() {
@@ -702,6 +731,99 @@ mod tests {
                 require_path_qualifier: true,
                 scope_tree_range: None,
             }]
+        );
+    }
+
+    #[test]
+    fn rule_ctx_lazy_under_cfg_test_handles_dev_deps_renames_and_why_notes() {
+        let src = r#"
+fn normal_fn() {
+    let _ = my_dev_alias::TempDir::new();
+    let _ = tokio::pin!(x);
+}
+
+#[cfg(test)]
+fn cfg_test_fn() {
+    let _ = my_dev_alias::TempDir::new();
+}
+
+#[cfg(all(unix, test))]
+fn cfg_all_test_fn() {
+    let _ = my_dev_alias::TempDir::new();
+}
+
+#[cfg_attr(test, derive(Debug))]
+fn cfg_attr_test_fn() {
+    let _ = my_dev_alias::TempDir::new();
+}
+
+#[cfg_attr(all(), cfg(test))]
+fn cfg_attr_all_cfg_test_fn() {
+    let _ = my_dev_alias::TempDir::new();
+}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let mut fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fctx.known_deps = Some(Arc::new(BTreeSet::from(["tokio".to_string()])));
+        fctx.dev_known_deps = Some(Arc::new(BTreeSet::from([
+            "tokio".to_string(),
+            "tempfile".to_string(),
+        ])));
+        fctx.dep_renames = Arc::new(BTreeMap::new());
+        fctx.dev_dep_renames = Arc::new(BTreeMap::from([(
+            "my_dev_alias".to_string(),
+            "tempfile".to_string(),
+        )]));
+
+        let lazy_scope = LazyFileScope::new(&parsed.root, "src/lib.rs", false, None);
+        let coord = CoordMapper::Main {
+            bom: Utf8BomText::new(src),
+        };
+        let mut emissions = Vec::new();
+        let why_notes = std::cell::RefCell::new(Vec::new());
+        let rctx = RuleCtx {
+            file_ctx: &fctx,
+            file_scope: &lazy_scope,
+            parent_loader: &(),
+            edition: RustEdition::Edition2024,
+            tree_text: src,
+            has_msrv_attr_in_tree: false,
+            coord: &coord,
+            emissions: &mut emissions,
+            why_rejects: None,
+            why_resolve_notes: Some(&why_notes),
+        };
+
+        let calls: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .collect();
+        assert_eq!(calls.len(), 5);
+
+        let expected_under_test = [false, true, true, false, true];
+        for (call, want_dev) in calls.iter().zip(expected_under_test) {
+            assert!(rctx.has_dependency("tokio", call));
+            assert_eq!(rctx.has_dependency("tempfile", call), want_dev);
+            assert!(!rctx.has_dependency("absent_crate", call));
+
+            let callee = call.first_child().expect("callee");
+            let res = rctx.resolves_to(&callee, &["tempfile::TempDir::new"]);
+            assert_eq!(res, Tri::from_bool(want_dev));
+        }
+
+        let notes = why_notes.borrow();
+        assert_eq!(
+            notes.len(),
+            2,
+            "why_resolve_notes must still record mismatches for non-cfg(test) calls: {notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.reason.contains("my_dev_alias::TempDir::new")),
+            "unexpected why_resolve_notes: {notes:?}"
         );
     }
 }

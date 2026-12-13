@@ -41,13 +41,15 @@ fn resolve_in_file(
     fctx: &FileContext,
     parent_loader: &dyn ParentScopeLoader,
 ) -> Res {
+    let under_cfg_test = LazyCfgTest::known(fctx.inherited.under_cfg_test);
     let env = ScopeResolveEnv {
         file_scope,
         effective_env_tier: &fctx.env_tier,
         effective_msrv: fctx.msrv,
         file_ctx: fctx,
-        under_cfg_test: fctx.inherited.under_cfg_test,
+        under_cfg_test: &under_cfg_test,
         parent_loader,
+        block_cache: None,
     };
     env.resolve_path(leading_coloncolon, segs, at_main_node, None, &[])
 }
@@ -754,4 +756,412 @@ fn f() {
         qualify_core_prefer(&qctx_imp, "core::ptr", "std::ptr").as_deref(),
         Some("core::ptr")
     );
+}
+
+#[test]
+fn lazy_cfg_test_avoids_eval_for_normal_paths_and_handles_dev_deps_and_renames() {
+    use std::collections::BTreeSet;
+
+    let src = r#"
+struct LocalThing;
+
+fn check() {
+    let _ = std::time::Duration::from_secs(60);
+    let _ = Option::<u8>::None;
+    let _ = serde::Serialize;
+    let _ = LocalThing;
+    let _ = dev_alias::TempDir::new();
+}
+
+mod bare_glob_mod {
+    mod unit {
+        pub fn helper() {}
+    }
+    use unit::*;
+
+    fn check_glob() {
+        let _ = helper();
+    }
+}
+"#;
+    let parsed = parse_source_file(src, RustEdition::Edition2024);
+    let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
+
+    let mut fctx =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+    fctx.known_deps = Some(Arc::new(BTreeSet::from(["serde".to_string()])));
+    fctx.dev_known_deps = Some(Arc::new(BTreeSet::from([
+        "serde".to_string(),
+        "unit".to_string(),
+        "tempfile".to_string(),
+    ])));
+    fctx.dep_renames = Arc::new(BTreeMap::new());
+    fctx.dev_dep_renames = Arc::new(BTreeMap::from([(
+        "dev_alias".to_string(),
+        "tempfile".to_string(),
+    )]));
+
+    let calls: Vec<SyntaxNode> = parsed
+        .root
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+        .collect();
+    assert!(calls.len() >= 3);
+    let normal_anchor = &calls[0];
+    let glob_anchor = calls.last().expect("glob call anchor");
+
+    let (known_diff, rename_diff) = fctx.dev_deps_diff_parts();
+    assert!(known_diff);
+    assert!(rename_diff);
+
+    let run_lazy = |anchor: &SyntaxNode, segs: &[&str], under_test: bool| -> (Res, usize) {
+        let eval_calls = AtomicUsize::new(0);
+        let eval = || {
+            eval_calls.fetch_add(1, Ordering::SeqCst);
+            under_test
+        };
+        let lazy = LazyCfgTest::lazy(false, known_diff, rename_diff, &eval);
+        let env = ScopeResolveEnv {
+            file_scope: &scope,
+            effective_env_tier: &fctx.env_tier,
+            effective_msrv: fctx.msrv,
+            file_ctx: &fctx,
+            under_cfg_test: &lazy,
+            parent_loader: &(),
+            block_cache: None,
+        };
+        let res = env.resolve_path_strs(false, segs, anchor, None, &[]);
+        (res, eval_calls.load(Ordering::SeqCst))
+    };
+
+    let (res_std, calls_std) = run_lazy(normal_anchor, &["std", "time", "Duration"], false);
+    assert_eq!(res_std, Res::Path("std::time::Duration".to_string()));
+    assert_eq!(calls_std, 0, "std path must not evaluate under_cfg_test");
+
+    let (res_opt, calls_opt) = run_lazy(normal_anchor, &["Option"], false);
+    assert_eq!(res_opt, Res::Path("core::option::Option".to_string()));
+    assert_eq!(
+        calls_opt, 0,
+        "prelude path must not evaluate under_cfg_test"
+    );
+
+    let (res_serde, calls_serde) = run_lazy(normal_anchor, &["serde", "Serialize"], false);
+    assert_eq!(res_serde, Res::Path("serde::Serialize".to_string()));
+    assert_eq!(
+        calls_serde, 0,
+        "unrenamed normal dep path must not evaluate under_cfg_test"
+    );
+
+    let (res_local, calls_local) = run_lazy(normal_anchor, &["LocalThing"], false);
+    assert_eq!(res_local, Res::Local);
+    assert_eq!(
+        calls_local, 0,
+        "local item must not evaluate under_cfg_test"
+    );
+
+    let (res_dev_out, calls_dev_out) = run_lazy(normal_anchor, &["dev_alias", "TempDir"], false);
+    assert_eq!(res_dev_out, Res::Path("dev_alias::TempDir".to_string()));
+    assert_eq!(calls_dev_out, 1);
+
+    let (res_dev_in, calls_dev_in) = run_lazy(normal_anchor, &["dev_alias", "TempDir"], true);
+    assert_eq!(res_dev_in, Res::Path("tempfile::TempDir".to_string()));
+    assert_eq!(calls_dev_in, 1);
+
+    let (res_glob_out, calls_glob_out) = run_lazy(glob_anchor, &["helper"], false);
+    assert_eq!(
+        res_glob_out,
+        Res::Local,
+        "outside #[cfg(test)], bare `use unit::*;` resolves to local `mod unit`"
+    );
+    assert_eq!(calls_glob_out, 1);
+
+    let (res_glob_in, calls_glob_in) = run_lazy(glob_anchor, &["helper"], true);
+    assert_eq!(
+        res_glob_in,
+        Res::Unknown,
+        "under #[cfg(test)], dev-only dep `unit` makes bare `use unit::*;` ambiguous"
+    );
+    assert_eq!(calls_glob_in, 1);
+
+    let (res_glob_std_out, _) = run_lazy(glob_anchor, &["std", "time", "Duration"], false);
+    assert_eq!(
+        res_glob_std_out,
+        Res::Path("std::time::Duration".to_string()),
+        "outside #[cfg(test)], local `use unit::*;` does not shadow std"
+    );
+    let (res_glob_std_in, _) = run_lazy(glob_anchor, &["std", "time", "Duration"], true);
+    assert_eq!(
+        res_glob_std_in,
+        Res::Unknown,
+        "under #[cfg(test)], dev-only dep glob `use unit::*;` must remain conservatively Unknown"
+    );
+}
+
+#[test]
+fn block_scope_resolution_and_cache_handle_unshadowed_shadowed_macros_and_local_items() {
+    let ed = RustEdition::Edition2024;
+    let fctx = FileContext::default_for_tests(RustMinorVersion::new(1, 100), ed);
+
+    let resolve_calls_with_cache = |src: &str| -> (Vec<Res>, usize, Vec<Option<String>>) {
+        let parsed = parse_source_file(src, ed);
+        let scope = summarize_source_file_scopes(&parsed.root, "src/lib.rs", None);
+        let cache = BlockScopeCache::new();
+        let under_test = LazyCfgTest::known(false);
+        let env = ScopeResolveEnv {
+            file_scope: &scope,
+            effective_env_tier: &fctx.env_tier,
+            effective_msrv: fctx.msrv,
+            file_ctx: &fctx,
+            under_cfg_test: &under_test,
+            parent_loader: &(),
+            block_cache: Some(&cache),
+        };
+        let calls: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .collect();
+        let mut results = Vec::new();
+        let mut quals = Vec::new();
+        for call in &calls {
+            let callee = call.first_child().expect("callee");
+            let res = with_path_segments(&callee, |lc, segs| {
+                env.resolve_path_strs(lc, segs, &callee, None, &[])
+            })
+            .expect("callee path");
+            results.push(res);
+            let qctx = RootCrateQualifyCtx {
+                anchor: call,
+                fragment_node: None,
+                intermediate_hosts: &[],
+                file_scope: &scope,
+                effective_env_tier: &fctx.env_tier,
+                prelude_mode: PreludeMode::Implicit,
+                file_ctx: &fctx,
+                parent_loader: &(),
+            };
+            quals.push(qualify_core_prefer(&qctx, "core::pin", "std::pin"));
+        }
+        (results, cache.len(), quals)
+    };
+
+    let unshadowed_src = r#"
+use std::time::Duration;
+#[test]
+fn test_with_std_macros() {
+    assert_eq!(1, 1);
+    assert!(true);
+    println!("hi");
+    let _ = format!("ok");
+    let _ = vec![1, 2];
+    let _ = dbg!(3);
+    let _ = Duration::from_secs(60);
+    let _ = Duration::from_millis(1000);
+}
+"#;
+    let (res_unsh, cached_unsh, quals_unsh) = resolve_calls_with_cache(unshadowed_src);
+    assert_eq!(
+        res_unsh,
+        vec![
+            Res::Path("std::time::Duration::from_secs".to_string()),
+            Res::Path("std::time::Duration::from_millis".to_string()),
+        ]
+    );
+    assert_eq!(
+        cached_unsh, 1,
+        "repeated queries in one function must reuse one cached block entry"
+    );
+    assert_eq!(
+        quals_unsh,
+        vec![Some("core::pin".to_string()), Some("core::pin".to_string())]
+    );
+
+    let mod_shadowed_println = r#"
+use std::time::Duration;
+macro_rules! println { ($($t:tt)*) => {}; }
+fn f() {
+    println!("hi");
+    let _ = Duration::from_secs(60);
+}
+"#;
+    let (res_mod_sh, _, quals_mod_sh) = resolve_calls_with_cache(mod_shadowed_println);
+    assert_eq!(
+        res_mod_sh,
+        vec![Res::Unknown],
+        "module-level macro_rules! println must make sibling println! opaque"
+    );
+    assert_eq!(quals_mod_sh, vec![Some("::core::pin".to_string())]);
+
+    let block_shadowed_assert = r#"
+use std::time::Duration;
+fn f() {
+    macro_rules! assert_eq { ($($t:tt)*) => {}; }
+    assert_eq!(1, 1);
+    let _ = Duration::from_secs(60);
+}
+"#;
+    let (res_blk_sh, _, quals_blk_sh) = resolve_calls_with_cache(block_shadowed_assert);
+    assert_eq!(
+        res_blk_sh,
+        vec![Res::Unknown],
+        "block-local macro_rules! assert_eq must make sibling assert_eq! opaque"
+    );
+    assert_eq!(quals_blk_sh, vec![Some("::core::pin".to_string())]);
+
+    let use_shadowed_println = r#"
+use std::time::Duration;
+use custom::println;
+fn f() {
+    println!("hi");
+    let _ = Duration::from_secs(60);
+}
+"#;
+    let (res_use_sh, _, _) = resolve_calls_with_cache(use_shadowed_println);
+    assert_eq!(
+        res_use_sh,
+        vec![Res::Unknown],
+        "`use custom::println;` must make sibling println! opaque"
+    );
+
+    let local_use_and_struct = r#"
+use std::time::Duration;
+fn with_local_use() {
+    use other::Duration;
+    assert_eq!(1, 1);
+    let _ = Duration::from_secs(60);
+    let _ = Duration::from_millis(1000);
+}
+fn with_local_struct() {
+    struct Duration;
+    println!("hi");
+    let _ = Duration::from_secs(60);
+}
+"#;
+    let (res_local_items, cached_local, _) = resolve_calls_with_cache(local_use_and_struct);
+    assert_eq!(
+        res_local_items,
+        vec![
+            Res::Path("other::Duration::from_secs".to_string()),
+            Res::Path("other::Duration::from_millis".to_string()),
+            Res::Local,
+        ]
+    );
+    assert_eq!(cached_local, 2);
+
+    let opaque_custom = r#"
+use std::time::Duration;
+fn single_opaque() {
+    foo!();
+    let _ = Duration::from_secs(60);
+}
+fn two_opaque() {
+    foo!();
+    bar!();
+    let _ = Duration::from_secs(60);
+}
+"#;
+    let (res_opaque, _, quals_opaque) = resolve_calls_with_cache(opaque_custom);
+    assert_eq!(res_opaque, vec![Res::Unknown, Res::Unknown]);
+    assert_eq!(
+        quals_opaque,
+        vec![
+            Some("::core::pin".to_string()),
+            Some("::core::pin".to_string()),
+        ]
+    );
+
+    let self_vs_sibling_src = r#"
+use std::time::Duration;
+fn only_self_opaque() {
+    foo!(Duration::from_secs(60));
+}
+fn self_plus_sibling_opaque() {
+    bar!();
+    foo!(Duration::from_secs(60));
+}
+"#;
+    let parsed_svs = parse_source_file(self_vs_sibling_src, ed);
+    let scope_svs = summarize_source_file_scopes(&parsed_svs.root, "src/lib.rs", None);
+    let cache_svs = BlockScopeCache::new();
+    let under_test_svs = LazyCfgTest::known(false);
+    let env_svs = ScopeResolveEnv {
+        file_scope: &scope_svs,
+        effective_env_tier: &fctx.env_tier,
+        effective_msrv: fctx.msrv,
+        file_ctx: &fctx,
+        under_cfg_test: &under_test_svs,
+        parent_loader: &(),
+        block_cache: Some(&cache_svs),
+    };
+    let foo_macros: Vec<SyntaxNode> = parsed_svs
+        .root
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::MACRO_CALL && n.text().to_string().starts_with("foo!"))
+        .collect();
+    assert_eq!(foo_macros.len(), 2);
+    assert_eq!(
+        env_svs.resolve_path_strs(false, &["Duration", "from_secs"], &foo_macros[0], None, &[]),
+        Res::Path("std::time::Duration::from_secs".to_string()),
+        "enclosing opaque macro must not poison path anchored at itself"
+    );
+    assert_eq!(
+        env_svs.resolve_path_strs(false, &["Duration", "from_secs"], &foo_macros[1], None, &[]),
+        Res::Unknown,
+        "distinct sibling opaque macro bar!() must poison path anchored at foo!()"
+    );
+}
+
+#[test]
+fn with_path_segments_handles_inline_overflow_and_max_cap() {
+    let ed = RustEdition::Edition2024;
+    let check = |expr: &str, want_cc: bool, want_segs: &[&str]| {
+        let node = parse_snippet(expr, FragmentEntryPoint::Expr, ed).expect("parse expr");
+        let got = with_path_segments(&node, |lc, segs| {
+            (lc, segs.iter().map(|&s| s.to_string()).collect::<Vec<_>>())
+        })
+        .expect("path segments");
+        let want: Vec<String> = want_segs.iter().map(|&s| s.to_string()).collect();
+        assert_eq!(got, (want_cc, want), "expr `{expr}`");
+    };
+
+    check("r#Duration", false, &["Duration"]);
+    check("::std::time::Duration", true, &["std", "time", "Duration"]);
+    check(
+        "a::b::c::d::e::f::g::h",
+        false,
+        &["a", "b", "c", "d", "e", "f", "g", "h"],
+    );
+    check(
+        "::a::b::c::d::e::f::g::h::i::j",
+        true,
+        &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
+    );
+
+    let anchor_expr = parse_snippet(
+        "<Vec<u8> as IntoIterator>::into_iter",
+        FragmentEntryPoint::Expr,
+        ed,
+    )
+    .expect("parse anchored");
+    assert_eq!(
+        with_path_segments(&anchor_expr, |lc, s| (lc, s.len())),
+        None
+    );
+
+    let exact_cap = (0..MAX_PATH_SEGMENTS)
+        .map(|i| format!("s{i}"))
+        .collect::<Vec<_>>()
+        .join("::");
+    let exact_node = parse_snippet(&exact_cap, FragmentEntryPoint::Expr, ed).expect("exact cap");
+    assert_eq!(
+        with_path_segments(&exact_node, |_, s| s.len()),
+        Some(MAX_PATH_SEGMENTS)
+    );
+
+    let over_cap = (0..=MAX_PATH_SEGMENTS)
+        .map(|i| format!("s{i}"))
+        .collect::<Vec<_>>()
+        .join("::");
+    let over_node = parse_snippet(&over_cap, FragmentEntryPoint::Expr, ed).expect("over cap");
+    assert_eq!(with_path_segments(&over_node, |_, s| s.len()), None);
 }

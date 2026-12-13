@@ -22,7 +22,9 @@ use crate::syntax_adapter::{
     GreenDecision, MAX_AST_DEPTH, RustEdition, SyntaxKind, SyntaxNode, walk_green_matching,
 };
 use attrs::{
-    AllowedClippyTarget, AttrModFields, LintLevel, apply_compact_attr_fields_bounded,
+    AllowedClippyTarget, AttrModFields, EnvMsrvFields, LintLevel, NodeCtxAttrClass,
+    apply_compact_attr_env_msrv_bounded, apply_compact_attr_fields_bounded, attr_enables_cfg_test,
+    attr_may_affect_env_or_msrv, attr_may_affect_max_msrv, classify_attr_for_node_ctx,
     collect_max_msrv, is_outer_proc_macro_attr,
 };
 use serde::{Deserialize, Serialize};
@@ -468,22 +470,11 @@ impl FileContext {
         }
     }
 
-    /// Returns the known dependency set active for `under_cfg_test`.
-    pub(crate) fn known_deps_for_context(&self, under_cfg_test: bool) -> Option<&BTreeSet<String>> {
-        if under_cfg_test {
-            self.dev_known_deps
-                .as_deref()
-                .or(self.known_deps.as_deref())
-        } else {
-            self.known_deps.as_deref()
-        }
-    }
-
-    /// Fast check indicating whether `#[cfg(test)]` unlocks additional dependencies or renames beyond
-    /// the file's base context (false for test/bench/example/build targets and out-of-line test files).
-    pub(crate) fn has_dev_deps_diff(&self) -> bool {
+    /// Returns `(known_diff, rename_diff)` indicating whether `#[cfg(test)]` unlocks additional
+    /// dependencies or renames beyond the file's base context.
+    pub(crate) fn dev_deps_diff_parts(&self) -> (bool, bool) {
         if self.inherited.under_cfg_test {
-            return false;
+            return (false, false);
         }
         let known_diff = match (&self.known_deps, &self.dev_known_deps) {
             (Some(base), Some(dev)) => !Arc::ptr_eq(base, dev) && base != dev,
@@ -492,7 +483,7 @@ impl FileContext {
         let rename_diff = !self.dev_dep_renames.is_empty()
             && !Arc::ptr_eq(&self.dep_renames, &self.dev_dep_renames)
             && self.dep_renames != self.dev_dep_renames;
-        known_diff || rename_diff
+        (known_diff, rename_diff)
     }
 
     /// Base MSRV ceiling from package MSRV and inherited module attributes (`rustversion::since` / `clippy::msrv`).
@@ -519,8 +510,10 @@ impl FileContext {
                 }
             },
             |attr| {
-                let compact = compact_attr_tokens(&attr);
-                collect_max_msrv(&compact, &mut hi, 0);
+                if attr_may_affect_max_msrv(&attr) {
+                    let compact = compact_attr_tokens(&attr);
+                    collect_max_msrv(&compact, &mut hi, 0);
+                }
             },
         );
         hi
@@ -607,6 +600,180 @@ impl NodeAttrAccumulator {
     }
 }
 
+/// Returns `true` when `node` or any ancestor carries an active `#[cfg(test)]` / `#![cfg(test)]`
+/// (or always-true `cfg_attr` expanding to one) without allocating or evaluating non-`cfg` attributes.
+pub(crate) fn node_is_under_cfg_test(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|anc| {
+        anc.children()
+            .filter(|c| c.kind() == SyntaxKind::ATTR)
+            .any(|attr| attr_enables_cfg_test(&attr))
+    })
+}
+
+fn finalize_effective_msrv(
+    base_msrv: RustMinorVersion,
+    clippy_msrv: Option<RustMinorVersion>,
+    rustversion_floor: Option<RustMinorVersion>,
+    rustversion_ceiling: Option<RustMinorVersion>,
+) -> RustMinorVersion {
+    let mut effective_msrv = clippy_msrv.unwrap_or(base_msrv);
+    if let Some(fl) = rustversion_floor {
+        effective_msrv = effective_msrv.max(fl);
+    }
+    if let Some(cap) = rustversion_ceiling {
+        effective_msrv = effective_msrv.min(cap);
+    }
+    effective_msrv
+}
+
+fn finalize_effective_env_tier(
+    file_ctx: &FileContext,
+    under_cfg_test: bool,
+    matched_std_cfg: bool,
+) -> EnvTier {
+    match &file_ctx.env_tier {
+        EnvTier::Std => EnvTier::Std,
+        EnvTier::NoStd { alloc } => {
+            if under_cfg_test && file_ctx.has_cfg_test_extern_std {
+                EnvTier::Std
+            } else {
+                EnvTier::NoStd { alloc: *alloc }
+            }
+        }
+        EnvTier::ConditionalNoStd { std_cfg, alloc } => {
+            if matched_std_cfg || (under_cfg_test && file_ctx.has_cfg_test_extern_std) {
+                EnvTier::Std
+            } else {
+                EnvTier::ConditionalNoStd {
+                    std_cfg: std_cfg.clone(),
+                    alloc: *alloc,
+                }
+            }
+        }
+    }
+}
+
+/// Lightweight `(effective_env_tier, effective_msrv)` evaluation over `main_node` and optional
+/// fragment ancestor chains, inspecting only `cfg`/`cfg_attr`/`rustversion`/`clippy::msrv`
+/// attributes and skipping lint expectations, proc-macro checks, and SemVer classification.
+pub(crate) fn compute_node_env_and_msrv_with_extras(
+    main_node: &SyntaxNode,
+    extra_nodes_top_down: &[&SyntaxNode],
+    file_ctx: &FileContext,
+    need_env: bool,
+    need_msrv: bool,
+) -> (EnvTier, RustMinorVersion) {
+    let expected_std_cfg = match &file_ctx.env_tier {
+        EnvTier::ConditionalNoStd { std_cfg, .. } => std_cfg.as_deref(),
+        _ => None,
+    };
+
+    let mut under_cfg_test = file_ctx.inherited.under_cfg_test;
+    let mut matched_std_cfg = file_ctx.inherited.matched_std_cfg;
+    let mut rustversion_ceiling = file_ctx.inherited.rustversion_ceiling;
+    let mut rustversion_floor = file_ctx.inherited.rustversion_floor;
+    let mut clippy_msrv = file_ctx.inherited.clippy_msrv;
+
+    let need_env = need_env
+        && match &file_ctx.env_tier {
+            EnvTier::Std => false,
+            EnvTier::NoStd { .. } => file_ctx.has_cfg_test_extern_std && !under_cfg_test,
+            EnvTier::ConditionalNoStd { .. } => {
+                !matched_std_cfg && !(under_cfg_test && file_ctx.has_cfg_test_extern_std)
+            }
+        };
+
+    if !need_msrv && need_env {
+        if matches!(file_ctx.env_tier, EnvTier::NoStd { .. }) {
+            under_cfg_test = node_is_under_cfg_test(main_node)
+                || extra_nodes_top_down
+                    .iter()
+                    .copied()
+                    .any(node_is_under_cfg_test);
+        } else {
+            let mut scan_env_bottom_up = |target: &SyntaxNode| -> bool {
+                for anc in target.ancestors() {
+                    for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                        if !attr_may_affect_env_or_msrv(&attr, true, false) {
+                            continue;
+                        }
+                        let compact = compact_attr_tokens(&attr);
+                        let mut fields = EnvMsrvFields {
+                            under_cfg_test: &mut under_cfg_test,
+                            matched_std_cfg: &mut matched_std_cfg,
+                            rustversion_ceiling: &mut rustversion_ceiling,
+                            rustversion_floor: &mut rustversion_floor,
+                            clippy_msrv: &mut clippy_msrv,
+                        };
+                        apply_compact_attr_env_msrv_bounded(
+                            &compact,
+                            true,
+                            false,
+                            expected_std_cfg,
+                            &file_ctx.std_implying_features,
+                            &mut fields,
+                            0,
+                        );
+                        if matched_std_cfg || (under_cfg_test && file_ctx.has_cfg_test_extern_std) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            if !scan_env_bottom_up(main_node) {
+                for &extra in extra_nodes_top_down {
+                    if scan_env_bottom_up(extra) {
+                        break;
+                    }
+                }
+            }
+        }
+    } else if need_msrv {
+        let mut apply_tree_ancestors = |target: &SyntaxNode| {
+            let mut ancestors: Vec<SyntaxNode> = target.ancestors().collect();
+            ancestors.reverse();
+            for anc in &ancestors {
+                for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    if !attr_may_affect_env_or_msrv(&attr, need_env, true) {
+                        continue;
+                    }
+                    let compact = compact_attr_tokens(&attr);
+                    let mut fields = EnvMsrvFields {
+                        under_cfg_test: &mut under_cfg_test,
+                        matched_std_cfg: &mut matched_std_cfg,
+                        rustversion_ceiling: &mut rustversion_ceiling,
+                        rustversion_floor: &mut rustversion_floor,
+                        clippy_msrv: &mut clippy_msrv,
+                    };
+                    apply_compact_attr_env_msrv_bounded(
+                        &compact,
+                        need_env,
+                        true,
+                        expected_std_cfg,
+                        &file_ctx.std_implying_features,
+                        &mut fields,
+                        0,
+                    );
+                }
+            }
+        };
+        apply_tree_ancestors(main_node);
+        for &extra in extra_nodes_top_down {
+            apply_tree_ancestors(extra);
+        }
+    }
+
+    let effective_msrv = finalize_effective_msrv(
+        file_ctx.msrv,
+        clippy_msrv,
+        rustversion_floor,
+        rustversion_ceiling,
+    );
+    let effective_env_tier = finalize_effective_env_tier(file_ctx, under_cfg_test, matched_std_cfg);
+    (effective_env_tier, effective_msrv)
+}
+
 /// Computes `NodeEffectiveContext` at `main_node` inside the main file's syntax tree.
 pub(crate) fn compute_node_effective_context(
     main_node: &SyntaxNode,
@@ -648,35 +815,45 @@ pub(crate) fn compute_node_effective_context_with_extras(
                     | SyntaxKind::EXTERN_BLOCK
             );
             for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-                let compact = compact_attr_tokens(&attr);
-                let mut fields = AttrModFields {
-                    cfg_guarded: &mut acc.cfg_guarded,
-                    under_cfg_test: &mut acc.under_cfg_test,
-                    matched_std_cfg: &mut acc.matched_std_cfg,
-                    rustversion_ceiling: &mut acc.rustversion_ceiling,
-                    rustversion_floor: &mut acc.rustversion_floor,
-                    clippy_msrv: &mut acc.clippy_msrv,
-                    allowed_clippy: AllowedClippyTarget::Lazy {
-                        base: crate_allowed_base,
-                        override_set: &mut acc.allowed_clippy_lints,
-                    },
-                    enclosing_clippy_expects: &mut acc.enclosing_clippy_expects,
-                    enclosing_rustdoc_expect: &mut acc.enclosing_rustdoc_expect,
-                    enclosing_unsafe_expect: &mut acc.enclosing_unsafe_expect,
-                    enclosing_unsafe_attr_expect: &mut acc.enclosing_unsafe_attr_expect,
-                    enclosing_unsafe_extern_expect: &mut acc.enclosing_unsafe_extern_expect,
-                    unsafe_code_policy: &mut acc.unsafe_code_policy,
-                    no_implicit_prelude: &mut acc.no_implicit_prelude,
-                };
-                apply_compact_attr_fields_bounded(
-                    &compact,
-                    expected_std_cfg,
-                    &file_ctx.std_implying_features,
-                    &mut fields,
-                    0,
-                );
-                if is_item_like && !compact.starts_with("#![") {
-                    acc.under_proc_macro_attr |= is_outer_proc_macro_attr(&compact);
+                match classify_attr_for_node_ctx(&attr) {
+                    NodeCtxAttrClass::Ignore => {}
+                    NodeCtxAttrClass::OuterProcMacroOnly => {
+                        if is_item_like {
+                            acc.under_proc_macro_attr = true;
+                        }
+                    }
+                    NodeCtxAttrClass::InspectFull => {
+                        let compact = compact_attr_tokens(&attr);
+                        let mut fields = AttrModFields {
+                            cfg_guarded: &mut acc.cfg_guarded,
+                            under_cfg_test: &mut acc.under_cfg_test,
+                            matched_std_cfg: &mut acc.matched_std_cfg,
+                            rustversion_ceiling: &mut acc.rustversion_ceiling,
+                            rustversion_floor: &mut acc.rustversion_floor,
+                            clippy_msrv: &mut acc.clippy_msrv,
+                            allowed_clippy: AllowedClippyTarget::Lazy {
+                                base: crate_allowed_base,
+                                override_set: &mut acc.allowed_clippy_lints,
+                            },
+                            enclosing_clippy_expects: &mut acc.enclosing_clippy_expects,
+                            enclosing_rustdoc_expect: &mut acc.enclosing_rustdoc_expect,
+                            enclosing_unsafe_expect: &mut acc.enclosing_unsafe_expect,
+                            enclosing_unsafe_attr_expect: &mut acc.enclosing_unsafe_attr_expect,
+                            enclosing_unsafe_extern_expect: &mut acc.enclosing_unsafe_extern_expect,
+                            unsafe_code_policy: &mut acc.unsafe_code_policy,
+                            no_implicit_prelude: &mut acc.no_implicit_prelude,
+                        };
+                        apply_compact_attr_fields_bounded(
+                            &compact,
+                            expected_std_cfg,
+                            &file_ctx.std_implying_features,
+                            &mut fields,
+                            0,
+                        );
+                        if is_item_like && !compact.starts_with("#![") {
+                            acc.under_proc_macro_attr |= is_outer_proc_macro_attr(&compact);
+                        }
+                    }
                 }
             }
         }
@@ -687,37 +864,14 @@ pub(crate) fn compute_node_effective_context_with_extras(
         apply_tree_ancestors(extra);
     }
 
-    let mut effective_msrv = file_ctx.msrv;
-    if let Some(cm) = acc.clippy_msrv {
-        effective_msrv = cm;
-    }
-    if let Some(fl) = acc.rustversion_floor {
-        effective_msrv = effective_msrv.max(fl);
-    }
-    if let Some(cap) = acc.rustversion_ceiling {
-        effective_msrv = effective_msrv.min(cap);
-    }
-
-    let effective_env_tier = match &file_ctx.env_tier {
-        EnvTier::Std => EnvTier::Std,
-        EnvTier::NoStd { alloc } => {
-            if acc.under_cfg_test && file_ctx.has_cfg_test_extern_std {
-                EnvTier::Std
-            } else {
-                EnvTier::NoStd { alloc: *alloc }
-            }
-        }
-        EnvTier::ConditionalNoStd { std_cfg, alloc } => {
-            if acc.matched_std_cfg || (acc.under_cfg_test && file_ctx.has_cfg_test_extern_std) {
-                EnvTier::Std
-            } else {
-                EnvTier::ConditionalNoStd {
-                    std_cfg: std_cfg.clone(),
-                    alloc: *alloc,
-                }
-            }
-        }
-    };
+    let effective_msrv = finalize_effective_msrv(
+        file_ctx.msrv,
+        acc.clippy_msrv,
+        acc.rustversion_floor,
+        acc.rustversion_ceiling,
+    );
+    let effective_env_tier =
+        finalize_effective_env_tier(file_ctx, acc.under_cfg_test, acc.matched_std_cfg);
 
     let (semver_position, in_opaque_pub_body) = classify_semver_position(
         main_node,
@@ -1275,5 +1429,213 @@ fn all_multi() {}
             "sibling allow(clippy::manual_let_else) inside cfg_attr(all(), clippy::msrv, ...) must not be dropped: {:?}",
             all_ctx.allowed_clippy_lints
         );
+    }
+
+    #[test]
+    fn node_is_under_cfg_test_and_env_msrv_match_full_node_effective_context() {
+        let src = r#"
+#[doc = "cfg(test)"]
+#[derive(Debug, Clone)]
+#[allow(clippy::all)]
+#[inline]
+#[rustfmt::skip]
+#[serde(rename = "test")]
+fn noisy_plain() {}
+
+#[cfg(test)]
+fn direct_cfg_test() {}
+
+#[cfg(all(unix, test))]
+fn cfg_all_test() {}
+
+#[cfg(not(test))]
+fn cfg_not_test() {}
+
+#[cfg(any(test, debug_assertions))]
+fn cfg_any_test() {}
+
+#[cfg_attr(test, derive(Debug))]
+fn cfg_attr_test_dynamic() {}
+
+#[cfg_attr(all(), cfg(test))]
+fn cfg_attr_all_cfg_test() {}
+
+#[cfg_attr(not(false), cfg(all(unix, test)))]
+fn cfg_attr_not_false_cfg_all_test() {}
+
+#[cfg_attr(not(true), cfg(test))]
+fn cfg_attr_always_false_cfg_test() {}
+
+#[cfg_attr(feature = "foo", cfg(test))]
+fn cfg_attr_feature_cfg_test() {}
+
+#[cfg_attr(feature = "foo", rustversion::before(1.80))]
+fn cfg_attr_dynamic_before() {}
+
+#[clippy::msrv = "1.90"]
+mod outer_msrv {
+    #[clippy::msrv = "1.82"]
+    fn inner_msrv() {}
+}
+
+#[cfg(test)]
+mod tests {
+    mod nested {
+        #[doc = "deep"]
+        fn nested_in_tests() {}
+    }
+}
+
+mod inner_attr_tests {
+    #![cfg(test)]
+    fn inner_attr_fn() {}
+}
+
+#[cfg(feature = "std")]
+fn gated_std() {}
+
+#[cfg(feature = "extra_std")]
+fn gated_extra_std() {}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let fns: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::FN)
+            .collect();
+
+        let expected_under_test = [
+            ("noisy_plain", false),
+            ("direct_cfg_test", true),
+            ("cfg_all_test", true),
+            ("cfg_not_test", false),
+            ("cfg_any_test", false),
+            ("cfg_attr_test_dynamic", false),
+            ("cfg_attr_all_cfg_test", true),
+            ("cfg_attr_not_false_cfg_all_test", true),
+            ("cfg_attr_always_false_cfg_test", false),
+            ("cfg_attr_feature_cfg_test", false),
+            ("cfg_attr_dynamic_before", false),
+            ("inner_msrv", false),
+            ("nested_in_tests", true),
+            ("inner_attr_fn", true),
+            ("gated_std", false),
+            ("gated_extra_std", false),
+        ];
+        assert_eq!(fns.len(), expected_under_test.len());
+
+        let env_configs = [
+            (EnvTier::Std, false),
+            (EnvTier::NoStd { alloc: false }, false),
+            (EnvTier::NoStd { alloc: true }, true),
+            (
+                EnvTier::ConditionalNoStd {
+                    std_cfg: Some("feature=\"std\"".to_string()),
+                    alloc: false,
+                },
+                true,
+            ),
+            (
+                EnvTier::ConditionalNoStd {
+                    std_cfg: Some("feature=\"std\"".to_string()),
+                    alloc: false,
+                },
+                false,
+            ),
+        ];
+
+        for (tier, has_test_std) in env_configs {
+            let mut fctx = FileContext::default_for_tests(
+                RustMinorVersion::new(1, 85),
+                RustEdition::Edition2024,
+            );
+            fctx.env_tier = tier;
+            fctx.has_cfg_test_extern_std = has_test_std;
+            fctx.std_implying_features =
+                Arc::new(BTreeSet::from(["std".to_string(), "extra_std".to_string()]));
+
+            for (fn_node, &(fn_name, want_test)) in fns.iter().zip(&expected_under_test) {
+                let full = compute_node_effective_context(fn_node, &fctx);
+                let fast_test = node_is_under_cfg_test(fn_node);
+                assert_eq!(
+                    fast_test, want_test,
+                    "node_is_under_cfg_test mismatch on `{fn_name}`"
+                );
+                assert_eq!(
+                    fast_test, full.under_cfg_test,
+                    "node_is_under_cfg_test diverged from full context on `{fn_name}`"
+                );
+                let (fast_env, fast_msrv) =
+                    compute_node_env_and_msrv_with_extras(fn_node, &[], &fctx, true, true);
+                assert_eq!(
+                    fast_env, full.effective_env_tier,
+                    "fast env tier diverged from full context on `{fn_name}`"
+                );
+                assert_eq!(
+                    fast_msrv, full.effective_msrv,
+                    "fast msrv diverged from full context on `{fn_name}`"
+                );
+            }
+        }
+
+        let fctx_msrv =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 85), RustEdition::Edition2024);
+        assert_eq!(
+            compute_node_env_and_msrv_with_extras(&fns[10], &[], &fctx_msrv, true, true).1,
+            RustMinorVersion::new(1, 79),
+            "dynamic cfg_attr(feature, rustversion::before(1.80)) must still cap effective_msrv"
+        );
+        assert_eq!(
+            compute_node_env_and_msrv_with_extras(&fns[11], &[], &fctx_msrv, true, true).1,
+            RustMinorVersion::new(1, 82),
+            "inner clippy::msrv must override outer clippy::msrv"
+        );
+    }
+
+    #[test]
+    fn fast_attr_classification_preserves_proc_macro_and_std_attr_distinction() {
+        let src = r#"
+#[doc = "hello"]
+#[derive(Debug)]
+#[rustdoc::missing_docs]
+#[rustfmt::skip]
+#[diagnostic::on_unimplemented(message = "x")]
+#[unsafe(no_mangle)]
+fn std_only() {}
+
+#[doc::custom]
+fn doc_proc_macro() {}
+
+#[rustdoc]
+fn bare_rustdoc_proc_macro() {}
+
+#[serde(rename_all = "snake_case")]
+struct SerdeStruct;
+
+mod inner_custom {
+    #![custom_inner_attr]
+    fn inside_inner_attr() {}
+}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 98), RustEdition::Edition2024);
+        let fns: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::FN)
+            .collect();
+        assert_eq!(fns.len(), 4);
+        assert!(!compute_node_effective_context(&fns[0], &fctx).under_proc_macro_attr);
+        assert!(compute_node_effective_context(&fns[1], &fctx).under_proc_macro_attr);
+        assert!(compute_node_effective_context(&fns[2], &fctx).under_proc_macro_attr);
+        assert!(!compute_node_effective_context(&fns[3], &fctx).under_proc_macro_attr);
+
+        let struct_node = parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::STRUCT)
+            .expect("struct node");
+        assert!(compute_node_effective_context(&struct_node, &fctx).under_proc_macro_attr);
     }
 }

@@ -4,7 +4,10 @@
 use super::env_tier::conj_implies_std_cfg;
 use super::{InheritedModContext, UnsafeCodePolicy};
 use crate::inventory::RustMinorVersion;
-use crate::syntax_adapter::{SyntaxNode, is_noise_kind, strip_raw_ident};
+use crate::syntax_adapter::{
+    SyntaxKind, SyntaxNode, SyntaxToken, is_ident_like, is_noise_kind, non_noise_tokens,
+    strip_raw_ident,
+};
 use std::collections::BTreeSet;
 
 pub(super) const MAX_ATTR_NESTING_DEPTH: usize = 32;
@@ -97,6 +100,284 @@ impl<'a> AttrModFields<'a> {
             enclosing_unsafe_extern_expect: &mut ctx.enclosing_unsafe_extern_expect,
             unsafe_code_policy: &mut ctx.unsafe_code_policy,
             no_implicit_prelude: &mut ctx.no_implicit_prelude,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodeCtxAttrClass {
+    Ignore,
+    OuterProcMacroOnly,
+    InspectFull,
+}
+
+pub(super) struct EnvMsrvFields<'a> {
+    pub(super) under_cfg_test: &'a mut bool,
+    pub(super) matched_std_cfg: &'a mut bool,
+    pub(super) rustversion_ceiling: &'a mut Option<RustMinorVersion>,
+    pub(super) rustversion_floor: &'a mut Option<RustMinorVersion>,
+    pub(super) clippy_msrv: &'a mut Option<RustMinorVersion>,
+}
+
+pub(super) fn attr_head_tokens(
+    attr: &SyntaxNode,
+) -> Option<(bool, SyntaxToken, impl Iterator<Item = SyntaxToken>)> {
+    let mut toks = non_noise_tokens(attr);
+    if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::POUND) {
+        return None;
+    }
+    let t1 = toks.next()?;
+    let (is_inner, head_tok) = if t1.kind() == SyntaxKind::BANG {
+        if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_BRACK) {
+            return None;
+        }
+        (true, toks.next()?)
+    } else if t1.kind() == SyntaxKind::L_BRACK {
+        (false, toks.next()?)
+    } else {
+        return None;
+    };
+    Some((is_inner, head_tok, toks))
+}
+
+pub(super) fn classify_attr_for_node_ctx(attr: &SyntaxNode) -> NodeCtxAttrClass {
+    let Some((is_inner, head_tok, mut toks)) = attr_head_tokens(attr) else {
+        return NodeCtxAttrClass::InspectFull;
+    };
+    if !is_ident_like(head_tok.kind()) {
+        return NodeCtxAttrClass::InspectFull;
+    }
+    let next_kind = toks.next().map(|t| t.kind());
+    let name = strip_raw_ident(head_tok.text());
+    match name {
+        "cfg"
+        | "cfg_attr"
+        | "allow"
+        | "expect"
+        | "warn"
+        | "deny"
+        | "forbid"
+        | "rustversion"
+        | "clippy"
+        | "no_implicit_prelude"
+        | "unsafe" => NodeCtxAttrClass::InspectFull,
+        "rustdoc" | "rustfmt" | "diagnostic" if next_kind == Some(SyntaxKind::COLON2) => {
+            NodeCtxAttrClass::Ignore
+        }
+        _ if is_standard_single_ident_attr_name(name)
+            && matches!(
+                next_kind,
+                Some(
+                    SyntaxKind::L_PAREN
+                        | SyntaxKind::EQ
+                        | SyntaxKind::L_BRACK
+                        | SyntaxKind::R_BRACK
+                )
+            ) =>
+        {
+            NodeCtxAttrClass::Ignore
+        }
+        _ => {
+            if is_inner {
+                NodeCtxAttrClass::Ignore
+            } else if attr
+                .last_token()
+                .is_some_and(|t| t.kind() == SyntaxKind::R_BRACK)
+            {
+                NodeCtxAttrClass::OuterProcMacroOnly
+            } else {
+                NodeCtxAttrClass::InspectFull
+            }
+        }
+    }
+}
+
+pub(super) fn attr_enables_cfg_test(attr: &SyntaxNode) -> bool {
+    let Some((_is_inner, head_tok, mut toks)) = attr_head_tokens(attr) else {
+        return false;
+    };
+    if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN) {
+        return false;
+    }
+    match strip_raw_ident(head_tok.text()) {
+        "cfg" => {
+            let Some(first_inner) = toks.next() else {
+                return false;
+            };
+            match strip_raw_ident(first_inner.text()) {
+                "test" => {
+                    toks.next().is_some_and(|t| t.kind() == SyntaxKind::R_PAREN)
+                        && toks.next().is_some_and(|t| t.kind() == SyntaxKind::R_BRACK)
+                        && toks.next().is_none()
+                }
+                "all" => {
+                    if !toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN) {
+                        return false;
+                    }
+                    let compact = compact_attr_tokens(attr);
+                    compact_attr_enables_cfg_test(&compact, 0)
+                }
+                _ => false,
+            }
+        }
+        "cfg_attr" => {
+            let Some(first_inner) = toks.next() else {
+                return false;
+            };
+            if !matches!(strip_raw_ident(first_inner.text()), "all" | "true" | "not") {
+                return false;
+            }
+            let compact = compact_attr_tokens(attr);
+            compact_attr_enables_cfg_test(&compact, 0)
+        }
+        _ => false,
+    }
+}
+
+fn compact_attr_enables_cfg_test(compact: &str, depth: usize) -> bool {
+    if depth >= MAX_ATTR_NESTING_DEPTH {
+        return false;
+    }
+    if let Some(inner) = compact
+        .strip_prefix("#[cfg(")
+        .or_else(|| compact.strip_prefix("#![cfg("))
+        .and_then(|s| s.strip_suffix(")]"))
+    {
+        return top_level_cfg_conjuncts(inner).contains(&"test");
+    }
+    if let Some(inner) = compact
+        .strip_prefix("#[cfg_attr(")
+        .or_else(|| compact.strip_prefix("#![cfg_attr("))
+        .and_then(|s| s.strip_suffix(")]"))
+        && let Some((pred, rest)) = split_top_level_comma_once(inner)
+        && classify_cfg_pred(pred) == ConstCfgPred::AlwaysTrue
+    {
+        for item in split_top_level_commas(rest) {
+            let synth = format!("#[{item}]");
+            if compact_attr_enables_cfg_test(&synth, depth + 1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn attr_may_affect_max_msrv(attr: &SyntaxNode) -> bool {
+    let Some((_is_inner, head_tok, mut toks)) = attr_head_tokens(attr) else {
+        return false;
+    };
+    let next_kind = toks.next().map(|t| t.kind());
+    match strip_raw_ident(head_tok.text()) {
+        "rustversion" | "clippy" => next_kind == Some(SyntaxKind::COLON2),
+        "cfg_attr" if next_kind == Some(SyntaxKind::L_PAREN) => toks.next().is_some_and(|t| {
+            matches!(strip_raw_ident(t.text()), "all" | "true" | "not" | "clippy")
+        }),
+        _ => false,
+    }
+}
+
+pub(super) fn attr_may_affect_env_or_msrv(
+    attr: &SyntaxNode,
+    need_env: bool,
+    need_msrv: bool,
+) -> bool {
+    let Some((_is_inner, head_tok, mut toks)) = attr_head_tokens(attr) else {
+        return false;
+    };
+    let next_kind = toks.next().map(|t| t.kind());
+    match strip_raw_ident(head_tok.text()) {
+        "cfg" => need_env && next_kind == Some(SyntaxKind::L_PAREN),
+        "rustversion" | "clippy" => need_msrv && next_kind == Some(SyntaxKind::COLON2),
+        "cfg_attr" if next_kind == Some(SyntaxKind::L_PAREN) => {
+            need_msrv
+                || (need_env
+                    && toks.next().is_some_and(|t| {
+                        matches!(strip_raw_ident(t.text()), "all" | "true" | "not")
+                    }))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn apply_compact_attr_env_msrv_bounded(
+    compact: &str,
+    need_env: bool,
+    need_msrv: bool,
+    expected_std_cfg: Option<&str>,
+    std_implying_features: &BTreeSet<String>,
+    fields: &mut EnvMsrvFields<'_>,
+    depth: usize,
+) {
+    if depth >= MAX_ATTR_NESTING_DEPTH {
+        return;
+    }
+    if let Some(inner) = compact
+        .strip_prefix("#[cfg(")
+        .or_else(|| compact.strip_prefix("#![cfg("))
+        .and_then(|s| s.strip_suffix(")]"))
+    {
+        if need_env {
+            for conj in top_level_cfg_conjuncts(inner) {
+                if conj == "test" {
+                    *fields.under_cfg_test = true;
+                }
+                if conj_implies_std_cfg(conj, expected_std_cfg, std_implying_features) {
+                    *fields.matched_std_cfg = true;
+                }
+            }
+        }
+    } else if compact.starts_with("#[rustversion::") || compact.starts_with("#![rustversion::") {
+        if need_msrv {
+            if let Some(cap) = parse_rustversion_ceiling(compact) {
+                *fields.rustversion_ceiling =
+                    Some(fields.rustversion_ceiling.map_or(cap, |p| p.min(cap)));
+            }
+            if let Some(fl) = parse_rustversion_since(compact) {
+                *fields.rustversion_floor =
+                    Some(fields.rustversion_floor.map_or(fl, |p| p.max(fl)));
+            }
+        }
+    } else if need_msrv && let Some(ver) = parse_direct_clippy_msrv_attr(compact) {
+        *fields.clippy_msrv = Some(ver);
+    } else if let Some(inner) = compact
+        .strip_prefix("#[cfg_attr(")
+        .or_else(|| compact.strip_prefix("#![cfg_attr("))
+        .and_then(|s| s.strip_suffix(")]"))
+        && let Some((pred, rest)) = split_top_level_comma_once(inner)
+    {
+        let items = split_top_level_commas(rest);
+        match classify_cfg_pred(pred) {
+            ConstCfgPred::AlwaysFalse => {}
+            ConstCfgPred::AlwaysTrue => {
+                for item in items {
+                    let synth = format!("#[{item}]");
+                    apply_compact_attr_env_msrv_bounded(
+                        &synth,
+                        need_env,
+                        need_msrv,
+                        expected_std_cfg,
+                        std_implying_features,
+                        fields,
+                        depth + 1,
+                    );
+                }
+            }
+            ConstCfgPred::Dynamic if need_msrv => {
+                let is_clippy_pred = pred.trim() == "clippy";
+                for item in items {
+                    if is_clippy_pred && let Some(ver) = parse_clippy_msrv_meta_item(item) {
+                        *fields.clippy_msrv = Some(ver);
+                    }
+                    if item.starts_with("rustversion::") {
+                        let synth = format!("#[{item}]");
+                        if let Some(cap) = parse_rustversion_ceiling(&synth) {
+                            *fields.rustversion_ceiling =
+                                Some(fields.rustversion_ceiling.map_or(cap, |p| p.min(cap)));
+                        }
+                    }
+                }
+            }
+            ConstCfgPred::Dynamic => {}
         }
     }
 }
@@ -579,35 +860,10 @@ pub(super) fn is_outer_proc_macro_attr(compact_attr: &str) -> bool {
     !is_builtin_or_standard_attr_meta(body)
 }
 
-fn is_builtin_or_standard_attr_meta(meta: &str) -> bool {
-    let unwrapped = meta
-        .strip_prefix("unsafe(")
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(meta)
-        .trim();
-    let head = unwrapped
-        .split(['(', '=', '['])
-        .next()
-        .unwrap_or(unwrapped)
-        .trim();
-    if head.starts_with("clippy::")
-        || head.starts_with("rustdoc::")
-        || head.starts_with("rustfmt::")
-        || head.starts_with("diagnostic::")
-        || head.starts_with("rustversion::")
-    {
-        return true;
-    }
+fn is_standard_single_ident_attr_name(name: &str) -> bool {
     matches!(
-        head,
-        "cfg"
-            | "cfg_attr"
-            | "allow"
-            | "expect"
-            | "warn"
-            | "deny"
-            | "forbid"
-            | "derive"
+        name,
+        "derive"
             | "inline"
             | "cold"
             | "hot"
@@ -635,6 +891,31 @@ fn is_builtin_or_standard_attr_meta(meta: &str) -> bool {
             | "global_allocator"
             | "panic_handler"
     )
+}
+
+fn is_builtin_or_standard_attr_meta(meta: &str) -> bool {
+    let unwrapped = meta
+        .strip_prefix("unsafe(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(meta)
+        .trim();
+    let head = unwrapped
+        .split(['(', '=', '['])
+        .next()
+        .unwrap_or(unwrapped)
+        .trim();
+    if head.starts_with("clippy::")
+        || head.starts_with("rustdoc::")
+        || head.starts_with("rustfmt::")
+        || head.starts_with("diagnostic::")
+        || head.starts_with("rustversion::")
+    {
+        return true;
+    }
+    matches!(
+        head,
+        "cfg" | "cfg_attr" | "allow" | "expect" | "warn" | "deny" | "forbid"
+    ) || is_standard_single_ident_attr_name(head)
 }
 
 fn parse_rustversion_ceiling(compact_attr: &str) -> Option<RustMinorVersion> {

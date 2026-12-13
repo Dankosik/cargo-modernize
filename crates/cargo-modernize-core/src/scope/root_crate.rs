@@ -2,12 +2,12 @@
 //! shadowing checks sharing module-chain and block traversal with [`super::resolve`].
 
 use super::resolve::{
-    BlockScopeSite, FragmentModulePolicy, collect_enclosing_scopes,
-    stmt_list_has_opaque_sibling_macro, walk_enclosing_inline_modules,
+    BlockScopeSite, CachedBlockScope, FragmentModulePolicy, InlineVec, analyze_stmt_list,
+    collect_enclosing_scopes, walk_enclosing_inline_modules,
 };
-use super::{ModuleScopeSummary, ParentScopeLoader, ScopeBinding, build_scope_summary_recursive};
+use super::{ModuleScopeSummary, ParentScopeLoader, ScopeBinding};
 use crate::context::{EnvTier, FileContext};
-use crate::syntax_adapter::{RustEdition, SyntaxNode, strip_raw_ident};
+use crate::syntax_adapter::{RustEdition, SyntaxNode, SyntaxToken, strip_raw_ident};
 use std::sync::Arc;
 
 /// Whether the implicit extern/std prelude is active at the query site.
@@ -231,35 +231,40 @@ fn scope_may_shadow_root_crate(scope: &ModuleScopeSummary, root_crate: &str) -> 
 
 fn check_stmt_list_root_crate(
     site: &BlockScopeSite,
-    scope_tag: &str,
-    current_mod: &ModuleScopeSummary,
+    current_mod: &Arc<ModuleScopeSummary>,
     root_crate: &str,
 ) -> BlockRootCrateCheck {
-    let block_scope =
-        build_scope_summary_recursive(&site.node, scope_tag.to_string(), None, None, false, 0);
-    if let Some(b) = block_scope.bindings.get(root_crate) {
-        if binding_shadows_root_crate(b, root_crate)
-            || block_scope.cfg_guarded_bindings.contains(root_crate)
-        {
-            return BlockRootCrateCheck::MayBeShadowed;
+    match analyze_stmt_list(&site.node, current_mod) {
+        CachedBlockScope::Empty => BlockRootCrateCheck::Unbound,
+        CachedBlockScope::OpaqueMacrosOnly(opaque_macros) => {
+            if opaque_macros.has_sibling_for(site.self_range) {
+                BlockRootCrateCheck::MayBeShadowed
+            } else {
+                BlockRootCrateCheck::Unbound
+            }
         }
-        return BlockRootCrateCheck::ExplicitlyImported;
+        CachedBlockScope::WithSummary {
+            summary,
+            opaque_macros,
+        } => {
+            if let Some(b) = summary.bindings.get(root_crate) {
+                if binding_shadows_root_crate(b, root_crate)
+                    || summary.cfg_guarded_bindings.contains(root_crate)
+                {
+                    return BlockRootCrateCheck::MayBeShadowed;
+                }
+                return BlockRootCrateCheck::ExplicitlyImported;
+            }
+            if summary.has_any_glob() || opaque_macros.has_sibling_for(site.self_range) {
+                return BlockRootCrateCheck::MayBeShadowed;
+            }
+            BlockRootCrateCheck::Unbound
+        }
     }
-    if block_scope.has_any_glob()
-        || stmt_list_has_opaque_sibling_macro(
-            &site.node,
-            site.self_range,
-            &block_scope,
-            current_mod,
-        )
-    {
-        return BlockRootCrateCheck::MayBeShadowed;
-    }
-    BlockRootCrateCheck::Unbound
 }
 
 fn resolve_enclosing_module_for_root(
-    enclosing_module_chain: &[String],
+    enclosing_module_chain: &InlineVec<SyntaxToken, 4>,
     file_scope: &Arc<ModuleScopeSummary>,
     root_crate: &str,
 ) -> EnclosingModuleLookup {
@@ -298,9 +303,8 @@ fn classify_root_crate_with_prefix(
     };
 
     let mut explicitly_imported = false;
-    for (idx, site) in scopes.block_scopes.iter().enumerate() {
-        let tag = format!("__root_block_{idx}");
-        match check_stmt_list_root_crate(site, &tag, &current_mod, root_crate) {
+    for site in scopes.block_scopes.iter() {
+        match check_stmt_list_root_crate(site, &current_mod, root_crate) {
             BlockRootCrateCheck::MayBeShadowed => return RootCrateState::MayBeShadowed,
             BlockRootCrateCheck::ExplicitlyImported => explicitly_imported = true,
             BlockRootCrateCheck::Unbound => {}

@@ -5,7 +5,7 @@ use super::FindingOrigin;
 use crate::context::{
     EnvTier, FileContext, NodeEffectiveContext, SemverPosition, TargetKind, check_in_const,
     compute_node_effective_context, compute_node_effective_context_with_extras,
-    detect_crate_root_env_tier,
+    compute_node_env_and_msrv_with_extras, detect_crate_root_env_tier, node_is_under_cfg_test,
 };
 use crate::docs::ExtractedDocBlock;
 use crate::fragments::FragmentSourceKind;
@@ -247,32 +247,69 @@ impl CoordMapper<'_> {
         &prefix[..indent_len]
     }
 
+    /// Lightweight check whether `node_in_tree` lies under `#[cfg(test)]` (including inherited
+    /// module context and macro/doctest host chains) without SemVer or non-`cfg` attribute work.
+    #[inline]
+    pub(crate) fn is_under_cfg_test(
+        &self,
+        node_in_tree: &SyntaxNode,
+        file_ctx: &FileContext,
+    ) -> bool {
+        if file_ctx.inherited.under_cfg_test {
+            return true;
+        }
+        match self {
+            Self::Main { .. } => node_is_under_cfg_test(node_in_tree),
+            Self::Fragment {
+                host_main_node,
+                intermediate_hosts,
+                ..
+            } => {
+                node_is_under_cfg_test(node_in_tree)
+                    || intermediate_hosts.iter().any(node_is_under_cfg_test)
+                    || node_is_under_cfg_test(host_main_node)
+            }
+            Self::Doc {
+                doc_block,
+                frag_host_in_doc,
+                intermediate_hosts,
+                ..
+            } => {
+                node_is_under_cfg_test(node_in_tree)
+                    || intermediate_hosts.iter().any(node_is_under_cfg_test)
+                    || frag_host_in_doc.is_some_and(node_is_under_cfg_test)
+                    || node_is_under_cfg_test(&doc_block.host_node)
+            }
+        }
+    }
+
     /// O(1) fast-path for `RuleCtx::supports_std`: avoids full ancestor/attribute/SemVer walking
     /// whenever the enclosing crate target is unconditionally `EnvTier::Std` (or a doc block lacks `no_std`).
     #[inline]
     pub(crate) fn supports_std(&self, node_in_tree: &SyntaxNode, file_ctx: &FileContext) -> bool {
         match self {
-            Self::Main { .. } | Self::Fragment { .. } => {
-                if file_ctx.env_tier == EnvTier::Std {
-                    return true;
+            Self::Main { .. } | Self::Fragment { .. } => match &file_ctx.env_tier {
+                EnvTier::Std => true,
+                EnvTier::NoStd { .. } => {
+                    file_ctx.has_cfg_test_extern_std
+                        && self.is_under_cfg_test(node_in_tree, file_ctx)
                 }
-            }
+                EnvTier::ConditionalNoStd { .. } => {
+                    self.compute_env_and_msrv(node_in_tree, file_ctx, false).0 == EnvTier::Std
+                }
+            },
             Self::Doc { doc_block, .. } => {
                 if !doc_block.parse_src.contains("no_std") {
                     return true;
                 }
                 let (doc_tier, _) = detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib);
-                return doc_tier == EnvTier::Std;
+                doc_tier == EnvTier::Std
             }
         }
-        self.compute_effective_context(node_in_tree, file_ctx)
-            .effective_env_tier
-            == EnvTier::Std
     }
 
     /// Lightweight `(effective_env_tier, effective_msrv)` query for path/prelude resolution.
-    /// Avoids walking ancestors, compacting attributes, and classifying SemVer position on the
-    /// 99%+ common case (`EnvTier::Std` with no `rustversion`/`clippy::msrv` attributes in the tree).
+    /// Avoids walking ancestors, compacting non-`cfg`/non-MSRV attributes, and classifying SemVer position.
     #[inline]
     pub(crate) fn compute_env_and_msrv(
         &self,
@@ -282,11 +319,21 @@ impl CoordMapper<'_> {
     ) -> (EnvTier, RustMinorVersion) {
         if !has_msrv_attr_in_tree {
             match self {
-                Self::Main { .. } | Self::Fragment { .. } => {
-                    if file_ctx.env_tier == EnvTier::Std {
-                        return (EnvTier::Std, file_ctx.msrv);
+                Self::Main { .. } | Self::Fragment { .. } => match &file_ctx.env_tier {
+                    EnvTier::Std => return (EnvTier::Std, file_ctx.msrv),
+                    EnvTier::NoStd { alloc } if !file_ctx.has_cfg_test_extern_std => {
+                        return (EnvTier::NoStd { alloc: *alloc }, file_ctx.msrv);
                     }
-                }
+                    EnvTier::NoStd { alloc } => {
+                        let tier = if self.is_under_cfg_test(node_in_tree, file_ctx) {
+                            EnvTier::Std
+                        } else {
+                            EnvTier::NoStd { alloc: *alloc }
+                        };
+                        return (tier, file_ctx.msrv);
+                    }
+                    EnvTier::ConditionalNoStd { .. } => {}
+                },
                 Self::Doc { doc_block, .. } => {
                     if !doc_block.parse_src.contains("no_std") {
                         return (EnvTier::Std, file_ctx.msrv);
@@ -297,8 +344,81 @@ impl CoordMapper<'_> {
                 }
             }
         }
-        let nctx = self.compute_effective_context(node_in_tree, file_ctx);
-        (nctx.effective_env_tier, nctx.effective_msrv)
+
+        match self {
+            Self::Main { .. } => compute_node_env_and_msrv_with_extras(
+                node_in_tree,
+                &[],
+                file_ctx,
+                true,
+                has_msrv_attr_in_tree,
+            ),
+            Self::Fragment {
+                host_main_node,
+                intermediate_hosts,
+                ..
+            } => {
+                if intermediate_hosts.is_empty() {
+                    compute_node_env_and_msrv_with_extras(
+                        host_main_node,
+                        &[node_in_tree],
+                        file_ctx,
+                        true,
+                        has_msrv_attr_in_tree,
+                    )
+                } else {
+                    let mut extras: Vec<&SyntaxNode> =
+                        Vec::with_capacity(intermediate_hosts.len() + 1);
+                    extras.extend(intermediate_hosts.iter());
+                    extras.push(node_in_tree);
+                    compute_node_env_and_msrv_with_extras(
+                        host_main_node,
+                        &extras,
+                        file_ctx,
+                        true,
+                        has_msrv_attr_in_tree,
+                    )
+                }
+            }
+            Self::Doc {
+                doc_block,
+                frag_host_in_doc,
+                intermediate_hosts,
+                ..
+            } => {
+                let (_, effective_msrv) =
+                    if frag_host_in_doc.is_none() && intermediate_hosts.is_empty() {
+                        compute_node_env_and_msrv_with_extras(
+                            &doc_block.host_node,
+                            &[node_in_tree],
+                            file_ctx,
+                            false,
+                            has_msrv_attr_in_tree,
+                        )
+                    } else {
+                        let mut extras: Vec<&SyntaxNode> =
+                            Vec::with_capacity(intermediate_hosts.len() + 2);
+                        if let Some(host) = frag_host_in_doc {
+                            extras.push(host);
+                        }
+                        extras.extend(intermediate_hosts.iter());
+                        extras.push(node_in_tree);
+                        compute_node_env_and_msrv_with_extras(
+                            &doc_block.host_node,
+                            &extras,
+                            file_ctx,
+                            false,
+                            has_msrv_attr_in_tree,
+                        )
+                    };
+                let doc_tier = if !doc_block.parse_src.contains("no_std") {
+                    EnvTier::Std
+                } else {
+                    detect_crate_root_env_tier(&doc_block.root, TargetKind::Lib).0
+                };
+                (doc_tier, effective_msrv)
+            }
+        }
     }
 
     pub(crate) fn compute_effective_context(
@@ -456,4 +576,216 @@ fn collect_local_anchor_ranges(leaf: &SyntaxNode) -> Vec<TextRange> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax_adapter::{RustEdition, parse_source_file};
+
+    #[test]
+    fn coord_mapper_is_under_cfg_test_and_env_msrv_match_full_context_across_variants() {
+        let main_src = r#"
+#[doc = "plain host"]
+fn plain_host() {
+    let _ = 1;
+}
+
+#[cfg(test)]
+#[rustversion::since(1.90)]
+fn test_host() {
+    let _ = 2;
+}
+"#;
+        let main_parsed = parse_source_file(main_src, RustEdition::Edition2024);
+        let main_fns: Vec<SyntaxNode> = main_parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::FN)
+            .collect();
+        assert_eq!(main_fns.len(), 2);
+        let plain_host = &main_fns[0];
+        let test_host = &main_fns[1];
+
+        let frag_plain_src = "fn frag_plain() { let _ = 1; }";
+        let frag_plain_parsed = parse_source_file(frag_plain_src, RustEdition::Edition2024);
+        let frag_plain_fn = frag_plain_parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::FN)
+            .expect("frag plain fn");
+
+        let frag_test_src = "#[cfg(all(unix, test))]\nfn frag_test() { let _ = 1; }";
+        let frag_test_parsed = parse_source_file(frag_test_src, RustEdition::Edition2024);
+        let frag_test_fn = frag_test_parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::FN)
+            .expect("frag test fn");
+
+        let doc_std_src = "fn doc_fn() { let _ = 1; }";
+        let doc_std_parsed = parse_source_file(doc_std_src, RustEdition::Edition2024);
+        let doc_std_fn = doc_std_parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::FN)
+            .expect("doc std fn");
+
+        let doc_nostd_src = "#![no_std]\nfn doc_nostd_fn() { let _ = 1; }";
+        let doc_nostd_parsed = parse_source_file(doc_nostd_src, RustEdition::Edition2024);
+        let doc_nostd_fn = doc_nostd_parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::FN)
+            .expect("doc nostd fn");
+
+        let mut fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 80), RustEdition::Edition2024);
+        fctx.env_tier = EnvTier::NoStd { alloc: false };
+        fctx.has_cfg_test_extern_std = true;
+
+        let bom = Utf8BomText::new(main_src);
+        let source_kind = FragmentSourceKind::MacroArg {
+            macro_name: std::rc::Rc::from("demo"),
+            allowlisted_pure_macro: false,
+        };
+
+        let check_mapper = |mapper: &CoordMapper<'_>,
+                            node: &SyntaxNode,
+                            has_msrv: bool,
+                            want_test: bool,
+                            label: &str| {
+            let full = mapper.compute_effective_context(node, &fctx);
+            assert_eq!(
+                mapper.is_under_cfg_test(node, &fctx),
+                want_test,
+                "{label}: is_under_cfg_test expected {want_test}"
+            );
+            assert_eq!(
+                mapper.is_under_cfg_test(node, &fctx),
+                full.under_cfg_test,
+                "{label}: is_under_cfg_test diverged from full context"
+            );
+            assert_eq!(
+                mapper.supports_std(node, &fctx),
+                full.effective_env_tier == EnvTier::Std,
+                "{label}: supports_std diverged from full context"
+            );
+            let (env, msrv) = mapper.compute_env_and_msrv(node, &fctx, has_msrv);
+            assert_eq!(env, full.effective_env_tier, "{label}: env diverged");
+            assert_eq!(msrv, full.effective_msrv, "{label}: msrv diverged");
+        };
+
+        let main_mapper = CoordMapper::Main { bom };
+        check_mapper(&main_mapper, plain_host, true, false, "main plain");
+        check_mapper(&main_mapper, test_host, true, true, "main test");
+
+        let frag_host_test = CoordMapper::Fragment {
+            bom,
+            body_offset: 0,
+            host_main_node: test_host,
+            intermediate_hosts: &[],
+            source_kind: &source_kind,
+            inherited_in_const: None,
+        };
+        check_mapper(
+            &frag_host_test,
+            &frag_plain_fn,
+            true,
+            true,
+            "fragment with #[cfg(test)] host",
+        );
+
+        let frag_local_test = CoordMapper::Fragment {
+            bom,
+            body_offset: 0,
+            host_main_node: plain_host,
+            intermediate_hosts: &[],
+            source_kind: &source_kind,
+            inherited_in_const: None,
+        };
+        check_mapper(
+            &frag_local_test,
+            &frag_test_fn,
+            true,
+            true,
+            "fragment with local #[cfg(all(unix, test))]",
+        );
+        check_mapper(
+            &frag_local_test,
+            &frag_plain_fn,
+            true,
+            false,
+            "fragment plain host + plain node",
+        );
+
+        let inter_hosts = [frag_test_fn.clone()];
+        let frag_inter_test = CoordMapper::Fragment {
+            bom,
+            body_offset: 0,
+            host_main_node: plain_host,
+            intermediate_hosts: &inter_hosts,
+            source_kind: &source_kind,
+            inherited_in_const: None,
+        };
+        check_mapper(
+            &frag_inter_test,
+            &frag_plain_fn,
+            true,
+            true,
+            "fragment with #[cfg(test)] intermediate host",
+        );
+
+        let doc_on_test_host = ExtractedDocBlock {
+            root: doc_std_parsed.root.clone(),
+            parse_src: doc_std_src.to_string(),
+            wrapper_prefix_len: 0,
+            assembled_code_len: doc_std_src.len(),
+            lines: Vec::new(),
+            effective_edition: RustEdition::Edition2024,
+            fence_edition: None,
+            host_node: test_host.clone(),
+        };
+        let doc_mapper_test = CoordMapper::Doc {
+            bom,
+            doc_block: &doc_on_test_host,
+            extra_tree_offset: 0,
+            frag_host_in_doc: None,
+            intermediate_hosts: &[],
+            inherited_in_const: None,
+        };
+        check_mapper(
+            &doc_mapper_test,
+            &doc_std_fn,
+            true,
+            true,
+            "doc on #[cfg(test)] host",
+        );
+
+        let doc_nostd_on_plain = ExtractedDocBlock {
+            root: doc_nostd_parsed.root.clone(),
+            parse_src: doc_nostd_src.to_string(),
+            wrapper_prefix_len: 0,
+            assembled_code_len: doc_nostd_src.len(),
+            lines: Vec::new(),
+            effective_edition: RustEdition::Edition2024,
+            fence_edition: None,
+            host_node: plain_host.clone(),
+        };
+        let doc_mapper_nostd = CoordMapper::Doc {
+            bom,
+            doc_block: &doc_nostd_on_plain,
+            extra_tree_offset: 0,
+            frag_host_in_doc: None,
+            intermediate_hosts: &[],
+            inherited_in_const: None,
+        };
+        check_mapper(
+            &doc_mapper_nostd,
+            &doc_nostd_fn,
+            true,
+            false,
+            "no_std doc on plain host",
+        );
+    }
 }

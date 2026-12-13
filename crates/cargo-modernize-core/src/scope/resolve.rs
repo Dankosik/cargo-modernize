@@ -9,11 +9,12 @@ use crate::context::{EnvTier, FileContext};
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
 use crate::syntax_adapter::{
-    RustEdition, SyntaxKind, SyntaxNode, TextRange, ast_utils, is_primitive_type_name,
+    RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast_utils, is_primitive_type_name,
     strip_raw_ident,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -85,14 +86,215 @@ enum ModuleTargetResolution {
     Unresolved,
 }
 
+pub(super) struct InlineVec<T, const N: usize> {
+    inline: [Option<T>; N],
+    inline_len: usize,
+    overflow: Vec<T>,
+}
+
+impl<T, const N: usize> InlineVec<T, N> {
+    #[inline]
+    pub(super) const fn new() -> Self {
+        Self {
+            inline: [const { None }; N],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, value: T) {
+        if self.inline_len < N {
+            self.inline[self.inline_len] = Some(value);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(value);
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.inline_len == 0
+    }
+
+    #[inline]
+    pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.inline[..self.inline_len]
+            .iter()
+            .flatten()
+            .chain(self.overflow.iter())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpaqueMacroSpans {
+    None,
+    Single(TextRange),
+    Multiple,
+}
+
+impl OpaqueMacroSpans {
+    #[inline]
+    fn record(&mut self, range: TextRange) {
+        *self = match *self {
+            Self::None => Self::Single(range),
+            Self::Single(existing) if existing == range => Self::Single(existing),
+            Self::Single(_) | Self::Multiple => Self::Multiple,
+        };
+    }
+
+    #[inline]
+    pub(super) fn has_sibling_for(self, self_range: TextRange) -> bool {
+        match self {
+            Self::None => false,
+            Self::Single(only) => !only.contains_range(self_range),
+            Self::Multiple => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum CachedBlockScope {
+    Empty,
+    OpaqueMacrosOnly(OpaqueMacroSpans),
+    WithSummary {
+        summary: Arc<ModuleScopeSummary>,
+        opaque_macros: OpaqueMacroSpans,
+    },
+}
+
+/// Per-file memoization cache for analyzed `STMT_LIST` scopes inside the file's main syntax tree.
+/// Dropped automatically when the file scan finishes so zero block state is retained across files.
+pub(crate) struct BlockScopeCache {
+    entries: RefCell<FxHashMap<TextRange, CachedBlockScope>>,
+}
+
+impl BlockScopeCache {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: RefCell::new(FxHashMap::default()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.borrow().len()
+    }
+
+    fn get_or_analyze(
+        &self,
+        block: &SyntaxNode,
+        current_mod: &Arc<ModuleScopeSummary>,
+    ) -> CachedBlockScope {
+        let range = block.text_range();
+        if let Some(hit) = self.entries.borrow().get(&range) {
+            return hit.clone();
+        }
+        let analyzed = analyze_stmt_list(block, current_mod);
+        self.entries.borrow_mut().insert(range, analyzed.clone());
+        analyzed
+    }
+}
+
+/// Evaluates whether the query site lies under `#[cfg(test)]` on demand, memoizing the result so
+/// `#[cfg]` ancestor walks run only when normal and `[dev-dependencies]` bindings diverge for the
+/// queried crate identifier.
+pub(crate) struct LazyCfgTest<'a> {
+    cached: Cell<Option<bool>>,
+    known_diff: bool,
+    rename_diff: bool,
+    eval: Option<&'a dyn Fn() -> bool>,
+}
+
+impl<'a> LazyCfgTest<'a> {
+    #[cfg(test)]
+    #[inline]
+    pub(crate) const fn known(under_cfg_test: bool) -> Self {
+        Self {
+            cached: Cell::new(Some(under_cfg_test)),
+            known_diff: true,
+            rename_diff: true,
+            eval: None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn lazy(
+        inherited_under_cfg_test: bool,
+        known_diff: bool,
+        rename_diff: bool,
+        eval: &'a dyn Fn() -> bool,
+    ) -> Self {
+        let cached = if inherited_under_cfg_test {
+            Some(true)
+        } else if !known_diff && !rename_diff {
+            Some(false)
+        } else {
+            None
+        };
+        Self {
+            cached: Cell::new(cached),
+            known_diff,
+            rename_diff,
+            eval: Some(eval),
+        }
+    }
+
+    #[inline]
+    fn get(&self) -> bool {
+        if let Some(v) = self.cached.get() {
+            return v;
+        }
+        let v = self.eval.is_some_and(|f| f());
+        self.cached.set(Some(v));
+        v
+    }
+
+    #[inline]
+    pub(crate) fn dep_renames_for<'b>(
+        &self,
+        file_ctx: &'b FileContext,
+        crate_ident: &str,
+    ) -> &'b BTreeMap<String, String> {
+        if let Some(v) = self.cached.get() {
+            return file_ctx.dep_renames_for_context(v);
+        }
+        if !self.rename_diff {
+            return &file_ctx.dep_renames;
+        }
+        let base_hit = lookup_dep_rename(&file_ctx.dep_renames, crate_ident);
+        let dev_hit = lookup_dep_rename(&file_ctx.dev_dep_renames, crate_ident);
+        if base_hit == dev_hit {
+            return &file_ctx.dep_renames;
+        }
+        file_ctx.dep_renames_for_context(self.get())
+    }
+
+    #[inline]
+    pub(crate) fn has_dependency_in_context(&self, file_ctx: &FileContext, dep: &str) -> bool {
+        if file_ctx.has_dependency(dep) {
+            return true;
+        }
+        if let Some(v) = self.cached.get() {
+            return v && file_ctx.has_dev_only_dependency(dep);
+        }
+        if !self.known_diff || !file_ctx.has_dev_only_dependency(dep) {
+            return false;
+        }
+        self.get()
+    }
+}
+
 pub(super) struct BlockScopeSite {
     pub(super) node: SyntaxNode,
     pub(super) self_range: TextRange,
+    pub(super) in_main_tree: bool,
 }
 
 pub(super) struct EnclosingScopes {
-    pub(super) block_scopes: Vec<BlockScopeSite>,
-    pub(super) enclosing_module_chain: Vec<String>,
+    pub(super) block_scopes: InlineVec<BlockScopeSite, 4>,
+    pub(super) enclosing_module_chain: InlineVec<SyntaxToken, 4>,
     pub(super) hit_fragment_module: bool,
     pub(super) shadowed_by_type_param: bool,
 }
@@ -110,8 +312,8 @@ pub(super) fn collect_enclosing_scopes(
     type_param_ident: Option<&str>,
     fragment_mod_policy: FragmentModulePolicy,
 ) -> EnclosingScopes {
-    let mut block_scopes = Vec::new();
-    let mut enclosing_module_chain = Vec::new();
+    let mut block_scopes = InlineVec::new();
+    let mut enclosing_module_chain = InlineVec::new();
     let mut hit_fragment_module = false;
     let mut shadowed_by_type_param = false;
 
@@ -126,12 +328,11 @@ pub(super) fn collect_enclosing_scopes(
         for anc in frag_start.ancestors() {
             match anc.kind() {
                 SyntaxKind::STMT_LIST => {
-                    if stmt_list_has_scope_items(&anc, start_range) {
-                        block_scopes.push(BlockScopeSite {
-                            node: anc,
-                            self_range: start_range,
-                        });
-                    }
+                    block_scopes.push(BlockScopeSite {
+                        node: anc,
+                        self_range: start_range,
+                        in_main_tree: false,
+                    });
                 }
                 SyntaxKind::MODULE => {
                     hit_fragment_module = true;
@@ -141,6 +342,7 @@ pub(super) fn collect_enclosing_scopes(
                         block_scopes.push(BlockScopeSite {
                             node: il,
                             self_range: start_range,
+                            in_main_tree: false,
                         });
                     }
                     break;
@@ -163,17 +365,16 @@ pub(super) fn collect_enclosing_scopes(
         for anc in at_main_node.ancestors() {
             match anc.kind() {
                 SyntaxKind::STMT_LIST if !hit_module => {
-                    if stmt_list_has_scope_items(&anc, main_range) {
-                        block_scopes.push(BlockScopeSite {
-                            node: anc,
-                            self_range: main_range,
-                        });
-                    }
+                    block_scopes.push(BlockScopeSite {
+                        node: anc,
+                        self_range: main_range,
+                        in_main_tree: true,
+                    });
                 }
                 SyntaxKind::MODULE => {
                     hit_module = true;
-                    if let Some(mod_name) = ast_utils::child_name_ident(&anc) {
-                        enclosing_module_chain.push(mod_name);
+                    if let Some(mod_tok) = ast_utils::child_name_token(&anc) {
+                        enclosing_module_chain.push(mod_tok);
                     }
                 }
                 _ => {
@@ -198,7 +399,7 @@ pub(super) fn collect_enclosing_scopes(
 
 pub(super) fn walk_enclosing_inline_modules(
     file_scope: &Arc<ModuleScopeSummary>,
-    enclosing_chain_inner_to_outer: &[String],
+    enclosing_chain_inner_to_outer: &InlineVec<SyntaxToken, 4>,
     mut allow_strict_ancestor: impl FnMut(&ModuleScopeSummary) -> bool,
 ) -> Option<Arc<ModuleScopeSummary>> {
     if enclosing_chain_inner_to_outer.is_empty() {
@@ -209,8 +410,8 @@ pub(super) fn walk_enclosing_inline_modules(
     }
     let mut cur = Arc::clone(file_scope);
     let mut iter = enclosing_chain_inner_to_outer.iter().rev().peekable();
-    while let Some(mod_name) = iter.next() {
-        let child = cur.inline_children.get(mod_name)?;
+    while let Some(mod_tok) = iter.next() {
+        let child = cur.inline_children.get(strip_raw_ident(mod_tok.text()))?;
         cur = Arc::clone(child);
         if iter.peek().is_some() && !allow_strict_ancestor(&cur) {
             return None;
@@ -240,12 +441,14 @@ pub(crate) struct ScopeResolveEnv<'a> {
     pub effective_env_tier: &'a EnvTier,
     pub effective_msrv: RustMinorVersion,
     pub file_ctx: &'a FileContext,
-    pub under_cfg_test: bool,
+    pub under_cfg_test: &'a LazyCfgTest<'a>,
     pub parent_loader: &'a dyn ParentScopeLoader,
+    pub block_cache: Option<&'a BlockScopeCache>,
 }
 
 impl ScopeResolveEnv<'_> {
     /// Resolves a segmented path at `at_main_node` with optional enclosing macro-fragment hosts.
+    #[cfg(test)]
     pub(crate) fn resolve_path<S: AsRef<str>>(
         &self,
         leading_coloncolon: bool,
@@ -265,21 +468,37 @@ impl ScopeResolveEnv<'_> {
         })
     }
 
+    /// Resolves pre-borrowed `&[&str]` path segments without copying into an intermediate buffer.
     #[inline]
-    fn dep_renames(&self) -> &BTreeMap<String, String> {
-        self.file_ctx.dep_renames_for_context(self.under_cfg_test)
+    pub(crate) fn resolve_path_strs(
+        &self,
+        leading_coloncolon: bool,
+        segs: &[&str],
+        at_main_node: &SyntaxNode,
+        fragment_node: Option<&SyntaxNode>,
+        intermediate_hosts: &[SyntaxNode],
+    ) -> Res {
+        self.resolve_at(
+            leading_coloncolon,
+            segs,
+            at_main_node,
+            fragment_node,
+            intermediate_hosts,
+        )
+    }
+
+    #[inline]
+    fn dep_renames_for(&self, crate_ident: &str) -> &BTreeMap<String, String> {
+        self.under_cfg_test
+            .dep_renames_for(self.file_ctx, crate_ident)
     }
 
     #[inline]
     fn is_known_dep_name(&self, name: &str) -> bool {
         self.file_ctx.known_deps.is_some()
             && self
-                .file_ctx
-                .known_deps_for_context(self.under_cfg_test)
-                .is_some()
-            && self
-                .file_ctx
-                .has_dependency_in_context(name, self.under_cfg_test)
+                .under_cfg_test
+                .has_dependency_in_context(self.file_ctx, name)
     }
 
     fn resolve_at(
@@ -299,7 +518,7 @@ impl ScopeResolveEnv<'_> {
             return Res::Local;
         }
         if leading_coloncolon && self.file_ctx.edition >= RustEdition::Edition2018 {
-            return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
+            return Res::Path(apply_dep_rename(first, rest, self.dep_renames_for(first)));
         }
         let is_2015_crate_root_path = self.file_ctx.edition == RustEdition::Edition2015
             && (leading_coloncolon
@@ -326,7 +545,11 @@ impl ScopeResolveEnv<'_> {
                 } else if (first == "std" && *self.effective_env_tier == EnvTier::Std)
                     || (first == "core" && matches!(self.effective_env_tier, EnvTier::NoStd { .. }))
                 {
-                    root_results.push(Res::Path(apply_dep_rename(first, rest, self.dep_renames())));
+                    root_results.push(Res::Path(apply_dep_rename(
+                        first,
+                        rest,
+                        self.dep_renames_for(first),
+                    )));
                 } else {
                     root_results.push(Res::Local);
                 }
@@ -367,29 +590,33 @@ impl ScopeResolveEnv<'_> {
         }
 
         let mut shadowed_by_block_glob = false;
-        for (idx, site) in scopes.block_scopes.iter().enumerate() {
-            let block_key = format!("{}::__block_{idx}", current_mod.scope_key);
-            let block_summary = build_scope_summary_recursive(
-                &site.node,
-                block_key,
-                Some(Arc::clone(current_mod)),
-                None,
-                false,
-                0,
-            );
-            if let Some(binding) = block_summary.bindings.get(first) {
-                if shadowed_by_block_glob {
-                    return Res::Unknown;
+        for site in scopes.block_scopes.iter() {
+            let block_scope = if site.in_main_tree
+                && let Some(cache) = self.block_cache
+            {
+                cache.get_or_analyze(&site.node, current_mod)
+            } else {
+                analyze_stmt_list(&site.node, current_mod)
+            };
+            match block_scope {
+                CachedBlockScope::Empty => {}
+                CachedBlockScope::OpaqueMacrosOnly(opaque_macros) => {
+                    shadowed_by_block_glob |= opaque_macros.has_sibling_for(site.self_range);
                 }
-                return self.finish_binding(binding, first, rest, &block_summary, 0, None);
+                CachedBlockScope::WithSummary {
+                    summary,
+                    opaque_macros,
+                } => {
+                    if let Some(binding) = summary.bindings.get(first) {
+                        if shadowed_by_block_glob {
+                            return Res::Unknown;
+                        }
+                        return self.finish_binding(binding, first, rest, &summary, 0, None);
+                    }
+                    shadowed_by_block_glob |=
+                        summary.has_any_glob() || opaque_macros.has_sibling_for(site.self_range);
+                }
             }
-            shadowed_by_block_glob |= block_summary.has_any_glob()
-                || stmt_list_has_opaque_sibling_macro(
-                    &site.node,
-                    site.self_range,
-                    &block_summary,
-                    current_mod,
-                );
         }
 
         if scopes.shadowed_by_type_param {
@@ -493,7 +720,7 @@ impl ScopeResolveEnv<'_> {
         }
 
         if self.file_ctx.edition >= RustEdition::Edition2018 && !rest.is_empty() {
-            return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
+            return Res::Path(apply_dep_rename(first, rest, self.dep_renames_for(first)));
         }
 
         Res::Local
@@ -1032,10 +1259,10 @@ impl ScopeResolveEnv<'_> {
                             return Res::Path(apply_dep_rename(
                                 alias_target,
                                 tail,
-                                self.dep_renames(),
+                                self.dep_renames_for(alias_target),
                             ));
                         }
-                        Res::Path(apply_dep_rename(head, tail, self.dep_renames()))
+                        Res::Path(apply_dep_rename(head, tail, self.dep_renames_for(head)))
                     },
                 )
             }
@@ -1081,32 +1308,92 @@ impl ScopeResolveEnv<'_> {
     }
 }
 
-fn stmt_list_has_scope_items(block: &SyntaxNode, self_range: TextRange) -> bool {
-    block.children().any(|c| match c.kind() {
-        SyntaxKind::USE
-        | SyntaxKind::EXTERN_CRATE
-        | SyntaxKind::MODULE
-        | SyntaxKind::TYPE_ALIAS
-        | SyntaxKind::STRUCT
-        | SyntaxKind::ENUM
-        | SyntaxKind::UNION
-        | SyntaxKind::TRAIT
-        | SyntaxKind::CONST
-        | SyntaxKind::STATIC
-        | SyntaxKind::FN
-        | SyntaxKind::MACRO_RULES
-        | SyntaxKind::MACRO_DEF => true,
-        SyntaxKind::MACRO_CALL | SyntaxKind::EXPR_STMT => {
-            !c.text_range().contains_range(self_range)
-                && stmt_macro_call(&c).is_some_and(|mc| {
-                    !matches!(
-                        classify_scope_macro_call(&mc),
-                        ScopeMacroKind::KnownNonItemQualified
-                    )
-                })
+pub(super) fn analyze_stmt_list(
+    block: &SyntaxNode,
+    current_mod: &Arc<ModuleScopeSummary>,
+) -> CachedBlockScope {
+    let mut has_items = false;
+    let mut opaque_macros = OpaqueMacroSpans::None;
+    let mut has_unshadowed_bare_macro = false;
+
+    for c in block.children() {
+        match c.kind() {
+            SyntaxKind::USE
+            | SyntaxKind::EXTERN_CRATE
+            | SyntaxKind::MODULE
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::STRUCT
+            | SyntaxKind::ENUM
+            | SyntaxKind::UNION
+            | SyntaxKind::TRAIT
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::FN
+            | SyntaxKind::MACRO_RULES
+            | SyntaxKind::MACRO_DEF => {
+                has_items = true;
+            }
+            SyntaxKind::MACRO_CALL | SyntaxKind::EXPR_STMT => {
+                if let Some(mc) = stmt_macro_call(&c) {
+                    match classify_scope_macro_call(&mc) {
+                        ScopeMacroKind::KnownNonItemQualified => {}
+                        ScopeMacroKind::Opaque => {
+                            opaque_macros.record(c.text_range());
+                        }
+                        ScopeMacroKind::KnownNonItemBare(bare) => {
+                            if current_mod.bindings.contains_key(bare) {
+                                opaque_macros.record(c.text_range());
+                            } else {
+                                has_unshadowed_bare_macro = true;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => false,
-    })
+    }
+
+    if !has_items {
+        return match opaque_macros {
+            OpaqueMacroSpans::None => CachedBlockScope::Empty,
+            other => CachedBlockScope::OpaqueMacrosOnly(other),
+        };
+    }
+
+    let block_key = format!(
+        "{}::__block_{}",
+        current_mod.scope_key,
+        u32::from(block.text_range().start())
+    );
+    let summary = build_scope_summary_recursive(
+        block,
+        block_key,
+        Some(Arc::clone(current_mod)),
+        None,
+        false,
+        0,
+    );
+
+    if has_unshadowed_bare_macro && opaque_macros != OpaqueMacroSpans::Multiple {
+        for c in block.children() {
+            if matches!(c.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::EXPR_STMT)
+                && let Some(mc) = stmt_macro_call(&c)
+                && let ScopeMacroKind::KnownNonItemBare(bare) = classify_scope_macro_call(&mc)
+                && summary.bindings.contains_key(bare)
+            {
+                opaque_macros.record(c.text_range());
+                if opaque_macros == OpaqueMacroSpans::Multiple {
+                    break;
+                }
+            }
+        }
+    }
+
+    CachedBlockScope::WithSummary {
+        summary,
+        opaque_macros,
+    }
 }
 
 pub(crate) fn stmt_list_has_opaque_sibling_macro(
@@ -1125,7 +1412,7 @@ pub(crate) fn stmt_list_has_opaque_sibling_macro(
         match classify_scope_macro_call(&mc) {
             ScopeMacroKind::KnownNonItemQualified => false,
             ScopeMacroKind::Opaque => true,
-            ScopeMacroKind::KnownNonItemBare(ref bare) => {
+            ScopeMacroKind::KnownNonItemBare(bare) => {
                 block_summary.bindings.contains_key(bare) || current_mod.bindings.contains_key(bare)
             }
         }
@@ -1166,22 +1453,34 @@ fn merge_branch_resolutions(results: &[Res]) -> Res {
     }
 }
 
+fn lookup_dep_rename<'a>(
+    dep_renames: &'a BTreeMap<String, String>,
+    first: &str,
+) -> Option<&'a str> {
+    if dep_renames.is_empty() {
+        return None;
+    }
+    if first.contains('-') {
+        let norm = first.replace('-', "_");
+        dep_renames
+            .get(&norm)
+            .or_else(|| dep_renames.get(first))
+            .map(String::as_str)
+    } else {
+        dep_renames.get(first).map(String::as_str)
+    }
+}
+
 pub(crate) fn apply_dep_rename(
     first: &str,
     rest: &[&str],
     dep_renames: &BTreeMap<String, String>,
 ) -> String {
-    let mapped_head: Cow<'_, str> = if dep_renames.is_empty() && !first.contains('-') {
-        Cow::Borrowed(first)
-    } else {
-        let norm_first = first.replace('-', "_");
-        match dep_renames
-            .get(&norm_first)
-            .or_else(|| dep_renames.get(first))
-        {
-            Some(s) => Cow::Owned(s.replace('-', "_")),
-            None => Cow::Owned(norm_first),
-        }
+    let mapped_head: Cow<'_, str> = match lookup_dep_rename(dep_renames, first) {
+        Some(renamed) if renamed.contains('-') => Cow::Owned(renamed.replace('-', "_")),
+        Some(renamed) => Cow::Borrowed(renamed),
+        None if first.contains('-') => Cow::Owned(first.replace('-', "_")),
+        None => Cow::Borrowed(first),
     };
     join_path(&mapped_head, rest)
 }

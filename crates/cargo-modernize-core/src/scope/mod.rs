@@ -6,7 +6,10 @@ mod root_crate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use resolve::{ScopeResolveEnv, apply_dep_rename, stmt_list_has_opaque_sibling_macro};
+pub(crate) use resolve::{
+    BlockScopeCache, LazyCfgTest, ScopeResolveEnv, apply_dep_rename,
+    stmt_list_has_opaque_sibling_macro,
+};
 pub(crate) use root_crate::{
     FileRole, MacroRootQuery, PreludeMode, RootCrateQualifyCtx, is_macro_root_unshadowed,
     qualify_core_prefer, qualify_root_mod,
@@ -112,10 +115,10 @@ pub(crate) enum ScopeBinding {
 }
 
 /// Classification of a statement- or item-position `MACRO_CALL` for lexical shadowing analysis.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScopeMacroKind {
     KnownNonItemQualified,
-    KnownNonItemBare(String),
+    KnownNonItemBare(&'static str),
     Opaque,
 }
 
@@ -156,14 +159,18 @@ pub trait ParentScopeLoader: Send + Sync {
 
 impl ParentScopeLoader for () {}
 
-/// Extracts segment names of a path-like AST node (`NAME_REF`, `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`),
-/// normalizing raw identifiers (`r#Duration` -> `Duration`) and dropping generic argument lists.
-/// Returns `None` for type-anchored paths (`<T as Trait>::Assoc`) or paths exceeding `MAX_PATH_SEGMENTS`.
-pub(crate) fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<String>)> {
+/// Extracts normalized path segments of a path-like AST node (`NAME_REF`, `PATH`, `PATH_EXPR`,
+/// `PATH_TYPE`, `PATH_PAT`) and invokes `f(leading_coloncolon, segs)` without heap allocation for
+/// paths up to 8 segments. Returns `None` for type-anchored paths (`<T as Trait>::Assoc`) or paths
+/// exceeding `MAX_PATH_SEGMENTS`.
+pub(crate) fn with_path_segments<R>(
+    node: &SyntaxNode,
+    f: impl FnOnce(bool, &[&str]) -> R,
+) -> Option<R> {
     let path_node = match node.kind() {
         SyntaxKind::NAME_REF => {
             let tok = node.first_token()?;
-            return Some((false, vec![strip_raw_ident(tok.text()).to_string()]));
+            return Some(f(false, &[strip_raw_ident(tok.text())]));
         }
         SyntaxKind::PATH_EXPR | SyntaxKind::PATH_TYPE | SyntaxKind::PATH_PAT => {
             node.children().find(|c| c.kind() == SyntaxKind::PATH)?
@@ -172,34 +179,28 @@ pub(crate) fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<Stri
         _ => return None,
     };
 
-    let mut path_chain = Vec::new();
+    const INLINE_CAP: usize = 8;
+    let mut inline_toks: [Option<SyntaxToken>; INLINE_CAP] = [const { None }; INLINE_CAP];
+    let mut inline_len = 0usize;
+    let mut overflow_toks: Vec<SyntaxToken> = Vec::new();
+    let mut leading_coloncolon = false;
+
     let mut cur = path_node;
     loop {
-        if path_chain.len() >= MAX_PATH_SEGMENTS {
+        if inline_len + overflow_toks.len() >= MAX_PATH_SEGMENTS {
             return None;
         }
-        let next_qual = cur.children().find(|c| c.kind() == SyntaxKind::PATH);
-        path_chain.push(cur);
-        match next_qual {
-            Some(qual) => cur = qual,
-            None => break,
+        let mut next_qual = None;
+        let mut seg = None;
+        for child in cur.children() {
+            match child.kind() {
+                SyntaxKind::PATH if next_qual.is_none() => next_qual = Some(child),
+                SyntaxKind::PATH_SEGMENT if seg.is_none() => seg = Some(child),
+                _ => {}
+            }
         }
-    }
-
-    let mut segs = Vec::with_capacity(path_chain.len());
-    let mut leading_coloncolon = false;
-    for path in path_chain.iter().rev() {
-        let seg = path
-            .children()
-            .find(|c| c.kind() == SyntaxKind::PATH_SEGMENT)?;
-        if seg
-            .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::L_ANGLE)
-            && seg.children().all(|c| c.kind() != SyntaxKind::NAME_REF)
-        {
-            return None;
-        }
-        if segs.is_empty()
+        let seg = seg?;
+        if next_qual.is_none()
             && seg
                 .first_token()
                 .is_some_and(|t| t.kind() == SyntaxKind::COLON2)
@@ -208,9 +209,47 @@ pub(crate) fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<Stri
         }
         let name_ref = seg.children().find(|c| c.kind() == SyntaxKind::NAME_REF)?;
         let name_tok = name_ref.first_token()?;
-        segs.push(strip_raw_ident(name_tok.text()).to_string());
+
+        if inline_len < INLINE_CAP {
+            inline_toks[inline_len] = Some(name_tok);
+            inline_len += 1;
+        } else {
+            overflow_toks.push(name_tok);
+        }
+
+        match next_qual {
+            Some(qual) => cur = qual,
+            None => break,
+        }
     }
-    Some((leading_coloncolon, segs))
+
+    if overflow_toks.is_empty() {
+        let mut strs = [""; INLINE_CAP];
+        for (dst_idx, tok_opt) in inline_toks[..inline_len].iter().rev().enumerate() {
+            if let Some(tok) = tok_opt {
+                strs[dst_idx] = strip_raw_ident(tok.text());
+            }
+        }
+        Some(f(leading_coloncolon, &strs[..inline_len]))
+    } else {
+        let mut strs = Vec::with_capacity(inline_len + overflow_toks.len());
+        for tok in overflow_toks.iter().rev() {
+            strs.push(strip_raw_ident(tok.text()));
+        }
+        for tok in inline_toks[..inline_len].iter().rev().flatten() {
+            strs.push(strip_raw_ident(tok.text()));
+        }
+        Some(f(leading_coloncolon, &strs))
+    }
+}
+
+/// Extracts segment names of a path-like AST node (`NAME_REF`, `PATH`, `PATH_EXPR`, `PATH_TYPE`, `PATH_PAT`),
+/// normalizing raw identifiers (`r#Duration` -> `Duration`) and dropping generic argument lists.
+/// Returns `None` for type-anchored paths (`<T as Trait>::Assoc`) or paths exceeding `MAX_PATH_SEGMENTS`.
+pub(crate) fn extract_path_segments(node: &SyntaxNode) -> Option<(bool, Vec<String>)> {
+    with_path_segments(node, |leading_cc, segs| {
+        (leading_cc, segs.iter().map(|&s| s.to_string()).collect())
+    })
 }
 
 /// Builds a `ModuleScopeSummary` tree for a `SOURCE_FILE` (or standalone `ITEM_LIST`),
@@ -333,7 +372,7 @@ struct ScopeCollector {
     out_of_line_mods: FxHashSet<String>,
     has_no_implicit_prelude: bool,
     has_opaque_item_macro: bool,
-    known_bare_macro_calls: Vec<String>,
+    known_bare_macro_calls: Vec<&'static str>,
 }
 
 impl ScopeCollector {
@@ -350,76 +389,81 @@ impl ScopeCollector {
             return;
         }
         let is_cfg = is_cfg || item_has_cfg_guard(tree);
-        let (tree_leading_cc, segs) = tree
-            .children()
-            .find(|c| c.kind() == SyntaxKind::PATH)
-            .and_then(|p| extract_path_segments(&p))
-            .unwrap_or_default();
-        let full_leading_cc = prefix_leading_cc || (prefix.is_empty() && tree_leading_cc);
+        let mut handle = |tree_leading_cc: bool, segs: &[&str]| {
+            let full_leading_cc = prefix_leading_cc || (prefix.is_empty() && tree_leading_cc);
 
-        let mut full: Vec<&str> = prefix.split("::").filter(|s| !s.is_empty()).collect();
-        full.extend(segs.iter().map(String::as_str));
+            let mut full: Vec<&str> = prefix.split("::").filter(|s| !s.is_empty()).collect();
+            full.extend_from_slice(segs);
 
-        if let Some(list) = tree
-            .children()
-            .find(|c| c.kind() == SyntaxKind::USE_TREE_LIST)
-        {
-            let next_prefix = full.join("::");
-            for child in list.children().filter(|c| c.kind() == SyntaxKind::USE_TREE) {
-                self.collect_use_tree(&child, &next_prefix, full_leading_cc, is_cfg, depth + 1);
-            }
-            return;
-        }
-
-        if tree
-            .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::STAR)
-        {
-            if !full_leading_cc && full == ["super"] {
-                self.has_glob_super = true;
-                if !is_cfg {
-                    self.has_unconditional_glob_super = true;
-                }
-            } else if !full_leading_cc
-                && full
-                    .first()
-                    .is_some_and(|head| matches!(*head, "crate" | "self" | "super"))
+            if let Some(list) = tree
+                .children()
+                .find(|c| c.kind() == SyntaxKind::USE_TREE_LIST)
             {
-                let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
-                if !self.local_globs.contains(&path_vec) {
-                    self.local_globs.push(path_vec);
+                let next_prefix = full.join("::");
+                for child in list.children().filter(|c| c.kind() == SyntaxKind::USE_TREE) {
+                    self.collect_use_tree(&child, &next_prefix, full_leading_cc, is_cfg, depth + 1);
                 }
-            } else if !full_leading_cc
-                && full
-                    .first()
-                    .is_some_and(|head| !matches!(*head, "std" | "core" | "alloc"))
-            {
-                let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
-                if !self.bare_globs.contains(&path_vec) {
-                    self.bare_globs.push(path_vec);
-                }
-            } else {
-                self.has_glob_other = true;
+                return;
             }
-            return;
-        }
 
-        if full.last() == Some(&"self") {
-            full.pop();
-        }
-        let rename = extract_rename(tree);
-        let visible = rename.as_deref().or_else(|| full.last().copied());
-        if let Some(vis) = visible
-            && vis != "_"
-            && !full.is_empty()
-        {
-            self.per_name
-                .entry(vis.to_string())
-                .or_default()
-                .push(ScopeCandidate {
-                    cfg_guarded: is_cfg,
-                    binding: ScopeBinding::Use(full.join("::")),
-                });
+            if tree
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::STAR)
+            {
+                if !full_leading_cc && full == ["super"] {
+                    self.has_glob_super = true;
+                    if !is_cfg {
+                        self.has_unconditional_glob_super = true;
+                    }
+                } else if !full_leading_cc
+                    && full
+                        .first()
+                        .is_some_and(|head| matches!(*head, "crate" | "self" | "super"))
+                {
+                    let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
+                    if !self.local_globs.contains(&path_vec) {
+                        self.local_globs.push(path_vec);
+                    }
+                } else if !full_leading_cc
+                    && full
+                        .first()
+                        .is_some_and(|head| !matches!(*head, "std" | "core" | "alloc"))
+                {
+                    let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
+                    if !self.bare_globs.contains(&path_vec) {
+                        self.bare_globs.push(path_vec);
+                    }
+                } else {
+                    self.has_glob_other = true;
+                }
+                return;
+            }
+
+            if full.last() == Some(&"self") {
+                full.pop();
+            }
+            let rename = extract_rename(tree);
+            let visible = rename.as_deref().or_else(|| full.last().copied());
+            if let Some(vis) = visible
+                && vis != "_"
+                && !full.is_empty()
+            {
+                self.per_name
+                    .entry(vis.to_string())
+                    .or_default()
+                    .push(ScopeCandidate {
+                        cfg_guarded: is_cfg,
+                        binding: ScopeBinding::Use(full.join("::")),
+                    });
+            }
+        };
+
+        if let Some(path) = tree.children().find(|c| c.kind() == SyntaxKind::PATH) {
+            if with_path_segments(&path, |lc, segs| handle(lc, segs)).is_none() {
+                handle(false, &[]);
+            }
+        } else {
+            handle(false, &[]);
         }
     }
 }
@@ -557,7 +601,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         && col
             .known_bare_macro_calls
             .iter()
-            .any(|name| bindings.contains_key(name))
+            .any(|&name| bindings.contains_key(name))
     {
         col.has_opaque_item_macro = true;
     }
@@ -593,90 +637,93 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
     }
 }
 
-pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> ScopeMacroKind {
-    const KNOWN_NON_ITEM_MACROS: &[&str] = &[
-        "assert",
-        "assert_eq",
-        "assert_ne",
-        "debug_assert",
-        "debug_assert_eq",
-        "debug_assert_ne",
-        "println",
-        "eprintln",
-        "print",
-        "eprint",
-        "write",
-        "writeln",
-        "format",
-        "format_args",
-        "panic",
-        "todo",
-        "unimplemented",
-        "unreachable",
-        "dbg",
-        "vec",
-        "matches",
-        "cfg",
-        "compile_error",
-        "env",
-        "option_env",
-        "concat",
-        "stringify",
-        "include_str",
-        "include_bytes",
-        "file",
-        "line",
-        "column",
-        "module_path",
-        "pin",
-        "pin_mut",
-        "thread_local",
-        "lazy_static",
-        "proptest",
-        "assert_matches",
-    ];
-    const KNOWN_LOGGING_CRATES: &[&str] = &["tracing", "log", "slog", "defmt"];
-    const KNOWN_LOGGING_MACROS: &[&str] = &[
-        "trace",
-        "debug",
-        "info",
-        "warn",
-        "error",
-        "event",
-        "span",
-        "trace_span",
-        "debug_span",
-        "info_span",
-        "warn_span",
-        "error_span",
-        "log",
-    ];
+fn lookup_known_non_item_macro(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "assert" => "assert",
+        "assert_eq" => "assert_eq",
+        "assert_ne" => "assert_ne",
+        "debug_assert" => "debug_assert",
+        "debug_assert_eq" => "debug_assert_eq",
+        "debug_assert_ne" => "debug_assert_ne",
+        "println" => "println",
+        "eprintln" => "eprintln",
+        "print" => "print",
+        "eprint" => "eprint",
+        "write" => "write",
+        "writeln" => "writeln",
+        "format" => "format",
+        "format_args" => "format_args",
+        "panic" => "panic",
+        "todo" => "todo",
+        "unimplemented" => "unimplemented",
+        "unreachable" => "unreachable",
+        "dbg" => "dbg",
+        "vec" => "vec",
+        "matches" => "matches",
+        "cfg" => "cfg",
+        "compile_error" => "compile_error",
+        "env" => "env",
+        "option_env" => "option_env",
+        "concat" => "concat",
+        "stringify" => "stringify",
+        "include_str" => "include_str",
+        "include_bytes" => "include_bytes",
+        "file" => "file",
+        "line" => "line",
+        "column" => "column",
+        "module_path" => "module_path",
+        "pin" => "pin",
+        "pin_mut" => "pin_mut",
+        "thread_local" => "thread_local",
+        "lazy_static" => "lazy_static",
+        "proptest" => "proptest",
+        "assert_matches" => "assert_matches",
+        _ => return None,
+    })
+}
 
+fn lookup_known_logging_macro(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "trace" => "trace",
+        "debug" => "debug",
+        "info" => "info",
+        "warn" => "warn",
+        "error" => "error",
+        "event" => "event",
+        "span" => "span",
+        "trace_span" => "trace_span",
+        "debug_span" => "debug_span",
+        "info_span" => "info_span",
+        "warn_span" => "warn_span",
+        "error_span" => "error_span",
+        "log" => "log",
+        _ => return None,
+    })
+}
+
+pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> ScopeMacroKind {
     let Some(path) = mc.children().find(|c| c.kind() == SyntaxKind::PATH) else {
         return ScopeMacroKind::Opaque;
     };
-    let Some((lc, segs)) = extract_path_segments(&path) else {
-        return ScopeMacroKind::Opaque;
-    };
-    match segs.as_slice() {
+    with_path_segments(&path, |lc, segs| match segs {
         [bare] if !lc => {
-            if KNOWN_NON_ITEM_MACROS.contains(&bare.as_str())
-                || KNOWN_LOGGING_MACROS.contains(&bare.as_str())
+            if let Some(known) =
+                lookup_known_non_item_macro(bare).or_else(|| lookup_known_logging_macro(bare))
             {
-                ScopeMacroKind::KnownNonItemBare(bare.clone())
+                ScopeMacroKind::KnownNonItemBare(known)
             } else {
                 ScopeMacroKind::Opaque
             }
         }
         [root, leaf]
-            if matches!(root.as_str(), "std" | "core" | "alloc")
-                && KNOWN_NON_ITEM_MACROS.contains(&leaf.as_str()) =>
+            if matches!(*root, "std" | "core" | "alloc")
+                && lookup_known_non_item_macro(leaf).is_some() =>
         {
             ScopeMacroKind::KnownNonItemQualified
         }
         [root, leaf]
             if matches!(
-                (root.as_str(), leaf.as_str()),
+                (*root, *leaf),
                 ("lazy_static", "lazy_static")
                     | ("proptest", "proptest")
                     | ("assert_matches", "assert_matches")
@@ -692,13 +739,14 @@ pub(super) fn classify_scope_macro_call(mc: &SyntaxNode) -> ScopeMacroKind {
             ScopeMacroKind::KnownNonItemQualified
         }
         [root, leaf]
-            if KNOWN_LOGGING_CRATES.contains(&root.as_str())
-                && KNOWN_LOGGING_MACROS.contains(&leaf.as_str()) =>
+            if matches!(*root, "tracing" | "log" | "slog" | "defmt")
+                && lookup_known_logging_macro(leaf).is_some() =>
         {
             ScopeMacroKind::KnownNonItemQualified
         }
         _ => ScopeMacroKind::Opaque,
-    }
+    })
+    .unwrap_or(ScopeMacroKind::Opaque)
 }
 
 fn record_scope_macro_call(mc: &SyntaxNode, col: &mut ScopeCollector) {

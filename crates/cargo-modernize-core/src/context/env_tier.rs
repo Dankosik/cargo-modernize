@@ -2,11 +2,11 @@
 
 use super::TargetKind;
 use super::attrs::{
-    compact_attr_tokens, split_top_level_comma_once, split_top_level_commas,
-    top_level_cfg_conjuncts,
+    attr_enables_cfg_test, attr_head_tokens, compact_attr_tokens, split_top_level_comma_once,
+    split_top_level_commas, top_level_cfg_conjuncts,
 };
 use crate::inventory::CrateTier;
-use crate::syntax_adapter::{AstNode, SyntaxKind, SyntaxNode, ast, strip_raw_ident};
+use crate::syntax_adapter::{SyntaxKind, SyntaxNode, strip_raw_ident};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,48 +136,65 @@ pub(crate) fn detect_crate_root_env_tier(
     for child in root.children() {
         match child.kind() {
             SyntaxKind::ATTR => {
-                if let Some(attr) = ast::Attr::cast(child)
-                    && attr.kind().is_inner()
-                {
-                    let compact = compact_attr_tokens(attr.syntax());
-                    if compact == "#![no_std]" {
-                        unconditional_no_std = true;
-                    } else if let Some(inner) = compact
-                        .strip_prefix("#![cfg_attr(")
-                        .and_then(|s| s.strip_suffix(")]"))
-                        && let Some((cond, attr_body)) = split_top_level_comma_once(inner)
-                        && split_top_level_commas(attr_body).contains(&"no_std")
+                if let Some((true, head_tok, mut toks)) = attr_head_tokens(&child) {
+                    let head = strip_raw_ident(head_tok.text());
+                    if head == "no_std"
+                        || (head == "cfg_attr"
+                            && toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN))
                     {
-                        let (std_pred, has_not_test) = analyze_no_std_cfg_condition(cond);
-                        if has_not_test {
-                            cfg_test_extern_std = true;
+                        let compact = compact_attr_tokens(&child);
+                        if compact == "#![no_std]" {
+                            unconditional_no_std = true;
+                        } else if let Some(inner) = compact
+                            .strip_prefix("#![cfg_attr(")
+                            .and_then(|s| s.strip_suffix(")]"))
+                            && let Some((cond, attr_body)) = split_top_level_comma_once(inner)
+                            && split_top_level_commas(attr_body).contains(&"no_std")
+                        {
+                            let (std_pred, has_not_test) = analyze_no_std_cfg_condition(cond);
+                            if has_not_test {
+                                cfg_test_extern_std = true;
+                            }
+                            conditional_no_std_cfg = Some(std_pred);
                         }
-                        conditional_no_std_cfg = Some(std_pred);
                     }
                 }
             }
             SyntaxKind::EXTERN_CRATE => {
-                let name = child
+                let Some(name_tok) = child
                     .children()
                     .find(|c| c.kind() == SyntaxKind::NAME_REF)
                     .and_then(|n| n.first_token())
-                    .map(|t| strip_raw_ident(t.text()).to_string());
-                let attrs: Vec<String> = child
-                    .children()
-                    .filter(|c| c.kind() == SyntaxKind::ATTR)
-                    .map(|a| compact_attr_tokens(&a))
-                    .collect();
-                let has_cfg = attrs
-                    .iter()
-                    .any(|a| a.starts_with("#[cfg(") || a.starts_with("#[cfg_attr("));
-                let has_cfg_test = attrs.iter().any(|a| {
-                    a.strip_prefix("#[cfg(")
-                        .and_then(|s| s.strip_suffix(")]"))
-                        .is_some_and(|inner| top_level_cfg_conjuncts(inner).contains(&"test"))
-                });
-                match name.as_deref() {
-                    Some("alloc") if !has_cfg => unconditional_alloc = true,
-                    Some("std") if !has_cfg || has_cfg_test => cfg_test_extern_std = true,
+                else {
+                    continue;
+                };
+                let name = strip_raw_ident(name_tok.text());
+                if !matches!(name, "alloc" | "std") {
+                    continue;
+                }
+                let mut has_cfg = false;
+                let mut has_cfg_test = false;
+                for attr in child.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
+                    if let Some((false, head_tok, mut toks)) = attr_head_tokens(&attr)
+                        && toks.next().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN)
+                    {
+                        match strip_raw_ident(head_tok.text()) {
+                            "cfg" => {
+                                has_cfg = true;
+                                if name == "std" && !has_cfg_test && attr_enables_cfg_test(&attr) {
+                                    has_cfg_test = true;
+                                }
+                            }
+                            "cfg_attr" => {
+                                has_cfg = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                match name {
+                    "alloc" if !has_cfg => unconditional_alloc = true,
+                    "std" if !has_cfg || has_cfg_test => cfg_test_extern_std = true,
                     _ => {}
                 }
             }
