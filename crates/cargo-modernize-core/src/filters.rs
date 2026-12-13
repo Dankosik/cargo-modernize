@@ -13,19 +13,19 @@ use crate::inventory::RustMinorVersion;
 use crate::path_util::{CanonicalRoot, PathContainmentError, normalize_rel_path_unix};
 use crate::rule::{Applicability, ClippyRelation};
 use crate::scan_scope::{
-    RuleTrack, ScanScope, StaleFingerprintNotice, WorkspaceFinding, WorkspaceScanReport,
-    WorkspaceScanStats,
+    RuleTrack, ScanScope, ScannedFileRules, StaleFingerprintNotice, WorkspaceFinding,
+    WorkspaceScanReport, WorkspaceScanStats,
 };
 use crate::vcs::ResolvedDiff;
 use crate::workspace::WorkspaceModel;
 use cargo_metadata::Message;
 use cargo_metadata::diagnostic::{Diagnostic, DiagnosticLevel, DiagnosticSpan};
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::ops::Range;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 const INLINE_DIRECTIVE_MARKER: &str = "cargo-modernize:";
 const MAX_CLIPPY_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -855,14 +855,38 @@ impl<'a> PostScanPipeline<'a> {
             inline_keep_hit_flags.insert(rel_path.as_str(), vec![false; fk.entries.len()]);
         }
 
+        let keep_index =
+            (!all_keep_rules.is_empty()).then(|| build_keep_rule_index(all_keep_rules));
+
         let mut after_keep = Vec::with_capacity(after_clippy.len());
         for f in after_clippy {
             let mut suppressed = false;
 
-            for (k_idx, k) in all_keep_rules.iter().enumerate() {
-                if config_keep_matches_finding(k, &f, true) {
-                    config_keep_hit_counts[k_idx] += 1;
-                    suppressed = true;
+            if let Some(ref index) = keep_index {
+                if let Some(bucket) = index.get(f.rule_id.as_str()) {
+                    match_keep_bucket(
+                        bucket,
+                        all_keep_rules,
+                        &f,
+                        &mut config_keep_hit_counts,
+                        &mut suppressed,
+                    );
+                }
+                for (alias_pos, alias) in f.rule_aliases.iter().enumerate() {
+                    if alias == &f.rule_id
+                        || f.rule_aliases[..alias_pos].iter().any(|prev| prev == alias)
+                    {
+                        continue;
+                    }
+                    if let Some(bucket) = index.get(alias.as_str()) {
+                        match_keep_bucket(
+                            bucket,
+                            all_keep_rules,
+                            &f,
+                            &mut config_keep_hit_counts,
+                            &mut suppressed,
+                        );
+                    }
                 }
             }
 
@@ -905,7 +929,7 @@ impl<'a> PostScanPipeline<'a> {
         &self,
         outcome: &KeepSuppressionOutcome<'_>,
         inline_keeps_by_file: &BTreeMap<String, FileInlineKeeps>,
-        scanned_file_rules: &BTreeSet<(String, String)>,
+        scanned_file_rules: &ScannedFileRules,
         warnings: &mut Vec<String>,
         stats: &mut WorkspaceScanStats,
     ) {
@@ -921,6 +945,16 @@ impl<'a> PostScanPipeline<'a> {
         let ws_base = canon_ws
             .as_ref()
             .map_or(self.ws.workspace_root.as_path(), CanonicalRoot::as_path);
+        let keep_scan_env = KeepScanCheckEnv {
+            canon_ws: canon_ws.as_ref(),
+            ws_base,
+            scope: self.scope,
+            has_since_filter: self.opts.since_filter.is_some(),
+            scanned_file_rules,
+        };
+        let mut exact_rel_cache: FxHashMap<(&Path, &str), Option<String>> = FxHashMap::default();
+        let mut cfg_rel_cache: FxHashMap<&Path, String> = FxHashMap::default();
+        let mut after_keep_by_rule: Option<FxHashMap<&str, Vec<usize>>> = None;
 
         for (k_idx, k) in outcome.all_keep_rules.iter().enumerate() {
             if outcome.config_keep_hit_counts[k_idx] > 0 {
@@ -930,28 +964,32 @@ impl<'a> PostScanPipeline<'a> {
                 continue;
             };
 
-            if !was_keep_target_scanned(
-                k,
-                canonical_rule_id,
-                ws_base,
-                self.scope,
-                self.opts.since_filter.is_some(),
-                scanned_file_rules,
-            ) {
+            if !was_keep_target_scanned(k, canonical_rule_id, &keep_scan_env, &mut exact_rel_cache)
+            {
                 continue;
             }
 
-            let cfg_rel = to_ws_rel_display(canon_ws.as_ref(), ws_base, &k.config_file);
+            let cfg_rel = cfg_rel_cache
+                .entry(k.config_file.as_path())
+                .or_insert_with(|| to_ws_rel_display(canon_ws.as_ref(), ws_base, &k.config_file))
+                .clone();
 
             if let Some(ref old_fp) = k.fingerprint {
-                let candidates: Vec<&WorkspaceFinding> = outcome
-                    .after_keep
-                    .iter()
-                    .filter(|f| {
-                        self.opts.since_filter.is_none_or(|min_s| f.since >= min_s)
-                            && config_keep_matches_finding(k, f, false)
+                let by_rule = after_keep_by_rule
+                    .get_or_insert_with(|| build_after_keep_rule_index(&outcome.after_keep));
+                let candidates: Vec<&WorkspaceFinding> = by_rule
+                    .get(k.rule_id.trim())
+                    .map(|indices| {
+                        indices
+                            .iter()
+                            .filter_map(|&f_idx| outcome.after_keep.get(f_idx))
+                            .filter(|f| {
+                                self.opts.since_filter.is_none_or(|min_s| f.since >= min_s)
+                                    && config_keep_matches_finding_after_rule(k, f, false)
+                            })
+                            .collect()
                     })
-                    .collect();
+                    .unwrap_or_default();
                 if candidates.len() == 1 {
                     let target = candidates[0];
                     let scope_suffix = k
@@ -1019,7 +1057,7 @@ impl<'a> PostScanPipeline<'a> {
                 let any_scanned = entry.rule_selectors.iter().any(|sel| {
                     canonical_rule_map.get(sel.as_str()).is_some_and(|&cid| {
                         self.rule_included_in_since_audit(cid)
-                            && scanned_file_rules.contains(&(rel_path.clone(), cid.to_string()))
+                            && scanned_file_rules.contains_file_rule(rel_path, cid)
                     })
                 });
                 if any_scanned {
@@ -1060,14 +1098,88 @@ impl<'a> PostScanPipeline<'a> {
     }
 }
 
-fn config_keep_matches_finding(
+#[derive(Default)]
+struct RuleKeepBucket {
+    exact_by_disk_path: FxHashMap<PathBuf, Vec<usize>>,
+    fallback: Vec<usize>,
+}
+
+fn build_keep_rule_index<'k>(
+    all_keep_rules: &[&'k ResolvedKeepRule],
+) -> FxHashMap<&'k str, RuleKeepBucket> {
+    let mut index: FxHashMap<&'k str, RuleKeepBucket> = FxHashMap::default();
+    for (k_idx, k) in all_keep_rules.iter().enumerate() {
+        let bucket = index.entry(k.rule_id.trim()).or_default();
+        if let Some(exact_path) = k.exact_disk_path_key() {
+            bucket
+                .exact_by_disk_path
+                .entry(exact_path)
+                .or_default()
+                .push(k_idx);
+        } else {
+            bucket.fallback.push(k_idx);
+        }
+    }
+    index
+}
+
+fn match_keep_bucket(
+    bucket: &RuleKeepBucket,
+    all_keep_rules: &[&ResolvedKeepRule],
+    f: &WorkspaceFinding,
+    config_keep_hit_counts: &mut [usize],
+    suppressed: &mut bool,
+) {
+    let can_use_exact_index = f
+        .disk_path
+        .to_str()
+        .is_some_and(|s| cfg!(windows) || !s.contains('\\'));
+    if can_use_exact_index {
+        if let Some(exact_indices) = bucket.exact_by_disk_path.get(&f.disk_path) {
+            for &k_idx in exact_indices {
+                if config_keep_matches_finding_after_rule(all_keep_rules[k_idx], f, true) {
+                    config_keep_hit_counts[k_idx] += 1;
+                    *suppressed = true;
+                }
+            }
+        }
+    } else {
+        for exact_indices in bucket.exact_by_disk_path.values() {
+            for &k_idx in exact_indices {
+                if config_keep_matches_finding_after_rule(all_keep_rules[k_idx], f, true) {
+                    config_keep_hit_counts[k_idx] += 1;
+                    *suppressed = true;
+                }
+            }
+        }
+    }
+    for &k_idx in &bucket.fallback {
+        if config_keep_matches_finding_after_rule(all_keep_rules[k_idx], f, true) {
+            config_keep_hit_counts[k_idx] += 1;
+            *suppressed = true;
+        }
+    }
+}
+
+fn build_after_keep_rule_index(after_keep: &[WorkspaceFinding]) -> FxHashMap<&str, Vec<usize>> {
+    let mut index: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for (f_idx, f) in after_keep.iter().enumerate() {
+        index.entry(f.rule_id.as_str()).or_default().push(f_idx);
+        for (alias_pos, alias) in f.rule_aliases.iter().enumerate() {
+            if alias == &f.rule_id || f.rule_aliases[..alias_pos].iter().any(|prev| prev == alias) {
+                continue;
+            }
+            index.entry(alias.as_str()).or_default().push(f_idx);
+        }
+    }
+    index
+}
+
+fn config_keep_matches_finding_after_rule(
     k: &ResolvedKeepRule,
     f: &WorkspaceFinding,
     require_fingerprint: bool,
 ) -> bool {
-    if !rule_name_matches(&k.rule_id, &f.rule_id, &f.rule_aliases) {
-        return false;
-    }
     if !k.matches_disk_path(&f.disk_path) {
         return false;
     }
@@ -1089,6 +1201,16 @@ fn config_keep_matches_finding(
         return f.fingerprint.matches_prefix(fp);
     }
     true
+}
+
+#[cfg(test)]
+fn config_keep_matches_finding(
+    k: &ResolvedKeepRule,
+    f: &WorkspaceFinding,
+    require_fingerprint: bool,
+) -> bool {
+    rule_name_matches(&k.rule_id, &f.rule_id, &f.rule_aliases)
+        && config_keep_matches_finding_after_rule(k, f, require_fingerprint)
 }
 
 fn rule_name_matches(selector: &str, rule_id: &str, aliases: &[String]) -> bool {
@@ -1142,27 +1264,42 @@ fn build_rule_since_bounds_lookup(
     map
 }
 
-fn was_keep_target_scanned(
-    k: &ResolvedKeepRule,
-    canonical_rule_id: &str,
-    ws_canon: &Path,
-    scope: &ScanScope,
+struct KeepScanCheckEnv<'a> {
+    canon_ws: Option<&'a CanonicalRoot>,
+    ws_base: &'a Path,
+    scope: &'a ScanScope,
     has_since_filter: bool,
-    scanned_file_rules: &BTreeSet<(String, String)>,
+    scanned_file_rules: &'a ScannedFileRules,
+}
+
+fn was_keep_target_scanned<'k>(
+    k: &'k ResolvedKeepRule,
+    canonical_rule_id: &str,
+    env: &KeepScanCheckEnv<'_>,
+    exact_rel_cache: &mut FxHashMap<(&'k Path, &'k str), Option<String>>,
 ) -> bool {
     if !k.is_glob() {
-        let Some(exact_ws_rel) = k.exact_workspace_rel_path(ws_canon) else {
+        let exact_ws_rel = exact_rel_cache
+            .entry((k.base_dir.as_path(), k.norm_rel_path_pattern()))
+            .or_insert_with(|| {
+                env.canon_ws
+                    .and_then(|root| k.exact_workspace_rel_path_in(root))
+            });
+        let Some(exact_ws_rel) = exact_ws_rel.as_deref() else {
             return false;
         };
-        return scanned_file_rules.contains(&(exact_ws_rel, canonical_rule_id.to_string()));
+        return env
+            .scanned_file_rules
+            .contains_file_rule(exact_ws_rel, canonical_rule_id);
     }
 
-    if scope.is_narrowed() || has_since_filter {
+    if env.scope.is_narrowed() || env.has_since_filter {
         return false;
     }
-    scanned_file_rules
-        .iter()
-        .any(|(rel, cid)| cid == canonical_rule_id && k.matches_disk_path(&ws_canon.join(rel)))
+    env.scanned_file_rules
+        .any_file_with_rule(canonical_rule_id, |rel| {
+            k.matches_disk_path(&env.ws_base.join(rel))
+        })
 }
 
 fn to_ws_rel_display(canon_root: Option<&CanonicalRoot>, ws_base: &Path, path: &Path) -> String {
@@ -1280,6 +1417,429 @@ let bad = 1; // cargo-modernize: keep missing-reason-rule
         assert!(
             idx.diags.is_empty(),
             "escaping symlink span must not be indexed under workspace root"
+        );
+    }
+
+    #[test]
+    fn indexed_apply_keeps_matches_linear_scan_on_overlapping_exact_glob_alias_and_fingerprint_keeps()
+     {
+        use crate::config::{CONFIG_FILE_NAME, ConfigLayer};
+        use crate::context::{SemverPosition, TargetKind};
+        use crate::engine::FindingOrigin;
+        use crate::fingerprint::FingerprintV1;
+        use crate::rule::{BehaviorSpec, Confidence, RuleDefault, RuleStatus, SemverImpact};
+        use crate::scan_scope::{RuleSlotTable, ScannedFileRules};
+        use crate::syntax_adapter::{LineCol, RustEdition};
+        use crate::workspace::{DiscoveryOptions, WorkspaceModel};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let ws_dir = tmp.path().join("ws");
+        let app_dir = ws_dir.join("crates/app");
+        fs::create_dir_all(app_dir.join("src")).expect("mkdir app/src");
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/app\"]\nresolver = \"2\"\n",
+        )
+        .expect("write ws Cargo.toml");
+        fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.91\"\n",
+        )
+        .expect("write app Cargo.toml");
+        fs::write(app_dir.join("src/lib.rs"), "pub fn placeholder() {}\n").expect("write lib.rs");
+        fs::write(app_dir.join("src/other.rs"), "pub fn other() {}\n").expect("write other.rs");
+
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover ws");
+        let ws_root = ws.workspace_root.clone();
+        let pkg_dir = ws.packages[0].pkg_dir.clone();
+        let lib_disk = pkg_dir.join("src/lib.rs");
+        let other_disk = pkg_dir.join("src/other.rs");
+
+        let mk_finding = |disk_path: PathBuf,
+                          rel_path: &str,
+                          pkg_rel_path: &str,
+                          rule_id: &str,
+                          rule_aliases: Vec<String>,
+                          scope_chain: &str,
+                          matched_text: &str,
+                          ordinal: u32,
+                          line: usize| {
+            let fp = FingerprintV1::compute(
+                rule_id,
+                "app",
+                pkg_rel_path,
+                scope_chain,
+                matched_text,
+                ordinal,
+            );
+            WorkspaceFinding {
+                track: RuleTrack::Ast,
+                fingerprint: fp,
+                rule_id: rule_id.to_string(),
+                rule_aliases,
+                since: RustMinorVersion::new(1, 80),
+                confidence: Confidence::Exact,
+                status: RuleStatus::Stable,
+                default: RuleDefault::On,
+                message: "msg".to_string(),
+                keep_when: None,
+                check_condition: None,
+                verified_by: None,
+                behavior: BehaviorSpec::None,
+                semver: SemverImpact::None,
+                semver_position: SemverPosition::InternalItem,
+                cfg_guarded: false,
+                origin: FindingOrigin::Ast,
+                applicability: Some(Applicability::MachineApplicable),
+                suggested_replacement: None,
+                package_id: Some("app".to_string()),
+                package_name: "app".to_string(),
+                manifest_path: pkg_dir.join("Cargo.toml"),
+                target_name: Some("app".to_string()),
+                target_kind: Some(TargetKind::Lib),
+                target_src_path: Some(lib_disk.clone()),
+                target_edition: Some(RustEdition::Edition2024),
+                disk_path,
+                rel_path: rel_path.to_string(),
+                pkg_rel_path: pkg_rel_path.to_string(),
+                byte_range: 0..matched_text.len(),
+                start: LineCol {
+                    byte_offset: 0,
+                    line,
+                    column: 1,
+                },
+                end: LineCol {
+                    byte_offset: matched_text.len(),
+                    line,
+                    column: matched_text.len() + 1,
+                },
+                matched_text: matched_text.to_string(),
+                context_lines: vec![(line, matched_text.to_string())],
+                scope_chain: scope_chain.to_string(),
+                structural_sketch: matched_text.to_string(),
+                clippy_lints: Vec::new(),
+                allowed_clippy_lints: BTreeSet::new(),
+                enclosing_anchor_lines: vec![line],
+                msrv_reliable: true,
+            }
+        };
+
+        let f_dur_overlap = mk_finding(
+            lib_disk.clone(),
+            "crates/app/src/lib.rs",
+            "src/lib.rs",
+            "duration-units",
+            vec![
+                "duration-coarser-unit".to_string(),
+                "duration-coarser-unit".to_string(),
+            ],
+            "fn_a",
+            "Duration::from_secs(120)",
+            0,
+            10,
+        );
+        let f_bool_fp = mk_finding(
+            lib_disk.clone(),
+            "crates/app/src/lib.rs",
+            "src/lib.rs",
+            "bool-ok-or",
+            Vec::new(),
+            "Window::scan",
+            "if b { Ok(()) } else { Err(1) }",
+            0,
+            20,
+        );
+        let f_bool_visible = mk_finding(
+            lib_disk.clone(),
+            "crates/app/src/lib.rs",
+            "src/lib.rs",
+            "bool-ok-or",
+            Vec::new(),
+            "Window::other",
+            "if c { Ok(()) } else { Err(2) }",
+            1,
+            30,
+        );
+        let f_opt_contains = mk_finding(
+            other_disk.clone(),
+            "crates/app/src/other.rs",
+            "src/other.rs",
+            "option-is-some-and",
+            Vec::new(),
+            "check",
+            "opt.map_or(false, |KEEP_ME| KEEP_ME > 1)",
+            0,
+            40,
+        );
+        let f_stale_alias = mk_finding(
+            other_disk.clone(),
+            "crates/app/src/other.rs",
+            "src/other.rs",
+            "duration-units",
+            vec!["duration-coarser-unit".to_string()],
+            "stale_fn",
+            "Duration::from_secs(600)",
+            0,
+            50,
+        );
+        #[cfg(unix)]
+        let f_backslash_name = mk_finding(
+            pkg_dir.join(r"src/weird\file.rs"),
+            "crates/app/src/weird/file.rs",
+            "src/weird/file.rs",
+            "option-is-none-or",
+            Vec::new(),
+            "weird_fn",
+            "opt.map_or(true, |x| x > 1)",
+            0,
+            60,
+        );
+
+        let mut findings = vec![
+            f_dur_overlap,
+            f_bool_fp.clone(),
+            f_bool_visible,
+            f_opt_contains,
+            f_stale_alias,
+        ];
+        #[cfg(unix)]
+        findings.push(f_backslash_name);
+
+        let ws_cfg_toml = format!(
+            r#"[keep."crates/app/src/lib.rs"]
+duration-units = "ws exact overlap"
+[keep."crates/app/src/lib*.rs"]
+duration-units = "glob overlap"
+[[keep-entry]]
+rule = "bool-ok-or"
+path = "crates/app/src/lib.rs"
+fingerprint = "{fp}"
+reason = "exact fingerprint match"
+[[keep-entry]]
+rule = "bool-ok-or"
+path = "crates/app/src/lib.rs"
+scope = "Window::scan"
+reason = "overlapping scope match"
+[[keep-entry]]
+rule = "option-is-some-and"
+path = "crates/app/src/other.rs"
+contains = "KEEP_ME"
+reason = "contains match"
+[[keep-entry]]
+rule = "duration-coarser-unit"
+path = "crates/app/src/other.rs"
+scope = "stale_fn"
+fingerprint = "deadbeef0123"
+reason = "stale alias fingerprint"
+[[keep-entry]]
+rule = "option-is-none-or"
+path = "crates/app/src/weird/file.rs"
+reason = "unix backslash filename fallback"
+[[keep-entry]]
+rule = "bool-ok-or"
+path = "crates/app/src/other.rs"
+reason = "unused keep"
+"#,
+            fp = f_bool_fp.fingerprint.short_hex(),
+        );
+        let pkg_cfg_toml = r#"[keep."src/lib.rs"]
+duration-coarser-unit = "pkg alias overlap"
+"#;
+
+        let ws_layer = ConfigLayer::from_toml_str(
+            &ws_cfg_toml,
+            &ws_root.join(CONFIG_FILE_NAME),
+            &ws_root,
+            "0.3.6",
+        )
+        .expect("parse ws layer");
+        let pkg_layer = ConfigLayer::from_toml_str(
+            pkg_cfg_toml,
+            &pkg_dir.join(CONFIG_FILE_NAME),
+            &pkg_dir,
+            "0.3.6",
+        )
+        .expect("parse pkg layer");
+        let mut package_layers = BTreeMap::new();
+        package_layers.insert(pkg_dir.clone(), pkg_layer);
+        let config = EffectiveConfig {
+            workspace_layer: Some(ws_layer),
+            package_layers,
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: false,
+        };
+
+        let all_keep_rules = config.all_keep_rules();
+        let mut expected_hit_counts = vec![0usize; all_keep_rules.len()];
+        let mut expected_after = Vec::new();
+        let mut expected_suppressed = 0usize;
+        for f in &findings {
+            let mut matched = false;
+            for (k_idx, k) in all_keep_rules.iter().enumerate() {
+                if config_keep_matches_finding(k, f, true) {
+                    expected_hit_counts[k_idx] += 1;
+                    matched = true;
+                }
+            }
+            if matched {
+                expected_suppressed += 1;
+            } else {
+                expected_after.push(f.fingerprint.as_str().to_string());
+            }
+        }
+
+        let catalog = CatalogBundle::builtin().expect("builtin catalog");
+        let scope = ScanScope::all();
+        let pipeline = PostScanPipeline {
+            ws: &ws,
+            catalog,
+            scope: &scope,
+            opts: PostScanFilterOptions::default(),
+            rule_since_bounds: None,
+        };
+        let inline_keeps = BTreeMap::new();
+        let mut stats = WorkspaceScanStats::default();
+        let outcome = pipeline.apply_keeps(findings, &all_keep_rules, &inline_keeps, &mut stats);
+
+        let actual_after: Vec<String> = outcome
+            .after_keep
+            .iter()
+            .map(|f| f.fingerprint.as_str().to_string())
+            .collect();
+        assert_eq!(actual_after, expected_after);
+        assert_eq!(outcome.config_keep_hit_counts, expected_hit_counts);
+        assert_eq!(stats.suppressed_by_keep, expected_suppressed);
+
+        let slots = Arc::new(RuleSlotTable::from_catalog(catalog));
+        let mut scanned = ScannedFileRules::with_slots(slots);
+        scanned.insert("crates/app/src/lib.rs", "duration-units");
+        scanned.insert("crates/app/src/lib.rs", "bool-ok-or");
+        scanned.insert("crates/app/src/other.rs", "duration-units");
+        scanned.insert("crates/app/src/other.rs", "bool-ok-or");
+
+        let mut warnings = Vec::new();
+        pipeline.audit_stale_and_unused_keeps(
+            &outcome,
+            &inline_keeps,
+            &scanned,
+            &mut warnings,
+            &mut stats,
+        );
+        assert_eq!(
+            stats.stale_fingerprint_count, 1,
+            "alias-addressed stale fingerprint must still be detected: {warnings:?}"
+        );
+        assert_eq!(stats.stale_fingerprints[0].rule_id, "duration-units");
+        assert_eq!(stats.stale_fingerprints[0].old_fingerprint, "deadbeef0123");
+        assert_eq!(
+            stats.unused_keep_count, 1,
+            "expected exactly 1 unused keep, got: {:?}",
+            stats.unused_keeps
+        );
+        assert!(stats.unused_keeps[0].contains("crates/app/src/other.rs bool-ok-or"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_stale_and_unused_keeps_hoisted_canonical_root_rejects_escaping_symlink() {
+        use crate::config::CONFIG_FILE_NAME;
+        use crate::scan_scope::scan_workspace;
+        use crate::workspace::{DiscoveryOptions, WorkspaceModel};
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws_dir = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir ws/src");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"escape-keep\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        )
+        .expect("write Cargo.toml");
+        fs::write(ws_dir.join("src/lib.rs"), "pub fn clean() {}\n").expect("write lib.rs");
+
+        let secret = outside.join("secret.rs");
+        fs::write(&secret, "pub fn secret() {}\n").expect("write secret");
+        symlink(&secret, ws_dir.join("src/escape.rs")).expect("symlink escape");
+
+        fs::write(
+            ws_dir.join(CONFIG_FILE_NAME),
+            r#"[keep."src/escape.rs"]
+bool-ok-or = "escaping symlink must fail closed"
+[keep."src/lib.rs"]
+bool-ok-or = "first unused keep on lib.rs"
+option-is-some-and = "second unused keep on lib.rs"
+"#,
+        )
+        .expect("write config");
+
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover ws");
+        let catalog = CatalogBundle::builtin().expect("builtin catalog");
+        let config = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[],
+            "0.3.6",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("load config");
+
+        let mut report = scan_workspace(&ws, catalog, &config, &ScanScope::all()).expect("scan");
+        apply_post_scan_filters(
+            &mut report,
+            &ws,
+            catalog,
+            &config,
+            &ScanScope::all(),
+            PostScanFilterOptions::default(),
+        );
+
+        assert_eq!(
+            report.stats.unused_keep_count, 2,
+            "only the two valid inside keeps on src/lib.rs should be audited as unused: {:?}",
+            report.stats.unused_keeps
+        );
+        assert!(
+            report
+                .stats
+                .unused_keeps
+                .iter()
+                .all(|entry| !entry.contains("escape.rs") && !entry.contains("outside")),
+            "escaping symlink target must never be reported as scanned/unused: {:?}",
+            report.stats.unused_keeps
+        );
+        assert!(
+            report
+                .stats
+                .unused_keeps
+                .iter()
+                .any(|entry| entry.contains("src/lib.rs bool-ok-or"))
+        );
+        assert!(
+            report
+                .stats
+                .unused_keeps
+                .iter()
+                .any(|entry| entry.contains("src/lib.rs option-is-some-and"))
         );
     }
 }

@@ -34,13 +34,217 @@ use crate::rule::{
 use crate::scope_cache::WorkspaceScopeCache;
 use crate::syntax_adapter::{LineCol, RustEdition};
 use crate::workspace::{PackageModel, VersionBasis, WorkspaceModel};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+const INLINE_BITSET_WORDS: usize = 4;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RuleSlotTable {
+    id_to_slot: FxHashMap<String, usize>,
+}
+
+impl RuleSlotTable {
+    pub(crate) fn from_catalog(catalog: &CatalogBundle) -> Self {
+        let cap = catalog.ast_rules.len() + catalog.manifest_rules.len() + catalog.text_rules.len();
+        let mut id_to_slot = FxHashMap::with_capacity_and_hasher(cap, Default::default());
+        for r in &catalog.ast_rules {
+            let next = id_to_slot.len();
+            id_to_slot.entry(r.meta.id.clone()).or_insert(next);
+        }
+        for mr in &catalog.manifest_rules {
+            let next = id_to_slot.len();
+            id_to_slot.entry(mr.id.clone()).or_insert(next);
+        }
+        for tr in &catalog.text_rules {
+            let next = id_to_slot.len();
+            id_to_slot.entry(tr.spec.id.clone()).or_insert(next);
+        }
+        Self { id_to_slot }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_rule_ids<'a>(rule_ids: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut id_to_slot = FxHashMap::default();
+        for id in rule_ids {
+            let next = id_to_slot.len();
+            id_to_slot.entry(id.to_owned()).or_insert(next);
+        }
+        Self { id_to_slot }
+    }
+
+    #[must_use]
+    pub(crate) fn slot(&self, rule_id: &str) -> Option<usize> {
+        self.id_to_slot.get(rule_id).copied()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RuleBitset {
+    words: [u64; INLINE_BITSET_WORDS],
+    extra_words: Vec<u64>,
+    overflow: Option<Box<FxHashSet<String>>>,
+}
+
+impl RuleBitset {
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+            && self.extra_words.iter().all(|&w| w == 0)
+            && self.overflow.as_deref().is_none_or(FxHashSet::is_empty)
+    }
+
+    pub(crate) fn set_slot(&mut self, slot: usize) {
+        let word_idx = slot / 64;
+        let mask = 1u64 << (slot % 64);
+        if let Some(word) = self.words.get_mut(word_idx) {
+            *word |= mask;
+            return;
+        }
+        if let Some(extra_idx) = word_idx.checked_sub(INLINE_BITSET_WORDS) {
+            if self.extra_words.len() <= extra_idx {
+                self.extra_words.resize(extra_idx + 1, 0);
+            }
+            if let Some(word) = self.extra_words.get_mut(extra_idx) {
+                *word |= mask;
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn contains_slot(&self, slot: usize) -> bool {
+        let word_idx = slot / 64;
+        let mask = 1u64 << (slot % 64);
+        if let Some(&word) = self.words.get(word_idx) {
+            return (word & mask) != 0;
+        }
+        word_idx
+            .checked_sub(INLINE_BITSET_WORDS)
+            .and_then(|extra_idx| self.extra_words.get(extra_idx))
+            .is_some_and(|&word| (word & mask) != 0)
+    }
+
+    pub(crate) fn insert_overflow(&mut self, rule_id: &str) {
+        let set = self.overflow.get_or_insert_with(Default::default);
+        if !set.contains(rule_id) {
+            set.insert(rule_id.to_owned());
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn contains_overflow(&self, rule_id: &str) -> bool {
+        self.overflow
+            .as_deref()
+            .is_some_and(|set| set.contains(rule_id))
+    }
+
+    pub(crate) fn insert_slot_or_overflow(&mut self, slot: Option<usize>, rule_id: &str) {
+        match slot {
+            Some(s) => self.set_slot(s),
+            None => self.insert_overflow(rule_id),
+        }
+    }
+
+    pub(crate) fn insert_rule(&mut self, rule_id: &str, slots: &RuleSlotTable) {
+        self.insert_slot_or_overflow(slots.slot(rule_id), rule_id);
+    }
+
+    pub(crate) fn union_with(&mut self, other: Self) {
+        for (dst, src) in self.words.iter_mut().zip(other.words) {
+            *dst |= src;
+        }
+        if !other.extra_words.is_empty() {
+            if self.extra_words.len() < other.extra_words.len() {
+                self.extra_words.resize(other.extra_words.len(), 0);
+            }
+            for (dst, src) in self.extra_words.iter_mut().zip(other.extra_words) {
+                *dst |= src;
+            }
+        }
+        if let Some(other_overflow) = other.overflow {
+            match self.overflow.as_mut() {
+                Some(dst_overflow) => {
+                    dst_overflow.extend(*other_overflow);
+                }
+                None => {
+                    self.overflow = Some(other_overflow);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScannedFileRules {
+    slots: Arc<RuleSlotTable>,
+    by_file: FxHashMap<String, RuleBitset>,
+}
+
+impl ScannedFileRules {
+    pub(crate) fn with_slots(slots: Arc<RuleSlotTable>) -> Self {
+        Self {
+            slots,
+            by_file: FxHashMap::default(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn slots(&self) -> &RuleSlotTable {
+        &self.slots
+    }
+
+    pub(crate) fn merge_file_bitset(&mut self, rel_path: String, bitset: RuleBitset) {
+        if bitset.is_empty() {
+            return;
+        }
+        match self.by_file.entry(rel_path) {
+            Entry::Occupied(mut occ) => occ.get_mut().union_with(bitset),
+            Entry::Vacant(vac) => {
+                vac.insert(bitset);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert(&mut self, rel_path: impl Into<String>, rule_id: &str) {
+        let mut bitset = RuleBitset::default();
+        bitset.insert_rule(rule_id, &self.slots);
+        self.merge_file_bitset(rel_path.into(), bitset);
+    }
+
+    #[must_use]
+    pub(crate) fn contains_file_rule(&self, rel_path: &str, rule_id: &str) -> bool {
+        let Some(bits) = self.by_file.get(rel_path) else {
+            return false;
+        };
+        match self.slots.slot(rule_id) {
+            Some(slot) => bits.contains_slot(slot),
+            None => bits.contains_overflow(rule_id),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn any_file_with_rule(
+        &self,
+        rule_id: &str,
+        mut predicate: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let slot = self.slots.slot(rule_id);
+        self.by_file.iter().any(|(rel, bits)| {
+            let has_rule = match slot {
+                Some(s) => bits.contains_slot(s),
+                None => bits.contains_overflow(rule_id),
+            };
+            has_rule && predicate(rel.as_str())
+        })
+    }
+}
 
 /// Scope of packages and paths to scan.
 #[derive(Debug, Clone, Default)]
@@ -213,7 +417,7 @@ pub struct WorkspaceScanReport {
     pub findings: Vec<WorkspaceFinding>,
     pub stats: WorkspaceScanStats,
     /// Set of `(rel_path, canonical_rule_id)` pairs actually scanned in this run.
-    pub(crate) scanned_file_rules: BTreeSet<(String, String)>,
+    pub(crate) scanned_file_rules: ScannedFileRules,
     /// Extracted inline `// cargo-modernize: keep` directives per scanned file.
     pub(crate) inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
     /// Canonical disk path -> all attached package manifest paths (for `--fix --verify` across `#[path]` consumers).
@@ -301,15 +505,20 @@ pub fn scan_workspace(
             warnings,
             findings: Vec::new(),
             stats,
-            scanned_file_rules: BTreeSet::new(),
+            scanned_file_rules: ScannedFileRules::default(),
             inline_keeps_by_file: BTreeMap::new(),
             file_manifests: BTreeMap::new(),
         });
     }
 
-    let mut shared_pool = LazyWorkerPool::new();
+    let use_discovery_pool = !is_restricted && !active_packages.is_empty();
+    let mut shared_pool = if use_discovery_pool {
+        LazyWorkerPool::with_init_floor(usize::MAX)
+    } else {
+        LazyWorkerPool::new()
+    };
 
-    let plan = plan_workspace_files(
+    let mut plan = plan_workspace_files(
         ws,
         &canon_ws_root,
         PlanScope {
@@ -319,30 +528,34 @@ pub fn scan_workspace(
         config,
         &catalog.text_rules,
         &mut stats,
-        (!is_restricted && !active_packages.is_empty()).then_some(&mut shared_pool),
+        use_discovery_pool.then_some(&mut shared_pool),
     );
-    warnings.extend(plan.warnings);
+    shared_pool.clear_init_floor();
+    warnings.extend(std::mem::take(&mut plan.warnings));
 
     let scope_cache = build_scope_cache(
-        &plan.all_known_mod_files,
-        &plan.precomputed_scopes,
-        plan.parent_attachments,
+        std::mem::take(&mut plan.all_known_mod_files),
+        std::mem::take(&mut plan.precomputed_scopes),
+        std::mem::take(&mut plan.parent_attachments),
     );
 
-    let pool_work_hint = plan.rust_files.len().max(plan.text_files.len());
+    let rule_slots = Arc::new(RuleSlotTable::from_catalog(catalog));
+    let rust_files = std::mem::take(&mut plan.rust_files);
+    let pool_work_hint = rust_files.len().max(plan.text_files.len());
     let ast_outcomes = run_parallel_rust_scans(
-        plan.rust_files,
-        &catalog.ast_rules,
-        &catalog.text_rules,
+        rust_files,
+        catalog,
         config,
         &scope_cache,
+        &rule_slots,
         &mut shared_pool,
         pool_work_hint,
     )?;
+    drop(scope_cache);
 
     let mut acc = ScanAccumulator {
         stats,
-        scanned_file_rules: BTreeSet::new(),
+        scanned_file_rules: ScannedFileRules::with_slots(Arc::clone(&rule_slots)),
         inline_keeps_by_file: BTreeMap::new(),
         findings: Vec::new(),
     };
@@ -415,7 +628,8 @@ pub fn scan_workspace(
         files.dedup();
     }
 
-    for mf_task in &plan.manifest_files {
+    let manifest_files = std::mem::take(&mut plan.manifest_files);
+    for mf_task in &manifest_files {
         run_manifest_file_scan(
             mf_task,
             ws,
@@ -426,12 +640,16 @@ pub fn scan_workspace(
             &mut warnings,
         );
     }
+    drop(manifest_files);
+    drop(crate_root_unconditional_lints);
 
-    if !catalog.text_rules.is_empty() && !plan.text_files.is_empty() {
+    let text_files = std::mem::take(&mut plan.text_files);
+    if !catalog.text_rules.is_empty() && !text_files.is_empty() {
         let text_outcomes = run_parallel_text_scans(
-            &plan.text_files,
+            &text_files,
             &catalog.text_rules,
             config,
+            &rule_slots,
             &mut shared_pool,
         )?;
         for outcome in text_outcomes {
@@ -467,6 +685,8 @@ pub fn scan_workspace(
             }
         }
     }
+    drop(text_files);
+    drop(shared_pool);
 
     acc.findings.sort_by(|a, b| {
         a.rel_path
@@ -642,8 +862,8 @@ pub(crate) fn attach_single_file_in_workspace(
                     source_label: "workspace".to_string(),
                 });
             let scope_cache = build_scope_cache(
-                &plan.all_known_mod_files,
-                &plan.precomputed_scopes,
+                plan.all_known_mod_files,
+                plan.precomputed_scopes,
                 plan.parent_attachments,
             );
             return SingleFileAttachment::RustModule {
@@ -821,6 +1041,210 @@ mod tests {
         assert!(
             matches!(err, ModernizeError::PathContainment { .. }),
             "expected PathContainment error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn scanned_file_rules_handles_inline_extra_words_overflow_and_multi_track_merges() {
+        let rule_ids: Vec<String> = (0..300).map(|i| format!("rule-{i:03}")).collect();
+        let table = Arc::new(RuleSlotTable::from_rule_ids(
+            rule_ids.iter().map(String::as_str),
+        ));
+        let mut scanned = ScannedFileRules::with_slots(Arc::clone(&table));
+
+        let mut track_a = RuleBitset::default();
+        track_a.insert_rule("rule-000", &table);
+        track_a.insert_rule("rule-063", &table);
+        track_a.insert_rule("rule-255", &table);
+        track_a.insert_rule("custom-overflow-a", &table);
+
+        let mut track_b = RuleBitset::default();
+        track_b.insert_rule("rule-064", &table);
+        track_b.insert_rule("rule-256", &table);
+        track_b.insert_rule("rule-299", &table);
+        track_b.insert_rule("custom-overflow-b", &table);
+
+        scanned.merge_file_bitset("Cargo.toml".to_string(), track_a);
+        scanned.merge_file_bitset("Cargo.toml".to_string(), track_b);
+        scanned.merge_file_bitset("src/empty.rs".to_string(), RuleBitset::default());
+        scanned.insert("src/other.rs", "rule-256");
+        scanned.insert("src/other.rs", "custom-overflow-b");
+
+        for expected in [
+            "rule-000",
+            "rule-063",
+            "rule-064",
+            "rule-255",
+            "rule-256",
+            "rule-299",
+            "custom-overflow-a",
+            "custom-overflow-b",
+        ] {
+            assert!(
+                scanned.contains_file_rule("Cargo.toml", expected),
+                "merged file must contain `{expected}`"
+            );
+        }
+
+        for absent in ["rule-001", "rule-254", "rule-257", "custom-missing"] {
+            assert!(
+                !scanned.contains_file_rule("Cargo.toml", absent),
+                "merged file must not contain `{absent}`"
+            );
+        }
+        assert!(!scanned.contains_file_rule("src/empty.rs", "rule-000"));
+        assert!(!scanned.contains_file_rule("src/missing.rs", "rule-000"));
+
+        assert!(scanned.any_file_with_rule("rule-000", |rel| rel == "Cargo.toml"));
+        assert!(!scanned.any_file_with_rule("rule-000", |rel| rel == "src/other.rs"));
+        assert!(scanned.any_file_with_rule("rule-256", |rel| rel == "src/other.rs"));
+        assert!(scanned.any_file_with_rule("custom-overflow-b", |rel| rel == "src/other.rs"));
+        assert!(!scanned.any_file_with_rule("custom-overflow-a", |rel| rel == "src/other.rs"));
+    }
+
+    #[test]
+    fn scan_workspace_keeps_and_unused_audit_match_for_single_many_and_inline_keeps() {
+        use crate::filters::{PostScanFilterOptions, apply_post_scan_filters};
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let ws_dir = tmp.path().join("ws");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir src");
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"keep-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        )
+        .expect("write Cargo.toml");
+        fs::write(
+            ws_dir.join("src/lib.rs"),
+            "pub mod clean;\npub fn hit(flag: bool) -> Result<(), u8> { if flag { Ok(()) } else { Err(1) } }\n",
+        )
+        .expect("write lib.rs");
+        fs::write(
+            ws_dir.join("src/clean.rs"),
+            "// cargo-modernize: keep option-is-some-and — unused inline keep\npub fn ok() -> usize { 1 }\n",
+        )
+        .expect("write clean.rs");
+
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir.clone()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover ws");
+        let catalog = CatalogBundle::builtin().expect("builtin catalog");
+
+        let no_cfg_keeps = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[],
+            "0.3.6",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("load config without keeps");
+        let mut inline_report =
+            scan_workspace(&ws, catalog, &no_cfg_keeps, &ScanScope::all()).expect("scan");
+        apply_post_scan_filters(
+            &mut inline_report,
+            &ws,
+            catalog,
+            &no_cfg_keeps,
+            &ScanScope::all(),
+            PostScanFilterOptions::default(),
+        );
+        assert_eq!(inline_report.findings.len(), 1);
+        assert_eq!(inline_report.findings[0].rule_id, "bool-ok-or");
+        assert_eq!(inline_report.stats.unused_keep_count, 1);
+        assert!(
+            inline_report
+                .stats
+                .unused_keeps
+                .iter()
+                .any(|u| u.contains("src/clean.rs:1 option-is-some-and")),
+            "inline unused keep must be detected even with 0 config keeps: {:?}",
+            inline_report.stats.unused_keeps
+        );
+
+        fs::write(
+            ws_dir.join(".cargo-modernize.toml"),
+            "[keep.\"src/clean.rs\"]\nbool-ok-or = \"unused single keep\"\n",
+        )
+        .expect("write single keep config");
+        let one_keep = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[],
+            "0.3.6",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("load single keep config");
+        let mut one_report =
+            scan_workspace(&ws, catalog, &one_keep, &ScanScope::all()).expect("scan one keep");
+        apply_post_scan_filters(
+            &mut one_report,
+            &ws,
+            catalog,
+            &one_keep,
+            &ScanScope::all(),
+            PostScanFilterOptions::default(),
+        );
+        assert_eq!(one_report.findings.len(), 1);
+        assert_eq!(one_report.stats.unused_keep_count, 2);
+        assert!(
+            one_report
+                .stats
+                .unused_keeps
+                .iter()
+                .any(|u| u.contains("src/clean.rs bool-ok-or")),
+            "single config keep unused audit failed: {:?}",
+            one_report.stats.unused_keeps
+        );
+
+        fs::write(
+            ws_dir.join(".cargo-modernize.toml"),
+            r#"[keep."src/lib.rs"]
+bool-ok-or = "suppress active finding"
+[keep."src/clean.rs"]
+bool-ok-or = "unused exact keep"
+[keep."src/*.rs"]
+option-is-some-and = "unused glob keep"
+"#,
+        )
+        .expect("write multi keep config");
+        let many_keeps = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[],
+            "0.3.6",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("load multi keep config");
+        let mut many_report =
+            scan_workspace(&ws, catalog, &many_keeps, &ScanScope::all()).expect("scan many keeps");
+        apply_post_scan_filters(
+            &mut many_report,
+            &ws,
+            catalog,
+            &many_keeps,
+            &ScanScope::all(),
+            PostScanFilterOptions::default(),
+        );
+        assert!(many_report.findings.is_empty());
+        assert_eq!(many_report.stats.suppressed_by_keep, 1);
+        assert_eq!(many_report.stats.unused_keep_count, 3);
+        assert!(
+            many_report
+                .stats
+                .unused_keeps
+                .iter()
+                .any(|u| u.contains("src/*.rs option-is-some-and")),
+            "unused glob keep must be detected via ScannedFileRules::any_file_with_rule: {:?}",
+            many_report.stats.unused_keeps
         );
     }
 }

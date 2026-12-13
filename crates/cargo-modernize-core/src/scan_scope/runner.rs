@@ -2,7 +2,11 @@
 //! `@generated` detection, unified finding assembly, and panic-isolated `Cargo.toml`/text runners.
 
 use super::discovery::{PlannedManifestFile, PlannedRustFile, PlannedTextFile};
-use super::{RuleTrack, WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanStats};
+use super::{
+    RuleBitset, RuleSlotTable, RuleTrack, ScannedFileRules, WORKER_STACK_BYTES, WorkspaceFinding,
+    WorkspaceScanStats,
+};
+use crate::catalog::CatalogBundle;
 use crate::config::{EffectiveConfig, RuleEnablement};
 use crate::context::{SemverPosition, TargetKind};
 use crate::engine::{FileScanStats, FindingOrigin, ScanFileOptions, scan_file_dual};
@@ -40,7 +44,7 @@ pub(super) struct ScannedRustDone {
     pub(super) file_stats: FileScanStats,
     pub(super) off_by_default_counts: BTreeMap<String, usize>,
     pub(super) unconditional_root_lints: Vec<String>,
-    pub(super) scanned_rules: Vec<String>,
+    pub(super) scanned_rules: RuleBitset,
     pub(super) inline_keeps: FileInlineKeeps,
 }
 
@@ -56,6 +60,7 @@ pub(super) enum RustTaskResult {
 pub(super) struct LazyWorkerPool {
     pool: Option<rayon::ThreadPool>,
     workers: usize,
+    min_workers_on_init: usize,
 }
 
 impl LazyWorkerPool {
@@ -63,14 +68,36 @@ impl LazyWorkerPool {
         Self {
             pool: None,
             workers: 0,
+            min_workers_on_init: 1,
         }
+    }
+
+    pub(super) const fn with_init_floor(min_workers: usize) -> Self {
+        Self {
+            pool: None,
+            workers: 0,
+            min_workers_on_init: if min_workers == 0 { 1 } else { min_workers },
+        }
+    }
+
+    pub(super) const fn clear_init_floor(&mut self) {
+        self.min_workers_on_init = 1;
+    }
+
+    pub(super) const fn is_initialized(&self) -> bool {
+        self.pool.is_some()
     }
 
     pub(super) fn get_or_init(
         &mut self,
         desired_workers: usize,
     ) -> Result<&rayon::ThreadPool, crate::error::ModernizeError> {
-        let target = target_worker_count(desired_workers);
+        let effective_desired = if self.pool.is_none() {
+            desired_workers.max(self.min_workers_on_init)
+        } else {
+            desired_workers
+        };
+        let target = target_worker_count(effective_desired);
         let pool = match self.pool.take() {
             Some(existing) if target <= self.workers => existing,
             prev => match build_worker_pool(target) {
@@ -94,11 +121,22 @@ impl LazyWorkerPool {
 }
 
 fn target_worker_count(max_workers: usize) -> usize {
-    std::thread::available_parallelism()
+    let host_cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
-        .min(max_workers.max(1))
-        .max(1)
+        .unwrap_or(4);
+    let env_cap = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0);
+    resolve_worker_count(host_cpus, max_workers, env_cap)
+}
+
+fn resolve_worker_count(host_cpus: usize, max_workers: usize, env_cap: Option<usize>) -> usize {
+    let cap = host_cpus.max(1).min(max_workers.max(1));
+    match env_cap {
+        Some(n) if n > 0 => cap.min(n),
+        _ => cap,
+    }
 }
 
 pub(super) fn build_worker_pool(
@@ -258,23 +296,64 @@ impl<'a> FindingAssembler<'a> {
 #[derive(Default)]
 struct PkgRulePartition<'a> {
     active_ast: Vec<&'a CompiledRule>,
+    active_ast_slots: Vec<Option<usize>>,
     off_ast: Vec<&'a CompiledRule>,
     rs_text_active: Vec<&'a CompiledTextRule>,
     rs_text_off: Vec<&'a CompiledTextRule>,
 }
 
+fn sort_task_indices_by_desc_size(order: &mut [(usize, u64)]) {
+    order.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+}
+
+fn run_single_rust_on_worker_stack(
+    planned: PlannedRustFile,
+    pkg_rules: &PkgRulePartition<'_>,
+    has_config_keeps: bool,
+    scope_cache: &WorkspaceScopeCache,
+    rule_slots: &RuleSlotTable,
+) -> Result<RustTaskResult, crate::error::ModernizeError> {
+    std::thread::scope(|s| {
+        let handle = std::thread::Builder::new()
+            .name("cargo-modernize-worker-0".to_string())
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn_scoped(s, move || {
+                execute_single_rust_file(
+                    planned,
+                    pkg_rules,
+                    has_config_keeps,
+                    scope_cache,
+                    rule_slots,
+                )
+            })
+            .map_err(|e| {
+                crate::error::ModernizeError::Workspace(format!(
+                    "failed to spawn worker thread: {e}"
+                ))
+            })?;
+        handle.join().map_err(|_| {
+            crate::error::ModernizeError::Workspace(
+                "worker thread panicked unexpectedly".to_string(),
+            )
+        })
+    })
+}
+
 pub(super) fn run_parallel_rust_scans(
     files: Vec<PlannedRustFile>,
-    all_ast_rules: &[CompiledRule],
-    all_text_rules: &[CompiledTextRule],
+    catalog: &CatalogBundle,
     config: &EffectiveConfig,
     scope_cache: &Arc<WorkspaceScopeCache>,
+    rule_slots: &RuleSlotTable,
     shared_pool: &mut LazyWorkerPool,
     pool_work_hint: usize,
 ) -> Result<Vec<RustTaskResult>, crate::error::ModernizeError> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
+
+    let all_ast_rules = &catalog.ast_rules;
+    let all_text_rules = &catalog.text_rules;
 
     let rs_text_candidates: Vec<&CompiledTextRule> = all_text_rules
         .iter()
@@ -286,6 +365,7 @@ pub(super) fn run_parallel_rust_scans(
             .entry(planned.pkg_dir.clone())
             .or_insert_with(|| {
                 let mut active_ast = Vec::with_capacity(all_ast_rules.len());
+                let mut active_ast_slots = Vec::with_capacity(all_ast_rules.len());
                 let mut off_ast = Vec::new();
                 for r in all_ast_rules {
                     match config.is_rule_enabled(
@@ -295,7 +375,10 @@ pub(super) fn run_parallel_rust_scans(
                         r.meta.default,
                         Some(&planned.pkg_dir),
                     ) {
-                        RuleEnablement::Enabled => active_ast.push(r),
+                        RuleEnablement::Enabled => {
+                            active_ast.push(r);
+                            active_ast_slots.push(rule_slots.slot(&r.meta.id));
+                        }
                         RuleEnablement::SkippedDefaultOff => off_ast.push(r),
                         RuleEnablement::Disabled => {}
                     }
@@ -317,6 +400,7 @@ pub(super) fn run_parallel_rust_scans(
                 }
                 PkgRulePartition {
                     active_ast,
+                    active_ast_slots,
                     off_ast,
                     rs_text_active,
                     rs_text_off,
@@ -326,19 +410,104 @@ pub(super) fn run_parallel_rust_scans(
 
     let has_config_keeps = config.has_keep_rules();
     let empty_partition = PkgRulePartition::default();
+    if files.len() == 1 && !shared_pool.is_initialized() && pool_work_hint < 4 {
+        if let Some(planned) = files.into_iter().next() {
+            let pkg_rules = rules_by_pkg
+                .get(&planned.pkg_dir)
+                .unwrap_or(&empty_partition);
+            let result = run_single_rust_on_worker_stack(
+                planned,
+                pkg_rules,
+                has_config_keeps,
+                scope_cache.as_ref(),
+                rule_slots,
+            )?;
+            return Ok(vec![result]);
+        }
+        return Ok(Vec::new());
+    }
+
     let desired_workers = pool_work_hint.max(files.len());
     let pool = shared_pool.get_or_init(desired_workers)?;
-    Ok(pool.install(|| {
+    let workers = pool.current_num_threads();
+    if files.len() <= workers || workers <= 1 {
+        return Ok(pool.install(|| {
+            files
+                .into_par_iter()
+                .map(|planned| {
+                    let pkg_rules = rules_by_pkg
+                        .get(&planned.pkg_dir)
+                        .unwrap_or(&empty_partition);
+                    execute_single_rust_file(
+                        planned,
+                        pkg_rules,
+                        has_config_keeps,
+                        scope_cache.as_ref(),
+                        rule_slots,
+                    )
+                })
+                .collect()
+        }));
+    }
+
+    let total_len = files.len();
+    let mut order: Vec<(usize, u64)> = pool.install(|| {
         files
-            .into_par_iter()
-            .map(|planned| {
-                let pkg_rules = rules_by_pkg
-                    .get(&planned.pkg_dir)
-                    .unwrap_or(&empty_partition);
-                execute_single_rust_file(planned, pkg_rules, has_config_keeps, scope_cache.as_ref())
+            .par_iter()
+            .enumerate()
+            .map(|(orig_idx, planned)| {
+                let len = std::fs::metadata(&planned.disk_path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                (orig_idx, len)
             })
             .collect()
-    }))
+    });
+    sort_task_indices_by_desc_size(&mut order);
+
+    let mut slots: Vec<Option<PlannedRustFile>> = files.into_iter().map(Some).collect();
+    let mut ordered_tasks = Vec::with_capacity(total_len);
+    for (orig_idx, _) in order {
+        if let Some(planned) = slots.get_mut(orig_idx).and_then(Option::take) {
+            ordered_tasks.push((orig_idx, planned));
+        }
+    }
+
+    let queue = std::sync::Mutex::new(ordered_tasks.into_iter());
+    let per_worker: Vec<Vec<(usize, RustTaskResult)>> = pool.broadcast(|_| {
+        let mut local = Vec::new();
+        loop {
+            let next = match queue.lock() {
+                Ok(mut guard) => guard.next(),
+                Err(poisoned) => poisoned.into_inner().next(),
+            };
+            let Some((orig_idx, planned)) = next else {
+                break;
+            };
+            let pkg_rules = rules_by_pkg
+                .get(&planned.pkg_dir)
+                .unwrap_or(&empty_partition);
+            let result = execute_single_rust_file(
+                planned,
+                pkg_rules,
+                has_config_keeps,
+                scope_cache.as_ref(),
+                rule_slots,
+            );
+            local.push((orig_idx, result));
+        }
+        local
+    });
+
+    let mut results: Vec<Option<RustTaskResult>> = (0..total_len).map(|_| None).collect();
+    for worker_results in per_worker {
+        for (orig_idx, result) in worker_results {
+            if let Some(slot) = results.get_mut(orig_idx) {
+                *slot = Some(result);
+            }
+        }
+    }
+    Ok(results.into_iter().flatten().collect())
 }
 
 fn execute_single_rust_file(
@@ -346,6 +515,7 @@ fn execute_single_rust_file(
     pkg_rules: &PkgRulePartition<'_>,
     has_config_keeps: bool,
     scope_cache: &WorkspaceScopeCache,
+    rule_slots: &RuleSlotTable,
 ) -> RustTaskResult {
     if planned.known_generated {
         return RustTaskResult::SkippedGenerated;
@@ -374,7 +544,14 @@ fn execute_single_rust_file(
 
     let rel_path_for_panic = planned.rel_path.clone();
     match run_with_silent_catch_unwind(|| {
-        execute_single_rust_file_inner(planned, raw_text, pkg_rules, has_config_keeps, scope_cache)
+        execute_single_rust_file_inner(
+            planned,
+            raw_text,
+            pkg_rules,
+            has_config_keeps,
+            scope_cache,
+            rule_slots,
+        )
     }) {
         Ok(done) => RustTaskResult::Scanned(Box::new(done)),
         Err(reason) => RustTaskResult::Panicked {
@@ -390,6 +567,7 @@ fn execute_single_rust_file_inner(
     pkg_rules: &PkgRulePartition<'_>,
     has_config_keeps: bool,
     scope_cache: &WorkspaceScopeCache,
+    rule_slots: &RuleSlotTable,
 ) -> ScannedRustDone {
     let active_rules = pkg_rules.active_ast.as_slice();
     let off_rules = pkg_rules.off_ast.as_slice();
@@ -440,32 +618,25 @@ fn execute_single_rust_file_inner(
     };
 
     let need_scanned_rules = has_config_keeps || !inline_keeps.is_empty();
-    let mut scanned_rules: Vec<String> = if need_scanned_rules {
-        active_rules
-            .iter()
-            .filter(|r| {
-                planned.file_ctx.msrv >= r.meta.since
-                    && r.meta
-                        .edition
-                        .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
-                    && (r.meta.targets.is_empty()
-                        || r.meta.targets.contains(&planned.file_ctx.target_kind))
-                    && r.meta
-                        .requires_dependency
-                        .as_deref()
-                        .is_none_or(|dep| planned.file_ctx.has_dependency(dep))
-            })
-            .map(|r| r.meta.id.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
+    let mut scanned_rules = RuleBitset::default();
     if need_scanned_rules {
-        for f in &active_findings {
-            if !scanned_rules.contains(&f.rule_id) {
-                scanned_rules.push(f.rule_id.clone());
+        for (r, &slot) in active_rules.iter().zip(pkg_rules.active_ast_slots.iter()) {
+            if planned.file_ctx.msrv >= r.meta.since
+                && r.meta
+                    .edition
+                    .is_none_or(|min_ed| planned.file_ctx.edition >= min_ed)
+                && (r.meta.targets.is_empty()
+                    || r.meta.targets.contains(&planned.file_ctx.target_kind))
+                && r.meta
+                    .requires_dependency
+                    .as_deref()
+                    .is_none_or(|dep| planned.file_ctx.has_dependency(dep))
+            {
+                scanned_rules.insert_slot_or_overflow(slot, &r.meta.id);
             }
+        }
+        for f in &active_findings {
+            scanned_rules.insert_rule(&f.rule_id, rule_slots);
         }
     }
 
@@ -552,6 +723,7 @@ fn execute_single_rust_file_inner(
                 active_rules: rs_text_active,
                 off_rules: rs_text_off,
                 need_scanned_rules,
+                rule_slots,
             },
             &mut TextEvalSink {
                 line_index: &mut line_index_opt,
@@ -644,7 +816,7 @@ fn contains_unquoted_marker(haystack: &str, needle: &str) -> bool {
 
 pub(super) struct ScanAccumulator {
     pub(super) stats: WorkspaceScanStats,
-    pub(super) scanned_file_rules: BTreeSet<(String, String)>,
+    pub(super) scanned_file_rules: ScannedFileRules,
     pub(super) inline_keeps_by_file: BTreeMap<String, FileInlineKeeps>,
     pub(super) findings: Vec<WorkspaceFinding>,
 }
@@ -653,14 +825,20 @@ impl ScanAccumulator {
     pub(super) fn ingest_common(
         &mut self,
         rel_path: String,
-        scanned_rules: Vec<String>,
+        scanned_rules: RuleBitset,
         inline_keeps: FileInlineKeeps,
         off_by_default_counts: BTreeMap<String, usize>,
     ) {
-        for rid in scanned_rules {
-            self.scanned_file_rules.insert((rel_path.clone(), rid));
-        }
-        if !inline_keeps.is_empty() {
+        if !scanned_rules.is_empty() {
+            if inline_keeps.is_empty() {
+                self.scanned_file_rules
+                    .merge_file_bitset(rel_path, scanned_rules);
+            } else {
+                self.scanned_file_rules
+                    .merge_file_bitset(rel_path.clone(), scanned_rules);
+                self.inline_keeps_by_file.insert(rel_path, inline_keeps);
+            }
+        } else if !inline_keeps.is_empty() {
             self.inline_keeps_by_file.insert(rel_path, inline_keeps);
         }
         for (off_id, cnt) in off_by_default_counts {
@@ -695,28 +873,25 @@ struct TextEvalRequest<'a> {
     active_rules: &'a [&'a CompiledTextRule],
     off_rules: &'a [&'a CompiledTextRule],
     need_scanned_rules: bool,
+    rule_slots: &'a RuleSlotTable,
 }
 
 struct TextEvalSink<'a> {
     line_index: &'a mut Option<LineIndex>,
     findings: &'a mut Vec<WorkspaceFinding>,
     off_counts: &'a mut BTreeMap<String, usize>,
-    scanned_rules: &'a mut Vec<String>,
+    scanned_rules: &'a mut RuleBitset,
 }
 
 pub(super) fn build_scope_cache(
-    all_known_mod_files: &HashMap<String, (PathBuf, RustEdition)>,
-    precomputed_scopes: &HashMap<PathBuf, Arc<ModuleScopeSummary>>,
+    all_known_mod_files: HashMap<String, (PathBuf, RustEdition)>,
+    precomputed_scopes: HashMap<PathBuf, Arc<ModuleScopeSummary>>,
     parent_attachments: rustc_hash::FxHashMap<String, Vec<ParentAttachment>>,
 ) -> Arc<WorkspaceScopeCache> {
     Arc::new(WorkspaceScopeCache::with_multi_parents(
-        all_known_mod_files.iter().map(|(disp, (path, ed))| {
-            (
-                disp.clone(),
-                path.clone(),
-                *ed,
-                precomputed_scopes.get(path).cloned(),
-            )
+        all_known_mod_files.into_iter().map(|(disp, (path, ed))| {
+            let precomputed = precomputed_scopes.get(&path).cloned();
+            (disp, path, ed, precomputed)
         }),
         parent_attachments,
     ))
@@ -725,7 +900,7 @@ pub(super) fn build_scope_cache(
 struct ScannedManifestDone {
     findings: Vec<WorkspaceFinding>,
     off_by_default_counts: BTreeMap<String, usize>,
-    scanned_rules: Vec<String>,
+    scanned_rules: RuleBitset,
     inline_keeps: FileInlineKeeps,
     parse_warning: Option<String>,
 }
@@ -756,16 +931,21 @@ pub(super) fn run_manifest_file_scan(
     };
     let raw_text = raw_owned.as_str();
 
-    match run_with_silent_catch_unwind(|| {
-        execute_manifest_scan_inner(
-            task,
-            ws,
-            all_manifest_rules,
-            config,
-            crate_root_lints,
-            raw_text,
-        )
-    }) {
+    let scan_result = {
+        let rule_slots = acc.scanned_file_rules.slots();
+        run_with_silent_catch_unwind(|| {
+            execute_manifest_scan_inner(
+                task,
+                ws,
+                all_manifest_rules,
+                config,
+                crate_root_lints,
+                rule_slots,
+                raw_text,
+            )
+        })
+    };
+    match scan_result {
         Ok(done) => {
             acc.stats.manifest_files_scanned += 1;
             if let Some(w) = done.parse_warning {
@@ -793,6 +973,7 @@ fn execute_manifest_scan_inner(
     all_manifest_rules: &[ManifestRuleSpec],
     config: &EffectiveConfig,
     crate_root_lints: &HashMap<PathBuf, (Vec<String>, Vec<String>)>,
+    rule_slots: &RuleSlotTable,
     raw_text: &str,
 ) -> ScannedManifestDone {
     let inline_keeps = if raw_text.contains("cargo-modernize:") {
@@ -800,18 +981,20 @@ fn execute_manifest_scan_inner(
     } else {
         FileInlineKeeps::default()
     };
+    let need_scanned_rules = config.has_keep_rules() || !inline_keeps.is_empty();
 
     let mut active: Vec<&ManifestRuleSpec> = Vec::new();
     let mut off_rules: Vec<&ManifestRuleSpec> = Vec::new();
-    let mut scanned_rules = Vec::new();
+    let mut scanned_rules = RuleBitset::default();
     for r in all_manifest_rules {
         match config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&task.pkg_dir)) {
             RuleEnablement::Enabled => {
-                if task.effective_msrv >= r.since
+                if need_scanned_rules
+                    && task.effective_msrv >= r.since
                     && r.edition
                         .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
                 {
-                    scanned_rules.push(r.id.clone());
+                    scanned_rules.insert_rule(&r.id, rule_slots);
                 }
                 active.push(r);
             }
@@ -920,7 +1103,7 @@ pub(super) struct ScannedTextDone {
     pub(super) rel_path: String,
     pub(super) findings: Vec<WorkspaceFinding>,
     pub(super) off_by_default_counts: BTreeMap<String, usize>,
-    pub(super) scanned_rules: Vec<String>,
+    pub(super) scanned_rules: RuleBitset,
     pub(super) inline_keeps: FileInlineKeeps,
 }
 
@@ -938,6 +1121,7 @@ pub(super) fn run_parallel_text_scans(
     tasks: &[PlannedTextFile],
     all_text_rules: &[CompiledTextRule],
     config: &EffectiveConfig,
+    rule_slots: &RuleSlotTable,
     shared_pool: &mut LazyWorkerPool,
 ) -> Result<Vec<TextTaskResult>, crate::error::ModernizeError> {
     if tasks.is_empty() || all_text_rules.is_empty() {
@@ -948,14 +1132,14 @@ pub(super) fn run_parallel_text_scans(
     if tasks.len() < 4 {
         return Ok(tasks
             .iter()
-            .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps))
+            .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps, rule_slots))
             .collect());
     }
     let pool = shared_pool.get_or_init(tasks.len())?;
     Ok(pool.install(|| {
         tasks
             .par_iter()
-            .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps))
+            .map(|t| execute_single_text_file(t, &rule_refs, config, has_config_keeps, rule_slots))
             .collect()
     }))
 }
@@ -965,6 +1149,7 @@ fn execute_single_text_file(
     all_text_rules: &[&CompiledTextRule],
     config: &EffectiveConfig,
     has_config_keeps: bool,
+    rule_slots: &RuleSlotTable,
 ) -> TextTaskResult {
     let matching_rules: Vec<&CompiledTextRule> = all_text_rules
         .iter()
@@ -996,7 +1181,14 @@ fn execute_single_text_file(
     }
 
     match run_with_silent_catch_unwind(|| {
-        execute_single_text_file_inner(task, &matching_rules, config, has_config_keeps, raw_text)
+        execute_single_text_file_inner(
+            task,
+            &matching_rules,
+            config,
+            has_config_keeps,
+            rule_slots,
+            raw_text,
+        )
     }) {
         Ok(done) => TextTaskResult::Scanned(Box::new(done)),
         Err(reason) => TextTaskResult::Panicked {
@@ -1011,6 +1203,7 @@ fn execute_single_text_file_inner(
     matching_rules: &[&CompiledTextRule],
     config: &EffectiveConfig,
     has_config_keeps: bool,
+    rule_slots: &RuleSlotTable,
     raw_text: &str,
 ) -> ScannedTextDone {
     let inline_keeps = if raw_text.contains("cargo-modernize:") {
@@ -1054,7 +1247,7 @@ fn execute_single_text_file_inner(
     let mut line_index = None;
     let mut findings = Vec::new();
     let mut off_by_default_counts = BTreeMap::new();
-    let mut scanned_rules = Vec::new();
+    let mut scanned_rules = RuleBitset::default();
     evaluate_text_rules_into_worker(
         &TextEvalRequest {
             meta: &meta,
@@ -1063,6 +1256,7 @@ fn execute_single_text_file_inner(
             active_rules: &active_rules,
             off_rules: &off_rules,
             need_scanned_rules,
+            rule_slots,
         },
         &mut TextEvalSink {
             line_index: &mut line_index,
@@ -1090,9 +1284,8 @@ fn evaluate_text_rules_into_worker(req: &TextEvalRequest<'_>, sink: &mut TextEva
                 && r.spec
                     .edition
                     .is_none_or(|min_ed| meta.effective_edition.is_none_or(|ed| ed >= min_ed))
-                && !sink.scanned_rules.contains(&r.spec.id)
             {
-                sink.scanned_rules.push(r.spec.id.clone());
+                sink.scanned_rules.insert_rule(&r.spec.id, req.rule_slots);
             }
         }
     }
@@ -1257,12 +1450,14 @@ mod tests {
 
         let empty_rules = PkgRulePartition::default();
         let cache = WorkspaceScopeCache::with_multi_parents(std::iter::empty(), Default::default());
+        let rule_slots = RuleSlotTable::default();
 
         let missing_res = execute_single_rust_file(
             mk_planned(missing_path, "src/missing.rs"),
             &empty_rules,
             false,
             &cache,
+            &rule_slots,
         );
         assert!(
             matches!(missing_res, RustTaskResult::ReadFailed { ref rel_path, .. } if rel_path == "src/missing.rs"),
@@ -1274,6 +1469,7 @@ mod tests {
             &empty_rules,
             false,
             &cache,
+            &rule_slots,
         );
         assert!(matches!(utf8_res, RustTaskResult::SkippedNonUtf8));
     }
@@ -1289,5 +1485,239 @@ mod tests {
         assert!(has_generated_marker_in_first_30_lines(
             "/* Automatically generated by rust-bindgen */\nfn f() {}\n"
         ));
+    }
+
+    #[test]
+    fn lazy_worker_pool_init_floor_avoids_rebuild_and_clear_restores_tiny_fast_path() {
+        let mut floor_pool = LazyWorkerPool::with_init_floor(usize::MAX);
+        assert!(!floor_pool.is_initialized());
+        let expected_full = target_worker_count(usize::MAX);
+        let p1 = floor_pool
+            .get_or_init(4)
+            .expect("init full pool on early wave") as *const rayon::ThreadPool;
+        assert!(floor_pool.is_initialized());
+        assert_eq!(floor_pool.worker_count(), expected_full);
+
+        floor_pool.clear_init_floor();
+        let p2 = floor_pool
+            .get_or_init(1_000)
+            .expect("reuse full pool on workspace scan")
+            as *const rayon::ThreadPool;
+        assert_eq!(
+            p1, p2,
+            "full-workspace pool must be reused without teardown/rebuild"
+        );
+        assert_eq!(floor_pool.worker_count(), expected_full);
+
+        let mut tiny_pool = LazyWorkerPool::with_init_floor(usize::MAX);
+        tiny_pool.clear_init_floor();
+        let _ = tiny_pool.get_or_init(1).expect("init 1-worker pool");
+        assert_eq!(
+            tiny_pool.worker_count(),
+            1,
+            "clearing floor before first init must preserve single-worker cap"
+        );
+    }
+
+    #[test]
+    fn resolve_worker_count_clamps_env_and_prevents_amplification() {
+        assert_eq!(resolve_worker_count(8, 16, None), 8);
+        assert_eq!(resolve_worker_count(8, 4, None), 4);
+        assert_eq!(resolve_worker_count(8, 16, Some(0)), 8);
+        assert_eq!(resolve_worker_count(8, 16, Some(1)), 1);
+        assert_eq!(resolve_worker_count(8, 16, Some(3)), 3);
+        assert_eq!(resolve_worker_count(8, 4, Some(6)), 4);
+        assert_eq!(resolve_worker_count(8, 16, Some(10_000)), 8);
+        assert_eq!(resolve_worker_count(0, 0, Some(100)), 1);
+    }
+
+    #[test]
+    fn sort_task_indices_by_desc_size_orders_largest_first_with_index_tiebreak() {
+        let mut order = vec![(0, 100), (1, 5_000), (2, 100), (3, 5_000), (4, 0)];
+        sort_task_indices_by_desc_size(&mut order);
+        assert_eq!(
+            order,
+            vec![(1, 5_000), (3, 5_000), (0, 100), (2, 100), (4, 0)]
+        );
+    }
+
+    #[test]
+    fn descending_size_lpt_scheduling_preserves_deterministic_findings_and_task_order() {
+        use crate::scan_scope::{ScanScope, scan_workspace};
+        use crate::workspace::{DiscoveryOptions, WorkspaceModel};
+        use std::fmt::Write as _;
+
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let ws_dir = tmp.path().join("ws");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir src");
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"lpt-det\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        )
+        .expect("write Cargo.toml");
+
+        let mut lib_rs = String::from("pub mod a_gen;\npub mod b_bad;\n");
+        for i in 0..24 {
+            let _ = writeln!(lib_rs, "pub mod m{i:02};");
+        }
+        lib_rs.push_str("pub mod z_huge;\n");
+        fs::write(ws_dir.join("src/lib.rs"), lib_rs).expect("write lib.rs");
+        fs::write(
+            ws_dir.join("src/a_gen.rs"),
+            "// @generated\npub fn g(b: bool) -> Result<(), u8> { if b { Ok(()) } else { Err(1) } }\n",
+        )
+        .expect("write generated");
+        fs::write(ws_dir.join("src/b_bad.rs"), [0xFF, 0xFE, 0x00]).expect("write invalid utf8");
+
+        for i in 0..24 {
+            let mut body = String::new();
+            for j in 0..=(i % 5) {
+                let _ = writeln!(
+                    body,
+                    "pub fn f_{i}_{j}(flag: bool) -> Result<(), u8> {{ if flag {{ Ok(()) }} else {{ Err({j}) }} }}"
+                );
+            }
+            fs::write(ws_dir.join(format!("src/m{i:02}.rs")), body).expect("write module");
+        }
+
+        let mut huge = String::with_capacity(48 * 1024);
+        for j in 0..400 {
+            let _ = writeln!(
+                huge,
+                "pub fn huge_fn_{j}(flag: bool) -> Result<(), u32> {{ if flag {{ Ok(()) }} else {{ Err({j}) }} }}"
+            );
+        }
+        fs::write(ws_dir.join("src/z_huge.rs"), huge).expect("write z_huge.rs");
+
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover ws");
+        let catalog = CatalogBundle::builtin().expect("builtin catalog");
+        let config = EffectiveConfig {
+            workspace_layer: None,
+            package_layers: BTreeMap::new(),
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: false,
+        };
+
+        let extract_sig = |report: &crate::scan_scope::WorkspaceScanReport| {
+            let findings: Vec<(String, usize, usize, String, String)> = report
+                .findings
+                .iter()
+                .map(|f| {
+                    (
+                        f.rel_path.clone(),
+                        f.byte_range.start,
+                        f.byte_range.end,
+                        f.rule_id.clone(),
+                        f.fingerprint.as_str().to_string(),
+                    )
+                })
+                .collect();
+            (
+                findings,
+                report.stats.rust_files_scanned,
+                report.stats.skipped_generated_files,
+                report.stats.skipped_non_utf8_files,
+                report.warnings.clone(),
+            )
+        };
+
+        let baseline = scan_workspace(&ws, catalog, &config, &ScanScope::all()).expect("scan 0");
+        let baseline_sig = extract_sig(&baseline);
+        assert_eq!(baseline.stats.rust_files_scanned, 26);
+        assert_eq!(baseline.stats.skipped_generated_files, 1);
+        assert_eq!(baseline.stats.skipped_non_utf8_files, 1);
+        assert!(
+            baseline.findings.len() > 400,
+            "expected >400 findings across modules + z_huge.rs, got {}",
+            baseline.findings.len()
+        );
+
+        for run_idx in 1..5 {
+            let next = scan_workspace(&ws, catalog, &config, &ScanScope::all()).expect("rescan");
+            assert_eq!(
+                extract_sig(&next),
+                baseline_sig,
+                "parallel LPT run {run_idx} diverged from baseline"
+            );
+        }
+    }
+
+    #[test]
+    fn single_rust_file_fast_path_skips_rayon_pool_and_scans_on_worker_stack() {
+        let td = tempfile::TempDir::new().expect("temp dir");
+        let file_path = td.path().join("src/lib.rs");
+        fs::create_dir_all(td.path().join("src")).expect("mkdir src");
+        fs::write(
+            &file_path,
+            "pub fn f(flag: bool) -> Result<(), u8> { if flag { Ok(()) } else { Err(1) } }\n",
+        )
+        .expect("write lib.rs");
+
+        let planned = PlannedRustFile {
+            disk_path: file_path.clone(),
+            rel_path: "src/lib.rs".to_string(),
+            pkg_rel_path: "src/lib.rs".to_string(),
+            pkg_dir: td.path().to_path_buf(),
+            package_id: "demo".to_string(),
+            package_name: "demo".to_string(),
+            manifest_path: td.path().join("Cargo.toml"),
+            primary_target_name: "demo".to_string(),
+            primary_target_kind: TargetKind::Lib,
+            primary_target_src_path: file_path,
+            is_crate_root: true,
+            known_generated: false,
+            file_ctx: FileContext::default_for_tests(
+                RustMinorVersion::new(1, 98),
+                RustEdition::Edition2024,
+            ),
+            unconditional_root_lints: Vec::new(),
+        };
+
+        let catalog = CatalogBundle::builtin().expect("builtin catalog");
+        let config = EffectiveConfig {
+            workspace_layer: None,
+            package_layers: BTreeMap::new(),
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: false,
+        };
+        let scope_cache = Arc::new(WorkspaceScopeCache::with_multi_parents(
+            std::iter::empty(),
+            Default::default(),
+        ));
+        let rule_slots = RuleSlotTable::from_catalog(catalog);
+        let mut pool = LazyWorkerPool::new();
+
+        let results = run_parallel_rust_scans(
+            vec![planned],
+            catalog,
+            &config,
+            &scope_cache,
+            &rule_slots,
+            &mut pool,
+            1,
+        )
+        .expect("single-file scan");
+
+        assert!(
+            !pool.is_initialized(),
+            "single-file scan with pool_work_hint < 4 must not allocate a Rayon thread pool"
+        );
+        assert_eq!(results.len(), 1);
+        match &results[0] {
+            RustTaskResult::Scanned(done) => {
+                assert_eq!(done.findings.len(), 1);
+                assert_eq!(done.findings[0].rule_id, "bool-ok-or");
+            }
+            _ => panic!("expected Scanned outcome"),
+        }
     }
 }

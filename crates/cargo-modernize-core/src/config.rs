@@ -181,6 +181,25 @@ fn anchor_to_cwd_if_relative(path: &Path) -> io::Result<Cow<'_, Path>> {
     }
 }
 
+fn normalized_rel_unix_cow(rel: &Path) -> Cow<'_, str> {
+    match rel.to_string_lossy() {
+        Cow::Borrowed(raw) if !raw.contains('\\') => {
+            let mut s = raw;
+            loop {
+                if let Some(rest) = s.strip_prefix("./") {
+                    s = rest;
+                } else if let Some(rest) = s.strip_prefix('/') {
+                    s = rest;
+                } else {
+                    break;
+                }
+            }
+            Cow::Borrowed(s)
+        }
+        other => Cow::Owned(normalize_rel_path_unix(other.as_ref())),
+    }
+}
+
 impl ResolvedKeepRule {
     fn from_validated_input(input: KeepEntryInput<'_>) -> Result<Self, ConfigValidationError> {
         let rel_path_pattern = input.raw_path.replace('\\', "/");
@@ -215,37 +234,56 @@ impl ResolvedKeepRule {
         })
     }
 
-    /// True if `rel_path_pattern` contains glob metacharacters (`*`, `?`, `[`, `{`).
     #[must_use]
     pub(crate) fn is_glob(&self) -> bool {
         self.compiled_glob.is_some()
     }
 
-    /// Checks whether `disk_path` matches `self.base_dir` + `self.rel_path_pattern`.
+    #[must_use]
+    pub(crate) fn norm_rel_path_pattern(&self) -> &str {
+        &self.norm_rel_path_pattern
+    }
+
+    #[must_use]
+    pub(crate) fn exact_disk_path_key(&self) -> Option<PathBuf> {
+        if self.is_glob() || self.base_dir.as_os_str().is_empty() {
+            return None;
+        }
+        Some(self.base_dir.join(&self.norm_rel_path_pattern))
+    }
+
     #[must_use]
     pub(crate) fn matches_disk_path(&self, disk_path: &Path) -> bool {
         let Ok(rel) = disk_path.strip_prefix(&self.base_dir) else {
             return false;
         };
-        let rel_unix = normalize_rel_path_unix(&rel.to_string_lossy());
+        let rel_unix = normalized_rel_unix_cow(rel);
         match &self.compiled_glob {
-            None => rel_unix == self.norm_rel_path_pattern,
-            Some(matcher) => matcher.is_match(&rel_unix),
+            None => rel_unix.as_ref() == self.norm_rel_path_pattern,
+            Some(matcher) => matcher.is_match(rel_unix.as_ref()),
         }
     }
 
-    /// When `!self.is_glob()`, resolves the exact workspace-relative `/` path strictly inside `workspace_root`.
+    #[must_use]
+    pub(crate) fn exact_workspace_rel_path_in(&self, canon_root: &CanonicalRoot) -> Option<String> {
+        if self.is_glob() {
+            return None;
+        }
+        let full = self.base_dir.join(&self.norm_rel_path_pattern);
+        let anchored = anchor_to_cwd_if_relative(&full).ok()?;
+        let contained = canon_root.contain(anchored.as_ref()).ok()?;
+        let rel = contained.relative_to(canon_root)?;
+        Some(normalized_rel_unix_cow(rel).into_owned())
+    }
+
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn exact_workspace_rel_path(&self, workspace_root: &Path) -> Option<String> {
         if self.is_glob() {
             return None;
         }
         let canon_root = CanonicalRoot::try_new(workspace_root).ok()?;
-        let full = self.base_dir.join(&self.norm_rel_path_pattern);
-        let anchored = anchor_to_cwd_if_relative(&full).ok()?;
-        let contained = canon_root.contain(anchored.as_ref()).ok()?;
-        let rel = contained.relative_to(&canon_root)?;
-        Some(normalize_rel_path_unix(&rel.to_string_lossy()))
+        self.exact_workspace_rel_path_in(&canon_root)
     }
 }
 
@@ -1736,5 +1774,113 @@ reason = "explicit"
         .expect("relative package dir under relative workspace root must load")
         .expect("package config present");
         assert!(pkg_layer.disable.contains("pkg-rule"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_workspace_rel_path_in_reuses_canonical_root_and_rejects_escapes_and_globs() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws = outer.path().join("ws");
+        let pkg = ws.join("crates/sub");
+        fs::create_dir_all(ws.join("src")).expect("mkdir ws/src");
+        fs::create_dir_all(pkg.join("src")).expect("mkdir pkg/src");
+
+        let outside = outer.path().join("secret.rs");
+        fs::write(&outside, "pub fn secret() {}\n").expect("write outside");
+        symlink(&outside, ws.join("src/escape.rs")).expect("symlink escape");
+        symlink(ws.join("src/nonexistent.rs"), ws.join("src/dangling.rs"))
+            .expect("symlink dangling");
+        fs::write(ws.join("src/inside.rs"), "pub fn inside() {}\n").expect("write inside");
+        fs::write(pkg.join("src/lib.rs"), "pub fn sub() {}\n").expect("write sub lib");
+
+        let ws_layer = ConfigLayer::from_toml_str(
+            r#"[keep."src/inside.rs"]
+bool-ok-or = "inside"
+[keep."src/escape.rs"]
+bool-ok-or = "escape"
+[keep."src/dangling.rs"]
+bool-ok-or = "dangling"
+[keep."src/missing.rs"]
+bool-ok-or = "missing"
+[keep."src/**/*.rs"]
+bool-ok-or = "glob"
+"#,
+            &ws.join(CONFIG_FILE_NAME),
+            &ws,
+            "0.1.0",
+        )
+        .expect("parse ws layer");
+        let pkg_layer = ConfigLayer::from_toml_str(
+            "[keep.\"src/lib.rs\"]\nbool-ok-or = \"sub\"\n",
+            &pkg.join(CONFIG_FILE_NAME),
+            &pkg,
+            "0.1.0",
+        )
+        .expect("parse pkg layer");
+
+        let canon_root = CanonicalRoot::try_new(&ws).expect("canonical workspace root");
+        let resolved: Vec<(&str, Option<String>)> = ws_layer
+            .keep_rules
+            .iter()
+            .map(|r| {
+                (
+                    r.rel_path_pattern.as_str(),
+                    r.exact_workspace_rel_path_in(&canon_root),
+                )
+            })
+            .collect();
+        assert_eq!(
+            resolved,
+            vec![
+                ("src/**/*.rs", None),
+                ("src/dangling.rs", None),
+                ("src/escape.rs", None),
+                ("src/inside.rs", Some("src/inside.rs".to_string())),
+                ("src/missing.rs", None),
+            ]
+        );
+        assert_eq!(
+            pkg_layer.keep_rules[0]
+                .exact_workspace_rel_path_in(&canon_root)
+                .as_deref(),
+            Some("crates/sub/src/lib.rs")
+        );
+    }
+
+    #[test]
+    fn matches_disk_path_and_exact_key_handle_normalized_paths_and_globs() {
+        let ws = PathBuf::from("/tmp/ws");
+        let layer = ConfigLayer::from_toml_str(
+            r#"[keep."./src/lib.rs"]
+bool-ok-or = "exact"
+[keep."src/**/*.rs"]
+option-is-some-and = "glob"
+"#,
+            &ws.join(CONFIG_FILE_NAME),
+            &ws,
+            "0.1.0",
+        )
+        .expect("parse layer");
+
+        let exact = layer
+            .keep_rules
+            .iter()
+            .find(|r| r.rule_id == "bool-ok-or")
+            .expect("exact rule");
+        let glob = layer
+            .keep_rules
+            .iter()
+            .find(|r| r.rule_id == "option-is-some-and")
+            .expect("glob rule");
+
+        assert_eq!(exact.exact_disk_path_key(), Some(ws.join("src/lib.rs")));
+        assert_eq!(glob.exact_disk_path_key(), None);
+        assert!(exact.matches_disk_path(&ws.join("src/lib.rs")));
+        assert!(!exact.matches_disk_path(&ws.join("src/other.rs")));
+        assert!(!exact.matches_disk_path(Path::new("/tmp/ws-other/src/lib.rs")));
+        assert!(glob.matches_disk_path(&ws.join("src/nested/deep.rs")));
+        assert!(!glob.matches_disk_path(&ws.join("tests/nested/deep.rs")));
     }
 }
