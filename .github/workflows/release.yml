@@ -12,8 +12,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify-tag:
+    name: Verify Release Tag Matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify tag matches workspace and crate versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 - "${RELEASE_TAG}" <<'PY'
+          import sys, tomllib
+
+          tag = sys.argv[1]
+          with open("Cargo.toml", "rb") as f:
+              manifest = tomllib.load(f)
+
+          version = manifest["workspace"]["package"]["version"]
+          expected = f"v{version}"
+          if tag != expected:
+              sys.exit(
+                  f"error: release tag `{tag}` does not match Cargo.toml workspace version `{expected}`"
+              )
+
+          deps = manifest["workspace"].get("dependencies", {})
+          for crate in ("cargo-modernize-catalog", "cargo-modernize-core"):
+              dep_ver = deps.get(crate, {}).get("version")
+              if dep_ver != version:
+                  sys.exit(
+                      f"error: [workspace.dependencies].{crate} version `{dep_ver}` != `{version}`"
+                  )
+
+          print(f"Verified tag {tag} matches Cargo.toml version {version}")
+          PY
+
   build:
     name: Build (${{ matrix.target }})
+    needs: verify-tag
     strategy:
       fail-fast: false
       matrix:

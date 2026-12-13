@@ -7,19 +7,79 @@
 //! local variables to De Bruijn indices (`v0`, `v1`, ...).
 
 use crate::syntax_adapter::{
-    AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, ast_utils,
-    is_noise_kind, is_primitive_type_name, plain_single_tail_expr, strip_plain_parens,
-    strip_raw_ident,
+    AstNode, MAX_AST_DEPTH, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast,
+    ast_utils, block_expr_has_modifier_or_label, is_noise_kind, is_primitive_type_name,
+    plain_single_tail_expr, strip_plain_parens, strip_raw_ident,
 };
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha2::{Digest, Sha256};
 use std::fmt::{self, Write as _};
 
-/// 64-bit (`16` hex characters) `v1` structural fingerprint.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+const FINGERPRINT_V1_HEX_LEN: usize = 16;
+
+#[inline]
+fn is_valid_v1_hex(s: &str) -> bool {
+    s.len() == FINGERPRINT_V1_HEX_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 64-bit (`16` lowercase hex characters) `v1` structural fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FingerprintV1(String);
+
+impl Serialize for FingerprintV1 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for FingerprintV1 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct FingerprintV1Visitor;
+
+        impl de::Visitor<'_> for FingerprintV1Visitor {
+            type Value = FingerprintV1;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 16-character lowercase hexadecimal v1 fingerprint")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if is_valid_v1_hex(v) {
+                    Ok(FingerprintV1(v.to_owned()))
+                } else {
+                    Err(E::custom(
+                        "invalid v1 fingerprint: expected 16 lowercase hexadecimal characters",
+                    ))
+                }
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if is_valid_v1_hex(&v) {
+                    Ok(FingerprintV1(v))
+                } else {
+                    Err(E::custom(
+                        "invalid v1 fingerprint: expected 16 lowercase hexadecimal characters",
+                    ))
+                }
+            }
+        }
+
+        deserializer.deserialize_str(FingerprintV1Visitor)
+    }
+}
 
 impl FingerprintV1 {
     /// Computes a `v1` 64-bit fingerprint from its canonical 7-tuple components.
@@ -46,7 +106,7 @@ impl FingerprintV1 {
         hasher.update(local_ordinal.to_be_bytes());
 
         let digest = hasher.finalize();
-        let mut hex = String::with_capacity(16);
+        let mut hex = String::with_capacity(FINGERPRINT_V1_HEX_LEN);
         for &b in &digest[..8] {
             let _ = write!(&mut hex, "{b:02x}");
         }
@@ -55,27 +115,34 @@ impl FingerprintV1 {
 
     /// Full 16-character (64-bit) lowercase hex representation.
     #[inline]
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// Short 8-character (32-bit) display prefix used in compact text reports.
     #[inline]
+    #[must_use]
     pub fn short_hex(&self) -> &str {
-        &self.0[..8]
+        self.0.get(..8).unwrap_or(&self.0)
     }
 
     /// Returns `true` when `candidate` is a valid 8..=16 hex-character fingerprint prefix.
     #[inline]
     pub(crate) fn is_valid_prefix(candidate: &str) -> bool {
         let trimmed = candidate.trim();
-        (8..=16).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        (8..=FINGERPRINT_V1_HEX_LEN).contains(&trimmed.len())
+            && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
     }
 
     /// Matches a user-supplied hex prefix in `.cargo-modernize.toml` (requires 8..=16 hex chars).
     pub(crate) fn matches_prefix(&self, candidate: &str) -> bool {
         let trimmed = candidate.trim();
-        Self::is_valid_prefix(trimmed) && self.0[..trimmed.len()].eq_ignore_ascii_case(trimmed)
+        Self::is_valid_prefix(trimmed)
+            && self
+                .0
+                .get(..trimmed.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(trimmed))
     }
 }
 
@@ -83,13 +150,6 @@ impl fmt::Display for FingerprintV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-/// Normalizes a package-relative path to strictly `/` separators without leading `./`.
-pub(crate) fn normalize_pkg_rel_path_unix(rel_path: &str) -> String {
-    let unified = rel_path.replace('\\', "/");
-    let stripped = unified.strip_prefix("./").unwrap_or(&unified);
-    stripped.trim_start_matches('/').to_string()
 }
 
 /// Extracts the enclosing named item chain (`mod:a::impl:Foo::fn:bar`) around `main_node`.
@@ -141,7 +201,6 @@ pub(crate) fn scope_chain_matches_selector(scope_chain: &str, selector: &str) ->
     if sel.is_empty() || ends_with_scoped_segment(scope_chain, sel) {
         return true;
     }
-    // Strip `mod:` / `impl:` / `fn:` / `trait:` / `const:` / `static:` / `type:` prefixes for human selectors.
     let mut bare_rev = scope_chain
         .rsplit("::")
         .filter(|seg| *seg != "doc")
@@ -159,39 +218,46 @@ fn impl_self_type_head(impl_node: &SyntaxNode) -> Option<String> {
 }
 
 fn extract_type_head_name(ty_node: &SyntaxNode) -> String {
-    match ty_node.kind() {
-        SyntaxKind::REF_TYPE | SyntaxKind::PTR_TYPE | SyntaxKind::PAREN_TYPE => ty_node
-            .children()
-            .find(|c| ast::Type::can_cast(c.kind()))
-            .map(|inner| extract_type_head_name(&inner))
-            .unwrap_or_else(|| "ref".to_string()),
+    let mut cur = ty_node.clone();
+    let mut depth = 0usize;
+    while matches!(
+        cur.kind(),
+        SyntaxKind::REF_TYPE | SyntaxKind::PTR_TYPE | SyntaxKind::PAREN_TYPE
+    ) {
+        if depth >= MAX_AST_DEPTH {
+            return "ref".to_string();
+        }
+        let Some(inner) = cur.children().find(|c| ast::Type::can_cast(c.kind())) else {
+            return "ref".to_string();
+        };
+        cur = inner;
+        depth += 1;
+    }
+
+    match cur.kind() {
         SyntaxKind::SLICE_TYPE => "[slice]".to_string(),
         SyntaxKind::ARRAY_TYPE => "[array]".to_string(),
         SyntaxKind::TUPLE_TYPE => "(tuple)".to_string(),
-        SyntaxKind::PATH_TYPE => {
-            // Take the last `PATH_SEGMENT`'s `NAME_REF` without `<...>` generic arguments.
-            ty_node
-                .descendants()
-                .filter(|n| n.kind() == SyntaxKind::PATH_SEGMENT)
-                .filter_map(|seg| {
-                    // Skip segments inside `GENERIC_ARG_LIST`!
-                    if seg
-                        .ancestors()
-                        .take_while(|a| a != ty_node)
-                        .any(|a| a.kind() == SyntaxKind::GENERIC_ARG_LIST)
-                    {
-                        None
-                    } else {
-                        seg.children()
-                            .find(|c| c.kind() == SyntaxKind::NAME_REF)
-                            .and_then(|nr| nr.first_token())
-                            .map(|t| strip_raw_ident(t.text()).to_string())
-                    }
-                })
-                .last()
-                .unwrap_or_else(|| "Self".to_string())
-        }
-        _ => ty_node
+        SyntaxKind::PATH_TYPE => cur
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::PATH_SEGMENT)
+            .filter_map(|seg| {
+                if seg
+                    .ancestors()
+                    .take_while(|a| a != &cur)
+                    .any(|a| a.kind() == SyntaxKind::GENERIC_ARG_LIST)
+                {
+                    None
+                } else {
+                    seg.children()
+                        .find(|c| c.kind() == SyntaxKind::NAME_REF)
+                        .and_then(|nr| nr.first_token())
+                        .map(|t| strip_raw_ident(t.text()).to_string())
+                }
+            })
+            .last()
+            .unwrap_or_else(|| "Self".to_string()),
+        _ => cur
             .first_token()
             .map(|t| strip_raw_ident(t.text()).to_string())
             .unwrap_or_else(|| "anon".to_string()),
@@ -213,13 +279,13 @@ pub(crate) fn compute_structural_sketch(cand_node: &SyntaxNode, tree_range: Text
         for child in cand_node.children() {
             let cr = child.text_range();
             if cr.start() < tree_range.end() && tree_range.start() < cr.end() {
-                state.emit_node(&child, false);
+                state.emit_node(&child, false, 0);
             }
         }
         return state.out;
     }
     let root = unwrap_equiv_expr(cand_node);
-    state.emit_node(&root, true);
+    state.emit_node(&root, true, 0);
     state.out
 }
 
@@ -239,7 +305,6 @@ fn extract_terminal_of_block(block_expr: &SyntaxNode) -> Option<SyntaxNode> {
     let stmt_list = block_expr
         .children()
         .find(|c| c.kind() == SyntaxKind::STMT_LIST)?;
-    // 1. Tail expression (direct `Expr` child of `STMT_LIST`).
     if let Some(tail) = stmt_list
         .children()
         .filter(|c| ast::Expr::can_cast(c.kind()))
@@ -247,7 +312,6 @@ fn extract_terminal_of_block(block_expr: &SyntaxNode) -> Option<SyntaxNode> {
     {
         return Some(tail);
     }
-    // 2. Exiting `return` / `break` / `continue` statement at end of `STMT_LIST`.
     let last_stmt = stmt_list
         .children()
         .filter(|c| c.kind() != SyntaxKind::ATTR)
@@ -289,7 +353,10 @@ impl SketchState {
         self.out.push_str(s);
     }
 
-    fn emit_node(&mut self, node: &SyntaxNode, is_root: bool) {
+    fn emit_node(&mut self, node: &SyntaxNode, is_root: bool, depth: usize) {
+        if depth >= MAX_AST_DEPTH {
+            return;
+        }
         if node.kind() == SyntaxKind::ATTR && !is_root {
             return;
         }
@@ -299,25 +366,15 @@ impl SketchState {
             node.clone()
         };
 
-        // For compound `BLOCK_EXPR` inside branches/closures, emit only the terminal expression.
-        if target.kind() == SyntaxKind::BLOCK_EXPR && !is_root {
-            let has_special_modifier = target.children_with_tokens().any(|e| {
-                matches!(
-                    e.kind(),
-                    SyntaxKind::UNSAFE_KW
-                        | SyntaxKind::ASYNC_KW
-                        | SyntaxKind::CONST_KW
-                        | SyntaxKind::TRY_KW
-                        | SyntaxKind::LABEL
-                )
-            });
-            if !has_special_modifier && let Some(term) = extract_terminal_of_block(&target) {
-                self.emit_node(&unwrap_equiv_expr(&term), false);
-                return;
-            }
+        if target.kind() == SyntaxKind::BLOCK_EXPR
+            && !is_root
+            && !block_expr_has_modifier_or_label(&target)
+            && let Some(term) = extract_terminal_of_block(&target)
+        {
+            self.emit_node(&unwrap_equiv_expr(&term), false, depth + 1);
+            return;
         }
 
-        // Normalize `IDENT_PAT` (`mut x` -> `x` -> `v0`) so adding/removing `mut` doesn't churn fingerprints.
         if target.kind() == SyntaxKind::IDENT_PAT
             && let Some(name_tok) = ast_utils::child_name_token(&target)
         {
@@ -326,9 +383,10 @@ impl SketchState {
             return;
         }
 
+        let next_depth = depth + 1;
         for child in target.children_with_tokens() {
             match child {
-                NodeOrToken::Node(n) => self.emit_node(&n, false),
+                NodeOrToken::Node(n) => self.emit_node(&n, false, next_depth),
                 NodeOrToken::Token(t) => self.emit_token(&t),
             }
         }
@@ -374,19 +432,37 @@ impl SketchState {
     }
 }
 
+fn is_direct_call_callee_ident(tok: &SyntaxToken) -> bool {
+    let Some(name_ref) = tok.parent().filter(|n| n.kind() == SyntaxKind::NAME_REF) else {
+        return false;
+    };
+    let Some(seg) = name_ref
+        .parent()
+        .filter(|n| n.kind() == SyntaxKind::PATH_SEGMENT)
+    else {
+        return false;
+    };
+    let Some(path) = seg.parent().filter(|n| n.kind() == SyntaxKind::PATH) else {
+        return false;
+    };
+    let Some(path_expr) = path.parent().filter(|n| n.kind() == SyntaxKind::PATH_EXPR) else {
+        return false;
+    };
+    path_expr
+        .parent()
+        .is_some_and(|n| n.kind() == SyntaxKind::CALL_EXPR)
+}
+
 fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
     if ident == "_" {
         return true;
     }
-    // 1. Built-in primitive types and special path roots.
     if is_primitive_type_name(ident) || matches!(ident, "Self" | "self" | "super" | "crate") {
         return true;
     }
-    // 2. `UpperCamelCase` / `SCREAMING_SNAKE_CASE` types, enum variants, and constants (`Ok`, `Err`, `Duration`, `MAX`).
     if ident.starts_with(|c: char| c.is_uppercase()) {
         return true;
     }
-    // 3. Attribute identifiers (`#[cfg(all())]`, `#[cfg(any())]`) are symbolic predicates, not local variables.
     if tok.parent_ancestors().any(|a| a.kind() == SyntaxKind::ATTR) {
         return true;
     }
@@ -394,7 +470,6 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
     let prev_non_trivia = std::iter::successors(tok.prev_token(), |t| t.prev_token())
         .find(|t| !is_noise_kind(t.kind()));
 
-    // 4. Method/field name after `.` or multi-segment path component after `::`.
     if prev_non_trivia
         .as_ref()
         .is_some_and(|t| matches!(t.kind(), SyntaxKind::DOT | SyntaxKind::COLON2))
@@ -405,7 +480,6 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
     let next_non_trivia = std::iter::successors(tok.next_token(), |t| t.next_token())
         .find(|t| !is_noise_kind(t.kind()));
 
-    // 5. Multi-segment path component before `::` or macro invocation before `!`.
     if next_non_trivia
         .as_ref()
         .is_some_and(|t| matches!(t.kind(), SyntaxKind::COLON2 | SyntaxKind::BANG))
@@ -413,22 +487,14 @@ fn should_preserve_ident_verbatim(ident: &str, tok: &SyntaxToken) -> bool {
         return true;
     }
 
-    // 6. Direct free-function callee (`foo(x)` -> preserve `foo`, normalize `x`).
     if next_non_trivia
         .as_ref()
         .is_some_and(|t| t.kind() == SyntaxKind::L_PAREN)
-        && tok
-            .parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .is_some_and(|gp| gp.kind() == SyntaxKind::CALL_EXPR)
+        && is_direct_call_callee_ident(tok)
     {
         return true;
     }
 
-    // 7. Struct literal field label (`Foo { field: val }` where `field` is inside `RECORD_EXPR_FIELD` before `:`,
-    // unless shorthand `Foo { x }` where `x` is also a local variable!).
     if next_non_trivia
         .as_ref()
         .is_some_and(|t| t.kind() == SyntaxKind::COLON)
@@ -498,7 +564,6 @@ mod delivery {
 }
 "#;
         let if1 = find_first_if(before);
-        // In `after_refactor`, the second `IF_EXPR` is inside `JobWorker::complete`.
         let parsed2 = parse_source_file(after_refactor, RustEdition::Edition2024);
         let ifs2: Vec<SyntaxNode> = parsed2
             .root
@@ -525,5 +590,124 @@ mod delivery {
         assert_eq!(fp1.as_str().len(), 16);
         assert_eq!(fp1.short_hex().len(), 8);
         assert!(fp1.matches_prefix(fp1.short_hex()));
+    }
+
+    #[test]
+    fn direct_lowercase_free_function_callee_is_preserved_verbatim() {
+        let parsed_a = parse_source_file("fn demo(x: i32) { foo(x); }", RustEdition::Edition2024);
+        let parsed_b = parse_source_file("fn demo(y: i32) { foo(y); }", RustEdition::Edition2024);
+        let parsed_c = parse_source_file("fn demo(x: i32) { bar(x); }", RustEdition::Edition2024);
+
+        let call_a = parsed_a
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .expect("call a");
+        let call_b = parsed_b
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .expect("call b");
+        let call_c = parsed_c
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .expect("call c");
+
+        let sk_a = compute_structural_sketch(&call_a, call_a.text_range());
+        let sk_b = compute_structural_sketch(&call_b, call_b.text_range());
+        let sk_c = compute_structural_sketch(&call_c, call_c.text_range());
+
+        assert_eq!(sk_a, "foo ( v0 )");
+        assert_eq!(sk_a, sk_b);
+        assert_eq!(sk_c, "bar ( v0 )");
+        assert_ne!(sk_a, sk_c);
+    }
+
+    #[test]
+    fn gen_block_modifier_is_preserved_in_structural_sketch() {
+        let src = "fn demo(flag: bool) { if flag { gen { let _ = 1; yield 2; } } else { gen { let _ = 3; yield 4; } } }";
+        let if_node = find_first_if(src);
+        let sketch = compute_structural_sketch(&if_node, if_node.text_range());
+        assert!(
+            sketch.contains("gen {"),
+            "gen block must not be collapsed as a plain block: {sketch}"
+        );
+    }
+
+    #[test]
+    fn deserialize_rejects_malformed_short_uppercase_and_non_ascii_fingerprints() {
+        let invalid_json_cases = [
+            r#""""#,
+            r#""deadbeef""#,
+            r#""0123456789abcde""#,
+            r#""0123456789abcdef0""#,
+            r#""0123456789ABCDEF""#,
+            r#""0123456789abcdeg""#,
+            r#""🦀🦀🦀🦀""#,
+            r#"" 0123456789abcdef""#,
+            r#""0123456789abcdef ""#,
+            "1234567890123456",
+            "null",
+            "{}",
+        ];
+        for raw in invalid_json_cases {
+            let parsed = serde_json::from_str::<FingerprintV1>(raw);
+            assert!(
+                parsed.is_err(),
+                "expected deserialization failure for malformed fingerprint {raw}"
+            );
+        }
+
+        let valid: FingerprintV1 =
+            serde_json::from_str(r#""0123456789abcdef""#).expect("valid v1 fingerprint");
+        assert_eq!(valid.as_str(), "0123456789abcdef");
+        assert_eq!(valid.short_hex(), "01234567");
+        assert!(valid.matches_prefix("01234567"));
+        assert!(valid.matches_prefix("0123456789ABCDEF"));
+        assert!(!valid.matches_prefix("0123456"));
+        let roundtrip = serde_json::to_string(&valid).expect("serialize v1 fingerprint");
+        assert_eq!(roundtrip, r#""0123456789abcdef""#);
+    }
+
+    #[test]
+    fn deep_impl_type_and_deep_expression_sketch_terminate_without_stack_overflow() {
+        const DEPTH: usize = 2_000;
+        let mut src = String::with_capacity(DEPTH * 6 + 64);
+        src.push_str("impl ");
+        for _ in 0..DEPTH {
+            src.push('&');
+        }
+        src.push_str("Foo { fn f(a: i32) -> i32 { a");
+        for _ in 0..DEPTH {
+            src.push_str(" + 1");
+        }
+        src.push_str(" } }\n");
+
+        let parsed = parse_source_file(&src, RustEdition::Edition2024);
+        let bin = parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::BIN_EXPR)
+            .expect("outer BIN_EXPR");
+        let scope = compute_scope_chain(&bin, false);
+        assert_eq!(scope, "impl:ref::fn:f");
+        let sketch = compute_structural_sketch(&bin, bin.text_range());
+        assert_eq!(sketch.matches('+').count(), MAX_AST_DEPTH);
+        assert!(
+            !sketch.contains("v0"),
+            "depth-2000 leaf `a` must be truncated by MAX_AST_DEPTH: {sketch}"
+        );
+
+        let shallow = parse_source_file("fn f(a: i32) -> i32 { a + 1 }", RustEdition::Edition2024);
+        let shallow_bin = shallow
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::BIN_EXPR)
+            .expect("shallow BIN_EXPR");
+        assert_eq!(
+            compute_structural_sketch(&shallow_bin, shallow_bin.text_range()),
+            "v0 + 1"
+        );
     }
 }

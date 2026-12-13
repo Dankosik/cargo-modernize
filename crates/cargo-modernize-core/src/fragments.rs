@@ -12,7 +12,7 @@
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, FragmentFilter, FragmentNodeCache, GreenDecision, GreenNodeView,
     LexedBuffer, MAX_AST_DEPTH, RustEdition, SliceParseOutcome, SyntaxKind, SyntaxNode, ast,
-    strip_raw_ident, walk_green_matching_lazy,
+    collect_path_name_into, strip_raw_ident, token_tree_inner_range, walk_green_matching_lazy,
 };
 use rustc_hash::FxHashSet;
 use std::ops::Range;
@@ -142,8 +142,6 @@ fn is_allowlisted_pure_macro_segs(slice: &[&str]) -> bool {
             [_] | ["std" | "alloc", _] | ["std" | "alloc", "prelude", _, _]
         );
     }
-    // `core::pin::pin!` / `std::pin::pin!` is a pure expression macro; never allowlist bare
-    // `pin!` because `use tokio::pin;` is a statement-position macro with different semantics.
     matches!(slice, ["std" | "core", "pin", "pin"])
 }
 
@@ -342,9 +340,6 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
     let mut macro_calls_seen = 0usize;
     let include_attrs = !opts.skip_attrs;
 
-    // `fragments.rs` originally checked `depth > MAX_AST_DEPTH` before incrementing `depth` (so
-    // root is checked at 0, visiting up to 1-based depth `MAX_AST_DEPTH + 1`).
-    // Use lazy red-node materialization so non-emitting macro calls never pay `child_or_token_at_range`.
     walk_green_matching_lazy(
         tree.root,
         MAX_AST_DEPTH + 1,
@@ -358,7 +353,9 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
                 GreenDecision::MatchAndSkip
             }
             SyntaxKind::ATTR => {
-                if include_attrs && view.attr_may_have_extractable_meta() {
+                if include_attrs
+                    && view.attr_may_have_extractable_meta(is_skipped_fragment_attr_name)
+                {
                     GreenDecision::MatchAndSkip
                 } else {
                     GreenDecision::Skip
@@ -392,7 +389,9 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
             }
             SyntaxKind::ATTR => {
                 scratch.macro_out.clear();
-                let node = materialize_host();
+                let Some(node) = materialize_host() else {
+                    return;
+                };
                 let mut env = TreeExtractEnv {
                     tree_src: tree.src,
                     tree_body_base: tree.body_base,
@@ -417,50 +416,21 @@ fn for_each_fragment_in_tree_with_filter_and_opts(
 
 enum LazyHostNode<'a> {
     Ready(SyntaxNode),
-    Lazy(&'a mut dyn FnMut() -> SyntaxNode),
+    Lazy(&'a mut dyn FnMut() -> Option<SyntaxNode>),
 }
 
 impl LazyHostNode<'_> {
     #[inline]
-    fn get(&mut self) -> SyntaxNode {
+    fn get(&mut self) -> Option<SyntaxNode> {
         match self {
-            Self::Ready(n) => n.clone(),
+            Self::Ready(n) => Some(n.clone()),
             Self::Lazy(f) => {
-                let n = f();
+                let n = f()?;
                 *self = Self::Ready(n.clone());
-                n
+                Some(n)
             }
         }
     }
-}
-
-fn collect_path_name_into(path_node: &SyntaxNode, out: &mut String) {
-    out.clear();
-    for el in path_node.descendants_with_tokens() {
-        if let Some(tok) = el.into_token()
-            && !tok.kind().is_trivia()
-        {
-            out.push_str(strip_raw_ident(tok.text()));
-        }
-    }
-}
-
-/// Real inner byte range of a `TOKEN_TREE` strictly between its opening and closing delimiter tokens.
-fn token_tree_inner_range(tt: &SyntaxNode) -> Option<Range<usize>> {
-    let first = tt.first_token()?;
-    let last = tt.last_token()?;
-    let matching_delim = matches!(
-        (first.kind(), last.kind()),
-        (SyntaxKind::L_PAREN, SyntaxKind::R_PAREN)
-            | (SyntaxKind::L_BRACK, SyntaxKind::R_BRACK)
-            | (SyntaxKind::L_CURLY, SyntaxKind::R_CURLY)
-    );
-    if !matching_delim {
-        return None;
-    }
-    let start = usize::from(first.text_range().end());
-    let end = usize::from(last.text_range().start());
-    (start <= end).then_some(start..end)
 }
 
 fn extract_from_macro_call_green(
@@ -482,7 +452,6 @@ fn extract_from_macro_call_green(
         return;
     }
 
-    // Skip macros whose arguments are paths, opaque strings, or inline assembly rather than Rust expressions.
     let leaf = env
         .scratch
         .path_buf
@@ -540,7 +509,6 @@ fn extract_from_macro_call_green(
             return false;
         }
         let kind = lexed.kind(i);
-        // `LexedStr` lexes `=>` as adjacent `EQ` + `R_ANGLE`; ignore the `>` half of `=>`.
         if i > 0 && is_split_fat_arrow_at(&lexed, i - 1, lexed.len()) {
             return false;
         }
@@ -583,7 +551,7 @@ fn extract_from_attr(attr_node: &SyntaxNode, env: &mut TreeExtractEnv<'_>) {
 /// rather than Rust expressions (excluded from attribute fragment extraction; `cfg_attr` is handled
 /// separately because its tail items are attributes).
 #[inline]
-pub(crate) fn is_skipped_fragment_attr_name(name: &str) -> bool {
+fn is_skipped_fragment_attr_name(name: &str) -> bool {
     matches!(
         name,
         "doc" | "cfg" | "derive" | "repr" | "allow" | "warn" | "deny" | "forbid" | "expect"
@@ -600,8 +568,6 @@ fn extract_from_meta_node(attr_node: &SyntaxNode, meta: &SyntaxNode, env: &mut T
         env.scratch.path_buf.clear();
     }
 
-    // Skip `#[doc = ...]` / `#[cfg(...)]` / `#[derive(...)]` where inner tokens are cfg predicates or trait names,
-    // except `cfg_attr` (whose tail items ARE attributes!) and expression-carrying attributes (`#[default = ...]`, etc.).
     if is_skipped_fragment_attr_name(env.scratch.path_buf.as_str()) {
         return;
     }
@@ -634,8 +600,6 @@ fn extract_from_meta_node(attr_node: &SyntaxNode, meta: &SyntaxNode, env: &mut T
     );
 
     if is_cfg_attr {
-        // In `#[cfg_attr(predicate, attr1, attr2)]`, skip the 0th comma-separated segment (`predicate`)
-        // and parse `attr1`, `attr2`, ... as `MetaItem`!
         let segs_start = ctx.scratch.seg_pool.len();
         split_top_level_into(
             ctx.lexed,
@@ -759,11 +723,11 @@ fn extract_range_recursive(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, de
     if depth > MAX_FRAGMENT_DEPTH || ctx.over_budget() {
         return;
     }
-    let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
+    let Some(trimmed) = ctx.lexed.trim_trivia_range(range) else {
         return;
     };
+    let (lo, hi) = (trimmed.start, trimmed.end);
 
-    // 1. Try whole range with O(1) lookahead entry point.
     if try_parse_lookahead(ctx, lo..hi, depth) {
         return;
     }
@@ -771,7 +735,6 @@ fn extract_range_recursive(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, de
         return;
     }
 
-    // 2. Split on top-level `,`, `;`, and `=>`!
     let segs_start = ctx.scratch.seg_pool.len();
     split_top_level_into(
         ctx.lexed,
@@ -805,19 +768,18 @@ fn extract_segment(
     if depth > MAX_FRAGMENT_DEPTH || ctx.over_budget() {
         return;
     }
-    let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, seg) else {
+    let Some(trimmed) = ctx.lexed.trim_trivia_range(seg) else {
         return;
     };
+    let (lo, hi) = (trimmed.start, trimmed.end);
 
     if !already_tried_lookahead && try_parse_lookahead(ctx, lo..hi, depth) {
         return;
     }
-    // Support `tracing` / `slog` Debug/Display sigils (`?expr`, `%expr`) on macro arguments!
     if try_parse_sigil_prefixed(ctx, lo, hi, depth) {
         return;
     }
     let is_meta = ctx.mode.is_meta_item_mode();
-    // Support block-bodied macro arms without trailing comma (e.g. `tokio::select! { a = f => { ... } b = g => { ... } }`).
     if !is_meta
         && ctx.lexed.kind(lo) == SyntaxKind::L_CURLY
         && let Some(close_idx) = close_at(&ctx.scratch.matching_close, lo)
@@ -827,7 +789,6 @@ fn extract_segment(
         extract_range_recursive(ctx, (close_idx + 1)..hi, depth + 1);
         return;
     }
-    // Support branch guards starting with `if <guard>` (e.g. `tokio::select!` `, if cond =>`).
     if !is_meta
         && ctx.lexed.kind(lo) == SyntaxKind::IF_KW
         && lo + 1 < hi
@@ -837,7 +798,6 @@ fn extract_segment(
         ctx.scratch.tok_flags[lo] |= TOK_COVERED;
         return;
     }
-    // Support pattern guards `Pat if <guard>` (e.g. `assert_matches!(x, Ok(v) if cond)` / `matches!`).
     if !is_meta
         && let Some(if_idx) =
             find_top_level_pat_guard_if(ctx.lexed, &ctx.scratch.matching_close, lo..hi)
@@ -855,8 +815,6 @@ fn extract_segment(
         return;
     }
 
-    // 3. Try splitting on top-level single `=` or single `:` (e.g. `key: expr`, `pat = expr` in `select!`,
-    // `timeout = ?expr` in `tracing::info!`, `static ref X: Type = init()` in `lazy_static!`).
     let segs_start = ctx.scratch.seg_pool.len();
     split_top_level_into(
         ctx.lexed,
@@ -872,11 +830,11 @@ fn extract_segment(
                 break;
             }
             let sub = ctx.scratch.seg_pool[idx].clone();
-            let Some((slo, shi)) = trim_trivia_tok_range(ctx.lexed, sub) else {
+            let Some(trimmed_sub) = ctx.lexed.trim_trivia_range(sub) else {
                 continue;
             };
+            let (slo, shi) = (trimmed_sub.start, trimmed_sub.end);
             let rel_idx = idx - segs_start;
-            // After `:`, try both `Expr` and (only when syntactically plausible) `Type`.
             if try_parse_lookahead(ctx, slo..shi, depth) {
                 continue;
             }
@@ -896,7 +854,6 @@ fn extract_segment(
     }
     ctx.scratch.seg_pool.truncate(segs_start);
 
-    // 4. Descend into any top-level bracketed groups `( ... )`, `[ ... ]`, `{ ... }` inside `lo..hi`!
     descend_into_bracket_groups(ctx, lo..hi, depth + 1);
 }
 
@@ -945,13 +902,14 @@ fn descend_into_bracket_groups(
 /// Returns `true` when `lo..hi` starts with JSON-style `"key": ...` syntax, which can never parse
 /// as a Rust expression, statement, item, or type.
 fn is_json_key_value_prefix(lexed: &LexedBuffer<'_>, lo: usize, hi: usize) -> bool {
-    let Some((first, _)) = trim_trivia_tok_range(lexed, lo..hi) else {
+    let Some(trimmed) = lexed.trim_trivia_range(lo..hi) else {
         return false;
     };
+    let first = trimmed.start;
     if lexed.kind(first) != SyntaxKind::STRING {
         return false;
     }
-    let Some(second) = next_non_trivia_index(lexed, first + 1, hi) else {
+    let Some(second) = lexed.next_non_trivia_index(first + 1, hi) else {
         return false;
     };
     is_standalone_colon(lexed, second, first..hi)
@@ -972,7 +930,7 @@ fn is_likely_json_container(
     match lexed.kind(lo) {
         SyntaxKind::L_CURLY => is_json_key_value_prefix(lexed, lo + 1, hi - 1),
         SyntaxKind::L_BRACK => {
-            let Some(inner_first) = next_non_trivia_index(lexed, lo + 1, hi - 1) else {
+            let Some(inner_first) = lexed.next_non_trivia_index(lo + 1, hi - 1) else {
                 return false;
             };
             lexed.kind(inner_first) == SyntaxKind::L_CURLY
@@ -1028,17 +986,17 @@ fn skip_leading_inner_attrs(
 ) -> (Vec<Range<usize>>, usize) {
     let mut inner_bracks = Vec::new();
     let mut cur = lo;
-    while let Some(p) = next_non_trivia_index(lexed, cur, hi) {
+    while let Some(p) = lexed.next_non_trivia_index(cur, hi) {
         if lexed.kind(p) != SyntaxKind::POUND {
             break;
         }
-        let Some(bang) = next_non_trivia_index(lexed, p + 1, hi) else {
+        let Some(bang) = lexed.next_non_trivia_index(p + 1, hi) else {
             break;
         };
         if lexed.kind(bang) != SyntaxKind::BANG {
             break;
         }
-        let Some(lbrack) = next_non_trivia_index(lexed, bang + 1, hi) else {
+        let Some(lbrack) = lexed.next_non_trivia_index(bang + 1, hi) else {
             break;
         };
         if lexed.kind(lbrack) != SyntaxKind::L_BRACK {
@@ -1058,15 +1016,14 @@ fn skip_leading_inner_attrs(
 
 /// O(1) first-token / second-token / last-token lookahead entry-point selector.
 fn try_parse_lookahead(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, depth: usize) -> bool {
-    let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
+    let Some(trimmed) = ctx.lexed.trim_trivia_range(range) else {
         return false;
     };
+    let (lo, hi) = (trimmed.start, trimmed.end);
     if ctx.mode.is_meta_item_mode() {
         return try_parse_and_record(ctx, lo..hi, FragmentEntryPoint::MetaItem);
     }
 
-    // Skip doomed full-slice Rust parses on JSON-style `"key": value`, `{ "key": ... }`, and
-    // `[ { "key": ... } ]` structures in O(1).
     if is_json_key_value_prefix(ctx.lexed, lo, hi)
         || is_likely_json_container(ctx.lexed, &ctx.scratch.matching_close, lo, hi)
     {
@@ -1074,12 +1031,12 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, depth:
     }
 
     let k0 = ctx.lexed.kind(lo);
-    let k1 = next_non_trivia_kind(ctx.lexed, lo + 1, hi);
+    let k1 = ctx
+        .lexed
+        .next_non_trivia_index(lo + 1, hi)
+        .map(|idx| ctx.lexed.kind(idx));
     let k_last = ctx.lexed.kind(hi - 1);
 
-    // Item-level macros with leading `#![...]` inner attributes (e.g. `proptest! { #![proptest_config(...)] ... }`):
-    // `MacroItems` rejects leading `#![...]`, so parse items after the inner attributes while still
-    // extracting expressions inside each `#![...]`.
     if k0 == SyntaxKind::POUND && k1 == Some(SyntaxKind::BANG) {
         let (inner_bracks, rest_lo) =
             skip_leading_inner_attrs(ctx.lexed, &ctx.scratch.matching_close, lo, hi);
@@ -1129,7 +1086,6 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, depth:
         if try_parse_and_record(ctx, lo..hi, FragmentEntryPoint::MacroItems) {
             return true;
         }
-        // E.g. `#[attr] expr` or `const { ... }`
         if k_last == SyntaxKind::SEMICOLON {
             return try_parse_and_record(ctx, lo..hi, FragmentEntryPoint::MacroStmts);
         }
@@ -1144,7 +1100,6 @@ fn try_parse_lookahead(ctx: &mut ExtractCtx<'_, '_>, range: Range<usize>, depth:
         return true;
     }
 
-    // Multi-statement sequence ending in a tail expression (`let a = 1; a + 2`).
     if has_top_level_semicolon(ctx.lexed, &ctx.scratch.matching_close, lo..hi) {
         return try_parse_and_record(ctx, lo..hi, FragmentEntryPoint::MacroStmts);
     }
@@ -1160,9 +1115,10 @@ fn try_parse_and_record(
     if ctx.over_budget() {
         return false;
     }
-    let Some((lo, hi)) = trim_trivia_tok_range(ctx.lexed, range) else {
+    let Some(trimmed) = ctx.lexed.trim_trivia_range(range) else {
         return false;
     };
+    let (lo, hi) = (trimmed.start, trimmed.end);
     let byte_lo = ctx.inner_body_base + ctx.lexed.text_range(lo).start;
     let byte_hi = ctx.inner_body_base + ctx.lexed.text_range(hi - 1).end;
 
@@ -1173,9 +1129,6 @@ fn try_parse_and_record(
         return true;
     }
 
-    // Fast-path: single atomic literal (`"msg"`, `0`, `true`) or plain non-contextual `IDENT` (`x`)
-    // under `Expr` cannot match any rule when `opts` indicates no atomic-expr rule is active, and
-    // can never host nested macros — avoid `Input` + `TopEntryPoint::Expr::parse` + `GreenNode`!
     if lo + 1 == hi
         && entry == FragmentEntryPoint::Expr
         && ((ctx.opts.skip_atomic_literals && ctx.lexed.is_atomic_literal(lo))
@@ -1204,8 +1157,10 @@ fn try_parse_and_record(
             has_nested_macro_or_attr,
         } => {
             ctx.mark_parsed(lo, hi, byte_lo, byte_hi);
+            let Some(host_node) = ctx.host_node.get() else {
+                return true;
+            };
             let source_kind = ctx.source_kind();
-            let host_node = ctx.host_node.get();
             ctx.scratch.macro_out.push(ExtractedFragment {
                 root,
                 body_offset: ctx.inner_body_base + byte_start,
@@ -1225,22 +1180,6 @@ enum SplitMode {
     CommaOnly,
     CommaSemiFatArrow,
     ColonAndAssign,
-}
-
-/// Returns `true` when `<` at `i` is immediately preceded (ignoring trivia) by a `::` turbofish
-/// path separator (`COLON` + adjacent `COLON`). Bare `<` in `assert!(a < b, "msg")` returns `false`.
-fn is_turbofish_open(lexed: &LexedBuffer<'_>, i: usize, start: usize) -> bool {
-    if lexed.kind(i) != SyntaxKind::L_ANGLE {
-        return false;
-    }
-    let Some(c2) = prev_non_trivia_index(lexed, i, start) else {
-        return false;
-    };
-    if lexed.kind(c2) != SyntaxKind::COLON || c2 <= start {
-        return false;
-    }
-    let c1 = c2 - 1;
-    lexed.kind(c1) == SyntaxKind::COLON && lexed.text_range(c1).end == lexed.text_range(c2).start
 }
 
 #[inline]
@@ -1271,8 +1210,6 @@ fn split_top_level_into(
         }
 
         let k = lexed.kind(i);
-        // Track only explicit turbofish `::<...>` generic arguments so `foo::<_, i64>(...)` does
-        // not split on `,`, while bare comparisons like `assert!(a < b, "msg")` still split cleanly.
         if turbofish_depth > 0 {
             match k {
                 SyntaxKind::L_ANGLE => {
@@ -1286,7 +1223,6 @@ fn split_top_level_into(
                     continue;
                 }
                 SyntaxKind::SEMICOLON => {
-                    // Malformed unclosed turbofish: bail out so we do not swallow later statements.
                     turbofish_depth = 0;
                 }
                 _ => {
@@ -1294,7 +1230,7 @@ fn split_top_level_into(
                     continue;
                 }
             }
-        } else if is_turbofish_open(lexed, i, range.start) {
+        } else if lexed.is_turbofish_open(i, range.start) {
             turbofish_depth = 1;
             i += 1;
             continue;
@@ -1433,40 +1369,6 @@ fn has_top_level_semicolon(
     false
 }
 
-fn trim_trivia_tok_range(lexed: &LexedBuffer<'_>, mut r: Range<usize>) -> Option<(usize, usize)> {
-    while r.start < r.end && lexed.kind(r.start).is_trivia() {
-        r.start += 1;
-    }
-    while r.start < r.end && lexed.kind(r.end - 1).is_trivia() {
-        r.end -= 1;
-    }
-    (r.start < r.end).then_some((r.start, r.end))
-}
-
-fn next_non_trivia_index(lexed: &LexedBuffer<'_>, mut i: usize, end: usize) -> Option<usize> {
-    while i < end {
-        if !lexed.kind(i).is_trivia() {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn prev_non_trivia_index(lexed: &LexedBuffer<'_>, mut i: usize, start: usize) -> Option<usize> {
-    while i > start {
-        i -= 1;
-        if !lexed.kind(i).is_trivia() {
-            return Some(i);
-        }
-    }
-    None
-}
-
-fn next_non_trivia_kind(lexed: &LexedBuffer<'_>, i: usize, end: usize) -> Option<SyntaxKind> {
-    next_non_trivia_index(lexed, i, end).map(|idx| lexed.kind(idx))
-}
-
 fn fill_matching_close_table(
     lexed: &LexedBuffer<'_>,
     table: &mut Vec<u32>,
@@ -1528,7 +1430,6 @@ fn demo() {
         assert_eq!(stats.attr_fragments_parsed, 1);
         assert!(frags.len() >= 4);
 
-        // Verify none of the extracted fragments come from `macro_rules! ignored_def`.
         let def_end = code.find("#[cfg_attr").unwrap();
         assert!(frags.iter().all(|f| f.body_offset >= def_end));
     }
@@ -1673,9 +1574,6 @@ fn demo(t: ((i32, i32),), v: Vec<i32>) {
         );
         assert!(frags_unfiltered.iter().any(|f| f.root.text() == "t.0.1"));
 
-        // Empty filter: skips non-nested, non-FloatSplit fragments (`v.len() + 1`, `42`, `5`)
-        // while keeping `macro_fragments_parsed` / `macros_with_unparsed_tokens` 100% identical
-        // and still materializing `vec![...]` because `has_nested_macro_or_attr` is true.
         let empty_filter = FragmentFilter {
             active_kinds_mask: [0u64; 8],
             method_wildcard: false,

@@ -11,12 +11,10 @@ fn bom_and_crlf_line_index_are_exact() {
 
     let idx = LineIndex::new(raw);
     assert_eq!(idx.num_lines(), 4);
-    // Offset of `let` on line 2: 3 (BOM) + 10 ("fn a() {\r\n") + 4 ("    ") = 17
     let lc = idx.line_col(raw, 17);
     assert_eq!(lc.line, 2);
     assert_eq!(lc.column, 5);
 
-    // End of line 2 right at `\r`: column counts Unicode scalar chars ("привет" = 6 chars, not 12 bytes!)
     let line2_range = idx.line_content_range(raw, 2).unwrap();
     assert_eq!(&raw[line2_range.clone()], "    let x = \"привет\";");
     let lc_end = idx.line_col(raw, line2_range.end);
@@ -95,11 +93,21 @@ if let Some(x) = v {
 }
 }
 "#;
-    let lookup = crate::rules::filter_ident_table();
+    let lookup = crate::ident_table::CompiledIdentTable::build(
+        [
+            "Duration",
+            "from_secs",
+            "include",
+            "Some",
+            "wrapping_add",
+            "matches",
+        ],
+        &["rustversion", "msrv"],
+    );
     let (parsed_fused, sum_fused) =
-        parse_source_file_with_summary(src, RustEdition::Edition2024, true, lookup);
+        parse_source_file_with_summary(src, RustEdition::Edition2024, true, &lookup);
     let parsed_plain = parse_source_file(src, RustEdition::Edition2024);
-    let sum_green = scan_green_tree_summary(&parsed_plain.root, true, lookup);
+    let sum_green = scan_green_tree_summary(&parsed_plain.root, true, &lookup);
 
     assert_eq!(parsed_fused.error_count, parsed_plain.error_count);
     assert_eq!(parsed_fused.root.text().to_string(), src);
@@ -120,18 +128,17 @@ if let Some(x) = v {
     assert!(sum_fused.has_macro_or_attr_tt);
     assert_eq!(sum_fused.string_token_ranges.len(), 4);
 
-    // Verify green doc collector matches host node & token count.
     let mut doc_groups = Vec::new();
     for_each_fenced_doc_group_green_in_spans(
         &parsed_fused.root,
         &sum_fused.fenced_doc_spans,
+        MAX_AST_DEPTH,
         |materialize_host, toks| {
-            doc_groups.push((materialize_host().kind(), toks.len()));
+            doc_groups.push((materialize_host().expect("host node").kind(), toks.len()));
         },
     );
     assert_eq!(doc_groups, vec![(SyntaxKind::FN, 4)]);
 
-    // Verify `walk_green_matching` matches `root.preorder()` node-for-node and depth-for-depth.
     for max_depth in [1usize, 3, 6, 32] {
         let mut expected = Vec::new();
         let mut expected_skipped = 0usize;
@@ -175,7 +182,6 @@ if let Some(x) = v {
         assert_eq!(actual, expected, "max_depth={max_depth}");
     }
 
-    // Verify malformed/empty syntax never panics in `walk_green_matching`.
     let malformed = parse_source_file("fn broken( { let x = ;;;", RustEdition::Edition2024);
     assert!(malformed.error_count > 0);
     let mut visited = 0usize;
@@ -193,22 +199,18 @@ fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() 
     use ra_ap_parser::StrStep;
 
     let cases = [
-        // Attached line/block comments, blank-line separation, inner comments, doc comments.
         (
             RustEdition::Edition2024,
             "// leading comment\nfn a() {}\n\n// outer\n\n/* block */\nstruct S { /* field */ x: i32 }\n//! inner\nfn b() {}\n",
         ),
-        // Tuple field access FloatSplit (`t.0.1`) and pseudo-dot (`t.0.`).
         (
             RustEdition::Edition2024,
             "fn tuples(t: ((i32, i32),)) -> i32 { let _ = t.0.1; t.0. }\n",
         ),
-        // Illegal float literal without dot (`x.1e0`) triggering FloatSplit None error.
         (
             RustEdition::Edition2024,
             "fn bad(x: i32) { let _ = x.1e0; }\n",
         ),
-        // Contextual keywords across Edition 2015 vs 2024.
         (
             RustEdition::Edition2015,
             "fn f(dyn: i32, async: i32) { let raw = union; default + dyn + async; }\n",
@@ -217,7 +219,6 @@ fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() 
             RustEdition::Edition2024,
             "fn f(x: &dyn Send) { let p = &raw const x; }\n",
         ),
-        // Broken syntax recovery.
         (
             RustEdition::Edition2021,
             "fn broken( { let x = ;;; struct Foo { a: , }\n",
@@ -242,8 +243,11 @@ fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() 
         });
         let ref_root = SyntaxNode::new_root(ref_green);
 
-        let (lazy, sum_lazy) =
-            parse_source_file_lazy(src, edition, true, crate::rules::filter_ident_table());
+        let lookup = crate::ident_table::CompiledIdentTable::build(
+            ["foo", "bar", "Some", "Duration", "matches"],
+            &["rustversion", "msrv"],
+        );
+        let (lazy, sum_lazy) = parse_source_file_lazy(src, edition, true, &lookup);
         let lazy_pre_errors = lazy.error_count;
         let actual = lazy.materialize_green();
 
@@ -261,7 +265,7 @@ fn static_dispatch_green_builder_matches_intersperse_trivia_across_edge_cases() 
             "tree mismatch for {src:?}"
         );
 
-        let ref_sum = scan_green_tree_summary(&ref_root, true, crate::rules::filter_ident_table());
+        let ref_sum = scan_green_tree_summary(&ref_root, true, &lookup);
         assert_eq!(
             sum_lazy.ident_bits, ref_sum.ident_bits,
             "ident_bits for {src:?}"
@@ -350,30 +354,31 @@ mod inner {
 pub fn baz() {}
 }
 "#;
-    let (lazy, sum) = parse_source_file_lazy(
-        src,
-        RustEdition::Edition2024,
-        false,
-        crate::rules::filter_ident_table(),
-    );
+    let lookup = crate::ident_table::CompiledIdentTable::build(["foo"], &["rustversion", "msrv"]);
+    let (lazy, sum) = parse_source_file_lazy(src, RustEdition::Edition2024, false, &lookup);
     assert!(sum.has_fenced_doc_comment);
     assert_eq!(sum.fenced_doc_spans.len(), 4);
     let parsed = lazy.materialize_green();
 
     type DocGroupRecord = (SyntaxKind, TextRange, Vec<(usize, String)>);
     let mut pruned: Vec<DocGroupRecord> = Vec::new();
-    for_each_fenced_doc_group_green_in_spans(&parsed.root, &sum.fenced_doc_spans, |mat, toks| {
-        let h = mat();
-        pruned.push((
-            h.kind(),
-            h.text_range(),
-            toks.iter().map(|&(o, s)| (o, s.to_string())).collect(),
-        ));
-    });
+    for_each_fenced_doc_group_green_in_spans(
+        &parsed.root,
+        &sum.fenced_doc_spans,
+        MAX_AST_DEPTH,
+        |mat, toks| {
+            let h = mat().expect("host node");
+            pruned.push((
+                h.kind(),
+                h.text_range(),
+                toks.iter().map(|&(o, s)| (o, s.to_string())).collect(),
+            ));
+        },
+    );
 
     let mut unpruned: Vec<DocGroupRecord> = Vec::new();
-    for_each_fenced_doc_group_green_in_spans(&parsed.root, &[], |mat, toks| {
-        let h = mat();
+    for_each_fenced_doc_group_green_in_spans(&parsed.root, &[], MAX_AST_DEPTH, |mat, toks| {
+        let h = mat().expect("host node");
         unpruned.push((
             h.kind(),
             h.text_range(),
@@ -383,10 +388,26 @@ pub fn baz() {}
 
     assert_eq!(pruned, unpruned);
     assert_eq!(pruned.len(), 4);
+
+    let mut shallow_count = 0usize;
+    for_each_fenced_doc_group_green_in_spans(&parsed.root, &[], 2, |_, _| {
+        shallow_count += 1;
+    });
+    assert!(
+        shallow_count < unpruned.len(),
+        "max_depth=2 must skip deeply nested doc comments (got {shallow_count} vs {})",
+        unpruned.len()
+    );
 }
 
 #[test]
 fn iterative_attr_green_helpers_handle_deep_nesting_without_stack_overflow() {
+    let is_skipped = |name: &str| {
+        matches!(
+            name,
+            "doc" | "cfg" | "derive" | "repr" | "allow" | "warn" | "deny" | "forbid" | "expect"
+        )
+    };
     for depth in [1usize, 16, 64, 128] {
         let mut src = String::from("#[cfg_attr(");
         for _ in 0..depth {
@@ -416,7 +437,7 @@ fn iterative_attr_green_helpers_handle_deep_nesting_without_stack_overflow() {
                 if view.kind() == SyntaxKind::ATTR {
                     found_attr = true;
                     assert!(
-                        view.attr_may_have_extractable_meta(),
+                        view.attr_may_have_extractable_meta(is_skipped),
                         "depth={depth} expected extractable meta"
                     );
                     assert_eq!(
@@ -432,5 +453,156 @@ fn iterative_attr_green_helpers_handle_deep_nesting_without_stack_overflow() {
             |_| {},
         );
         assert!(found_attr, "depth={depth}");
+    }
+}
+
+#[test]
+fn deeply_nested_parens_binops_and_blocks_never_overflow_stack() {
+    const DEPTH: usize = 2_000;
+    const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+    let mut binop_src = String::with_capacity(DEPTH * 5 + 32);
+    binop_src.push_str("fn g(a: bool) -> bool { a");
+    for _ in 0..DEPTH {
+        binop_src.push_str(" && a");
+    }
+    binop_src.push_str(" }\n");
+    let parsed_binop = parse_source_file(&binop_src, RustEdition::Edition2024);
+    assert_eq!(parsed_binop.error_count, 0);
+    let top_bin = parsed_binop
+        .root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::BIN_EXPR)
+        .expect("outer BIN_EXPR");
+    let flat = ast_utils::flatten_bin_op(&top_bin, SyntaxKind::AMP2);
+    assert_eq!(flat.len(), MAX_AST_DEPTH + 1);
+
+    let handle = std::thread::Builder::new()
+        .name("deep-cst-worker".to_string())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(|| {
+            let mut paren_src = String::with_capacity(DEPTH * 2 + 32);
+            paren_src.push_str("fn f() -> i32 { ");
+            for _ in 0..DEPTH {
+                paren_src.push('(');
+            }
+            paren_src.push('1');
+            for _ in 0..DEPTH {
+                paren_src.push(')');
+            }
+            paren_src.push_str(" }\n");
+            let parsed_parens = parse_source_file(&paren_src, RustEdition::Edition2024);
+            assert_eq!(parsed_parens.error_count, 0);
+            let top_paren = parsed_parens
+                .root
+                .descendants()
+                .find(|n| n.kind() == SyntaxKind::PAREN_EXPR)
+                .expect("outer PAREN_EXPR");
+            assert_eq!(strip_plain_parens(&top_paren).text(), "1");
+            assert!(!ast_utils::expr_diverges(&top_paren));
+
+            let mut block_src = String::with_capacity(DEPTH * 4 + 32);
+            block_src.push_str("fn h() { ");
+            for _ in 0..DEPTH {
+                block_src.push_str("{ ");
+            }
+            block_src.push_str("return;");
+            for _ in 0..DEPTH {
+                block_src.push_str(" }");
+            }
+            block_src.push_str(" }\n");
+            let parsed_blocks = parse_source_file(&block_src, RustEdition::Edition2024);
+            let top_blk = parsed_blocks
+                .root
+                .descendants()
+                .find(|n| n.kind() == SyntaxKind::BLOCK_EXPR)
+                .expect("outer BLOCK_EXPR");
+            assert!(!ast_utils::expr_diverges(&top_blk));
+        })
+        .expect("spawn 16 MiB worker thread");
+    handle.join().expect("deep CST worker thread panicked");
+}
+
+#[test]
+fn small_stack_preserves_lifo_across_inline_and_overflow_boundaries() {
+    let mut stack = SmallStack::<usize, 4>::new();
+    assert_eq!(stack.last(), None);
+    assert_eq!(stack.pop(), None);
+
+    for i in 0..10 {
+        stack.push(i);
+        assert_eq!(stack.last(), Some(&i));
+    }
+    if let Some(top) = stack.last_mut() {
+        *top = 99;
+    }
+    assert_eq!(stack.pop(), Some(99));
+    for expected in (0..9).rev() {
+        assert_eq!(stack.pop(), Some(expected));
+    }
+    assert_eq!(stack.pop(), None);
+    assert_eq!(stack.last(), None);
+}
+
+#[test]
+fn lexed_source_must_wrap_matches_standalone_source_file_parse() {
+    let must_wrap_cases = [
+        "let x = 1;",
+        "use std::time::Duration;\nlet d = Duration::from_secs(60);",
+        "#[allow(unused)]\nlet x = 1;",
+        "#![allow(unused)]\nlet x = 1;",
+        "if true { 1 } else { 2 }",
+        "match x { _ => 1 }",
+        "const { 1 + 2 }",
+        "unsafe { foo() }",
+        "async { bar().await }",
+        "async move { bar().await }",
+        "foo(1, 2);",
+        "x.method();",
+        "x = 1;",
+        "x += 1;",
+        "a + b",
+        "42",
+    ];
+    for src in must_wrap_cases {
+        let lexed = LexedSource::new(src, RustEdition::Edition2024);
+        assert!(
+            lexed.must_wrap_for_source_file(),
+            "expected must_wrap=true for {src:?}"
+        );
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        assert!(
+            parsed.error_count > 0,
+            "must_wrap=true MUST imply standalone SourceFile fails for {src:?}"
+        );
+    }
+
+    let standalone_item_cases = [
+        "fn main() {}",
+        "pub struct Foo(u32);",
+        "use std::time::Duration;",
+        "const X: i32 = if let Some(a) = None { a } else { 0 };",
+        "const fn f() -> u32 { 1 }",
+        "unsafe fn g() {}",
+        "async fn h() {}",
+        "unsafe extern \"C\" { fn c_fn(); }",
+        "macro_rules! m { () => {}; }",
+        "assert_eq!(1, 1);",
+        "std::assert_eq!(1, 1);",
+        "#![allow(unused)]\nfn f() {}",
+        "#[cfg(test)]\nmod tests {}",
+        "union U { a: u8 }",
+    ];
+    for src in standalone_item_cases {
+        let lexed = LexedSource::new(src, RustEdition::Edition2024);
+        assert!(
+            !lexed.must_wrap_for_source_file(),
+            "valid standalone SourceFile MUST NOT set must_wrap=true for {src:?}"
+        );
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        assert_eq!(
+            parsed.error_count, 0,
+            "expected standalone SourceFile to parse cleanly for {src:?}"
+        );
     }
 }

@@ -18,3 +18,6 @@ salsa = { version = "=0.28.2", default-features = false, features = ["rayon", "s
 serde.workspace = true
 sha2.workspace = true
 toml.workspace = true
+
+[lints]
+workspace = true

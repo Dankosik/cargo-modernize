@@ -1,6 +1,7 @@
 //! Non-Rust text modernization rules (`catalog/text-rules.toml`) with hard safety exclusions for
 //! `Cargo.toml`, `.rs` outside module trees, and snapshot/reference outputs.
 
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
 use crate::rule::{
     Applicability, BehaviorSpec, Confidence, RuleDefault, RuleStatus, UNPINNED_MSRV_NOTE,
@@ -8,12 +9,15 @@ use crate::rule::{
 };
 use crate::syntax_adapter::{LineCol, LineIndex, RustEdition};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+
+const MAX_TEXT_RULE_GLOBS: usize = 64;
+const REGEX_SIZE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+const REGEX_DFA_SIZE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Raw text rule definition in `catalog/text-rules.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,29 +54,28 @@ pub struct TextRuleSpec {
 }
 
 impl TextRuleSpec {
-    pub(crate) fn from_precomputed(
-        pt: &cargo_modernize_catalog::PrecomputedTextRule,
-    ) -> Result<Self, String> {
-        Ok(Self {
+    #[must_use]
+    pub(crate) fn from_precomputed(pt: &cargo_modernize_catalog::PrecomputedTextRule) -> Self {
+        Self {
             id: pt.id.to_string(),
             aliases: pt.aliases.iter().map(|s| (*s).to_string()).collect(),
             requires: pt.requires.iter().map(|s| (*s).to_string()).collect(),
             since: RustMinorVersion::new(pt.since.0, pt.since.1),
-            edition: pt.edition.map(str::parse).transpose()?,
-            confidence: pt.confidence.parse()?,
-            status: pt.status.parse()?,
-            default: pt.default.parse()?,
+            edition: pt.edition.map(RustEdition::from),
+            confidence: pt.confidence.into(),
+            status: pt.status.into(),
+            default: pt.default.into(),
             behavior: BehaviorSpec::from_precomputed(pt.behavior),
             summary: pt.summary.to_string(),
             explanation: pt.explanation.map(str::to_string),
             keep_when: pt.keep_when.map(str::to_string),
             check_message: pt.check_message.map(str::to_string),
-            verified_by: pt.verified_by.map(str::parse).transpose()?,
+            verified_by: pt.verified_by.map(VerifiedBy::from),
             files: pt.files.iter().map(|s| (*s).to_string()).collect(),
             exclude_files: pt.exclude_files.iter().map(|s| (*s).to_string()).collect(),
             pattern: pt.pattern.to_string(),
             replacement: pt.replacement.map(str::to_string),
-        })
+        }
     }
 }
 
@@ -86,11 +89,12 @@ pub struct TextRulesFile {
 
 impl TextRulesFile {
     pub(crate) fn parse_toml(raw: &str) -> Result<Self, String> {
-        toml::from_str(raw).map_err(|e| format!("failed to parse text-rules.toml: {e}"))
+        toml::from_str(strip_utf8_bom(raw))
+            .map_err(|e| format!("failed to parse text-rules.toml: {e}"))
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
-        let raw = fs::read_to_string(path)
+        let raw = read_bounded_utf8(path, MAX_FILE_BYTES)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         Self::parse_toml(&raw)
     }
@@ -129,7 +133,6 @@ impl FastGlobPattern {
             }
             return Some(Self::ExactName(pattern.to_string()));
         };
-        // Multiple `*` (including `**`) fall back to `GlobSet`.
         if star_indices.next().is_some() {
             return None;
         }
@@ -203,7 +206,6 @@ fn extract_required_literals(pattern: &str) -> Vec<String> {
                 continue;
             }
             if b == b'[' {
-                // Nested char class (`[[a-z]&&[^c]]` or POSIX class): bail conservatively.
                 return Vec::new();
             }
             if b == b']' && !class_first {
@@ -244,7 +246,6 @@ fn extract_required_literals(pattern: &str) -> Vec<String> {
                     flush(&mut cur, &mut out);
                 }
                 if bytes.get(i + 1) == Some(&b'?') {
-                    // Only allow plain non-capturing `(?:...)`; bail on any flags (`(?i)`, `(?x)`, etc.).
                     if bytes.get(i + 2) != Some(&b':') {
                         return Vec::new();
                     }
@@ -263,7 +264,6 @@ fn extract_required_literals(pattern: &str) -> Vec<String> {
             }
             b'|' => {
                 if paren_depth == 0 {
-                    // Top-level alternation: no single literal is guaranteed required.
                     return Vec::new();
                 }
                 i += 1;
@@ -303,7 +303,6 @@ fn extract_required_literals(pattern: &str) -> Vec<String> {
         return Vec::new();
     }
     flush(&mut cur, &mut out);
-    // Check longest (most selective) literal first.
     out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     out.dedup();
     out
@@ -312,8 +311,8 @@ fn extract_required_literals(pattern: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct CompiledTextRule {
     pub spec: TextRuleSpec,
-    globs: Arc<OnceLock<CompiledTextGlobs>>,
-    regex: Arc<OnceLock<Regex>>,
+    globs: Arc<OnceLock<Result<CompiledTextGlobs, String>>>,
+    regex: Arc<OnceLock<Result<Regex, String>>>,
     include_fast: Option<Vec<FastGlobPattern>>,
     exclude_fast: Option<Vec<FastGlobPattern>>,
     required_literals: Vec<String>,
@@ -336,11 +335,51 @@ fn glob_pattern_can_match_rs(pattern: &str) -> bool {
     true
 }
 
+fn validate_text_rule_spec(spec: &TextRuleSpec) -> Result<(), String> {
+    if spec.files.is_empty() {
+        return Err(format!(
+            "text rule `{}` must specify non-empty `files`",
+            spec.id
+        ));
+    }
+    if spec.files.len() > MAX_TEXT_RULE_GLOBS {
+        return Err(format!(
+            "text rule `{}` exceeds the {MAX_TEXT_RULE_GLOBS}-glob limit in `files`",
+            spec.id
+        ));
+    }
+    if spec.exclude_files.len() > MAX_TEXT_RULE_GLOBS {
+        return Err(format!(
+            "text rule `{}` exceeds the {MAX_TEXT_RULE_GLOBS}-glob limit in `exclude-files`",
+            spec.id
+        ));
+    }
+    if spec
+        .files
+        .iter()
+        .any(|f| f == "Cargo.toml" || f.ends_with("/Cargo.toml"))
+    {
+        return Err(format!(
+            "text rule `{}` targets `Cargo.toml`; use `manifest-rules.toml` instead",
+            spec.id
+        ));
+    }
+    Ok(())
+}
+
+fn compile_bounded_regex(pattern: &str, rule_id: &str) -> Result<Regex, String> {
+    RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT_BYTES)
+        .dfa_size_limit(REGEX_DFA_SIZE_LIMIT_BYTES)
+        .build()
+        .map_err(|e| format!("invalid regex in text rule `{rule_id}`: {e}"))
+}
+
 impl CompiledTextRule {
     fn from_spec_parts(
         spec: TextRuleSpec,
-        globs: OnceLock<CompiledTextGlobs>,
-        regex: OnceLock<Regex>,
+        globs: OnceLock<Result<CompiledTextGlobs, String>>,
+        regex: OnceLock<Result<Regex, String>>,
     ) -> Self {
         let include_fast = compile_fast_patterns(&spec.files);
         let exclude_fast = compile_fast_patterns(&spec.exclude_files);
@@ -361,35 +400,18 @@ impl CompiledTextRule {
     }
 
     pub fn compile(spec: &TextRuleSpec) -> Result<Self, String> {
-        if spec.files.is_empty() {
-            return Err(format!(
-                "text rule `{}` must specify non-empty `files`",
-                spec.id
-            ));
-        }
-        // `Cargo.toml` must be handled by structured `manifest-rules.toml` rules, never regex text rules.
-        if spec
-            .files
-            .iter()
-            .any(|f| f == "Cargo.toml" || f.ends_with("/Cargo.toml"))
-        {
-            return Err(format!(
-                "text rule `{}` targets `Cargo.toml`; use `manifest-rules.toml` instead",
-                spec.id
-            ));
-        }
+        validate_text_rule_spec(spec)?;
 
         let include_globs = build_file_globset(&spec.files, &spec.id)?;
         let exclude_globs = build_file_globset(&spec.exclude_files, &spec.id)?;
-        let regex = Regex::new(&spec.pattern)
-            .map_err(|e| format!("invalid regex in text rule `{}`: {e}", spec.id))?;
+        let regex = compile_bounded_regex(&spec.pattern, &spec.id)?;
         let globs_cell = OnceLock::new();
-        let _ = globs_cell.set(CompiledTextGlobs {
+        let _ = globs_cell.set(Ok(CompiledTextGlobs {
             include_globs,
             exclude_globs,
-        });
+        }));
         let regex_cell = OnceLock::new();
-        let _ = regex_cell.set(regex);
+        let _ = regex_cell.set(Ok(regex));
 
         Ok(Self::from_spec_parts(spec.clone(), globs_cell, regex_cell))
     }
@@ -399,7 +421,8 @@ impl CompiledTextRule {
     pub(crate) fn from_precomputed_lazy(
         pt: &cargo_modernize_catalog::PrecomputedTextRule,
     ) -> Result<Self, String> {
-        let spec = TextRuleSpec::from_precomputed(pt)?;
+        let spec = TextRuleSpec::from_precomputed(pt);
+        validate_text_rule_spec(&spec)?;
         Ok(Self::from_spec_parts(
             spec,
             OnceLock::new(),
@@ -412,19 +435,23 @@ impl CompiledTextRule {
         self.can_match_rs
     }
 
-    fn globs(&self) -> &CompiledTextGlobs {
-        self.globs.get_or_init(|| CompiledTextGlobs {
-            include_globs: build_file_globset(&self.spec.files, &self.spec.id)
-                .expect("built-in text rule include_globs validated by catalog"),
-            exclude_globs: build_file_globset(&self.spec.exclude_files, &self.spec.id)
-                .expect("built-in text rule exclude_globs validated by catalog"),
-        })
+    fn try_globs(&self) -> Result<&CompiledTextGlobs, &str> {
+        self.globs
+            .get_or_init(|| {
+                Ok(CompiledTextGlobs {
+                    include_globs: build_file_globset(&self.spec.files, &self.spec.id)?,
+                    exclude_globs: build_file_globset(&self.spec.exclude_files, &self.spec.id)?,
+                })
+            })
+            .as_ref()
+            .map_err(String::as_str)
     }
 
-    fn regex(&self) -> &Regex {
-        self.regex.get_or_init(|| {
-            Regex::new(&self.spec.pattern).expect("built-in text rule regex validated by catalog")
-        })
+    fn try_regex(&self) -> Result<&Regex, &str> {
+        self.regex
+            .get_or_init(|| compile_bounded_regex(&self.spec.pattern, &self.spec.id))
+            .as_ref()
+            .map_err(String::as_str)
     }
 
     pub(crate) fn matches_rel_path(&self, rel_path_unix: &str) -> bool {
@@ -445,11 +472,10 @@ impl CompiledTextRule {
         }
         match self.include_fast.as_deref() {
             Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
-            None => {
-                let globs = self.globs();
+            None => self.try_globs().is_ok_and(|globs| {
                 globs.include_globs.is_match(rel_path_unix)
                     || globs.include_globs.is_match(file_name)
-            }
+            }),
         }
     }
 
@@ -459,11 +485,13 @@ impl CompiledTextRule {
         }
         match self.exclude_fast.as_deref() {
             Some(pats) => pats.iter().any(|p| p.matches(rel_path_unix, file_name)),
-            None => {
-                let globs = self.globs();
-                globs.exclude_globs.is_match(rel_path_unix)
-                    || globs.exclude_globs.is_match(file_name)
-            }
+            None => match self.try_globs() {
+                Ok(globs) => {
+                    globs.exclude_globs.is_match(rel_path_unix)
+                        || globs.exclude_globs.is_match(file_name)
+                }
+                Err(_) => true,
+            },
         }
     }
 
@@ -484,11 +512,17 @@ impl CompiledTextRule {
 
     #[inline]
     pub(crate) fn is_match(&self, raw_text: &str) -> bool {
-        self.passes_literal_prefilter(raw_text) && self.regex().is_match(raw_text)
+        let body = strip_utf8_bom(raw_text);
+        self.passes_literal_prefilter(body) && self.try_regex().is_ok_and(|re| re.is_match(body))
     }
 }
 
 fn build_file_globset(patterns: &[String], rule_id: &str) -> Result<GlobSet, String> {
+    if patterns.len() > MAX_TEXT_RULE_GLOBS {
+        return Err(format!(
+            "text rule `{rule_id}` exceeds the {MAX_TEXT_RULE_GLOBS}-glob limit"
+        ));
+    }
     let mut b = GlobSetBuilder::new();
     for p in patterns {
         let g = Glob::new(p)
@@ -590,9 +624,12 @@ fn uses_hash_line_comments(rel_path_unix: &str) -> bool {
 }
 
 fn is_in_hash_comment(raw_text: &str, byte_pos: usize) -> bool {
-    let prefix = &raw_text[..byte_pos.min(raw_text.len())];
-    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
-    let bytes = &prefix.as_bytes()[line_start..];
+    let prefix = &raw_text.as_bytes()[..byte_pos.min(raw_text.len())];
+    let line_start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let bytes = &prefix[line_start..];
     let mut in_single = false;
     let mut in_double = false;
     let mut i = 0;
@@ -670,6 +707,8 @@ pub(crate) fn scan_text_file_with_index(
         return Vec::new();
     }
 
+    let body = strip_utf8_bom(raw_text);
+    let bom_len = raw_text.len() - body.len();
     let check_hash_comments = uses_hash_line_comments(rel_path_unix);
     let mut out = Vec::new();
 
@@ -680,24 +719,27 @@ pub(crate) fn scan_text_file_with_index(
                 .edition
                 .is_none_or(|req| effective_edition.is_some_and(|ed| ed >= req))
             || !rule.matches_rel_path(rel_path_unix)
-            || !rule.passes_literal_prefilter(raw_text)
+            || !rule.passes_literal_prefilter(body)
         {
             continue;
         }
-        for caps in rule.regex().captures_iter(raw_text) {
+        let Ok(re) = rule.try_regex() else {
+            continue;
+        };
+        for caps in re.captures_iter(body) {
             let Some(m) = caps.get(0) else {
                 continue;
             };
-            let disk_range = m.start()..m.end();
-            if disk_range.is_empty() {
+            if m.start() == m.end() {
                 continue;
             }
             if check_hash_comments
-                && (is_in_hash_comment(raw_text, disk_range.start)
-                    || is_in_hash_comment(raw_text, disk_range.end.saturating_sub(1)))
+                && (is_in_hash_comment(body, m.start())
+                    || is_in_hash_comment(body, m.end().saturating_sub(1)))
             {
                 continue;
             }
+            let disk_range = (m.start() + bom_len)..(m.end() + bom_len);
             let suggested_replacement = rule.spec.replacement.as_ref().map(|rep_tpl| {
                 let mut dst = String::new();
                 caps.expand(rep_tpl, &mut dst);
@@ -764,8 +806,12 @@ mod tests {
 
     #[test]
     fn cargo_build_warnings_ignores_comments_and_other_vars_and_matches_deny() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("parse embedded text-rules.toml");
+        let tf = TextRulesFile {
+            rules: cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+                .iter()
+                .map(TextRuleSpec::from_precomputed)
+                .collect(),
+        };
         let compiled = tf.compile_all().expect("compile text rules");
         let refs: Vec<&CompiledTextRule> = compiled
             .iter()
@@ -819,8 +865,9 @@ RUSTFLAGS += \"-D warnings\"
 
     #[test]
     fn precomputed_builtin_text_rules_compile_globs_and_regex_cleanly() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("parse embedded text-rules.toml");
+        let disk_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/text-rules.toml");
+        let tf = TextRulesFile::load_from_path(&disk_path).expect("parse disk text-rules.toml");
         assert_eq!(
             cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES.len(),
             tf.rules.len()
@@ -833,9 +880,8 @@ RUSTFLAGS += \"-D warnings\"
                 CompiledTextRule::from_precomputed_lazy(pt).expect("load precomputed text rule");
             assert_eq!(lazy.spec.id, raw_spec.id);
             assert_eq!(lazy.spec.pattern, raw_spec.pattern);
-            // Force lazy compilation of both `GlobSet`s and `Regex`.
-            let _ = lazy.globs();
-            let _ = lazy.regex();
+            let _ = lazy.try_globs().expect("compile built-in globs");
+            let _ = lazy.try_regex().expect("compile built-in regex");
             let eager = CompiledTextRule::compile(raw_spec).expect("eager compile");
             assert_eq!(lazy.can_match_rs, eager.can_match_rs);
             assert_eq!(lazy.matches_all_rs, eager.matches_all_rs);
@@ -858,8 +904,12 @@ RUSTFLAGS += \"-D warnings\"
 
     #[test]
     fn fast_path_matcher_and_literal_prefilter_match_globset_and_regex_semantics() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("parse embedded text-rules.toml");
+        let tf = TextRulesFile {
+            rules: cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+                .iter()
+                .map(TextRuleSpec::from_precomputed)
+                .collect(),
+        };
         let samples = [
             "src/lib.rs",
             "Makefile",
@@ -894,7 +944,7 @@ RUSTFLAGS += \"-D warnings\"
                 "built-in rule `{}` should have required literal prefilter",
                 compiled.spec.id
             );
-            let globs = compiled.globs();
+            let globs = compiled.try_globs().expect("compiled globs");
             for sample in samples {
                 let file_name = sample.rsplit('/').next().unwrap_or(sample);
                 let expected = !is_hard_excluded_from_text_rules(file_name)
@@ -912,13 +962,11 @@ RUSTFLAGS += \"-D warnings\"
             }
         }
 
-        // Overlapping prefix/suffix `a*a` must match `"aa"` and `"aba"`, NOT `"a"`.
         let p = FastGlobPattern::try_parse("a*a").expect("parse a*a");
         assert!(!p.matches("a", "a"));
         assert!(p.matches("aa", "aa"));
         assert!(p.matches("aba", "aba"));
 
-        // Conservative literal extraction edge cases.
         assert_eq!(
             extract_required_literals("--nocapture\\b"),
             vec!["--nocapture"]
@@ -934,8 +982,12 @@ RUSTFLAGS += \"-D warnings\"
 
     #[test]
     fn libtest_no_capture_skips_changelogs_and_cooccurring_replacement_lines() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("load embedded text rules");
+        let tf = TextRulesFile {
+            rules: cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+                .iter()
+                .map(TextRuleSpec::from_precomputed)
+                .collect(),
+        };
         let raw = tf
             .rules
             .iter()
@@ -969,5 +1021,125 @@ RUSTFLAGS += \"-D warnings\"
         );
         assert_eq!(hits[0].start.line, 3);
         assert_eq!(hits[0].applicability, Some(Applicability::MaybeIncorrect));
+    }
+
+    #[test]
+    fn enforces_glob_count_and_regex_size_limits_and_handles_utf8_bom() {
+        let base_spec = TextRuleSpec {
+            id: "test-bounds".to_string(),
+            aliases: Vec::new(),
+            requires: Vec::new(),
+            since: RustMinorVersion::new(1, 80),
+            edition: None,
+            confidence: Confidence::Check,
+            status: RuleStatus::Stable,
+            default: RuleDefault::On,
+            behavior: BehaviorSpec::None,
+            summary: "summary".to_string(),
+            explanation: None,
+            keep_when: None,
+            check_message: None,
+            verified_by: None,
+            files: vec!["*.yml".to_string()],
+            exclude_files: Vec::new(),
+            pattern: r"^RUSTFLAGS=-Dwarnings".to_string(),
+            replacement: None,
+        };
+
+        let mut too_many_globs = base_spec.clone();
+        too_many_globs.files = (0..=MAX_TEXT_RULE_GLOBS)
+            .map(|i| format!("file_{i}.txt"))
+            .collect();
+        let glob_err = CompiledTextRule::compile(&too_many_globs)
+            .expect_err("excessive file glob count must be rejected");
+        assert!(glob_err.contains("glob limit"), "got: {glob_err}");
+
+        let mut oversized_regex = base_spec.clone();
+        oversized_regex.pattern = "a{1000000}".to_string();
+        let re_err = CompiledTextRule::compile(&oversized_regex)
+            .expect_err("regex exceeding size_limit must be rejected");
+        assert!(re_err.contains("invalid regex"), "got: {re_err}");
+
+        let compiled = CompiledTextRule::compile(&base_spec).expect("valid bounded rule");
+        let bom_hit = "\u{FEFF}RUSTFLAGS=-Dwarnings\n";
+        assert!(compiled.is_match(bom_hit));
+        let findings = scan_text_file(
+            bom_hit,
+            ".github/workflows/ci.yml",
+            RustMinorVersion::new(1, 85),
+            Some(RustEdition::Edition2024),
+            true,
+            &[&compiled],
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].byte_range, 3..bom_hit.len() - 1);
+        assert_eq!(
+            &bom_hit[findings[0].byte_range.clone()],
+            "RUSTFLAGS=-Dwarnings"
+        );
+
+        let comment_rule = CompiledTextRule::compile(&TextRuleSpec {
+            pattern: r"RUSTFLAGS=-Dwarnings".to_string(),
+            ..base_spec
+        })
+        .expect("compile comment rule");
+        let bom_comment = "\u{FEFF}# RUSTFLAGS=-Dwarnings\n";
+        let comment_hits = scan_text_file(
+            bom_comment,
+            ".github/workflows/ci.yml",
+            RustMinorVersion::new(1, 85),
+            Some(RustEdition::Edition2024),
+            true,
+            &[&comment_rule],
+        );
+        assert!(
+            comment_hits.is_empty(),
+            "leading UTF-8 BOM must not defeat line-1 hash comment filtering"
+        );
+
+        let td = tempfile::TempDir::new().expect("temp dir");
+        let bom_toml = td.path().join("text-rules.toml");
+        std::fs::write(&bom_toml, "\u{FEFF}").expect("write empty BOM toml");
+        let parsed = TextRulesFile::load_from_path(&bom_toml).expect("BOM toml should parse");
+        assert!(parsed.rules.is_empty());
+
+        let huge_toml = td.path().join("huge.toml");
+        std::fs::write(&huge_toml, vec![b' '; MAX_FILE_BYTES + 1]).expect("write oversized file");
+        let load_err = TextRulesFile::load_from_path(&huge_toml)
+            .expect_err("oversized text-rules.toml must fail closed");
+        assert!(load_err.contains("limit"), "got: {load_err}");
+
+        let multibyte_rule = CompiledTextRule::compile(&TextRuleSpec {
+            id: "test-multibyte-tail".to_string(),
+            aliases: vec![],
+            requires: vec![],
+            since: RustMinorVersion::new(1, 56),
+            edition: None,
+            confidence: Confidence::Exact,
+            status: RuleStatus::Stable,
+            default: RuleDefault::On,
+            behavior: BehaviorSpec::None,
+            summary: "multibyte tail".to_string(),
+            explanation: None,
+            keep_when: None,
+            check_message: None,
+            verified_by: None,
+            files: vec!["*.yml".to_string()],
+            exclude_files: vec![],
+            pattern: r"foo.*".to_string(),
+            replacement: None,
+        })
+        .expect("compile multibyte rule");
+        let yml = "foo🦀\n# foo🦀\n";
+        let mb_hits = scan_text_file(
+            yml,
+            ".github/workflows/ci.yml",
+            RustMinorVersion::new(1, 85),
+            Some(RustEdition::Edition2024),
+            true,
+            &[&multibyte_rule],
+        );
+        assert_eq!(mb_hits.len(), 1);
+        assert_eq!(&yml[mb_hits[0].byte_range.clone()], "foo🦀");
     }
 }

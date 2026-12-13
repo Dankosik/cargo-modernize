@@ -2,19 +2,24 @@
 //! path resolution against `ModuleScopeSummary` and `ParentScopeLoader`.
 
 use super::{
-    ModuleScopeSummary, ParentScopeLoader, Res, ScopeBinding, build_scope_summary_recursive,
-    classify_scope_macro_call, lookup_prelude_item, stmt_macro_call,
+    ModuleScopeSummary, ParentScopeLoader, Res, ScopeBinding, ScopeMacroKind,
+    build_scope_summary_recursive, classify_scope_macro_call, lookup_prelude_item, stmt_macro_call,
 };
 use crate::context::{EnvTier, FileContext};
 use crate::inventory::RustMinorVersion;
 use crate::reexports::ReexportsTable;
 use crate::syntax_adapter::{
-    RustEdition, SyntaxKind, SyntaxNode, ast_utils, is_primitive_type_name, strip_raw_ident,
+    RustEdition, SyntaxKind, SyntaxNode, TextRange, ast_utils, is_primitive_type_name,
+    strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+const MAX_SUPER_STEPS: usize = 32;
+const MAX_FRONTIER_SCOPES: usize = 64;
+const MAX_SCOPE_GRAPH_VISITS: usize = 512;
 
 fn with_small_strs<'a, const N: usize, R>(
     iter: impl IntoIterator<Item = &'a str>,
@@ -52,7 +57,6 @@ fn join_path(head: &str, rest: &[&str]) -> String {
     out
 }
 
-/// Stack-borrowed cycle-detection frame (`depth <= 12` => zero heap allocation across all branches).
 struct VisitedFrame<'a> {
     scope_key: &'a str,
     segs: &'a [&'a str],
@@ -70,85 +74,197 @@ fn visited_contains(mut head: Option<&VisitedFrame<'_>>, scope_key: &str, segs: 
     false
 }
 
-/// Shared read-only environment threaded through recursive scope resolution.
-struct ResolveCtx<'a> {
-    file_scope: &'a Arc<ModuleScopeSummary>,
-    effective_env_tier: &'a EnvTier,
-    effective_msrv: RustMinorVersion,
-    file_ctx: &'a FileContext,
-    under_cfg_test: bool,
-    parent_loader: &'a dyn ParentScopeLoader,
+enum SuperStepResolution {
+    Frontier(Vec<Arc<ModuleScopeSummary>>),
+    Unresolved,
 }
 
-/// Resolves a segmented path at `at_main_node` inside the file's syntax tree, using
-/// `file_scope` (the file's pre-built `ModuleScopeSummary`), `effective_env_tier`,
-/// `effective_msrv`, `file_ctx`, and lazy `parent_loader`.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-pub(crate) fn resolve_path_at<S: AsRef<str>>(
-    leading_coloncolon: bool,
-    segs: &[S],
-    at_main_node: &SyntaxNode,
-    file_scope: &Arc<ModuleScopeSummary>,
-    effective_env_tier: &EnvTier,
-    effective_msrv: RustMinorVersion,
-    file_ctx: &FileContext,
-    parent_loader: &dyn ParentScopeLoader,
-) -> Res {
-    resolve_path_at_in_context_with_prefix(
-        leading_coloncolon,
-        segs,
-        at_main_node,
-        None,
-        &[],
-        file_scope,
-        effective_env_tier,
-        effective_msrv,
-        file_ctx,
-        file_ctx.inherited.under_cfg_test,
-        parent_loader,
-    )
+enum ModuleTargetResolution {
+    Modules(Vec<Arc<ModuleScopeSummary>>),
+    NonModuleItem,
+    Unresolved,
 }
 
-/// Resolves a segmented path starting from optional fragment-local syntax trees
-/// (`fragment_node`, then innermost-to-outermost `intermediate_hosts`) before climbing
-/// `at_main_node` in the host file's AST. Ensures block-local `struct`/`use`/`type`/generics
-/// inside macro arguments (e.g. `std::vec![{ struct Duration; Duration::from_secs(60) }]`)
-/// shadow outer imports just as in normal code.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_path_at_in_context_with_prefix<S: AsRef<str>>(
-    leading_coloncolon: bool,
-    segs: &[S],
+pub(super) struct BlockScopeSite {
+    pub(super) node: SyntaxNode,
+    pub(super) self_range: TextRange,
+}
+
+pub(super) struct EnclosingScopes {
+    pub(super) block_scopes: Vec<BlockScopeSite>,
+    pub(super) enclosing_module_chain: Vec<String>,
+    pub(super) hit_fragment_module: bool,
+    pub(super) shadowed_by_type_param: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FragmentModulePolicy {
+    CollectItemList,
+    StopAtModuleBoundary,
+}
+
+pub(super) fn collect_enclosing_scopes(
     at_main_node: &SyntaxNode,
     fragment_node: Option<&SyntaxNode>,
     intermediate_hosts: &[SyntaxNode],
-    file_scope: &Arc<ModuleScopeSummary>,
-    effective_env_tier: &EnvTier,
-    effective_msrv: RustMinorVersion,
-    file_ctx: &FileContext,
-    under_cfg_test: bool,
-    parent_loader: &dyn ParentScopeLoader,
-) -> Res {
-    let ctx = ResolveCtx {
-        file_scope,
-        effective_env_tier,
-        effective_msrv,
-        file_ctx,
-        under_cfg_test,
-        parent_loader,
-    };
-    with_small_strs::<8, _>(segs.iter().map(AsRef::as_ref), |seg_strs| {
-        ctx.resolve_at(
-            leading_coloncolon,
-            seg_strs,
-            at_main_node,
-            fragment_node,
-            intermediate_hosts,
-        )
-    })
+    type_param_ident: Option<&str>,
+    fragment_mod_policy: FragmentModulePolicy,
+) -> EnclosingScopes {
+    let mut block_scopes = Vec::new();
+    let mut enclosing_module_chain = Vec::new();
+    let mut hit_fragment_module = false;
+    let mut shadowed_by_type_param = false;
+
+    let prefix_nodes = fragment_node
+        .into_iter()
+        .chain(intermediate_hosts.iter().rev());
+    for frag_start in prefix_nodes {
+        if hit_fragment_module {
+            break;
+        }
+        let start_range = frag_start.text_range();
+        for anc in frag_start.ancestors() {
+            match anc.kind() {
+                SyntaxKind::STMT_LIST => {
+                    if stmt_list_has_scope_items(&anc, start_range) {
+                        block_scopes.push(BlockScopeSite {
+                            node: anc,
+                            self_range: start_range,
+                        });
+                    }
+                }
+                SyntaxKind::MODULE => {
+                    hit_fragment_module = true;
+                    if fragment_mod_policy == FragmentModulePolicy::CollectItemList
+                        && let Some(il) = anc.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
+                    {
+                        block_scopes.push(BlockScopeSite {
+                            node: il,
+                            self_range: start_range,
+                        });
+                    }
+                    break;
+                }
+                _ => {
+                    if let Some(ident) = type_param_ident
+                        && !shadowed_by_type_param
+                        && anc_defines_generic_param(&anc, ident)
+                    {
+                        shadowed_by_type_param = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if !hit_fragment_module {
+        let main_range = at_main_node.text_range();
+        let mut hit_module = false;
+        for anc in at_main_node.ancestors() {
+            match anc.kind() {
+                SyntaxKind::STMT_LIST if !hit_module => {
+                    if stmt_list_has_scope_items(&anc, main_range) {
+                        block_scopes.push(BlockScopeSite {
+                            node: anc,
+                            self_range: main_range,
+                        });
+                    }
+                }
+                SyntaxKind::MODULE => {
+                    hit_module = true;
+                    if let Some(mod_name) = ast_utils::child_name_ident(&anc) {
+                        enclosing_module_chain.push(mod_name);
+                    }
+                }
+                _ => {
+                    if let Some(ident) = type_param_ident
+                        && !shadowed_by_type_param
+                        && anc_defines_generic_param(&anc, ident)
+                    {
+                        shadowed_by_type_param = true;
+                    }
+                }
+            }
+        }
+    }
+
+    EnclosingScopes {
+        block_scopes,
+        enclosing_module_chain,
+        hit_fragment_module,
+        shadowed_by_type_param,
+    }
 }
 
-impl ResolveCtx<'_> {
+pub(super) fn walk_enclosing_inline_modules(
+    file_scope: &Arc<ModuleScopeSummary>,
+    enclosing_chain_inner_to_outer: &[String],
+    mut allow_strict_ancestor: impl FnMut(&ModuleScopeSummary) -> bool,
+) -> Option<Arc<ModuleScopeSummary>> {
+    if enclosing_chain_inner_to_outer.is_empty() {
+        return Some(Arc::clone(file_scope));
+    }
+    if !allow_strict_ancestor(file_scope) {
+        return None;
+    }
+    let mut cur = Arc::clone(file_scope);
+    let mut iter = enclosing_chain_inner_to_outer.iter().rev().peekable();
+    while let Some(mod_name) = iter.next() {
+        let child = cur.inline_children.get(mod_name)?;
+        cur = Arc::clone(child);
+        if iter.peek().is_some() && !allow_strict_ancestor(&cur) {
+            return None;
+        }
+    }
+    Some(cur)
+}
+
+fn push_unique_bounded_scope(
+    out: &mut Vec<Arc<ModuleScopeSummary>>,
+    seen_keys: &mut FxHashSet<String>,
+    scope: Arc<ModuleScopeSummary>,
+) -> bool {
+    if !seen_keys.insert(scope.scope_key.clone()) {
+        return true;
+    }
+    if out.len() >= MAX_FRONTIER_SCOPES {
+        return false;
+    }
+    out.push(scope);
+    true
+}
+
+/// Shared read-only lexical and workspace environment for scope resolution queries.
+pub(crate) struct ScopeResolveEnv<'a> {
+    pub file_scope: &'a Arc<ModuleScopeSummary>,
+    pub effective_env_tier: &'a EnvTier,
+    pub effective_msrv: RustMinorVersion,
+    pub file_ctx: &'a FileContext,
+    pub under_cfg_test: bool,
+    pub parent_loader: &'a dyn ParentScopeLoader,
+}
+
+impl ScopeResolveEnv<'_> {
+    /// Resolves a segmented path at `at_main_node` with optional enclosing macro-fragment hosts.
+    pub(crate) fn resolve_path<S: AsRef<str>>(
+        &self,
+        leading_coloncolon: bool,
+        segs: &[S],
+        at_main_node: &SyntaxNode,
+        fragment_node: Option<&SyntaxNode>,
+        intermediate_hosts: &[SyntaxNode],
+    ) -> Res {
+        with_small_strs::<8, _>(segs.iter().map(AsRef::as_ref), |seg_strs| {
+            self.resolve_at(
+                leading_coloncolon,
+                seg_strs,
+                at_main_node,
+                fragment_node,
+                intermediate_hosts,
+            )
+        })
+    }
+
     #[inline]
     fn dep_renames(&self) -> &BTreeMap<String, String> {
         self.file_ctx.dep_renames_for_context(self.under_cfg_test)
@@ -156,16 +272,16 @@ impl ResolveCtx<'_> {
 
     #[inline]
     fn is_known_dep_name(&self, name: &str) -> bool {
-        self.file_ctx
-            .known_deps_for_context(self.under_cfg_test)
-            .is_some_and(|deps| {
-                if name.contains('-') {
-                    deps.contains(&name.replace('-', "_")) || deps.contains(name)
-                } else {
-                    deps.contains(name)
-                }
-            })
+        self.file_ctx.known_deps.is_some()
+            && self
+                .file_ctx
+                .known_deps_for_context(self.under_cfg_test)
+                .is_some()
+            && self
+                .file_ctx
+                .has_dependency_in_context(name, self.under_cfg_test)
     }
+
     fn resolve_at(
         &self,
         leading_coloncolon: bool,
@@ -182,12 +298,9 @@ impl ResolveCtx<'_> {
         if first == "Self" {
             return Res::Local;
         }
-        // Explicit `::crate_name::...` in Edition 2018+ bypasses local scopes and names an external crate.
         if leading_coloncolon && self.file_ctx.edition >= RustEdition::Edition2018 {
             return Res::Path(apply_dep_rename(first, rest, self.dep_renames()));
         }
-        // In Edition 2015, `::path::...` (and non-`self`/`super`/`crate` `use` paths) resolve
-        // from the crate root rather than local blocks or the current submodule.
         let is_2015_crate_root_path = self.file_ctx.edition == RustEdition::Edition2015
             && (leading_coloncolon
                 || (!matches!(first, "self" | "super" | "crate")
@@ -197,7 +310,6 @@ impl ResolveCtx<'_> {
         if is_2015_crate_root_path {
             let roots = self.resolve_crate_root_scopes(self.file_scope);
             let roots = if roots.is_empty() && self.file_ctx.crate_root_keys.is_empty() {
-                // Standalone single-file scan (no workspace discovery): check `file_scope` itself.
                 vec![Arc::clone(self.file_scope)]
             } else {
                 roots
@@ -223,110 +335,47 @@ impl ResolveCtx<'_> {
         }
 
         let is_anchored_rel = !leading_coloncolon && matches!(first, "crate" | "self" | "super");
-        let check_type_param = !is_anchored_rel && segs.len() <= 2;
+        let type_param_ident = (!is_anchored_rel && segs.len() <= 2).then_some(first);
 
-        // Collect enclosing fragment-local scopes first (innermost fragment -> intermediate hosts),
-        // then climb `at_main_node` in the host file's AST.
-        let mut enclosing_module_chain: Vec<String> = Vec::new();
-        let mut block_scopes: Vec<(SyntaxNode, crate::syntax_adapter::TextRange)> = Vec::new();
-        let mut hit_module = false;
-        let mut hit_fragment_module = false;
-        let mut shadowed_by_type_param = false;
+        let scopes = collect_enclosing_scopes(
+            at_main_node,
+            fragment_node,
+            intermediate_hosts,
+            type_param_ident,
+            FragmentModulePolicy::CollectItemList,
+        );
 
-        let prefix_nodes = fragment_node
-            .into_iter()
-            .chain(intermediate_hosts.iter().rev());
-        for frag_start in prefix_nodes {
-            if hit_fragment_module {
-                break;
-            }
-            let start_range = frag_start.text_range();
-            for anc in frag_start.ancestors() {
-                match anc.kind() {
-                    SyntaxKind::STMT_LIST if !hit_fragment_module => {
-                        if stmt_list_has_scope_items(&anc, start_range) {
-                            block_scopes.push((anc, start_range));
-                        }
-                    }
-                    SyntaxKind::MODULE => {
-                        // An inline `mod` inside a macro fragment starts a fresh module boundary
-                        // not indexed in `file_scope.inline_children`; never leak outer imports.
-                        hit_fragment_module = true;
-                        if let Some(il) = anc.children().find(|c| c.kind() == SyntaxKind::ITEM_LIST)
-                        {
-                            block_scopes.push((il, start_range));
-                        }
-                        break;
-                    }
-                    _ if check_type_param
-                        && !shadowed_by_type_param
-                        && anc_defines_generic_param(&anc, first) =>
-                    {
-                        shadowed_by_type_param = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        if !hit_fragment_module {
-            let main_range = at_main_node.text_range();
-            for anc in at_main_node.ancestors() {
-                match anc.kind() {
-                    SyntaxKind::STMT_LIST if !hit_module => {
-                        if stmt_list_has_scope_items(&anc, main_range) {
-                            block_scopes.push((anc, main_range));
-                        }
-                    }
-                    SyntaxKind::MODULE => {
-                        hit_module = true;
-                        if let Some(mod_name) = ast_utils::child_name_ident(&anc) {
-                            enclosing_module_chain.push(mod_name);
-                        }
-                    }
-                    _ if check_type_param
-                        && !shadowed_by_type_param
-                        && anc_defines_generic_param(&anc, first) =>
-                    {
-                        shadowed_by_type_param = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let start_mod: Option<Arc<ModuleScopeSummary>> = if enclosing_module_chain.is_empty() {
+        let start_mod = if scopes.enclosing_module_chain.is_empty() {
             None
         } else {
-            let mut cur = Some(Arc::clone(self.file_scope));
-            for mod_name in enclosing_module_chain.iter().rev() {
-                cur = cur.and_then(|m| m.inline_children.get(mod_name).cloned());
-            }
-            if cur.is_none() {
-                // Inline `mod` declared inside a function/block body is not part of `file_scope.inline_children`;
-                // never fall back to `file_scope` (which would leak outer imports and ignore inner shadowing).
+            let Some(found) = walk_enclosing_inline_modules(
+                self.file_scope,
+                &scopes.enclosing_module_chain,
+                |_| true,
+            ) else {
                 return Res::Unknown;
-            }
-            cur
+            };
+            Some(found)
         };
         let current_mod = start_mod.as_ref().unwrap_or(self.file_scope);
 
         if is_anchored_rel {
-            if hit_fragment_module {
+            if scopes.hit_fragment_module {
                 return Res::Unknown;
             }
             return self.resolve_anchored_module_path(segs, current_mod, 0, None);
         }
 
         let mut shadowed_by_block_glob = false;
-        for (idx, (block, self_range)) in block_scopes.iter().enumerate() {
+        for (idx, site) in scopes.block_scopes.iter().enumerate() {
             let block_key = format!("{}::__block_{idx}", current_mod.scope_key);
             let block_summary = build_scope_summary_recursive(
-                block,
+                &site.node,
                 block_key,
                 Some(Arc::clone(current_mod)),
                 None,
                 false,
+                0,
             );
             if let Some(binding) = block_summary.bindings.get(first) {
                 if shadowed_by_block_glob {
@@ -336,19 +385,18 @@ impl ResolveCtx<'_> {
             }
             shadowed_by_block_glob |= block_summary.has_any_glob()
                 || stmt_list_has_opaque_sibling_macro(
-                    block,
-                    *self_range,
+                    &site.node,
+                    site.self_range,
                     &block_summary,
                     current_mod,
                 );
         }
 
-        // Check if `first` is shadowed by a generic type or const parameter on an enclosing item.
-        if shadowed_by_type_param {
+        if scopes.shadowed_by_type_param {
             return Res::Local;
         }
 
-        if hit_fragment_module {
+        if scopes.hit_fragment_module {
             return Res::Unknown;
         }
 
@@ -370,7 +418,6 @@ impl ResolveCtx<'_> {
         if self.file_ctx.inherited.no_implicit_prelude {
             return true;
         }
-        // Fast zero-allocation walk up the finite inline-module parent chain.
         let mut cur = mod_scope.as_ref();
         loop {
             if cur.has_no_implicit_prelude {
@@ -395,6 +442,9 @@ impl ResolveCtx<'_> {
             seen.insert(mod_scope.scope_key.clone());
         }
         while let Some(m) = stack.pop() {
+            if seen.len() >= MAX_SCOPE_GRAPH_VISITS {
+                return true;
+            }
             let mut walk = m.as_ref();
             loop {
                 if walk.has_no_implicit_prelude {
@@ -402,6 +452,9 @@ impl ResolveCtx<'_> {
                 }
                 if !seen.insert(walk.scope_key.clone()) {
                     break;
+                }
+                if seen.len() >= MAX_SCOPE_GRAPH_VISITS {
+                    return true;
                 }
                 if let Some(ref inline_par) = walk.inline_parent {
                     walk = inline_par;
@@ -474,7 +527,9 @@ impl ResolveCtx<'_> {
                 if rem.is_empty() {
                     return Res::Local;
                 }
-                let Some(frontier) = self.step_super_scopes(current_mod, super_count) else {
+                let SuperStepResolution::Frontier(frontier) =
+                    self.step_super_scopes(current_mod, super_count)
+                else {
                     return Res::Unknown;
                 };
                 self.lookup_across_frontier(rem, &frontier, depth + 1, visited)
@@ -498,25 +553,36 @@ impl ResolveCtx<'_> {
         &self,
         start: &Arc<ModuleScopeSummary>,
         super_count: usize,
-    ) -> Option<Vec<Arc<ModuleScopeSummary>>> {
+    ) -> SuperStepResolution {
+        if super_count > MAX_SUPER_STEPS {
+            return SuperStepResolution::Unresolved;
+        }
         let mut frontier = vec![Arc::clone(start)];
         for _ in 0..super_count {
             let mut next = Vec::new();
+            let mut seen_keys = FxHashSet::default();
             for m in &frontier {
                 if let Some(ref inline_par) = m.inline_parent {
-                    next.push(Arc::clone(inline_par));
+                    if !push_unique_bounded_scope(&mut next, &mut seen_keys, Arc::clone(inline_par))
+                    {
+                        return SuperStepResolution::Unresolved;
+                    }
                 } else {
                     let lookup_key = m.external_parent_key.as_deref().unwrap_or(&m.scope_key);
                     let parents = self.parent_loader.load_parent_scopes(lookup_key);
                     if parents.is_empty() {
-                        return None;
+                        return SuperStepResolution::Unresolved;
                     }
-                    next.extend(parents);
+                    for parent in parents {
+                        if !push_unique_bounded_scope(&mut next, &mut seen_keys, parent) {
+                            return SuperStepResolution::Unresolved;
+                        }
+                    }
                 }
             }
             frontier = next;
         }
-        Some(frontier)
+        SuperStepResolution::Frontier(frontier)
     }
 
     fn lookup_across_frontier(
@@ -526,9 +592,9 @@ impl ResolveCtx<'_> {
         depth: usize,
         visited: Option<&VisitedFrame<'_>>,
     ) -> Res {
-        if frontier.len() == 1 {
+        if let [only] = frontier {
             return self
-                .lookup_in_module(segs, &frontier[0], depth, visited)
+                .lookup_in_module(segs, only, depth, visited)
                 .unwrap_or(Res::Local);
         }
         let mut results = Vec::with_capacity(frontier.len());
@@ -559,13 +625,15 @@ impl ResolveCtx<'_> {
         if self.file_scope.external_parent_key.is_none() {
             return vec![Arc::clone(self.file_scope)];
         }
-        // Fallback: climb parent scopes up to any root (`inline_parent.is_none() && external_parent_key.is_none()`).
         let mut roots = Vec::new();
         let mut stack = vec![Arc::clone(current_mod)];
         let mut seen: FxHashSet<String> = FxHashSet::default();
         while let Some(m) = stack.pop() {
             if !seen.insert(m.scope_key.clone()) {
                 continue;
+            }
+            if seen.len() > MAX_SCOPE_GRAPH_VISITS {
+                return Vec::new();
             }
             if let Some(ref inline_par) = m.inline_parent {
                 stack.push(Arc::clone(inline_par));
@@ -582,8 +650,6 @@ impl ResolveCtx<'_> {
         roots
     }
 
-    /// Looks up `segs = [head, tail...]` inside `mod_scope`, returning `Some(Res)` when `head`
-    /// is bound directly or via globs (or hits an unresolved glob/cycle), or `None` if absent.
     fn lookup_in_module(
         &self,
         segs: &[&str],
@@ -608,12 +674,10 @@ impl ResolveCtx<'_> {
         };
         let next_visited = Some(&frame);
 
-        // 1. Direct binding in `mod_scope` takes precedence over glob imports.
         if let Some(binding) = mod_scope.bindings.get(head) {
             return Some(self.finish_binding(binding, head, tail, mod_scope, depth, next_visited));
         }
 
-        // Check macro-declared out-of-line `mod child;` (e.g. inside `cfg_if!`) when stepping into `child::...`.
         if !tail.is_empty() && mod_scope.out_of_line_mods.contains(head) {
             let children = self
                 .parent_loader
@@ -624,7 +688,6 @@ impl ResolveCtx<'_> {
             return Some(self.lookup_across_frontier(tail, &children, depth + 1, next_visited));
         }
 
-        // Fast-exit when no glob imports exist in `mod_scope`.
         if !mod_scope.has_glob_super
             && mod_scope.local_globs.is_empty()
             && mod_scope.bare_local_globs.is_empty()
@@ -632,8 +695,6 @@ impl ResolveCtx<'_> {
             return mod_scope.has_glob_other.then_some(Res::Unknown);
         }
 
-        // 2. Glob imports: `local_globs` (`use super::super::*;`, `use crate::prelude::*;`),
-        // `bare_local_globs` (`use unit::*;`), and `use super::*;`.
         let mut glob_hits: Vec<Res> = Vec::new();
         let mut unknown_glob = mod_scope.has_glob_other;
         let mut unconditional_super_hit: Option<Res> = None;
@@ -716,9 +777,6 @@ impl ResolveCtx<'_> {
         if !glob_hits.is_empty() {
             let merged = merge_branch_resolutions(&glob_hits);
             if unknown_glob {
-                // In compiling Rust code, an unconditional `use super::*;` that brings in an
-                // unconditional parent binding cannot be shadowed by an external glob (`use ext::*;`)
-                // without triggering `E0659` ambiguity, so the binding's target is definitive.
                 if let Some(definitive) = unconditional_super_hit
                     && merged == definitive
                 {
@@ -739,8 +797,8 @@ impl ResolveCtx<'_> {
         depth: usize,
         visited: Option<&VisitedFrame<'_>>,
     ) -> Option<Res> {
-        if scopes.len() == 1 {
-            return self.lookup_in_module(segs, &scopes[0], depth, visited);
+        if let [only] = scopes {
+            return self.lookup_in_module(segs, only, depth, visited);
         }
         let mut hits = Vec::with_capacity(scopes.len());
         let mut any_found = false;
@@ -766,57 +824,71 @@ impl ResolveCtx<'_> {
         if depth > 12 || glob_prefix.is_empty() {
             return Some(Res::Unknown);
         }
-        let target_mods = self.resolve_module_targets(glob_prefix, current_mod, depth)?;
-        if target_mods.is_empty() {
-            return Some(Res::Unknown);
+        match self.resolve_module_targets(glob_prefix, current_mod, depth) {
+            ModuleTargetResolution::NonModuleItem => None,
+            ModuleTargetResolution::Unresolved => Some(Res::Unknown),
+            ModuleTargetResolution::Modules(target_mods) => {
+                if target_mods.is_empty() {
+                    return Some(Res::Unknown);
+                }
+                self.lookup_via_scopes(item_segs, &target_mods, depth + 1, visited)
+            }
         }
-        self.lookup_via_scopes(item_segs, &target_mods, depth + 1, visited)
     }
 
-    /// Resolves a module path (`["super", "super"]`, `["crate", "prelude"]`, `["self", "sub"]`)
-    /// to target `ModuleScopeSummary` instances. Returns `None` if a segment hits a non-module item
-    /// (e.g. `Enum::*`), or `Some(vec![])` if an external parent/child scope could not be loaded.
     fn resolve_module_targets(
         &self,
         mod_path: &[&str],
         current_mod: &Arc<ModuleScopeSummary>,
         depth: usize,
-    ) -> Option<Vec<Arc<ModuleScopeSummary>>> {
-        if depth > 12 || mod_path.is_empty() {
-            return Some(Vec::new());
+    ) -> ModuleTargetResolution {
+        if depth > 12 {
+            return ModuleTargetResolution::Unresolved;
         }
-        let (mut frontier, rem) = match mod_path[0] {
+        let Some(&head) = mod_path.first() else {
+            return ModuleTargetResolution::Unresolved;
+        };
+        let (mut frontier, rem) = match head {
             "self" => (vec![Arc::clone(current_mod)], &mod_path[1..]),
             "super" => {
                 let k = mod_path.iter().take_while(|&&s| s == "super").count();
-                let Some(cur) = self.step_super_scopes(current_mod, k) else {
-                    return Some(Vec::new());
+                let SuperStepResolution::Frontier(cur) = self.step_super_scopes(current_mod, k)
+                else {
+                    return ModuleTargetResolution::Unresolved;
                 };
                 (cur, &mod_path[k..])
             }
             "crate" => {
                 let roots = self.resolve_crate_root_scopes(current_mod);
                 if roots.is_empty() {
-                    return Some(Vec::new());
+                    return ModuleTargetResolution::Unresolved;
                 }
                 (roots, &mod_path[1..])
             }
-            _ => return Some(Vec::new()),
+            _ => return ModuleTargetResolution::Unresolved,
         };
 
         for &seg in rem {
             let mut next = Vec::new();
+            let mut seen_keys = FxHashSet::default();
             for m in &frontier {
                 match m.bindings.get(seg) {
                     Some(ScopeBinding::Module) => {
                         if let Some(ic) = m.inline_children.get(seg) {
-                            next.push(Arc::clone(ic));
+                            if !push_unique_bounded_scope(&mut next, &mut seen_keys, Arc::clone(ic))
+                            {
+                                return ModuleTargetResolution::Unresolved;
+                            }
                         } else {
                             let cs = self.parent_loader.load_child_scopes(&m.scope_key, seg);
                             if cs.is_empty() {
-                                return Some(Vec::new());
+                                return ModuleTargetResolution::Unresolved;
                             }
-                            next.extend(cs);
+                            for child in cs {
+                                if !push_unique_bounded_scope(&mut next, &mut seen_keys, child) {
+                                    return ModuleTargetResolution::Unresolved;
+                                }
+                            }
                         }
                     }
                     Some(ScopeBinding::Use(reexported)) => {
@@ -835,36 +907,54 @@ impl ResolveCtx<'_> {
                                     |anchored| self.resolve_module_targets(anchored, m, depth + 1),
                                 )
                             } else {
-                                Some(Vec::new())
+                                ModuleTargetResolution::Unresolved
                             }
-                        })?;
-                        if sub.is_empty() {
-                            return Some(Vec::new());
+                        });
+                        match sub {
+                            ModuleTargetResolution::NonModuleItem => {
+                                return ModuleTargetResolution::NonModuleItem;
+                            }
+                            ModuleTargetResolution::Unresolved => {
+                                return ModuleTargetResolution::Unresolved;
+                            }
+                            ModuleTargetResolution::Modules(mods) => {
+                                if mods.is_empty() {
+                                    return ModuleTargetResolution::Unresolved;
+                                }
+                                for target in mods {
+                                    if !push_unique_bounded_scope(&mut next, &mut seen_keys, target)
+                                    {
+                                        return ModuleTargetResolution::Unresolved;
+                                    }
+                                }
+                            }
                         }
-                        next.extend(sub);
                     }
                     Some(ScopeBinding::LocalDef) => {
-                        // E.g. `use crate::MyEnum::*;` — variants are local definitions.
-                        return None;
+                        return ModuleTargetResolution::NonModuleItem;
                     }
-                    _ => {
+                    Some(ScopeBinding::TypeAlias(_) | ScopeBinding::AmbiguousCfg) | None => {
                         if m.out_of_line_mods.contains(seg) {
                             let cs = self.parent_loader.load_child_scopes(&m.scope_key, seg);
                             if cs.is_empty() {
-                                return Some(Vec::new());
+                                return ModuleTargetResolution::Unresolved;
                             }
-                            next.extend(cs);
+                            for child in cs {
+                                if !push_unique_bounded_scope(&mut next, &mut seen_keys, child) {
+                                    return ModuleTargetResolution::Unresolved;
+                                }
+                            }
                         } else if m.has_any_glob() {
-                            return Some(Vec::new());
+                            return ModuleTargetResolution::Unresolved;
                         } else {
-                            return None;
+                            return ModuleTargetResolution::NonModuleItem;
                         }
                     }
                 }
             }
             frontier = next;
         }
-        Some(frontier)
+        ModuleTargetResolution::Modules(frontier)
     }
 
     fn finish_binding(
@@ -904,7 +994,6 @@ impl ResolveCtx<'_> {
                 if head == "Self" {
                     return Res::Local;
                 }
-                // Stack-collect `[head, base_segs..., rest...]` without String allocations.
                 with_small_strs::<12, _>(
                     std::iter::once(head)
                         .chain(base_segs)
@@ -919,7 +1008,6 @@ impl ResolveCtx<'_> {
                                 visited,
                             );
                         }
-                        // Local submodule re-export (`mod sub { ... } use sub::Item;`).
                         if !matches!(head, "std" | "core" | "alloc")
                             && defining_mod.bindings.get(head) == Some(&ScopeBinding::Module)
                         {
@@ -935,7 +1023,6 @@ impl ResolveCtx<'_> {
                                 visited,
                             );
                         }
-                        // `extern crate orig as alias; use alias::Item;`
                         if head != bound_ident
                             && !matches!(head, "std" | "core" | "alloc")
                             && let Some(ScopeBinding::Use(alias_target)) =
@@ -994,10 +1081,7 @@ impl ResolveCtx<'_> {
     }
 }
 
-pub(crate) fn stmt_list_has_scope_items(
-    block: &SyntaxNode,
-    self_range: crate::syntax_adapter::TextRange,
-) -> bool {
+fn stmt_list_has_scope_items(block: &SyntaxNode, self_range: TextRange) -> bool {
     block.children().any(|c| match c.kind() {
         SyntaxKind::USE
         | SyntaxKind::EXTERN_CRATE
@@ -1014,7 +1098,12 @@ pub(crate) fn stmt_list_has_scope_items(
         | SyntaxKind::MACRO_DEF => true,
         SyntaxKind::MACRO_CALL | SyntaxKind::EXPR_STMT => {
             !c.text_range().contains_range(self_range)
-                && stmt_macro_call(&c).is_some_and(|mc| classify_scope_macro_call(&mc).is_some())
+                && stmt_macro_call(&c).is_some_and(|mc| {
+                    !matches!(
+                        classify_scope_macro_call(&mc),
+                        ScopeMacroKind::KnownNonItemQualified
+                    )
+                })
         }
         _ => false,
     })
@@ -1022,7 +1111,7 @@ pub(crate) fn stmt_list_has_scope_items(
 
 pub(crate) fn stmt_list_has_opaque_sibling_macro(
     block: &SyntaxNode,
-    self_range: crate::syntax_adapter::TextRange,
+    self_range: TextRange,
     block_summary: &ModuleScopeSummary,
     current_mod: &ModuleScopeSummary,
 ) -> bool {
@@ -1034,9 +1123,9 @@ pub(crate) fn stmt_list_has_opaque_sibling_macro(
             return false;
         };
         match classify_scope_macro_call(&mc) {
-            None => false,
-            Some(None) => true,
-            Some(Some(ref bare)) => {
+            ScopeMacroKind::KnownNonItemQualified => false,
+            ScopeMacroKind::Opaque => true,
+            ScopeMacroKind::KnownNonItemBare(ref bare) => {
                 block_summary.bindings.contains_key(bare) || current_mod.bindings.contains_key(bare)
             }
         }

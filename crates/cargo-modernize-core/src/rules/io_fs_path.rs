@@ -1,22 +1,21 @@
 //! `std::io`, `std::fs`, `std::path`, and terminal detection modernization rules.
 
-use super::{DispatchHints, MacroNames};
+use super::{
+    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, MethodDispatch, MethodShape,
+    RecvShape, RuleCtx, RuleSpec, UseTreeMatch, classify_top_level_use_tree,
+    is_option_variant_path,
+};
 use crate::inventory::RustMinorVersion;
 use crate::preds::{
     Tri, extract_binding_ident_str, is_mutated_after_stmt_slice, is_safe_to_move_after,
 };
 use crate::rule::VerifiedBy;
-use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, import_may_become_unused, is_option_variant_path,
-    removed_import_from_path,
-};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasName};
-use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, parse_snippet,
-    parse_string_literal_value, strip_raw_ident,
+    AstNode, FragmentEntryPoint, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, green_masks,
+    parse_snippet, parse_string_literal_value, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -34,192 +33,203 @@ pub(crate) const RULES: &[RuleSpec] = &[
     IO_ERROR_KIND_MORE,
 ];
 
-// ============================================================================
-// 11. `io-read-to-string` (1.65::lib::io_read_to_string, C3, `std`)
-// ============================================================================
-
-pub(crate) const IO_READ_TO_STRING: RuleSpec = RuleSpec {
+const IO_READ_TO_STRING: RuleSpec = RuleSpec {
     id: "io-read-to-string",
     root_kinds: &[SyntaxKind::STMT_LIST],
     filter: DetectorFilter::all_idents(&["String", "new", "read_to_string"]),
     dispatch: DispatchHints {
-        stmt_list_mask: green_masks::STMT_LIST_IO_READ_TO_STRING,
+        kind_gates: &[KindGate::StmtList(green_masks::STMT_LIST_IO_READ_TO_STRING)],
         ..DispatchHints::DEFAULT
     },
     check: check_io_read_to_string,
 };
+
+struct ReadToStringStmt {
+    raw_reader: SyntaxNode,
+    buf_arg: SyntaxNode,
+    suffix_txt: String,
+    extra_holes: Vec<TextRange>,
+    via_ufcs: bool,
+}
+
+fn match_empty_string_let_stmt(stmt: &SyntaxNode) -> Option<String> {
+    let let_s = ast::LetStmt::cast(stmt.clone())?;
+    if let_s.let_else().is_some() || let_s.ty().is_some() {
+        return None;
+    }
+    let ast::Pat::IdentPat(ip) = let_s.pat()? else {
+        return None;
+    };
+    if ip.mut_token().is_none() || ip.ref_token().is_some() || ip.pat().is_some() {
+        return None;
+    }
+    let var_name = ip
+        .name()
+        .and_then(|nm| nm.ident_token())
+        .map(|t| strip_raw_ident(t.text()).to_string())?;
+    let init = let_s.initializer()?;
+    let (callee, c_args) = ast_utils::match_call(init.syntax())?;
+    if !c_args.is_empty()
+        || !(ast_utils::path_eq_segments(&callee, &["String", "new"])
+            || ast_utils::path_eq_segments(&callee, &["std", "string", "String", "new"])
+            || ast_utils::path_eq_segments(&callee, &["alloc", "string", "String", "new"]))
+    {
+        return None;
+    }
+    Some(var_name)
+}
+
+fn match_read_to_string_stmt(stmt: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<ReadToStringStmt> {
+    if stmt.kind() != SyntaxKind::EXPR_STMT {
+        return None;
+    }
+    let expr_node = stmt.first_child()?;
+    let (inner_call, suffix_txt, extra_holes) =
+        if let Some(try_expr) = ast::TryExpr::cast(expr_node.clone()) {
+            let inner = try_expr.expr()?;
+            (inner.syntax().clone(), "?".to_string(), Vec::new())
+        } else if let Some((call_recv, um, u_args)) = ast_utils::match_method_call(&expr_node) {
+            match (strip_raw_ident(um.text()), u_args.as_slice()) {
+                ("unwrap", []) => (call_recv, ".unwrap()".to_string(), Vec::new()),
+                ("expect", [msg]) => (
+                    call_recv,
+                    format!(".expect({})", msg.text()),
+                    vec![msg.text_range()],
+                ),
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+
+    if let Some((reader, rm, r_args)) = ast_utils::match_method_call(&inner_call)
+        && strip_raw_ident(rm.text()) == "read_to_string"
+        && let [buf_arg] = r_args.as_slice()
+    {
+        return Some(ReadToStringStmt {
+            raw_reader: reader,
+            buf_arg: buf_arg.clone(),
+            suffix_txt,
+            extra_holes,
+            via_ufcs: false,
+        });
+    }
+
+    let (callee, c_args) = ast_utils::match_call(&inner_call)?;
+    let [reader_arg, buf_arg] = c_args.as_slice() else {
+        return None;
+    };
+    let pe = ast::PathExpr::cast(ast_utils::peel_parens(&callee))?;
+    let path = pe.path()?;
+    let seg = path.segment()?;
+    if seg.generic_arg_list().is_some()
+        || !seg
+            .name_ref()
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == "read_to_string")
+    {
+        return None;
+    }
+    let qual = path.qualifier()?;
+    let res = ctx.resolves_to(qual.syntax(), &["std::io::Read"]);
+    let qual_ok = res == Tri::Yes
+        || (res == Tri::Unknown
+            && extract_path_segments(qual.syntax()).is_some_and(|(_, ss)| {
+                matches!(
+                    ss.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                    ["Read"] | ["io", "Read"] | ["std", "io", "Read"]
+                )
+            }));
+    if !qual_ok {
+        return None;
+    }
+    Some(ReadToStringStmt {
+        raw_reader: reader_arg.clone(),
+        buf_arg: buf_arg.clone(),
+        suffix_txt,
+        extra_holes,
+        via_ufcs: true,
+    })
+}
+
+fn is_mut_ref_to_var(expr: &SyntaxNode, var_name: &str) -> bool {
+    let arg = ast_utils::peel_parens(expr);
+    arg.kind() == SyntaxKind::REF_EXPR
+        && arg
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::MUT_KW)
+        && arg
+            .last_child()
+            .is_some_and(|x| ast_utils::path_eq_segments(&ast_utils::peel_parens(&x), &[var_name]))
+}
+
+fn resolve_read_to_string_reader(
+    raw_reader: SyntaxNode,
+    via_ufcs: bool,
+    second_stmt: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+) -> Option<SyntaxNode> {
+    let peeled_raw = ast_utils::peel_parens(&raw_reader);
+    if via_ufcs
+        && peeled_raw.kind() == SyntaxKind::REF_EXPR
+        && peeled_raw
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::MUT_KW)
+        && let Some(inner) = peeled_raw.last_child()
+    {
+        let peeled_inner = ast_utils::peel_parens(&inner);
+        return if let Some(r_ident) = extract_binding_ident_str(&peeled_inner)
+            && is_safe_to_move_after(&r_ident, second_stmt)
+        {
+            Some(inner)
+        } else {
+            Some(raw_reader)
+        };
+    }
+
+    if matches!(
+        peeled_raw.kind(),
+        SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
+    ) {
+        ctx.reject(
+            second_stmt,
+            "field/index reader cannot be moved by value into `std::io::read_to_string`",
+        );
+        return None;
+    }
+    if let Some(r_ident) = extract_binding_ident_str(&peeled_raw)
+        && !is_safe_to_move_after(&r_ident, second_stmt)
+    {
+        ctx.reject(
+            second_stmt,
+            format!("reader `{r_ident}` may still be used after `read_to_string`"),
+        );
+        return None;
+    }
+    Some(raw_reader)
+}
 
 fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let stmts: Vec<SyntaxNode> = n
         .children()
         .filter(|c| c.kind() != SyntaxKind::ATTR)
         .collect();
-    if stmts.len() < 2 {
-        return;
-    }
     for win in stmts.windows(2) {
-        let Some(let_s) = ast::LetStmt::cast(win[0].clone()) else {
+        let [first, second] = win else { continue };
+        let Some(var_name) = match_empty_string_let_stmt(first) else {
             continue;
         };
-        if let_s.let_else().is_some() || let_s.ty().is_some() {
-            continue;
-        }
-        let Some(ast::Pat::IdentPat(ip)) = let_s.pat() else {
+        let Some(matched) = match_read_to_string_stmt(second, ctx) else {
             continue;
         };
-        if ip.mut_token().is_none() || ip.ref_token().is_some() || ip.pat().is_some() {
+        if !is_mut_ref_to_var(&matched.buf_arg, &var_name) {
             continue;
         }
-        let Some(var_name) = ip
-            .name()
-            .and_then(|nm| nm.ident_token())
-            .map(|t| strip_raw_ident(t.text()).to_string())
+        let Some(reader) =
+            resolve_read_to_string_reader(matched.raw_reader, matched.via_ufcs, second, ctx)
         else {
             continue;
         };
-        let Some(init) = let_s.initializer() else {
-            continue;
-        };
-        let Some((callee, c_args)) = ast_utils::match_call(init.syntax()) else {
-            continue;
-        };
-        if !c_args.is_empty()
-            || !(ast_utils::path_eq_segments(&callee, &["String", "new"])
-                || ast_utils::path_eq_segments(&callee, &["std", "string", "String", "new"])
-                || ast_utils::path_eq_segments(&callee, &["alloc", "string", "String", "new"]))
-        {
-            continue;
-        }
-
-        // Second statement: `r.read_to_string(&mut s)?;` / `.unwrap();` / `.expect(...);`
-        // or UFCS `std::io::Read::read_to_string(&mut r, &mut s)?;` / `.unwrap();` / `.expect(...);`
-        let expr_node = if win[1].kind() == SyntaxKind::EXPR_STMT {
-            let Some(e) = win[1].first_child() else {
-                continue;
-            };
-            e
-        } else {
-            continue;
-        };
-        let (inner_call, suffix_txt, extra_holes): (SyntaxNode, String, Vec<TextRange>) =
-            if let Some(try_expr) = ast::TryExpr::cast(expr_node.clone()) {
-                let Some(inner) = try_expr.expr() else {
-                    continue;
-                };
-                (inner.syntax().clone(), "?".to_string(), Vec::new())
-            } else if let Some((call_recv, um, u_args)) = ast_utils::match_method_call(&expr_node)
-                && ((strip_raw_ident(um.text()) == "unwrap" && u_args.is_empty())
-                    || (strip_raw_ident(um.text()) == "expect" && u_args.len() == 1))
-            {
-                if strip_raw_ident(um.text()) == "unwrap" {
-                    (call_recv, ".unwrap()".to_string(), Vec::new())
-                } else {
-                    (
-                        call_recv,
-                        format!(".expect({})", u_args[0].text()),
-                        vec![u_args[0].text_range()],
-                    )
-                }
-            } else {
-                continue;
-            };
-
-        let (raw_reader, buf_arg, via_ufcs) = if let Some((reader, rm, r_args)) =
-            ast_utils::match_method_call(&inner_call)
-            && strip_raw_ident(rm.text()) == "read_to_string"
-            && r_args.len() == 1
-        {
-            (reader, r_args[0].clone(), false)
-        } else if let Some((callee, c_args)) = ast_utils::match_call(&inner_call)
-            && c_args.len() == 2
-            && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
-            && let Some(path) = pe.path()
-            && let Some(seg) = path.segment()
-            && seg.generic_arg_list().is_none()
-            && seg
-                .name_ref()
-                .and_then(|nr| nr.ident_token())
-                .is_some_and(|t| strip_raw_ident(t.text()) == "read_to_string")
-            && let Some(qual) = path.qualifier()
-            && {
-                let res = ctx.resolves_to(qual.syntax(), &["std::io::Read"]);
-                res == Tri::Yes
-                    || (res == Tri::Unknown
-                        && extract_path_segments(qual.syntax()).is_some_and(|(_, ss)| {
-                            matches!(
-                                ss.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
-                                ["Read"] | ["io", "Read"] | ["std", "io", "Read"]
-                            )
-                        }))
-            }
-        {
-            (c_args[0].clone(), c_args[1].clone(), true)
-        } else {
-            continue;
-        };
-
-        let arg = ast_utils::peel_parens(&buf_arg);
-        let passes_mut_var = arg.kind() == SyntaxKind::REF_EXPR
-            && arg
-                .children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::MUT_KW)
-            && arg.last_child().is_some_and(|x| {
-                ast_utils::path_eq_segments(&ast_utils::peel_parens(&x), &[&var_name])
-            });
-        if !passes_mut_var {
-            continue;
-        }
-
-        // For UFCS `Read::read_to_string(&mut r, &mut s)`, unwrap `&mut r` -> `r` when `r` is an
-        // un-reused local identifier not declared outside an enclosing loop; otherwise pass the
-        // `&mut ...` reference as-is (`impl<R: Read + ?Sized> Read for &mut R`).
-        let peeled_raw = ast_utils::peel_parens(&raw_reader);
-        let ufcs_mut_ref_inner = if via_ufcs
-            && peeled_raw.kind() == SyntaxKind::REF_EXPR
-            && peeled_raw
-                .children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::MUT_KW)
-        {
-            peeled_raw.last_child()
-        } else {
-            None
-        };
-
-        let reader = if let Some(inner) = ufcs_mut_ref_inner {
-            let peeled_inner = ast_utils::peel_parens(&inner);
-            if let Some(r_ident) = extract_binding_ident_str(&peeled_inner)
-                && is_safe_to_move_after(&r_ident, &win[1])
-            {
-                inner
-            } else {
-                raw_reader
-            }
-        } else {
-            // Guard against E0507 (`self.reader` / `arr[i]` cannot be moved out) and E0382 (moving a
-            // reader variable that is used later in this/outer block, loop, or closure).
-            if matches!(
-                peeled_raw.kind(),
-                SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR
-            ) {
-                ctx.reject(
-                    &win[1],
-                    "field/index reader cannot be moved by value into `std::io::read_to_string`",
-                );
-                continue;
-            }
-            if let Some(r_ident) = extract_binding_ident_str(&peeled_raw)
-                && !is_safe_to_move_after(&r_ident, &win[1])
-            {
-                ctx.reject(
-                    &win[1],
-                    format!("reader `{r_ident}` may still be used after `read_to_string`"),
-                );
-                continue;
-            }
-            raw_reader
-        };
-        // Reject if either statement carries outer or inner attributes (e.g. `#[cfg(...)]` or
-        // `#[expect(...)]` on `win[0]` would otherwise be attached to the collapsed `read_to_string`).
         if win
             .iter()
             .any(|s| s.descendants().any(|c| c.kind() == SyntaxKind::ATTR))
@@ -229,46 +239,46 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
             continue;
         };
-        let mut_kw = if is_mutated_after_stmt_slice(&var_name, &win[1]) {
+        let mut_kw = if is_mutated_after_stmt_slice(&var_name, second) {
             "mut "
         } else {
             ""
         };
-        let span = TextRange::new(win[0].text_range().start(), win[1].text_range().end());
+        let span = TextRange::new(first.text_range().start(), second.text_range().end());
         let repl = format!(
-            "let {mut_kw}{var_name} = {std_io}::read_to_string({}){suffix_txt};",
-            reader.text()
+            "let {mut_kw}{var_name} = {std_io}::read_to_string({}){};",
+            reader.text(),
+            matched.suffix_txt
         );
         let mut holes = vec![reader.text_range()];
-        holes.extend(extra_holes);
-        let mut eb = ctx
-            .emit(span, Some(repl))
+        holes.extend(matched.extra_holes);
+        let moves_local_reader =
+            extract_binding_ident_str(&ast_utils::peel_parens(&reader)).is_some();
+        ctx.emit(span, Some(repl))
             .replacement_kind(ReplacementKind::Stmts)
-            .via_ufcs(via_ufcs)
-            .preserved_holes(holes);
-        if extract_binding_ident_str(&ast_utils::peel_parens(&reader)).is_some() {
-            eb = eb
-                .downgrade_to_check(
-                    "moves reader into `std::io::read_to_string`, dropping it on return instead of at enclosing block exit; verify `Drop` timing is acceptable",
-                )
-                .verified_by(VerifiedBy::Reading);
-        } else {
-            eb = eb.verified_by(VerifiedBy::Build);
-        }
-        let _ = eb;
+            .via_ufcs(matched.via_ufcs)
+            .preserved_holes(holes)
+            .downgrade_if(
+                moves_local_reader,
+                "moves reader into `std::io::read_to_string`, dropping it on return instead of at enclosing block exit; verify `Drop` timing is acceptable",
+            )
+            .verified_by(if moves_local_reader {
+                VerifiedBy::Reading
+            } else {
+                VerifiedBy::Build
+            });
     }
 }
 
-// ============================================================================
-// 21. `fs-exists` (1.81::lib::fs_try_exists, C1, `std`)
-// ============================================================================
-
-pub(crate) const FS_EXISTS: RuleSpec = RuleSpec {
+const FS_EXISTS: RuleSpec = RuleSpec {
     id: "fs-exists",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["new", "try_exists"]),
     dispatch: DispatchHints {
-        method_names: &["try_exists"],
+        methods: &[MethodDispatch {
+            name: "try_exists",
+            shape: MethodShape::args(0).with_recv(RecvShape::CallExpr),
+        }],
         ..DispatchHints::DEFAULT
     },
     check: check_fs_exists,
@@ -284,9 +294,9 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
         return;
     };
-    if c_args.len() != 1 {
+    let [path_arg] = c_args.as_slice() else {
         return;
-    }
+    };
     if ast::MethodCallExpr::cast(n.clone())
         .and_then(|mc| mc.generic_arg_list())
         .is_some()
@@ -306,159 +316,106 @@ fn check_fs_exists(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(std_fs) = sugg::qualify_root_mod(ctx, n, "std::fs", "std::fs") else {
         return;
     };
-    let repl = format!("{std_fs}::exists({})", c_args[0].text());
-    let mut eb = ctx
+    let repl = format!("{std_fs}::exists({})", path_arg.text());
+    let arg_is_str_lit = parse_string_literal_value(&ast_utils::peel_parens(path_arg)).is_some();
+    let downgraded = res != Tri::Yes || !arg_is_str_lit;
+    let eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
-        .preserved_holes(vec![c_args[0].text_range()]);
-    let mut notes = Vec::new();
-    if res != Tri::Yes {
-        notes.push("verify `Path` resolves to `std::path::Path`".to_string());
-    }
-    // `Path::new` takes `&S: AsRef<OsStr>` (auto-reborrowing `&mut String`/`&mut PathBuf`),
-    // whereas `std::fs::exists` takes `P: AsRef<Path>` by value (moving `&mut` refs -> E0382 and
-    // rejecting `AsRef<OsStr>`-only wrappers -> E0277). Only string literals are provably safe.
-    let arg_is_str_lit = parse_string_literal_value(&ast_utils::peel_parens(&c_args[0])).is_some();
-    if !arg_is_str_lit {
-        notes.push(
-            "verify argument implements `AsRef<Path>` (not only `AsRef<OsStr>`) and is not a `&mut` reference used afterward (`std::fs::exists` takes `P` by value)"
-                .to_string(),
+        .preserved_holes(vec![path_arg.text_range()])
+        .track_removed_import(qual.syntax())
+        .downgrade_if(res != Tri::Yes, "verify `Path` resolves to `std::path::Path`")
+        .downgrade_if(
+            !arg_is_str_lit,
+            "verify argument implements `AsRef<Path>` (not only `AsRef<OsStr>`) and is not a `&mut` reference used afterward (`std::fs::exists` takes `P` by value)",
         );
+    if downgraded {
+        eb.verified_by(VerifiedBy::Build);
     }
-    if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
-        eb = eb.removes_import(lead.clone(), is_mod_qual);
-        if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
-            notes.push(format!(
-                "removing `Path::new` may leave imported `{lead}` unused under `-D warnings`"
-            ));
-        }
-    }
-    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
 }
 
-// ============================================================================
-// 9. `std-is-terminal` (1.70::lib::is_terminal, C1, `std`)
-// ============================================================================
+const IS_TERMINAL_SEALED_NOTE: &str = "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)";
 
-pub(crate) const STD_IS_TERMINAL: RuleSpec = RuleSpec {
+const STD_IS_TERMINAL: RuleSpec = RuleSpec {
     id: "std-is-terminal",
     root_kinds: &[SyntaxKind::CALL_EXPR, SyntaxKind::USE_TREE],
     filter: DetectorFilter::any_ident(&["atty", "is", "is_terminal", "IsTerminal"]),
     dispatch: DispatchHints {
-        dep_gate: Some(|rk, fc, _| match rk {
-            SyntaxKind::USE_TREE => fc.has_dependency_anywhere("is-terminal"),
-            SyntaxKind::CALL_EXPR => {
-                fc.has_dependency_anywhere("atty") || fc.has_dependency_anywhere("is-terminal")
-            }
-            _ => true,
-        }),
+        deps: DepGate::PerKind(&[
+            (SyntaxKind::USE_TREE, &["is-terminal"]),
+            (SyntaxKind::CALL_EXPR, &["atty", "is-terminal"]),
+        ]),
         ..DispatchHints::DEFAULT
     },
     check: check_std_is_terminal,
 };
 
-fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.supports_std(n) {
+fn check_std_is_terminal_use_tree(ut: &ast::UseTree, n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.has_dependency("is-terminal", n) {
         return;
     }
-    if let Some(ut) = ast::UseTree::cast(n.clone()) {
-        if n.ancestors()
-            .skip(1)
-            .any(|a| a.kind() == SyntaxKind::USE_TREE)
-            || !ctx.has_dependency("is-terminal", n)
-        {
-            return;
+    match classify_top_level_use_tree(n, &[&["is_terminal"]], &["IsTerminal"]) {
+        Some(UseTreeMatch::SingleItem { prefix_range, .. }) => {
+            if let Some(path) = ut.path()
+                && ctx.resolves_to_external_dep(path.syntax(), &["is_terminal::IsTerminal"])
+                    != Tri::No
+                && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
+            {
+                ctx.emit(prefix_range, Some(std_io))
+                    .replacement_kind(ReplacementKind::Path)
+                    .downgrade_to_check(IS_TERMINAL_SEALED_NOTE)
+                    .verified_by(VerifiedBy::Build);
+            }
         }
-        let Some(path) = ut.path() else { return };
-        let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
-            return;
-        };
-        if segs.as_slice() == ["is_terminal", "IsTerminal"]
-            && ut.use_tree_list().is_none()
-            && ut.star_token().is_none()
-            && ctx.resolves_to_external_dep(path.syntax(), &["is_terminal::IsTerminal"]) != Tri::No
-            && let Some(qual) = path.qualifier()
-            && let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io")
-        {
-            ctx.emit(qual.syntax().text_range(), Some(std_io))
-                .replacement_kind(ReplacementKind::Path)
-                .downgrade_to_check(
-                    "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)",
-                )
-                .verified_by(VerifiedBy::Build);
-        } else if segs.as_slice() == ["is_terminal"]
-            && ut.use_tree_list().is_some_and(|list| {
-                list.use_trees().any(|sub| {
-                    sub.path()
-                        .and_then(|p| extract_path_segments(p.syntax()))
-                        .is_some_and(|(_, ss)| ss.first().is_some_and(|s| s == "IsTerminal"))
-                })
-            })
-        {
+        Some(UseTreeMatch::AllMatchingList { .. } | UseTreeMatch::PartialMatchingList { .. }) => {
             ctx.emit(ast_utils::non_attr_range(n), None)
-                .downgrade_to_check(
-                    "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)",
-                )
+                .downgrade_to_check(IS_TERMINAL_SEALED_NOTE)
                 .verified_by(VerifiedBy::Reading);
         }
-        return;
+        Some(UseTreeMatch::Glob { .. }) | None => {}
     }
+}
 
-    let Some((callee, args)) = ast_utils::match_call(n) else {
-        return;
+fn check_atty_is_call(
+    callee: &SyntaxNode,
+    stream_arg_raw: &SyntaxNode,
+    n: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+) -> bool {
+    let peeled_callee = ast_utils::peel_parens(callee);
+    let callee_res = ctx.resolves_to_external_dep(&peeled_callee, &["atty::is"]);
+    if callee_res == Tri::No {
+        return false;
+    }
+    let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
+        return true;
     };
-    if args.len() != 1 {
-        return;
-    }
-    if ctx.has_dependency("atty", n) {
-        let callee_res =
-            ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["atty::is"]);
-        if callee_res != Tri::No {
-            let Some(std_io) = sugg::qualify_root_mod(ctx, n, "std::io", "std::io") else {
-                return;
-            };
-            let stream_arg = ast_utils::peel_parens(&args[0]);
-            const ATTY_STREAMS: &[(&str, &str)] = &[
-                ("atty::Stream::Stdout", "stdout()"),
-                ("atty::Stream::Stderr", "stderr()"),
-                ("atty::Stream::Stdin", "stdin()"),
-            ];
-            let Some((std_stream, stream_res)) =
-                ATTY_STREAMS.iter().find_map(|&(target, fn_call)| {
-                    let res = ctx.resolves_to_external_dep(&stream_arg, &[target]);
-                    (res != Tri::No).then(|| (format!("{std_io}::{fn_call}"), res))
-                })
-            else {
-                return;
-            };
-            let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
-            let mut em = ctx.emit(ast_utils::non_attr_range(n), Some(repl));
-            let mut notes = Vec::new();
-            if callee_res == Tri::Unknown || stream_res == Tri::Unknown {
-                notes.push(
-                    "opaque glob import in scope; verify `atty` path resolves to external crate"
-                        .to_string(),
-                );
-            }
-            for imported_node in [&ast_utils::peel_parens(&callee), &stream_arg] {
-                if let Some((lead, is_mod_qual)) = removed_import_from_path(imported_node) {
-                    em = em.removes_import(lead.clone(), is_mod_qual);
-                    if import_may_become_unused(n, &lead, n.text_range(), is_mod_qual, |_| false) {
-                        let msg = format!(
-                            "removing `atty::is` may leave imported `{lead}` unused under `-D warnings`"
-                        );
-                        if !notes.contains(&msg) {
-                            notes.push(msg);
-                        }
-                    }
-                }
-            }
-            let _ = em.downgrade_with_notes(&notes, VerifiedBy::Build);
-            return;
-        }
-    }
+    let stream_arg = ast_utils::peel_parens(stream_arg_raw);
+    const ATTY_STREAMS: &[(&str, &str)] = &[
+        ("atty::Stream::Stdout", "stdout()"),
+        ("atty::Stream::Stderr", "stderr()"),
+        ("atty::Stream::Stdin", "stdin()"),
+    ];
+    let Some((std_stream, stream_res)) = ATTY_STREAMS.iter().find_map(|&(target, fn_call)| {
+        let res = ctx.resolves_to_external_dep(&stream_arg, &[target]);
+        (res != Tri::No).then(|| (format!("{std_io}::{fn_call}"), res))
+    }) else {
+        return true;
+    };
+    let repl = format!("{std_io}::IsTerminal::is_terminal(&{std_stream})");
+    let unknown_res = if callee_res == Tri::Unknown || stream_res == Tri::Unknown {
+        Tri::Unknown
+    } else {
+        Tri::Yes
+    };
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .downgrade_on_unknown(unknown_res, "atty")
+        .track_removed_import(&peeled_callee)
+        .track_removed_import(&stream_arg);
+    true
+}
 
-    if ctx.has_dependency("is-terminal", n)
-        && let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee))
+fn check_is_terminal_ufcs_call(callee: &SyntaxNode, n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(callee))
         && let Some(path) = pe.path()
         && path
             .segment()
@@ -474,23 +431,41 @@ fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     {
         ctx.emit(crate_qual.syntax().text_range(), Some(std_io))
             .replacement_kind(ReplacementKind::Path)
-            .downgrade_to_check(
-                "verify receiver implements sealed `std::io::IsTerminal` (unlike `is-terminal`'s blanket `AsFd`/`AsHandle` impl)",
-            )
+            .downgrade_to_check(IS_TERMINAL_SEALED_NOTE)
             .verified_by(VerifiedBy::Build);
     }
 }
 
-// ============================================================================
-// 20. `path-is-empty` (1.98::lib::path_is_empty, C1)
-// ============================================================================
+fn check_std_is_terminal(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.supports_std(n) {
+        return;
+    }
+    if let Some(ut) = ast::UseTree::cast(n.clone()) {
+        check_std_is_terminal_use_tree(&ut, n, ctx);
+        return;
+    }
 
-pub(crate) const PATH_IS_EMPTY: RuleSpec = RuleSpec {
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    let [arg] = args.as_slice() else { return };
+    if ctx.has_dependency("atty", n) && check_atty_is_call(&callee, arg, n, ctx) {
+        return;
+    }
+    if ctx.has_dependency("is-terminal", n) {
+        check_is_terminal_ufcs_call(&callee, n, ctx);
+    }
+}
+
+const PATH_IS_EMPTY: RuleSpec = RuleSpec {
     id: "path-is-empty",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["as_os_str", "is_empty"]),
     dispatch: DispatchHints {
-        method_names: &["is_empty"],
+        methods: &[MethodDispatch {
+            name: "is_empty",
+            shape: MethodShape::args(0).with_recv(RecvShape::MethodNamed("as_os_str")),
+        }],
         ..DispatchHints::DEFAULT
     },
     check: check_path_is_empty,
@@ -515,11 +490,7 @@ fn check_path_is_empty(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![path_recv.text_range()]);
 }
 
-// ============================================================================
-// 29. `io-error-other` (1.74::lib::io_error_other, C1, `std`)
-// ============================================================================
-
-pub(crate) const IO_ERROR_OTHER: RuleSpec = RuleSpec {
+const IO_ERROR_OTHER: RuleSpec = RuleSpec {
     id: "io-error-other",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["new", "Other"]),
@@ -537,9 +508,9 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if args.len() != 2 {
+    let [kind_raw, err_arg] = args.as_slice() else {
         return;
-    }
+    };
     let Some((qual, seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
@@ -549,40 +520,27 @@ fn check_io_error_other(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ctx.resolves_to(qual.syntax(), &["std::io::Error"]) != Tri::Yes {
         return;
     }
-    let kind_arg = ast_utils::peel_parens(&args[0]);
+    let kind_arg = ast_utils::peel_parens(kind_raw);
     if ctx.resolves_to(&kind_arg, &["std::io::ErrorKind::Other"]) != Tri::Yes {
         return;
     }
     let target_indent = ctx.line_indent(n);
-    let err_txt = sugg::reindent_node(&args[1], target_indent, ctx);
+    let err_txt = sugg::reindent_node(err_arg, target_indent, ctx);
     let repl = format!("{}::other({err_txt})", qual.syntax().text());
-    let emit_range = ast_utils::non_attr_range(n);
-    let mut eb = ctx
-        .emit(emit_range, Some(repl))
-        .preserved_holes(vec![args[1].text_range()]);
-    if let Some((lead, is_mod_qual)) = removed_import_from_path(&kind_arg) {
-        eb = eb.removes_import(lead.clone(), is_mod_qual);
-        if import_may_become_unused(n, &lead, emit_range, is_mod_qual, |_| false) {
-            eb = eb
-                .downgrade_to_check(format!(
-                    "removing `ErrorKind::Other` may leave imported `{lead}` unused under `-D warnings`"
-                ))
-                .verified_by(VerifiedBy::Build);
-        }
-    }
-    let _ = eb;
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .preserved_holes(vec![err_arg.text_range()])
+        .track_removed_import(&kind_arg);
 }
 
-// ============================================================================
-// 30. `file-create-new` (1.77::lib::file_create_new, C1, `std`)
-// ============================================================================
-
-pub(crate) const FILE_CREATE_NEW: RuleSpec = RuleSpec {
+const FILE_CREATE_NEW: RuleSpec = RuleSpec {
     id: "file-create-new",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["create_new", "open"]),
     dispatch: DispatchHints {
-        method_names: &["open"],
+        methods: &[MethodDispatch {
+            name: "open",
+            shape: MethodShape::args(1).with_recv(RecvShape::MethodCall),
+        }],
         ..DispatchHints::DEFAULT
     },
     check: check_file_create_new,
@@ -608,7 +566,10 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((mut cur, open_m, open_args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if strip_raw_ident(open_m.text()) != "open" || open_args.len() != 1 {
+    let [path_arg] = open_args.as_slice() else {
+        return;
+    };
+    if strip_raw_ident(open_m.text()) != "open" {
         return;
     }
 
@@ -618,7 +579,8 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     loop {
         let peeled = ast_utils::peel_parens(&cur);
         if let Some((recv, m, args)) = ast_utils::match_method_call(&peeled) {
-            if args.len() != 1 || !is_true_lit(&args[0]) {
+            let [flag_arg] = args.as_slice() else { return };
+            if !is_true_lit(flag_arg) {
                 return;
             }
             match strip_raw_ident(m.text()) {
@@ -661,50 +623,26 @@ fn check_file_create_new(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         format!("{std_fs}::File")
     };
     let target_indent = ctx.line_indent(n);
-    let path_txt = sugg::reindent_node(&open_args[0], target_indent, ctx);
+    let path_txt = sugg::reindent_node(path_arg, target_indent, ctx);
     let repl = format!("{file_path}::create_new({path_txt})");
-    let mut eb = ctx
+    let eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
-        .preserved_holes(vec![open_args[0].text_range()]);
-    let removed_lead = removed_import_from_path(qual.syntax());
-    if let Some((ref lead, is_mod_qual)) = removed_lead {
-        eb = eb.removes_import(lead.clone(), is_mod_qual);
-    }
-    let unused_import_ident = removed_lead
-        .filter(|(lead, is_mod_qual)| {
-            import_may_become_unused(n, lead, n.text_range(), *is_mod_qual, |_| false)
-        })
-        .map(|(lead, _)| lead);
+        .preserved_holes(vec![path_arg.text_range()])
+        .track_removed_import(qual.syntax());
     if saw_read == 0 {
-        // `File::create_new` opens with `.read(true).write(true).create_new(true)` (`O_RDWR`);
-        // rewriting write-only (`O_WRONLY`) can fail on write-only paths or strict sandboxes.
-        let mut note = "`File::create_new` opens read-write (`O_RDWR`), unlike write-only `OpenOptions::write(true).create_new(true)` (`O_WRONLY`); verify read access is acceptable".to_string();
-        if let Some(lead) = unused_import_ident {
-            note.push_str(&format!(
-                "; removing this call may also leave imported `{lead}` unused under `-D warnings`"
-            ));
-        }
-        eb = eb.downgrade_to_check(note).verified_by(VerifiedBy::Reading);
-    } else if let Some(lead) = unused_import_ident {
-        eb = eb
-            .downgrade_to_check(format!(
-                "removing `OpenOptions` call may leave imported `{lead}` unused under `-D warnings`"
-            ))
-            .verified_by(VerifiedBy::Build);
+        eb.downgrade_to_check(
+            "`File::create_new` opens read-write (`O_RDWR`), unlike write-only `OpenOptions::write(true).create_new(true)` (`O_WRONLY`); verify read access is acceptable",
+        )
+        .verified_by(VerifiedBy::Reading);
     }
-    let _ = eb;
 }
 
-// ============================================================================
-// 31. `std-io-pipe` (1.87::lib::anonymous_pipe, C1 advisory for `os_pipe`)
-// ============================================================================
-
-pub(crate) const STD_IO_PIPE: RuleSpec = RuleSpec {
+const STD_IO_PIPE: RuleSpec = RuleSpec {
     id: "std-io-pipe",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["pipe"]),
     dispatch: DispatchHints {
-        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("os_pipe")),
+        deps: DepGate::Any(&["os_pipe"]),
         ..DispatchHints::DEFAULT
     },
     check: check_std_io_pipe,
@@ -722,23 +660,13 @@ fn check_std_io_pipe(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
     let res = ctx.resolves_to_external_dep(&ast_utils::peel_parens(&callee), &["os_pipe::pipe"]);
     if res != Tri::No {
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Reading);
-        if res == Tri::Unknown {
-            em = em.downgrade_to_check(
-                "opaque glob import in scope; verify `os_pipe::pipe` resolves to external crate",
-            );
-        }
-        let _ = em;
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading)
+            .downgrade_on_unknown(res, "os_pipe::pipe");
     }
 }
 
-// ============================================================================
-// 32. `std-fs-file-lock` (1.89::lib::file_lock, C1 advisory for `fs2`/`fd-lock`)
-// ============================================================================
-
-pub(crate) const STD_FS_FILE_LOCK: RuleSpec = RuleSpec {
+const STD_FS_FILE_LOCK: RuleSpec = RuleSpec {
     id: "std-fs-file-lock",
     root_kinds: &[SyntaxKind::USE_TREE, SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&["fs2", "fd_lock", "FileExt", "RwLock"]),
@@ -751,13 +679,10 @@ pub(crate) const STD_FS_FILE_LOCK: RuleSpec = RuleSpec {
             "try_lock_shared",
             "unlock",
         ],
-        dep_gate: Some(|rk, fc, _| match rk {
-            SyntaxKind::USE_TREE => fc.has_dependency_anywhere("fs2"),
-            SyntaxKind::CALL_EXPR => {
-                fc.has_dependency_anywhere("fs2") || fc.has_dependency_anywhere("fd-lock")
-            }
-            _ => true,
-        }),
+        deps: DepGate::PerKind(&[
+            (SyntaxKind::USE_TREE, &["fs2"]),
+            (SyntaxKind::CALL_EXPR, &["fs2", "fd-lock"]),
+        ]),
         ..DispatchHints::DEFAULT
     },
     check: check_std_fs_file_lock,
@@ -790,30 +715,18 @@ fn scope_calls_fs2_lock_method(use_node: &SyntaxNode) -> bool {
     })
 }
 
-fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree, ctx: &RuleCtx<'_>) -> bool {
-    let Some(path) = ut.path() else { return false };
-    let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
-        return false;
-    };
-    if segs.as_slice() == ["fs2", "FileExt"] {
-        return ctx.resolves_to_external_dep(path.syntax(), &["fs2::FileExt"]) != Tri::No;
+fn fs2_use_tree_imports_file_ext(ut: &ast::UseTree, n: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    match classify_top_level_use_tree(n, &[&["fs2"]], &["FileExt"]) {
+        Some(UseTreeMatch::SingleItem { .. }) => ut.path().is_some_and(|path| {
+            ctx.resolves_to_external_dep(path.syntax(), &["fs2::FileExt"]) != Tri::No
+        }),
+        Some(
+            UseTreeMatch::AllMatchingList { prefix_node, .. }
+            | UseTreeMatch::PartialMatchingList { prefix_node }
+            | UseTreeMatch::Glob { prefix_node, .. },
+        ) => ctx.resolves_to(&prefix_node, &["fs2"]) != Tri::No,
+        None => false,
     }
-    if segs.as_slice() == ["fs2"] {
-        if ctx.resolves_to(path.syntax(), &["fs2"]) == Tri::No {
-            return false;
-        }
-        if ut.star_token().is_some() {
-            return true;
-        }
-        if let Some(list) = ut.use_tree_list() {
-            return list.use_trees().any(|sub| {
-                sub.path()
-                    .and_then(|p| extract_path_segments(p.syntax()))
-                    .is_some_and(|(_, ss)| ss.first().is_some_and(|s| s == "FileExt"))
-            });
-        }
-    }
-    false
 }
 
 fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -821,14 +734,8 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     if let Some(ut) = ast::UseTree::cast(n.clone()) {
-        if n.ancestors()
-            .skip(1)
-            .any(|a| a.kind() == SyntaxKind::USE_TREE)
-        {
-            return;
-        }
         if ctx.has_dependency("fs2", n)
-            && fs2_use_tree_imports_file_ext(&ut, ctx)
+            && fs2_use_tree_imports_file_ext(&ut, n, ctx)
             && scope_calls_fs2_lock_method(n)
         {
             ctx.emit(ast_utils::non_attr_range(n), None)
@@ -856,24 +763,18 @@ fn check_std_fs_file_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         Tri::No
     };
     if fs2_res != Tri::No || fd_lock_res != Tri::No {
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Reading);
-        if fs2_res == Tri::Unknown || fd_lock_res == Tri::Unknown {
-            em = em.downgrade_to_check(
-                "opaque glob import in scope; verify lock crate path resolves to external crate",
-            );
-        }
-        let _ = em;
+        let unknown_res = if fs2_res == Tri::Unknown || fd_lock_res == Tri::Unknown {
+            Tri::Unknown
+        } else {
+            Tri::Yes
+        };
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading)
+            .downgrade_on_unknown(unknown_res, "fs2 / fd_lock");
     }
 }
 
-// ============================================================================
-// 33. `std-env-home-dir` (1.87::note::libraries::pr137327, C1 for `home` crate
-//     and stale `#[allow(deprecated)]` around `std::env::home_dir()`)
-// ============================================================================
-
-pub(crate) const STD_ENV_HOME_DIR: RuleSpec = RuleSpec {
+const STD_ENV_HOME_DIR: RuleSpec = RuleSpec {
     id: "std-env-home-dir",
     root_kinds: &[
         SyntaxKind::USE_TREE,
@@ -883,14 +784,76 @@ pub(crate) const STD_ENV_HOME_DIR: RuleSpec = RuleSpec {
     filter: DetectorFilter::all_idents(&["home_dir"]),
     dispatch: DispatchHints {
         call_names: &["home_dir"],
-        dep_gate: Some(|rk, fc, _| match rk {
-            SyntaxKind::USE_TREE | SyntaxKind::CALL_EXPR => fc.has_dependency_anywhere("home"),
-            _ => true,
-        }),
+        deps: DepGate::PerKind(&[
+            (SyntaxKind::USE_TREE, &["home"]),
+            (SyntaxKind::CALL_EXPR, &["home"]),
+        ]),
         ..DispatchHints::DEFAULT
     },
     check: check_std_env_home_dir,
 };
+
+fn check_std_env_home_dir_use_tree(
+    ut: &ast::UseTree,
+    n: &SyntaxNode,
+    std_env: String,
+    ctx: &mut RuleCtx<'_>,
+) {
+    match classify_top_level_use_tree(n, &[&["home"]], &["home_dir"]) {
+        Some(UseTreeMatch::SingleItem { prefix_range, .. }) => {
+            let Some(path) = ut.path() else { return };
+            let res = ctx.resolves_to_external_dep(path.syntax(), &["home::home_dir"]);
+            if res != Tri::No {
+                ctx.emit(prefix_range, Some(std_env))
+                    .replacement_kind(ReplacementKind::Path)
+                    .verified_by(VerifiedBy::Build)
+                    .downgrade_on_unknown(res, "home::home_dir");
+            }
+        }
+        Some(UseTreeMatch::AllMatchingList { prefix_range, .. }) => {
+            let res = ctx.resolves_crate_root_to_external_dep("home", n);
+            if res != Tri::No {
+                ctx.emit(prefix_range, Some(std_env))
+                    .replacement_kind(ReplacementKind::Path)
+                    .verified_by(VerifiedBy::Build)
+                    .downgrade_on_unknown(res, "home");
+            }
+        }
+        Some(UseTreeMatch::PartialMatchingList { .. }) => {
+            if ctx.resolves_crate_root_to_external_dep("home", n) != Tri::No {
+                ctx.emit(ast_utils::non_attr_range(n), None)
+                    .verified_by(VerifiedBy::Reading);
+            }
+        }
+        Some(UseTreeMatch::Glob { .. }) | None => {}
+    }
+}
+
+fn check_std_env_home_dir_call(n: &SyntaxNode, std_env: String, ctx: &mut RuleCtx<'_>) {
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if !args.is_empty() {
+        return;
+    }
+    let Some((path, _seg, leaf)) = ast_utils::match_path_expr_leaf(&callee) else {
+        return;
+    };
+    let Some(qual) = path.qualifier() else {
+        return;
+    };
+    if strip_raw_ident(leaf.text()) != "home_dir" {
+        return;
+    }
+    let res = ctx.resolves_to_external_dep(path.syntax(), &["home::home_dir"]);
+    if res == Tri::No {
+        return;
+    }
+    ctx.emit(qual.syntax().text_range(), Some(std_env))
+        .replacement_kind(ReplacementKind::Path)
+        .verified_by(VerifiedBy::Build)
+        .downgrade_on_unknown(res, "home::home_dir");
+}
 
 fn check_std_env_home_dir(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.supports_std(n) {
@@ -915,110 +878,10 @@ fn check_std_env_home_dir(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     if let Some(ut) = ast::UseTree::cast(n.clone()) {
-        if n.ancestors()
-            .skip(1)
-            .any(|a| a.kind() == SyntaxKind::USE_TREE)
-        {
-            return;
-        }
-        let Some(path) = ut.path() else { return };
-        let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
-            return;
-        };
-        match segs
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            ["home", "home_dir"] if ut.use_tree_list().is_none() && ut.star_token().is_none() => {
-                let res = ctx.resolves_to_external_dep(path.syntax(), &["home::home_dir"]);
-                if res != Tri::No
-                    && let Some(qual) = path.qualifier()
-                {
-                    let mut em = ctx
-                        .emit(qual.syntax().text_range(), Some(std_env))
-                        .replacement_kind(ReplacementKind::Path)
-                        .verified_by(VerifiedBy::Build);
-                    if res == Tri::Unknown {
-                        em = em.downgrade_to_check(
-                            "opaque glob import in scope; verify `home::home_dir` resolves to external `home` crate",
-                        );
-                    }
-                    let _ = em;
-                }
-            }
-            ["home"] if ut.use_tree_list().is_some() => {
-                let res = ctx.resolves_crate_root_to_external_dep("home", n);
-                if res == Tri::No {
-                    return;
-                }
-                let list = ut.use_tree_list().unwrap();
-                let mut saw_any = false;
-                let mut has_home_dir = false;
-                let mut all_home_dir = true;
-                for sub in list.use_trees() {
-                    saw_any = true;
-                    let is_home_dir = sub.use_tree_list().is_none()
-                        && sub.star_token().is_none()
-                        && sub
-                            .path()
-                            .and_then(|sp| extract_path_segments(sp.syntax()))
-                            .is_some_and(|(lc, s)| !lc && s.as_slice() == ["home_dir"]);
-                    if is_home_dir {
-                        has_home_dir = true;
-                    } else {
-                        all_home_dir = false;
-                    }
-                }
-                if saw_any && all_home_dir {
-                    let mut em = ctx
-                        .emit(path.syntax().text_range(), Some(std_env))
-                        .replacement_kind(ReplacementKind::Path)
-                        .verified_by(VerifiedBy::Build);
-                    if res == Tri::Unknown {
-                        em = em.downgrade_to_check(
-                            "opaque glob import in scope; verify `home` resolves to external `home` crate",
-                        );
-                    }
-                    let _ = em;
-                } else if has_home_dir {
-                    ctx.emit(ast_utils::non_attr_range(n), None)
-                        .verified_by(VerifiedBy::Reading);
-                }
-            }
-            _ => {}
-        }
-        return;
+        check_std_env_home_dir_use_tree(&ut, n, std_env, ctx);
+    } else {
+        check_std_env_home_dir_call(n, std_env, ctx);
     }
-
-    // Qualified `home::home_dir()` call (bare imported calls are handled by the `USE_TREE` branch).
-    let Some((callee, args)) = ast_utils::match_call(n) else {
-        return;
-    };
-    if !args.is_empty() {
-        return;
-    }
-    let Some((path, _seg, leaf)) = ast_utils::match_path_expr_leaf(&callee) else {
-        return;
-    };
-    let Some(qual) = path.qualifier() else {
-        return;
-    };
-    if strip_raw_ident(leaf.text()) != "home_dir" {
-        return;
-    }
-    let res = ctx.resolves_to_external_dep(path.syntax(), &["home::home_dir"]);
-    if res == Tri::No {
-        return;
-    }
-    ctx.emit(qual.syntax().text_range(), Some(std_env))
-        .replacement_kind(ReplacementKind::Path)
-        .verified_by(VerifiedBy::Build)
-        .downgrade_if(
-            res == Tri::Unknown,
-            "opaque glob import in scope; verify `home::home_dir` resolves to external `home` crate",
-        );
 }
 
 fn check_stale_home_dir_allow_deprecated(
@@ -1109,12 +972,7 @@ fn check_stale_home_dir_allow_deprecated(
         .message("`std::env::home_dir()` was un-deprecated in Rust 1.87; this `allow(deprecated)` attribute is no longer needed");
 }
 
-// ============================================================================
-// 34. `std-fs-set-times` (1.75::lib::file_set_times + 1.99::lib::fs_set_times,
-//     C1 advisory for `filetime`)
-// ============================================================================
-
-pub(crate) const STD_FS_SET_TIMES: RuleSpec = RuleSpec {
+const STD_FS_SET_TIMES: RuleSpec = RuleSpec {
     id: "std-fs-set-times",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&[
@@ -1125,7 +983,7 @@ pub(crate) const STD_FS_SET_TIMES: RuleSpec = RuleSpec {
         "set_symlink_file_times",
     ]),
     dispatch: DispatchHints {
-        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("filetime")),
+        deps: DepGate::Any(&["filetime"]),
         ..DispatchHints::DEFAULT
     },
     check: check_std_fs_set_times,
@@ -1142,18 +1000,12 @@ fn check_std_fs_set_times(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     let handle_res = ctx.resolves_to_external_dep(&peeled, &["filetime::set_file_handle_times"]);
     if handle_res != Tri::No {
-        let mut em = ctx
-            .emit(ast_utils::non_attr_range(n), None)
+        ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading)
             .message(
                 "use `std::fs::File::set_times` with `std::fs::FileTimes` (Rust 1.75) instead of `filetime::set_file_handle_times`",
-            );
-        if handle_res == Tri::Unknown {
-            em = em.downgrade_to_check(
-                "opaque glob import in scope; verify call resolves to the external `filetime` crate",
-            );
-        }
-        let _ = em;
+            )
+            .downgrade_on_unknown(handle_res, "filetime");
         return;
     }
 
@@ -1191,28 +1043,27 @@ fn check_std_fs_set_times(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     } else {
         "use `std::fs::set_times` with `std::fs::FileTimes` (Rust 1.99) instead of the `filetime` crate"
     };
-    let mut em = ctx
-        .emit(ast_utils::non_attr_range(n), None)
+    ctx.emit(ast_utils::non_attr_range(n), None)
         .verified_by(VerifiedBy::Reading)
-        .message(msg);
-    if active_res == Tri::Unknown {
-        em = em.downgrade_to_check(
-            "opaque glob import in scope; verify call resolves to the external `filetime` crate",
-        );
-    }
-    let _ = em;
+        .message(msg)
+        .downgrade_on_unknown(active_res, "filetime");
 }
 
-// ============================================================================
-// 35. `pathbuf-into-string` (1.98::lib::pathbuf_into_string, C3)
-// ============================================================================
-
-pub(crate) const PATHBUF_INTO_STRING: RuleSpec = RuleSpec {
+const PATHBUF_INTO_STRING: RuleSpec = RuleSpec {
     id: "pathbuf-into-string",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["into_os_string", "into_string"]),
     dispatch: DispatchHints {
-        method_names: &["into_string", "map_err"],
+        methods: &[
+            MethodDispatch {
+                name: "into_string",
+                shape: MethodShape::args(0).with_recv(RecvShape::MethodNamed("into_os_string")),
+            },
+            MethodDispatch {
+                name: "map_err",
+                shape: MethodShape::args(1).with_recv(RecvShape::MethodNamed("into_string")),
+            },
+        ],
         ..DispatchHints::DEFAULT
     },
     check: check_pathbuf_into_string,
@@ -1243,9 +1094,9 @@ fn is_pathbuf_from_mapper(arg: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
     if let Some((param, body)) = ast_utils::match_closure_1(&a)
         && let Some((callee, c_args)) =
             ast_utils::match_call(&ast_utils::peel_blocks_and_parens(&body))
-        && c_args.len() == 1
+        && let [c_arg] = c_args.as_slice()
         && is_pb_from_path(&callee)
-        && ast_utils::path_eq_segments(&ast_utils::peel_parens(&c_args[0]), &[&param])
+        && ast_utils::path_eq_segments(&ast_utils::peel_parens(c_arg), &[&param])
     {
         return true;
     }
@@ -1316,13 +1167,14 @@ fn check_pathbuf_into_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
     let m_name = strip_raw_ident(m.text());
 
-    // Form 2: `<p>.into_os_string().into_string().map_err(PathBuf::from)` -> `<p>.into_string()`
-    if m_name == "map_err" && args.len() == 1 {
+    if m_name == "map_err"
+        && let [arg] = args.as_slice()
+    {
         let peeled_recv = ast_utils::peel_parens(&recv);
         let Some(path_recv) = match_into_os_string_into_string(&peeled_recv) else {
             return;
         };
-        if !is_pathbuf_from_mapper(&args[0], ctx) {
+        if !is_pathbuf_from_mapper(arg, ctx) {
             return;
         }
         let repl = format!("{}.into_string()", sugg::recv(&path_recv));
@@ -1332,7 +1184,6 @@ fn check_pathbuf_into_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
-    // Form 1: `<p>.into_os_string().into_string()` when outer combinator discards `Err(OsString)`.
     if m_name != "into_string" {
         return;
     }
@@ -1356,15 +1207,15 @@ fn check_pathbuf_into_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if p_recv != *n {
         return;
     }
-    let outer_ok = match strip_raw_ident(p_m.text()) {
-        "ok" | "unwrap" | "is_ok" | "is_err" | "unwrap_or_default" if p_args.is_empty() => true,
-        "expect" | "unwrap_or" if p_args.len() == 1 => true,
-        "unwrap_or_else" if p_args.len() == 1 => closure_ignores_single_param(&p_args[0]),
-        "map_err" if p_args.len() == 1 => {
-            if is_pathbuf_from_mapper(&p_args[0], ctx) {
+    let outer_ok = match (strip_raw_ident(p_m.text()), p_args.as_slice()) {
+        ("ok" | "unwrap" | "is_ok" | "is_err" | "unwrap_or_default", []) => true,
+        ("expect" | "unwrap_or", [_]) => true,
+        ("unwrap_or_else", [arg]) => closure_ignores_single_param(arg),
+        ("map_err", [arg]) => {
+            if is_pathbuf_from_mapper(arg, ctx) {
                 return;
             }
-            closure_ignores_single_param(&p_args[0])
+            closure_ignores_single_param(arg)
         }
         _ => false,
     };
@@ -1381,25 +1232,19 @@ fn check_pathbuf_into_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![path_recv.text_range()]);
 }
 
-// ============================================================================
-// 36. `io-error-kind-more` (1.83 & 1.85 `io::ErrorKind` variants, C3 for `libc`)
-// ============================================================================
-
-pub(crate) const IO_ERROR_KIND_MORE: RuleSpec = RuleSpec {
+const IO_ERROR_KIND_MORE: RuleSpec = RuleSpec {
     id: "io-error-kind-more",
     root_kinds: &[SyntaxKind::BIN_EXPR, SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["raw_os_error"]),
     dispatch: DispatchHints {
-        macro_names: MacroNames::Static(&["matches"]),
-        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("libc")),
+        macros: &[MacroDispatch::any("matches")],
+        deps: DepGate::Any(&["libc"]),
         ..DispatchHints::DEFAULT
     },
     check: check_io_error_kind_more,
 };
 
-/// Strictly 1-to-1 Unix `libc` errno -> `std::io::ErrorKind` mappings (16 in 1.83 + 2 in 1.85).
-/// Ambiguous/merged errnos (`EPERM`/`EACCES`, `EAGAIN`/`EWOULDBLOCK`, `EDEADLOCK`) are excluded.
-const LIBC_ERRNO_TO_ERROR_KIND: &[(&str, &str, u32)] = &[
+const ONE_TO_ONE_LIBC_ERRNO_TO_ERROR_KIND: &[(&str, &str, u32)] = &[
     ("EROFS", "ReadOnlyFilesystem", 83),
     ("E2BIG", "ArgumentListTooLong", 83),
     ("EBUSY", "ResourceBusy", 83),
@@ -1421,7 +1266,7 @@ const LIBC_ERRNO_TO_ERROR_KIND: &[(&str, &str, u32)] = &[
 ];
 
 fn find_libc_errno_entry(leaf: &str) -> Option<(&'static str, &'static str, u32)> {
-    LIBC_ERRNO_TO_ERROR_KIND
+    ONE_TO_ONE_LIBC_ERRNO_TO_ERROR_KIND
         .iter()
         .copied()
         .find(|&(e, _, _)| e == leaf)
@@ -1470,14 +1315,12 @@ fn match_some_libc_errno_expr(
 ) -> Option<(&'static str, &'static str, u32)> {
     let e = ast_utils::peel_parens(expr);
     let (callee, args) = ast_utils::match_call(&e)?;
-    if args.len() != 1 {
-        return None;
-    }
+    let [arg] = args.as_slice() else { return None };
     let c = ast_utils::peel_parens(&callee);
     if !is_option_variant_path(&c, "Some", &c, ctx) {
         return None;
     }
-    lookup_libc_errno(&args[0], ctx)
+    lookup_libc_errno(arg, ctx)
 }
 
 fn subtree_calls_raw_os_error(node: &SyntaxNode) -> bool {
@@ -1586,64 +1429,66 @@ fn emit_io_error_kind_more(
         .preserved_holes(holes);
 }
 
+fn check_io_error_kind_more_macro(mc: &ast::MacroCall, n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some(path) = mc.path() else { return };
+    let is_matches = ast_utils::path_eq_segments(path.syntax(), &["matches"])
+        || ast_utils::path_eq_segments(path.syntax(), &["core", "matches"])
+        || ast_utils::path_eq_segments(path.syntax(), &["std", "matches"]);
+    if !is_matches {
+        return;
+    }
+    let Some(inner) = ast_utils::macro_tt_interior(mc) else {
+        return;
+    };
+    let (scrut_src, pat_opt) = ast_utils::split_first_top_comma(&inner, ctx.edition());
+    let Some(pat_src) = pat_opt else { return };
+    let pat_trimmed = pat_src.trim().trim_end_matches(',').trim();
+    if pat_trimmed.is_empty() || pat_trimmed.contains('|') {
+        return;
+    }
+    let Ok(scrut_node) = parse_snippet(scrut_src.trim(), FragmentEntryPoint::Expr, ctx.edition())
+    else {
+        return;
+    };
+    let Some(err_recv) = match_raw_os_error_call(&scrut_node) else {
+        return;
+    };
+    let Ok(pat_node) = parse_snippet(pat_trimmed, FragmentEntryPoint::Pattern, ctx.edition())
+    else {
+        return;
+    };
+    let peeled_pat = ast_utils::peel_parens(&pat_node);
+    let Some(tp) = ast::TupleStructPat::cast(peeled_pat) else {
+        return;
+    };
+    let Some(tp_path) = tp.path() else { return };
+    if !is_option_variant_path(tp_path.syntax(), "Some", n, ctx) {
+        return;
+    }
+    let fields: Vec<_> = tp.fields().collect();
+    let [only_field] = fields.as_slice() else {
+        return;
+    };
+    let Some(entry) = lookup_libc_errno_in_snippet(only_field.syntax(), n, ctx) else {
+        return;
+    };
+    let anchor = n
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)
+        .unwrap_or_else(|| n.clone());
+    emit_io_error_kind_more(n, &anchor, ctx, &err_recv, "==", entry, Vec::new());
+}
+
 fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.has_dependency("libc", n) || !ctx.supports_std(n) {
         return;
     }
 
     if let Some(mc) = ast::MacroCall::cast(n.clone()) {
-        let Some(path) = mc.path() else { return };
-        let is_matches = ast_utils::path_eq_segments(path.syntax(), &["matches"])
-            || ast_utils::path_eq_segments(path.syntax(), &["core", "matches"])
-            || ast_utils::path_eq_segments(path.syntax(), &["std", "matches"]);
-        if !is_matches {
-            return;
-        }
-        let Some(inner) = ast_utils::macro_tt_interior(&mc) else {
-            return;
-        };
-        let (scrut_src, pat_opt) = ast_utils::split_first_top_comma(&inner, ctx.edition());
-        let Some(pat_src) = pat_opt else { return };
-        let pat_trimmed = pat_src.trim().trim_end_matches(',').trim();
-        if pat_trimmed.is_empty() || pat_trimmed.contains('|') {
-            return;
-        }
-        let Ok(scrut_node) =
-            parse_snippet(scrut_src.trim(), FragmentEntryPoint::Expr, ctx.edition())
-        else {
-            return;
-        };
-        let Some(err_recv) = match_raw_os_error_call(&scrut_node) else {
-            return;
-        };
-        let Ok(pat_node) = parse_snippet(pat_trimmed, FragmentEntryPoint::Pattern, ctx.edition())
-        else {
-            return;
-        };
-        let peeled_pat = ast_utils::peel_parens(&pat_node);
-        let Some(tp) = ast::TupleStructPat::cast(peeled_pat) else {
-            return;
-        };
-        let Some(tp_path) = tp.path() else { return };
-        if !is_option_variant_path(tp_path.syntax(), "Some", n, ctx) {
-            return;
-        }
-        let fields: Vec<_> = tp.fields().collect();
-        let [only_field] = fields.as_slice() else {
-            return;
-        };
-        let Some(entry) = lookup_libc_errno_in_snippet(only_field.syntax(), n, ctx) else {
-            return;
-        };
-        let anchor = n
-            .parent()
-            .filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)
-            .unwrap_or_else(|| n.clone());
-        emit_io_error_kind_more(n, &anchor, ctx, &err_recv, "==", entry, Vec::new());
+        check_io_error_kind_more_macro(&mc, n, ctx);
         return;
     }
 
-    // Form 1: `err.raw_os_error() == Some(libc::EROFS)` (or `!=`, or reversed operand order)
     let (op_str, lhs, rhs) = if let Some((l, r)) = ast_utils::match_bin_op(n, SyntaxKind::EQ2) {
         ("==", l, r)
     } else if let Some((l, r)) = ast_utils::match_bin_op(n, SyntaxKind::NEQ) {
@@ -1669,4 +1514,257 @@ fn check_io_error_kind_more(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
     let hole = vec![err_recv.text_range()];
     emit_io_error_kind_more(n, n, ctx, &err_recv, op_str, entry, hole);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CatalogBundle;
+    use crate::context::FileContext;
+    use crate::engine::scan_file_default;
+    use crate::inventory::RustMinorVersion;
+    use crate::rule::{Applicability, Confidence};
+    use crate::syntax_adapter::RustEdition;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    fn file_ctx_with_deps(minor: u32, deps: &[&str]) -> FileContext {
+        let mut fc = FileContext::default_for_tests(
+            RustMinorVersion::new(1, minor),
+            RustEdition::Edition2024,
+        );
+        fc.known_deps = Some(Arc::new(deps.iter().map(|&d| d.to_string()).collect()));
+        fc
+    }
+
+    #[test]
+    fn rules_declare_declarative_dispatch_hints() {
+        for spec in RULES {
+            if spec.root_kinds.contains(&SyntaxKind::METHOD_CALL_EXPR) {
+                assert!(
+                    !spec.dispatch.methods.is_empty(),
+                    "`{}` must declare `dispatch.methods`",
+                    spec.id
+                );
+            }
+        }
+
+        assert_eq!(
+            IO_READ_TO_STRING
+                .dispatch
+                .kind_mask_for(SyntaxKind::STMT_LIST),
+            green_masks::STMT_LIST_IO_READ_TO_STRING
+        );
+        assert_eq!(
+            IO_READ_TO_STRING
+                .dispatch
+                .extra_required_node_kinds(SyntaxKind::STMT_LIST),
+            &[SyntaxKind::LET_STMT]
+        );
+
+        let no_deps = file_ctx_with_deps(100, &[]);
+        assert!(
+            !STD_IS_TERMINAL
+                .dispatch
+                .eligible_for_file(SyntaxKind::USE_TREE, &no_deps, false)
+        );
+        assert!(!STD_IS_TERMINAL.dispatch.eligible_for_file(
+            SyntaxKind::CALL_EXPR,
+            &no_deps,
+            false
+        ));
+        assert!(
+            STD_ENV_HOME_DIR
+                .dispatch
+                .eligible_for_file(SyntaxKind::ATTR, &no_deps, false)
+        );
+        assert!(!STD_ENV_HOME_DIR.dispatch.eligible_for_file(
+            SyntaxKind::USE_TREE,
+            &no_deps,
+            false
+        ));
+
+        let atty_only = file_ctx_with_deps(100, &["atty"]);
+        assert!(!STD_IS_TERMINAL.dispatch.eligible_for_file(
+            SyntaxKind::USE_TREE,
+            &atty_only,
+            false
+        ));
+        assert!(STD_IS_TERMINAL.dispatch.eligible_for_file(
+            SyntaxKind::CALL_EXPR,
+            &atty_only,
+            false
+        ));
+    }
+
+    #[test]
+    fn track_removed_import_preserves_notes_and_non_attr_range_across_io_fs_path_rules() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let fs_src = r#"
+use std::path::Path;
+pub fn check() -> std::io::Result<bool> {
+    #[allow(unused)]
+    Path::new("config.toml").try_exists()
+}
+"#;
+        let fs_out = scan_file_default(fs_src, &fc, &cat.ast_rules);
+        assert_eq!(fs_out.findings.len(), 1, "{:?}", fs_out.findings);
+        let f = &fs_out.findings[0];
+        assert_eq!(f.rule_id, "fs-exists");
+        assert!(!fs_src[f.byte_range.clone()].contains("#[allow"));
+        assert_eq!(f.applicability, Some(Applicability::MaybeIncorrect));
+        assert_eq!(f.verified_by, Some(VerifiedBy::Build));
+        assert!(
+            f.check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("imported `Path` unused")),
+            "{f:?}"
+        );
+
+        let fcn_write_only = r#"
+use std::fs::OpenOptions;
+use std::path::Path;
+pub fn w(p: &Path) -> std::io::Result<std::fs::File> {
+    #[allow(unused)]
+    OpenOptions::new().write(true).create_new(true).open(p)
+}
+"#;
+        let fcn_out = scan_file_default(fcn_write_only, &fc, &cat.ast_rules);
+        assert_eq!(fcn_out.findings.len(), 1, "{:?}", fcn_out.findings);
+        let f = &fcn_out.findings[0];
+        assert_eq!(f.rule_id, "file-create-new");
+        assert!(!fcn_write_only[f.byte_range.clone()].contains("#[allow"));
+        assert_eq!(f.applicability, Some(Applicability::MaybeIncorrect));
+        assert_eq!(f.confidence, Confidence::Check);
+        assert_eq!(f.verified_by, Some(VerifiedBy::Reading));
+        let cond = f.check_condition.as_deref().unwrap_or_default();
+        assert!(cond.contains("O_WRONLY"), "{f:?}");
+        assert!(cond.contains("imported `OpenOptions` unused"), "{f:?}");
+
+        let io_err_src = r#"
+use std::io::{Error, ErrorKind};
+pub fn mk() -> Error {
+    #[allow(unused)]
+    Error::new(ErrorKind::Other, "boom")
+}
+"#;
+        let io_err_out = scan_file_default(io_err_src, &fc, &cat.ast_rules);
+        assert_eq!(io_err_out.findings.len(), 1, "{:?}", io_err_out.findings);
+        let f = &io_err_out.findings[0];
+        assert_eq!(f.rule_id, "io-error-other");
+        assert_eq!(f.applicability, Some(Applicability::MaybeIncorrect));
+        assert_eq!(f.verified_by, Some(VerifiedBy::Build));
+        assert!(
+            f.check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("imported `ErrorKind` unused")),
+            "{f:?}"
+        );
+
+        let atty_fc = file_ctx_with_deps(100, &["atty"]);
+        let atty_src = r#"
+use atty::{Stream, is};
+pub fn tty() -> bool {
+    #[allow(unused)]
+    is(Stream::Stdout)
+}
+"#;
+        let atty_out = scan_file_default(atty_src, &atty_fc, &cat.ast_rules);
+        assert_eq!(atty_out.findings.len(), 1, "{:?}", atty_out.findings);
+        let f = &atty_out.findings[0];
+        assert_eq!(f.rule_id, "std-is-terminal");
+        let cond = f.check_condition.as_deref().unwrap_or_default();
+        assert!(cond.contains("imported `is` unused"), "{f:?}");
+        assert!(cond.contains("imported `Stream` unused"), "{f:?}");
+    }
+
+    #[test]
+    fn use_tree_migrations_handle_lists_globs_and_malformed_input_without_panicking() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc = file_ctx_with_deps(100, &["home", "is-terminal", "fs2"]);
+
+        let src = r#"
+use other_mod::*;
+use home::{home_dir};
+use is_terminal::{IsTerminal};
+use fs2::*;
+pub fn lock(f: &std::fs::File) {
+    let _ = f.lock_exclusive();
+    let _ = home_dir();
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let home_hit = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "std-env-home-dir")
+            .expect("expected std-env-home-dir finding");
+        assert_eq!(
+            home_hit.suggested_replacement.as_deref(),
+            Some("::std::env")
+        );
+        assert!(
+            home_hit
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("opaque glob import in scope")),
+            "{home_hit:?}"
+        );
+
+        let clean_list_out = scan_file_default(
+            "use home::{home_dir};\npub fn h() -> Option<std::path::PathBuf> { home_dir() }\n",
+            &fc,
+            &cat.ast_rules,
+        );
+        let clean_home_hit = clean_list_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "std-env-home-dir")
+            .expect("expected clean list std-env-home-dir finding");
+        assert_eq!(
+            clean_home_hit.suggested_replacement.as_deref(),
+            Some("std::env")
+        );
+
+        let term_hit = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "std-is-terminal")
+            .expect("expected std-is-terminal finding");
+        assert_eq!(term_hit.suggested_replacement, None);
+        assert_eq!(term_hit.verified_by, Some(VerifiedBy::Reading));
+
+        assert!(
+            out.findings.iter().any(|f| f.rule_id == "std-fs-file-lock"),
+            "expected std-fs-file-lock on `use fs2::*;`: {:?}",
+            out.findings
+        );
+
+        let malformed = "use home::{\nuse is_terminal::{\nuse fs2::{\n";
+        let _ = scan_file_default(malformed, &fc, &cat.ast_rules);
+    }
+
+    #[test]
+    fn home_dir_glob_downgrade_and_all_deps_empty_safe() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.known_deps = Some(Arc::new(BTreeSet::from(["home".to_string()])));
+        let src =
+            "use some_mod::*;\npub fn h() -> Option<std::path::PathBuf> { home::home_dir() }\n";
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].rule_id, "std-env-home-dir");
+        assert!(
+            out.findings[0]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("opaque glob import in scope")),
+            "{:?}",
+            out.findings[0]
+        );
+    }
 }

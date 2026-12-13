@@ -1,4 +1,4 @@
-//! Workspace and package discovery, `RUSTUP_AUTO_INSTALL=0` subprocess protection,
+//! Workspace and package discovery, `RUSTUP_AUTO_INSTALL=0` bounded subprocess protection,
 //! `cargo metadata` primary path, static `toml_edit` fallback, and MSRV/edition/`[lints]`
 //! resolution.
 
@@ -10,19 +10,27 @@ use self::static_manifest::{
     load_static_guideline_packages,
 };
 use crate::context::TargetKind;
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::RustMinorVersion;
 use crate::manifest_rules::{
     WorkspaceManifestContext, normalize_toml_value, parse_workspace_dependencies_table,
 };
-use crate::syntax_adapter::{RustEdition, Utf8BomText};
+use crate::path_util::{CanonicalRoot, PathContainmentError, normalize_rel_path_unix};
+use crate::process_util::{
+    BoundedCommandOptions, DEFAULT_COMMAND_TIMEOUT, DEFAULT_DIAGNOSTIC_STDERR_BYTES,
+    DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, OutputOverflow, RustupAutoInstall,
+    run_command_bounded,
+};
+use crate::syntax_adapter::RustEdition;
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use ignore::WalkBuilder;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -92,7 +100,53 @@ pub struct PackageModel {
     pub(crate) targets: Vec<TargetModel>,
 }
 
+pub(super) struct PackageModelParts {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) manifest_path: PathBuf,
+    pub(super) pkg_dir: PathBuf,
+    pub(super) is_workspace_member: bool,
+    pub(super) edition: RustEdition,
+    pub(super) basis: VersionBasis,
+    pub(super) publish_is_false: bool,
+    pub(super) has_links: bool,
+    pub(super) lints: LintsSummary,
+    pub(super) deps: DepBuckets,
+    pub(super) features: BTreeMap<String, Vec<String>>,
+    pub(super) targets: Vec<TargetModel>,
+}
+
 impl PackageModel {
+    pub(super) fn from_parts(mut parts: PackageModelParts) -> Self {
+        parts.targets.sort_by(|a, b| {
+            a.src_path
+                .cmp(&b.src_path)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        Self {
+            id: parts.id,
+            name: parts.name,
+            manifest_path: parts.manifest_path,
+            pkg_dir: parts.pkg_dir,
+            is_workspace_member: parts.is_workspace_member,
+            edition: parts.edition,
+            basis: parts.basis,
+            publish_is_false: parts.publish_is_false,
+            has_links: parts.has_links,
+            prefer_core_prefix: parts.lints.prefer_core,
+            manifest_forbids_unsafe_code: parts.lints.forbids_unsafe,
+            manifest_allowed_clippy_lints: parts.lints.allowed_clippy,
+            normal_dep_renames: Arc::new(parts.deps.normal_renames),
+            dev_dep_renames: Arc::new(parts.deps.dev_renames),
+            build_dep_renames: Arc::new(parts.deps.build_renames),
+            normal_known_deps: Arc::new(parts.deps.normal_known),
+            dev_known_deps: Arc::new(parts.deps.dev_known),
+            build_known_deps: Arc::new(parts.deps.build_known),
+            features: Arc::new(parts.features),
+            targets: parts.targets,
+        }
+    }
+
     fn dep_section_for(kind: TargetKind, under_cfg_test: bool) -> DepSectionKind {
         match kind {
             TargetKind::CustomBuild => DepSectionKind::Build,
@@ -140,6 +194,28 @@ impl PackageModel {
     }
 }
 
+/// Shared git-aware directory walker configuration used across workspace discovery and scanning.
+pub(crate) fn workspace_walk_builder(root: &Path, skip_hidden: bool) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(skip_hidden)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .follow_links(false);
+    builder
+}
+
+pub(super) fn normalize_workspace_pattern(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed == "." || trimmed == "./" {
+        return ".".to_string();
+    }
+    normalize_rel_path_unix(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
 /// Compiled `[workspace].exclude` matcher supporting both literal prefixes and globs (`examples/*`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WorkspaceExcludeMatcher {
@@ -148,14 +224,20 @@ pub(crate) struct WorkspaceExcludeMatcher {
 }
 
 impl WorkspaceExcludeMatcher {
-    pub(crate) fn from_root_doc(root_doc: Option<&DocumentMut>) -> Self {
+    pub(crate) fn from_root_doc_with_warnings(
+        root_doc: Option<&DocumentMut>,
+        warnings: Option<&mut Vec<String>>,
+    ) -> Self {
         let ws_tbl = root_doc
             .and_then(|d| d.get("workspace"))
             .and_then(Item::as_table_like);
-        Self::from_workspace_table(ws_tbl)
+        Self::from_workspace_table_with_warnings(ws_tbl, warnings)
     }
 
-    pub(super) fn from_workspace_table(ws_tbl: Option<&dyn TableLike>) -> Self {
+    pub(super) fn from_workspace_table_with_warnings(
+        ws_tbl: Option<&dyn TableLike>,
+        mut warnings: Option<&mut Vec<String>>,
+    ) -> Self {
         let Some(arr) = ws_tbl
             .and_then(|w| w.get("exclude"))
             .and_then(Item::as_array)
@@ -164,25 +246,52 @@ impl WorkspaceExcludeMatcher {
         };
         let mut builder = GlobSetBuilder::new();
         let mut prefixes = Vec::new();
-        for v in arr.iter().filter_map(Value::as_str) {
-            let norm = v.trim().trim_start_matches("./").trim_end_matches('/');
-            if norm.is_empty() {
+        for raw in arr.iter().filter_map(Value::as_str) {
+            let norm = normalize_workspace_pattern(raw);
+            if norm.is_empty() || norm == "." {
                 continue;
             }
-            if let Ok(g) = Glob::new(norm) {
-                builder.add(g);
+            match Glob::new(&norm) {
+                Ok(g) => {
+                    builder.add(g);
+                }
+                Err(err) => {
+                    if let Some(ws_warnings) = warnings.as_deref_mut() {
+                        ws_warnings.push(format!(
+                            "ignoring invalid `[workspace].exclude` glob `{raw}`: {err}"
+                        ));
+                    }
+                    continue;
+                }
             }
-            if let Ok(g_sub) = Glob::new(&format!("{norm}/**")) {
-                builder.add(g_sub);
+            match Glob::new(&format!("{norm}/**")) {
+                Ok(g_sub) => {
+                    builder.add(g_sub);
+                }
+                Err(err) => {
+                    if let Some(ws_warnings) = warnings.as_deref_mut() {
+                        ws_warnings.push(format!(
+                            "ignoring invalid `[workspace].exclude` subtree glob `{raw}/**`: {err}"
+                        ));
+                    }
+                }
             }
             if !norm.contains(['*', '?', '[']) {
-                prefixes.push(norm.to_string());
+                prefixes.push(norm);
             }
         }
-        Self {
-            globs: builder.build().unwrap_or_default(),
-            prefixes,
-        }
+        let globs = match builder.build() {
+            Ok(set) => set,
+            Err(err) => {
+                if let Some(ws_warnings) = warnings {
+                    ws_warnings.push(format!(
+                        "failed to compile `[workspace].exclude` globs: {err}"
+                    ));
+                }
+                GlobSet::empty()
+            }
+        };
+        Self { globs, prefixes }
     }
 
     pub(crate) fn is_excluded_rel_unix(&self, rel_unix: &str) -> bool {
@@ -200,7 +309,7 @@ impl WorkspaceExcludeMatcher {
         let Ok(rel) = abs_path.strip_prefix(ws_root) else {
             return false;
         };
-        let rel_unix = rel.to_string_lossy().replace('\\', "/");
+        let rel_unix = normalize_rel_path_unix(&rel.to_string_lossy());
         self.is_excluded_rel_unix(&rel_unix)
     }
 }
@@ -268,7 +377,7 @@ impl WorkspaceModel {
                 return Ok(Vec::new());
             }
         };
-        let (workspace_root, packages) = match load_static_guideline_packages(&nearest_manifest) {
+        let (canon_ws_root, packages) = match load_static_guideline_packages(&nearest_manifest) {
             Ok(pair) => pair,
             Err(err) => {
                 if opts.manifest_path.is_some() || !selected_packages.is_empty() {
@@ -287,21 +396,22 @@ impl WorkspaceModel {
             return Ok(Vec::new());
         }
 
-        let canon_cwd = opts
-            .cwd
-            .as_ref()
-            .map(|c| c.canonicalize().unwrap_or_else(|_| c.clone()))
-            .unwrap_or(start_dir);
-        let canon_ws_root = workspace_root
-            .canonicalize()
-            .unwrap_or_else(|_| workspace_root.clone());
+        let canon_cwd = match opts.cwd.as_ref() {
+            Some(c) => fs::canonicalize(c).map_err(|e| {
+                crate::error::ModernizeError::io(
+                    format!("failed to canonicalize working directory `{}`", c.display()),
+                    e,
+                )
+            })?,
+            None => start_dir,
+        };
 
         let selected: Vec<&static_manifest::StaticGuidelinePkg> = if !selected_packages.is_empty() {
             packages
                 .iter()
                 .filter(|p| selected_packages.iter().any(|req| req == &p.name))
                 .collect()
-        } else if packages.len() > 1 && canon_cwd != canon_ws_root {
+        } else if packages.len() > 1 && canon_cwd != canon_ws_root.as_path() {
             find_deepest_prefix(&packages, &canon_cwd, |pkg| pkg.pkg_dir.as_path())
                 .map(|(_, p)| vec![p])
                 .unwrap_or_else(|| packages.iter().collect())
@@ -353,13 +463,13 @@ impl WorkspaceModel {
             return Ok(pairs.into_iter().collect());
         }
 
-        let vcs_root = find_vcs_root(&workspace_root);
-        let ceiling = search_ceiling(&workspace_root, vcs_root.as_deref());
+        let vcs_root = find_vcs_root(canon_ws_root.as_path());
+        let ceiling = search_ceiling(&canon_ws_root, vcs_root.as_deref());
         let mut cached_rustc = None;
         let mut warnings = Vec::new();
         let mut ctx = DiscoveryCtx::new(
-            &workspace_root,
-            &ceiling,
+            canon_ws_root,
+            ceiling,
             opts,
             &mut cached_rustc,
             &mut warnings,
@@ -367,7 +477,13 @@ impl WorkspaceModel {
         let mut pairs = BTreeSet::new();
         for pkg in &pkgs {
             let msrv = ctx
-                .resolve_package_basis(&pkg.name, &pkg.pkg_dir, pkg.pkg_rv, pkg.publish_is_false)
+                .resolve_package_basis(
+                    &pkg.name,
+                    &pkg.manifest_path,
+                    &pkg.pkg_dir,
+                    pkg.pkg_rv,
+                    pkg.publish_is_false,
+                )
                 .map(|b| b.version)
                 .ok()
                 .or(opts.assume_rust_version);
@@ -387,7 +503,6 @@ impl WorkspaceModel {
         let mut warnings = Vec::new();
         let mut cached_rustc: Option<Result<(RustMinorVersion, String), String>> = None;
 
-        // Try `cargo metadata --no-deps --offline --format-version 1` with `RUSTUP_AUTO_INSTALL=0` first.
         match run_cargo_metadata(&nearest_manifest, &start_dir, opts) {
             Ok(meta) => build_from_cargo_metadata(meta, opts, &mut cached_rustc, &mut warnings),
             Err(meta_err) => {
@@ -412,53 +527,87 @@ fn resolve_start_and_manifest(opts: &DiscoveryOptions) -> Result<(PathBuf, PathB
             if !mp.is_file() {
                 return Err(format!("manifest path `{}` does not exist", mp.display()));
             }
-            let can = mp.canonicalize().unwrap_or_else(|_| mp.clone());
+            let can = fs::canonicalize(mp)
+                .map_err(|e| format!("failed to canonicalize manifest `{}`: {e}", mp.display()))?;
             can.parent()
                 .ok_or_else(|| format!("invalid manifest path `{}`", mp.display()))?
                 .to_path_buf()
         }
-        (None, Some(c)) => c.canonicalize().unwrap_or_else(|_| c.clone()),
-        (None, None) => env::current_dir()
-            .map_err(|e| format!("failed to determine current directory: {e}"))?
-            .canonicalize()
-            .unwrap_or_else(|_| PathBuf::from(".")),
+        (None, Some(c)) => fs::canonicalize(c).map_err(|e| {
+            format!(
+                "failed to canonicalize working directory `{}`: {e}",
+                c.display()
+            )
+        })?,
+        (None, None) => {
+            let cwd = env::current_dir()
+                .map_err(|e| format!("failed to determine current directory: {e}"))?;
+            fs::canonicalize(&cwd).map_err(|e| {
+                format!(
+                    "failed to canonicalize current directory `{}`: {e}",
+                    cwd.display()
+                )
+            })?
+        }
     };
 
     let nearest_manifest = match opts.manifest_path.as_ref() {
-        Some(m) => m.canonicalize().unwrap_or_else(|_| m.clone()),
+        Some(m) => fs::canonicalize(m)
+            .map_err(|e| format!("failed to canonicalize manifest `{}`: {e}", m.display()))?,
         None => find_nearest_cargo_toml(&start_dir)?,
     };
 
     Ok((start_dir, nearest_manifest))
 }
 
+#[derive(Debug, Clone)]
+struct ScopedPackageWarning {
+    pkg_name: String,
+    manifest_path: PathBuf,
+    tail: String,
+}
+
 struct DiscoveryCtx<'a> {
-    workspace_root: &'a Path,
-    ceiling: &'a Path,
+    canon_ws_root: CanonicalRoot,
+    canon_ceiling: CanonicalRoot,
     opts: &'a DiscoveryOptions,
     cached_rustc: &'a mut Option<Result<(RustMinorVersion, String), String>>,
     warnings: &'a mut Vec<String>,
+    pkg_warnings: Vec<ScopedPackageWarning>,
     clippy_dir_cache: FxHashMap<PathBuf, Option<(RustMinorVersion, PathBuf)>>,
     toolchain_dir_cache: FxHashMap<PathBuf, Option<toolchain::ToolchainSpec>>,
 }
 
 impl<'a> DiscoveryCtx<'a> {
     fn new(
-        workspace_root: &'a Path,
-        ceiling: &'a Path,
+        canon_ws_root: CanonicalRoot,
+        canon_ceiling: CanonicalRoot,
         opts: &'a DiscoveryOptions,
         cached_rustc: &'a mut Option<Result<(RustMinorVersion, String), String>>,
         warnings: &'a mut Vec<String>,
     ) -> Self {
         Self {
-            workspace_root,
-            ceiling,
+            canon_ws_root,
+            canon_ceiling,
             opts,
             cached_rustc,
             warnings,
+            pkg_warnings: Vec::new(),
             clippy_dir_cache: FxHashMap::default(),
             toolchain_dir_cache: FxHashMap::default(),
         }
+    }
+
+    fn workspace_root(&self) -> &Path {
+        self.canon_ws_root.as_path()
+    }
+
+    fn push_pkg_warning(&mut self, pkg_name: &str, manifest_path: &Path, tail: String) {
+        self.pkg_warnings.push(ScopedPackageWarning {
+            pkg_name: pkg_name.to_string(),
+            manifest_path: manifest_path.to_path_buf(),
+            tail,
+        });
     }
 }
 
@@ -525,7 +674,8 @@ fn find_nearest_cargo_toml(start_dir: &Path) -> Result<PathBuf, String> {
     while let Some(d) = cur {
         let cand = d.join("Cargo.toml");
         if cand.is_file() {
-            return Ok(cand);
+            return fs::canonicalize(&cand)
+                .map_err(|e| format!("failed to canonicalize manifest `{}`: {e}", cand.display()));
         }
         cur = d.parent();
     }
@@ -548,13 +698,17 @@ pub(crate) fn find_vcs_root(start_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Upper bound directory for searching `clippy.toml` and `rust-toolchain[.toml]` (`max(workspace_root, vcs_root)`).
-pub(super) fn search_ceiling(workspace_root: &Path, vcs_root: Option<&Path>) -> PathBuf {
+pub(super) fn search_ceiling(
+    canon_ws_root: &CanonicalRoot,
+    vcs_root: Option<&Path>,
+) -> CanonicalRoot {
     if let Some(vcs) = vcs_root
-        && workspace_root.starts_with(vcs)
+        && let Ok(canon_vcs) = CanonicalRoot::try_new(vcs)
+        && canon_ws_root.as_path().starts_with(canon_vcs.as_path())
     {
-        return vcs.to_path_buf();
+        return canon_vcs;
     }
-    workspace_root.to_path_buf()
+    canon_ws_root.clone()
 }
 
 fn run_cargo_metadata(
@@ -568,33 +722,38 @@ fn run_cargo_metadata(
         .or_else(|| env::var_os("CARGO_MODERNIZE_CARGO_BIN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("cargo"));
 
-    let out = Command::new(&cargo_bin)
-        .current_dir(cwd)
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .args([
-            "metadata",
-            "--no-deps",
-            "--offline",
-            "--format-version",
-            "1",
-        ])
-        .arg("--manifest-path")
-        .arg(manifest_path)
-        .output()
-        .map_err(|e| format!("failed to spawn `{}`: {e}", cargo_bin.display()))?;
+    let mut manifest_arg = OsString::from("--manifest-path=");
+    manifest_arg.push(manifest_path.as_os_str());
+
+    let args: [OsString; 6] = [
+        OsString::from("metadata"),
+        OsString::from("--no-deps"),
+        OsString::from("--offline"),
+        OsString::from("--format-version"),
+        OsString::from("1"),
+        manifest_arg,
+    ];
+    let cmd_opts = BoundedCommandOptions {
+        cwd: Some(cwd),
+        rustup_auto_install: RustupAutoInstall::Disable,
+        max_stdout_bytes: DEFAULT_MAX_STDOUT_BYTES,
+        max_stderr_bytes: DEFAULT_MAX_STDERR_BYTES,
+        stdout_overflow: OutputOverflow::Reject,
+        stderr_overflow: OutputOverflow::Truncate,
+        timeout: DEFAULT_COMMAND_TIMEOUT,
+        ..Default::default()
+    };
+
+    let out = run_command_bounded(&cargo_bin, &args, &cmd_opts)
+        .map_err(|e| format!("failed to run `{}`: {e}", cargo_bin.display()))?;
 
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(stderr.trim().to_string());
+        return Err(out.stderr_diagnostic(DEFAULT_DIAGNOSTIC_STDERR_BYTES));
     }
 
     serde_json::from_slice::<cargo_metadata::Metadata>(&out.stdout)
         .map_err(|e| format!("invalid cargo metadata JSON: {e}"))
 }
-
-// ============================================================================
-// Path A: Build `WorkspaceModel` from `cargo metadata` + `toml_edit` `[lints]`
-// ============================================================================
 
 fn build_from_cargo_metadata(
     meta: cargo_metadata::Metadata,
@@ -603,12 +762,38 @@ fn build_from_cargo_metadata(
     warnings: &mut Vec<String>,
 ) -> Result<WorkspaceModel, String> {
     let raw_ws_root = meta.workspace_root.into_std_path_buf();
-    let workspace_root = raw_ws_root.canonicalize().unwrap_or(raw_ws_root);
-    let root_manifest_path = workspace_root.join("Cargo.toml");
-    let vcs_root = find_vcs_root(&workspace_root);
-    let ceiling = search_ceiling(&workspace_root, vcs_root.as_deref());
+    let canon_ws_root = CanonicalRoot::try_new(&raw_ws_root).map_err(|e| {
+        format!(
+            "failed to canonicalize workspace root `{}`: {e}",
+            raw_ws_root.display()
+        )
+    })?;
+    let root_manifest_path = canon_ws_root.as_path().join("Cargo.toml");
+    let vcs_root = find_vcs_root(canon_ws_root.as_path());
+    let canon_ceiling = search_ceiling(&canon_ws_root, vcs_root.as_deref());
 
-    let root_doc = read_toml_doc(&root_manifest_path).ok();
+    let root_doc = match canon_ws_root.contain(&root_manifest_path) {
+        Ok(contained) => match read_toml_doc(contained.as_path()) {
+            Ok(doc) => Some(doc),
+            Err(err) => {
+                warnings.push(format!(
+                    "failed to read workspace manifest `{}` ({err}); lint inheritance may be incomplete",
+                    root_manifest_path.display()
+                ));
+                None
+            }
+        },
+        Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+            warnings.push(format!(
+                "skipped workspace manifest `{}` because canonical path `{}` escapes workspace root `{}`",
+                root_manifest_path.display(),
+                resolved.display(),
+                canon_ws_root.as_path().display()
+            ));
+            None
+        }
+        Err(_) => None,
+    };
     let ws_lints = extract_lints_summary(
         root_doc
             .as_ref()
@@ -617,36 +802,78 @@ fn build_from_cargo_metadata(
             .and_then(|w| w.get("lints")),
     );
 
-    let mut ctx = DiscoveryCtx::new(&workspace_root, &ceiling, opts, cached_rustc, warnings);
+    let mut ctx = DiscoveryCtx::new(canon_ws_root, canon_ceiling, opts, cached_rustc, warnings);
 
     let member_ids: BTreeSet<_> = meta.workspace_members.iter().cloned().collect();
-    let mut packages = Vec::new();
-
+    let mut member_pkgs: Vec<(PathBuf, cargo_metadata::Package)> = Vec::new();
     for pkg in meta.packages {
         if !member_ids.contains(&pkg.id) {
             continue;
         }
-        let raw_mp = pkg.manifest_path.into_std_path_buf();
-        let manifest_path = raw_mp.canonicalize().unwrap_or(raw_mp);
+        let raw_mp = pkg.manifest_path.clone().into_std_path_buf();
+        match ctx.canon_ws_root.contain(&raw_mp) {
+            Ok(contained) => member_pkgs.push((contained.into_path_buf(), pkg)),
+            Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                ctx.warnings.push(format!(
+                    "skipped package `{}` manifest `{}` because canonical path `{}` escapes workspace root `{}`",
+                    pkg.name,
+                    raw_mp.display(),
+                    resolved.display(),
+                    ctx.workspace_root().display()
+                ));
+            }
+            Err(err) => {
+                ctx.warnings.push(format!(
+                    "skipped package `{}` manifest `{}`: {err}",
+                    pkg.name,
+                    raw_mp.display()
+                ));
+            }
+        }
+    }
+    member_pkgs.sort_by(|(a_mp, a_pkg), (b_mp, b_pkg)| {
+        a_mp.cmp(b_mp).then_with(|| a_pkg.name.cmp(&b_pkg.name))
+    });
+
+    let mut packages = Vec::with_capacity(member_pkgs.len());
+    for (manifest_path, pkg) in member_pkgs {
         let pkg_dir = manifest_path
             .parent()
-            .unwrap_or(&workspace_root)
+            .unwrap_or_else(|| ctx.workspace_root())
             .to_path_buf();
 
-        let edition = parse_cargo_edition(pkg.edition.as_str());
+        let edition = parse_cargo_edition(
+            pkg.edition.as_str(),
+            &format!("package `{}`", pkg.name),
+            Some(ctx.warnings),
+        );
         let pkg_rv = pkg.rust_version.as_ref().map(|v| {
             RustMinorVersion::new(
                 u32::try_from(v.major).unwrap_or(1),
                 u32::try_from(v.minor).unwrap_or(56),
             )
         });
-        // In `cargo_metadata`, `publish == Some([])` means `publish = false`.
         let publish_is_false = pkg.publish.as_ref().is_some_and(Vec::is_empty);
         let has_links = pkg.links.is_some();
 
-        let basis = ctx.resolve_package_basis(&pkg.name, &pkg_dir, pkg_rv, publish_is_false)?;
+        let basis = ctx.resolve_package_basis(
+            &pkg.name,
+            &manifest_path,
+            &pkg_dir,
+            pkg_rv,
+            publish_is_false,
+        )?;
 
-        let pkg_doc = read_toml_doc(&manifest_path).ok();
+        let pkg_doc = match read_toml_doc(&manifest_path) {
+            Ok(doc) => Some(doc),
+            Err(err) => {
+                ctx.warnings.push(format!(
+                    "failed to read manifest `{}` ({err}); `[lints]` metadata skipped",
+                    manifest_path.display()
+                ));
+                None
+            }
+        };
         let pkg_lints = resolve_pkg_lints(pkg_doc.as_ref(), &ws_lints);
 
         let mut deps = DepBuckets::default();
@@ -668,17 +895,34 @@ fn build_from_cargo_metadata(
                 continue;
             };
             let raw_src = t.src_path.into_std_path_buf();
-            let src_path = raw_src.canonicalize().unwrap_or(raw_src);
-            targets.push(TargetModel {
-                name: t.name,
-                kind: tk,
-                src_path,
-                edition: parse_cargo_edition(t.edition.as_str()),
-                required_features: t.required_features,
-            });
+            match ctx.canon_ws_root.contain(&raw_src) {
+                Ok(contained) => {
+                    let target_edition = parse_cargo_edition(
+                        t.edition.as_str(),
+                        &format!("target `{}` in package `{}`", t.name, pkg.name),
+                        Some(ctx.warnings),
+                    );
+                    targets.push(TargetModel {
+                        name: t.name,
+                        kind: tk,
+                        src_path: contained.into_path_buf(),
+                        edition: target_edition,
+                        required_features: t.required_features,
+                    });
+                }
+                Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                    ctx.warnings.push(format!(
+                        "skipped target `{}` because canonical path `{}` escapes workspace root `{}`",
+                        raw_src.display(),
+                        resolved.display(),
+                        ctx.workspace_root().display()
+                    ));
+                }
+                Err(_) => {}
+            }
         }
 
-        packages.push(PackageModel {
+        packages.push(PackageModel::from_parts(PackageModelParts {
             id: pkg.id.repr,
             name: pkg.name,
             manifest_path,
@@ -688,18 +932,11 @@ fn build_from_cargo_metadata(
             basis,
             publish_is_false,
             has_links,
-            prefer_core_prefix: pkg_lints.prefer_core,
-            manifest_forbids_unsafe_code: pkg_lints.forbids_unsafe,
-            manifest_allowed_clippy_lints: pkg_lints.allowed_clippy,
-            normal_dep_renames: Arc::new(deps.normal_renames),
-            dev_dep_renames: Arc::new(deps.dev_renames),
-            build_dep_renames: Arc::new(deps.build_renames),
-            normal_known_deps: Arc::new(deps.normal_known),
-            dev_known_deps: Arc::new(deps.dev_known),
-            build_known_deps: Arc::new(deps.build_known),
-            features: Arc::new(pkg.features.into_iter().collect()),
+            lints: pkg_lints,
+            deps,
+            features: pkg.features.into_iter().collect(),
             targets,
-        });
+        }));
     }
 
     finalize_workspace_model(
@@ -720,7 +957,8 @@ fn finalize_workspace_model(
     mut packages: Vec<PackageModel>,
     ctx: &mut DiscoveryCtx<'_>,
 ) -> Result<WorkspaceModel, String> {
-    let exclude_matcher = WorkspaceExcludeMatcher::from_root_doc(root_doc);
+    let exclude_matcher =
+        WorkspaceExcludeMatcher::from_root_doc_with_warnings(root_doc, Some(ctx.warnings));
     let mut excluded_subworkspaces = Vec::new();
     discover_standalone_nested_packages(
         &exclude_matcher,
@@ -732,7 +970,7 @@ fn finalize_workspace_model(
     if used_static_manifest && packages.is_empty() {
         return Err(format!(
             "no Cargo packages discovered in `{}`",
-            ctx.workspace_root.display()
+            ctx.workspace_root().display()
         ));
     }
 
@@ -740,10 +978,15 @@ fn finalize_workspace_model(
     let manifest_ctx = build_workspace_manifest_ctx(root_doc, &packages);
 
     let mut warnings = std::mem::take(ctx.warnings);
-    disambiguate_duplicate_package_warnings(&mut warnings, &packages, ctx.workspace_root);
+    let pkg_warnings = std::mem::take(&mut ctx.pkg_warnings);
+    warnings.extend(render_package_warnings(
+        pkg_warnings,
+        &packages,
+        ctx.workspace_root(),
+    ));
 
     Ok(WorkspaceModel {
-        workspace_root: ctx.workspace_root.to_path_buf(),
+        workspace_root: ctx.workspace_root().to_path_buf(),
         root_manifest_path,
         vcs_root,
         used_static_manifest,
@@ -755,43 +998,33 @@ fn finalize_workspace_model(
     })
 }
 
-fn disambiguate_duplicate_package_warnings(
-    warnings: &mut [String],
+fn render_package_warnings(
+    mut pkg_warnings: Vec<ScopedPackageWarning>,
     packages: &[PackageModel],
     workspace_root: &Path,
-) {
-    let mut paths_by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+) -> Vec<String> {
+    let mut name_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for pkg in packages {
-        let rel = pkg
-            .manifest_path
-            .strip_prefix(workspace_root)
-            .unwrap_or(&pkg.manifest_path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        paths_by_name.entry(&pkg.name).or_default().push(rel);
+        *name_counts.entry(pkg.name.as_str()).or_insert(0) += 1;
     }
-    let mut cursor_by_name: BTreeMap<String, usize> = BTreeMap::new();
-    for w in warnings.iter_mut() {
-        let Some(rest) = w.strip_prefix("package `") else {
-            continue;
-        };
-        let Some(end) = rest.find('`') else {
-            continue;
-        };
-        let name = rest[..end].to_string();
-        let Some(paths) = paths_by_name.get(name.as_str()) else {
-            continue;
-        };
-        if paths.len() <= 1 {
-            continue;
-        }
-        let idx = cursor_by_name.entry(name.clone()).or_insert(0);
-        if let Some(rel_manifest) = paths.get(*idx) {
-            let tail = &rest[end + 1..];
-            *w = format!("package `{name}` (`{rel_manifest}`){tail}");
-        }
-        *idx += 1;
-    }
+    pkg_warnings.sort_by(|a, b| a.manifest_path.cmp(&b.manifest_path));
+    pkg_warnings
+        .into_iter()
+        .map(|w| {
+            let duplicate = name_counts.get(w.pkg_name.as_str()).copied().unwrap_or(0) > 1;
+            if duplicate {
+                let rel_manifest = w
+                    .manifest_path
+                    .strip_prefix(workspace_root)
+                    .unwrap_or(&w.manifest_path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                format!("package `{}` (`{rel_manifest}`){}", w.pkg_name, w.tail)
+            } else {
+                format!("package `{}`{}", w.pkg_name, w.tail)
+            }
+        })
+        .collect()
 }
 
 fn classify_cargo_metadata_target(kinds: &[cargo_metadata::TargetKind]) -> Option<TargetKind> {
@@ -813,15 +1046,28 @@ fn classify_cargo_metadata_target(kinds: &[cargo_metadata::TargetKind]) -> Optio
     None
 }
 
-fn parse_cargo_edition(s: &str) -> RustEdition {
-    s.parse::<RustEdition>().unwrap_or(RustEdition::Edition2015)
+pub(super) fn parse_cargo_edition(
+    raw: &str,
+    context_label: &str,
+    warnings: Option<&mut Vec<String>>,
+) -> RustEdition {
+    match raw.parse::<RustEdition>() {
+        Ok(ed) => ed,
+        Err(_) => {
+            if let Some(ws_warnings) = warnings {
+                ws_warnings.push(format!(
+                    "unrecognized Rust edition `{raw}` in {context_label}; falling back to edition 2015"
+                ));
+            }
+            RustEdition::Edition2015
+        }
+    }
 }
 
 pub(super) fn read_toml_doc(path: &Path) -> Result<DocumentMut, String> {
-    let raw =
-        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    let bom = Utf8BomText::new(&raw);
-    bom.body
+    let raw = read_bounded_utf8(path, MAX_FILE_BYTES)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    strip_utf8_bom(&raw)
         .parse::<DocumentMut>()
         .map_err(|e| format!("invalid TOML in {}: {e}", path.display()))
 }
@@ -833,18 +1079,17 @@ pub(super) fn item_requests_workspace_inheritance(item: &Item) -> bool {
         == Some(true)
 }
 
-// ============================================================================
-// `[lints]` and `WorkspaceManifestContext` helpers
-// ============================================================================
-
 #[derive(Debug, Clone, Default)]
-struct LintsSummary {
-    prefer_core: bool,
-    allowed_clippy: BTreeSet<String>,
-    forbids_unsafe: bool,
+pub(super) struct LintsSummary {
+    pub(super) prefer_core: bool,
+    pub(super) allowed_clippy: BTreeSet<String>,
+    pub(super) forbids_unsafe: bool,
 }
 
-fn resolve_pkg_lints(pkg_doc: Option<&DocumentMut>, ws_lints: &LintsSummary) -> LintsSummary {
+pub(super) fn resolve_pkg_lints(
+    pkg_doc: Option<&DocumentMut>,
+    ws_lints: &LintsSummary,
+) -> LintsSummary {
     let Some(lints_item) = pkg_doc.and_then(|d| d.get("lints")) else {
         return LintsSummary::default();
     };
@@ -854,7 +1099,7 @@ fn resolve_pkg_lints(pkg_doc: Option<&DocumentMut>, ws_lints: &LintsSummary) -> 
     extract_lints_summary(Some(lints_item))
 }
 
-fn extract_lints_summary(lints_item: Option<&Item>) -> LintsSummary {
+pub(super) fn extract_lints_summary(lints_item: Option<&Item>) -> LintsSummary {
     let mut out = LintsSummary::default();
     let Some(lints_tbl) = lints_item.and_then(Item::as_table_like) else {
         return out;
@@ -1007,15 +1252,78 @@ mod tests {
     }
 
     #[test]
-    fn parses_workspace_exclude_globs() {
-        let doc = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"examples/*\", \"fuzz\"]\n"
+    fn parses_workspace_exclude_globs_and_warns_on_invalid_globs() {
+        let doc = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"./examples/*\", \"fuzz\", \"[unclosed\"]\n"
             .parse::<DocumentMut>()
-            .unwrap();
-        let matcher = WorkspaceExcludeMatcher::from_root_doc(Some(&doc));
+            .expect("valid toml");
+        let mut warnings = Vec::new();
+        let matcher =
+            WorkspaceExcludeMatcher::from_root_doc_with_warnings(Some(&doc), Some(&mut warnings));
         assert!(matcher.is_excluded_rel_unix("examples/demo"));
         assert!(matcher.is_excluded_rel_unix("examples/demo/src/main.rs"));
         assert!(matcher.is_excluded_rel_unix("fuzz"));
         assert!(matcher.is_excluded_rel_unix("fuzz/fuzz_targets/f1.rs"));
         assert!(!matcher.is_excluded_rel_unix("crates/core/src/lib.rs"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("[unclosed"), "got: {}", warnings[0]);
+    }
+
+    #[test]
+    fn package_warnings_disambiguate_by_manifest_path_deterministically() {
+        let root = Path::new("/ws");
+        let mk_pkg = |name: &str, manifest: &str| {
+            PackageModel::from_parts(PackageModelParts {
+                id: manifest.to_string(),
+                name: name.to_string(),
+                manifest_path: root.join(manifest),
+                pkg_dir: root.join(manifest).parent().expect("parent").to_path_buf(),
+                is_workspace_member: true,
+                edition: RustEdition::Edition2024,
+                basis: VersionBasis {
+                    version: RustMinorVersion::new(1, 85),
+                    reliable: true,
+                    source_label: "test".to_string(),
+                },
+                publish_is_false: false,
+                has_links: false,
+                lints: LintsSummary::default(),
+                deps: DepBuckets::default(),
+                features: BTreeMap::new(),
+                targets: Vec::new(),
+            })
+        };
+        let pkgs = vec![mk_pkg("dup", "a/Cargo.toml"), mk_pkg("dup", "b/Cargo.toml")];
+        let rendered = render_package_warnings(
+            vec![
+                ScopedPackageWarning {
+                    pkg_name: "dup".to_string(),
+                    manifest_path: root.join("b/Cargo.toml"),
+                    tail: " warning B".to_string(),
+                },
+                ScopedPackageWarning {
+                    pkg_name: "dup".to_string(),
+                    manifest_path: root.join("a/Cargo.toml"),
+                    tail: " warning A".to_string(),
+                },
+            ],
+            &pkgs,
+            root,
+        );
+        assert_eq!(
+            rendered,
+            vec![
+                "package `dup` (`a/Cargo.toml`) warning A",
+                "package `dup` (`b/Cargo.toml`) warning B",
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_cargo_edition_warns_on_future_edition() {
+        let mut warnings = Vec::new();
+        let ed = parse_cargo_edition("2027", "package `future`", Some(&mut warnings));
+        assert_eq!(ed, RustEdition::Edition2015);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("2027"), "got: {}", warnings[0]);
     }
 }

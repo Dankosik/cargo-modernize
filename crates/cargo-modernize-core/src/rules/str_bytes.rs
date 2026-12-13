@@ -1,24 +1,24 @@
 //! String, `char`, `CStr`, and byte-slice modernization rules.
 
-use super::{DispatchHints, KindGreenGate, MacroNames};
+use super::{
+    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, MethodDispatch, MethodShape,
+    RecvShape, RuleCtx, RuleSpec, expr_needs_trailing_semi, is_else_if_branch,
+    is_option_variant_path, is_result_variant_path, pat_introduces_ident, with_optional_semi,
+};
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
     Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_place_expr, is_safe_to_move_after,
     same_pure_expr,
 };
 use crate::rule::VerifiedBy;
-use crate::rules::{
-    DetectorFilter, RuleCtx, RuleSpec, expr_needs_trailing_semi, is_option_variant_path,
-    is_result_variant_path, pat_introduces_ident, removed_import_from_path, with_optional_semi,
-};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
-use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast,
-    ast_utils, is_noise_kind, literal_pattern_bytes, parse_int_literal_node, parse_snippet,
-    parse_string_literal_value, parse_string_token_value, strip_raw_ident,
+    ast_utils, green_masks, is_noise_kind, literal_pattern_bytes, parse_int_literal_node,
+    parse_snippet, parse_string_literal_value, parse_string_token_value, strip_raw_ident,
+    token_tree_inner_range,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -34,21 +34,34 @@ pub(crate) const RULES: &[RuleSpec] = &[
     OS_STR_DISPLAY,
 ];
 
-// ============================================================================
-// 9. `trim-affix` (1.100::lib::trim_prefix_suffix, C3 — strictly `strip_*.unwrap_or`)
-// ============================================================================
-
-pub(crate) const TRIM_AFFIX: RuleSpec = RuleSpec {
+const TRIM_AFFIX: RuleSpec = RuleSpec {
     id: "trim-affix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix"]),
     dispatch: DispatchHints {
-        method_names: &["unwrap_or", "unwrap_or_else"],
-        if_expr_mask: green_masks::IF_TRIM_AFFIX,
+        methods: &[
+            MethodDispatch {
+                name: "unwrap_or",
+                shape: MethodShape::args(1).with_recv(RecvShape::MethodCallOrCall),
+            },
+            MethodDispatch {
+                name: "unwrap_or_else",
+                shape: MethodShape::args(1).with_recv(RecvShape::MethodCallOrCall),
+            },
+        ],
+        kind_gates: &[KindGate::IfExpr(green_masks::IF_TRIM_AFFIX)],
         ..DispatchHints::DEFAULT
     },
     check: check_trim_affix,
 };
+
+fn strip_affix_replacement(method_name: &str) -> Option<(&'static str, bool)> {
+    match method_name {
+        "strip_prefix" => Some(("trim_prefix", true)),
+        "strip_suffix" => Some(("trim_suffix", false)),
+        _ => None,
+    }
+}
 
 fn trim_affix_matches_receiver(s: &SyntaxNode, fallback: &SyntaxNode, is_prefix: bool) -> bool {
     let fb = ast_utils::peel_blocks_and_parens(fallback);
@@ -92,134 +105,138 @@ fn match_zero_arg_closure(expr: &SyntaxNode) -> Option<SyntaxNode> {
     Some(closure.body()?.syntax().clone())
 }
 
-fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if n.kind() == SyntaxKind::IF_EXPR {
-        if super::is_else_if_branch(n) {
-            return;
-        }
-        let Some(ie) = ast::IfExpr::cast(n.clone()) else {
-            return;
-        };
-        let (Some(cond), Some(then_br), Some(ast::ElseBranch::Block(else_br))) =
-            (ie.condition(), ie.then_branch(), ie.else_branch())
-        else {
-            return;
-        };
-        let cond_node = ast_utils::peel_parens(cond.syntax());
-        let Some(le) = ast::LetExpr::cast(cond_node) else {
-            return;
-        };
-        let (Some(pat), Some(scrutinee)) = (le.pat(), le.expr()) else {
-            return;
-        };
-        let Some((s, m1, a1)) = ast_utils::match_method_call(scrutinee.syntax()) else {
-            return;
-        };
-        if a1.len() != 1 {
-            return;
-        }
-        let (replacement_method, is_prefix) = match strip_raw_ident(m1.text()) {
-            "strip_prefix" => ("trim_prefix", true),
-            "strip_suffix" => ("trim_suffix", false),
-            _ => return,
-        };
-        // Accept `if let Some(r) = s.strip_prefix(p)` (and `if let Ok(r) = p.strip_prefix(base)` for `Path`).
-        let bound = {
-            let stripped_pat = ast_utils::peel_parens(pat.syntax());
-            let Some(tp) = ast::TupleStructPat::cast(stripped_pat) else {
-                return;
-            };
-            let Some(path) = tp.path() else {
-                return;
-            };
-            let is_some = is_option_variant_path(path.syntax(), "Some", path.syntax(), ctx);
-            let is_ok = is_prefix && is_result_variant_path(path.syntax(), "Ok", ctx);
-            if !is_some && !is_ok {
-                return;
-            }
-            let mut fields = tp.fields();
-            let Some(only) = fields.next() else {
-                return;
-            };
-            if fields.next().is_some() {
-                return;
-            }
-            let ast::Pat::IdentPat(ip) = only else {
-                return;
-            };
-            if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
-                return;
-            }
-            let Some(tok) = ip.name().and_then(|nm| nm.ident_token()) else {
-                return;
-            };
-            let ident = strip_raw_ident(tok.text());
-            if ident == "_" {
-                return;
-            }
-            ident.to_string()
-        };
-        let then_inner = ast_utils::peel_blocks_and_parens(then_br.syntax());
-        if !ast_utils::path_eq_segments(&then_inner, &[&bound]) {
-            return;
-        }
-        // Reject blocks with statements/attributes (`peel_blocks_and_parens` leaves multi-stmt blocks unpeeled).
-        let else_inner = ast_utils::peel_blocks_and_parens(else_br.syntax());
-        if else_inner.kind() == SyntaxKind::BLOCK_EXPR {
-            return;
-        }
-        if !trim_affix_matches_receiver(&s, &else_inner, is_prefix) {
-            ctx.reject(n, "`else` branch does not match stripped receiver");
-            return;
-        }
-        let repl = format!("{}.{replacement_method}({})", sugg::recv(&s), a1[0].text());
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build)
-            .preserved_holes(vec![s.text_range(), a1[0].text_range()]);
+fn extract_strip_bound_ident(pat: &ast::Pat, is_prefix: bool, ctx: &RuleCtx<'_>) -> Option<String> {
+    let stripped_pat = ast_utils::peel_parens(pat.syntax());
+    let tp = ast::TupleStructPat::cast(stripped_pat)?;
+    let path = tp.path()?;
+    let is_some = is_option_variant_path(path.syntax(), "Some", path.syntax(), ctx);
+    let is_ok = is_prefix && is_result_variant_path(path.syntax(), "Ok", ctx);
+    if !is_some && !is_ok {
+        return None;
+    }
+    let mut fields = tp.fields();
+    let only = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let ast::Pat::IdentPat(ip) = only else {
+        return None;
+    };
+    if ip.ref_token().is_some() || ip.mut_token().is_some() || ip.pat().is_some() {
+        return None;
+    }
+    let tok = ip.name()?.ident_token()?;
+    let ident = strip_raw_ident(tok.text());
+    (ident != "_").then(|| ident.to_string())
+}
+
+fn emit_trim_affix(
+    n: &SyntaxNode,
+    recv: &SyntaxNode,
+    pat_arg: &SyntaxNode,
+    replacement_method: &str,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let repl = format!(
+        "{}.{replacement_method}({})",
+        sugg::recv(recv),
+        pat_arg.text()
+    );
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![recv.text_range(), pat_arg.text_range()]);
+}
+
+fn check_trim_affix_if_let(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if is_else_if_branch(n) {
         return;
     }
+    let Some(ie) = ast::IfExpr::cast(n.clone()) else {
+        return;
+    };
+    let (Some(cond), Some(then_br), Some(ast::ElseBranch::Block(else_br))) =
+        (ie.condition(), ie.then_branch(), ie.else_branch())
+    else {
+        return;
+    };
+    let cond_node = ast_utils::peel_parens(cond.syntax());
+    let Some(le) = ast::LetExpr::cast(cond_node) else {
+        return;
+    };
+    let (Some(pat), Some(scrutinee)) = (le.pat(), le.expr()) else {
+        return;
+    };
+    let Some((s, m1, a1)) = ast_utils::match_method_call(scrutinee.syntax()) else {
+        return;
+    };
+    let [pat_arg] = a1.as_slice() else {
+        return;
+    };
+    let Some((replacement_method, is_prefix)) = strip_affix_replacement(strip_raw_ident(m1.text()))
+    else {
+        return;
+    };
+    let Some(bound) = extract_strip_bound_ident(&pat, is_prefix, ctx) else {
+        return;
+    };
+    let then_inner = ast_utils::peel_blocks_and_parens(then_br.syntax());
+    if !ast_utils::path_eq_segments(&then_inner, &[&bound]) {
+        return;
+    }
+    let else_inner = ast_utils::peel_blocks_and_parens(else_br.syntax());
+    if else_inner.kind() == SyntaxKind::BLOCK_EXPR {
+        return;
+    }
+    if !trim_affix_matches_receiver(&s, &else_inner, is_prefix) {
+        ctx.reject(n, "`else` branch does not match stripped receiver");
+        return;
+    }
+    emit_trim_affix(n, &s, pat_arg, replacement_method, ctx);
+}
 
+fn check_trim_affix_unwrap(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    let m_name = strip_raw_ident(m.text());
-    if (m_name != "unwrap_or" && m_name != "unwrap_or_else") || args.len() != 1 {
+    let [arg] = args.as_slice() else {
         return;
-    }
+    };
+    let fallback = match strip_raw_ident(m.text()) {
+        "unwrap_or" => arg.clone(),
+        "unwrap_or_else" => {
+            let Some(body) = match_zero_arg_closure(arg) else {
+                return;
+            };
+            body
+        }
+        _ => return,
+    };
     let Some((s, m1, a1)) = ast_utils::match_method_call(&recv) else {
         return;
     };
-    if a1.len() != 1 {
+    let [pat_arg] = a1.as_slice() else {
         return;
-    }
-    let (replacement_method, is_prefix) = match strip_raw_ident(m1.text()) {
-        "strip_prefix" => ("trim_prefix", true),
-        "strip_suffix" => ("trim_suffix", false),
-        _ => return,
     };
-    let fallback = if m_name == "unwrap_or_else" {
-        let Some(body) = match_zero_arg_closure(&args[0]) else {
-            return;
-        };
-        body
-    } else {
-        args[0].clone()
+    let Some((replacement_method, is_prefix)) = strip_affix_replacement(strip_raw_ident(m1.text()))
+    else {
+        return;
     };
     if !trim_affix_matches_receiver(&s, &fallback, is_prefix) {
         ctx.reject(n, "`unwrap_or` fallback does not match stripped receiver");
         return;
     }
-    let repl = format!("{}.{replacement_method}({})", sugg::recv(&s), a1[0].text());
-    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-        .verified_by(VerifiedBy::Build)
-        .preserved_holes(vec![s.text_range(), a1[0].text_range()]);
+    emit_trim_affix(n, &s, pat_arg, replacement_method, ctx);
 }
 
-// ============================================================================
-// 19. `floor-char-boundary` (1.91::lib::round_char_boundary, C3)
-// ============================================================================
+fn check_trim_affix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    match n.kind() {
+        SyntaxKind::IF_EXPR => check_trim_affix_if_let(n, ctx),
+        SyntaxKind::METHOD_CALL_EXPR => check_trim_affix_unwrap(n, ctx),
+        _ => {}
+    }
+}
 
-pub(crate) const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
+const FLOOR_CHAR_BOUNDARY: RuleSpec = RuleSpec {
     id: "floor-char-boundary",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_char_boundary"]),
@@ -244,6 +261,93 @@ fn extract_single_block_expr(blk: &ast::BlockExpr) -> Option<SyntaxNode> {
     }
 }
 
+fn is_int_literal(node: &SyntaxNode, expected: i128) -> bool {
+    parse_int_literal_node(&ast_utils::peel_parens(node)).and_then(|i| i.signed) == Some(expected)
+}
+
+fn extract_decrement_place(stmt_inner: &SyntaxNode) -> Option<SyntaxNode> {
+    if let Some((lhs, step_rhs)) = ast_utils::match_bin_op(stmt_inner, SyntaxKind::MINUSEQ) {
+        return is_int_literal(&step_rhs, 1).then_some(lhs);
+    }
+    let (lhs, rhs) = ast_utils::match_bin_op(stmt_inner, SyntaxKind::EQ)?;
+    let rhs_inner = ast_utils::peel_parens(&rhs);
+    let is_dec =
+        if let Some((sub_l, sub_r)) = ast_utils::match_bin_op(&rhs_inner, SyntaxKind::MINUS) {
+            same_pure_expr(&lhs, &sub_l) && is_int_literal(&sub_r, 1)
+        } else if let Some((sub_recv, sub_m, sub_args)) = ast_utils::match_method_call(&rhs_inner)
+            && let [step_arg] = sub_args.as_slice()
+        {
+            strip_raw_ident(sub_m.text()) == "saturating_sub"
+                && same_pure_expr(&lhs, &sub_recv)
+                && is_int_literal(step_arg, 1)
+        } else {
+            false
+        };
+    is_dec.then_some(lhs)
+}
+
+fn is_idx_gt_zero(clause: &SyntaxNode, idx_lhs: &SyntaxNode) -> bool {
+    if let Some((l, r)) = ast_utils::match_bin_op(clause, SyntaxKind::R_ANGLE) {
+        same_pure_expr(&l, idx_lhs) && is_int_literal(&r, 0)
+    } else if let Some((l, r)) = ast_utils::match_bin_op(clause, SyntaxKind::L_ANGLE) {
+        is_int_literal(&l, 0) && same_pure_expr(&r, idx_lhs)
+    } else if let Some((l, r)) = ast_utils::match_bin_op(clause, SyntaxKind::NEQ) {
+        (same_pure_expr(&l, idx_lhs) && is_int_literal(&r, 0))
+            || (is_int_literal(&l, 0) && same_pure_expr(&r, idx_lhs))
+    } else {
+        false
+    }
+}
+
+fn unwrap_negated_expr(clause: &SyntaxNode) -> Option<SyntaxNode> {
+    if clause.kind() == SyntaxKind::PREFIX_EXPR
+        && clause
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::BANG)
+    {
+        clause.last_child()
+    } else {
+        None
+    }
+}
+
+fn extract_is_char_boundary_call(
+    cond: &SyntaxNode,
+    idx_lhs: &SyntaxNode,
+    while_node: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+) -> Option<SyntaxNode> {
+    let clauses = ast_utils::flatten_bin_op(cond, SyntaxKind::AMP2);
+    if clauses.len() > 2 {
+        ctx.reject(
+            while_node,
+            "while condition has extra clauses beyond `i > 0 && !s.is_char_boundary(i)`",
+        );
+        return None;
+    }
+    match clauses.as_slice() {
+        [only] => unwrap_negated_expr(only),
+        [a, b] => {
+            if let Some(inner) = unwrap_negated_expr(b)
+                && is_idx_gt_zero(a, idx_lhs)
+            {
+                Some(inner)
+            } else if let Some(inner) = unwrap_negated_expr(a)
+                && is_idx_gt_zero(b, idx_lhs)
+            {
+                Some(inner)
+            } else {
+                ctx.reject(
+                    while_node,
+                    "extra while-loop condition is not `i > 0` / `i != 0`",
+                );
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(we) = ast::WhileExpr::cast(n.clone()) else {
         return;
@@ -254,106 +358,22 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(stmt_inner) = extract_single_block_expr(&body) else {
         return;
     };
-    // Accept `i -= 1`, `i = i - 1`, or `i = i.saturating_sub(1)`.
-    let is_one = |e: &SyntaxNode| {
-        parse_int_literal_node(&ast_utils::peel_parens(e)).and_then(|i| i.signed) == Some(1)
-    };
-    let idx_lhs = if let Some((lhs, step_rhs)) =
-        ast_utils::match_bin_op(&stmt_inner, SyntaxKind::MINUSEQ)
-    {
-        if !is_one(&step_rhs) {
-            return;
-        }
-        lhs
-    } else if let Some((lhs, rhs)) = ast_utils::match_bin_op(&stmt_inner, SyntaxKind::EQ) {
-        let rhs_inner = ast_utils::peel_parens(&rhs);
-        let is_dec = if let Some((sub_l, sub_r)) =
-            ast_utils::match_bin_op(&rhs_inner, SyntaxKind::MINUS)
-        {
-            same_pure_expr(&lhs, &sub_l) && is_one(&sub_r)
-        } else if let Some((sub_recv, sub_m, sub_args)) = ast_utils::match_method_call(&rhs_inner) {
-            strip_raw_ident(sub_m.text()) == "saturating_sub"
-                && sub_args.len() == 1
-                && same_pure_expr(&lhs, &sub_recv)
-                && is_one(&sub_args[0])
-        } else {
-            false
-        };
-        if !is_dec {
-            return;
-        }
-        lhs
-    } else {
+    let Some(idx_lhs) = extract_decrement_place(&stmt_inner) else {
         return;
     };
     if !is_place_expr(&idx_lhs) {
         return;
     }
-    // Condition MUST be strictly `!s.is_char_boundary(i)` OR `i > 0 && !s.is_char_boundary(i)`
-    // (or `0 < i` / `i != 0` / `0 != i`, in either order). Reject any extra condition like `i > min_bound`!
-    let clauses = ast_utils::flatten_bin_op(cond.syntax(), SyntaxKind::AMP2);
-    if clauses.len() > 2 {
-        ctx.reject(
-            n,
-            "while condition has extra clauses beyond `i > 0 && !s.is_char_boundary(i)`",
-        );
+    let Some(call) = extract_is_char_boundary_call(cond.syntax(), &idx_lhs, n, ctx) else {
         return;
-    }
-    let is_idx_gt_zero = |c: &SyntaxNode| -> bool {
-        let is_zero = |e: &SyntaxNode| {
-            parse_int_literal_node(&ast_utils::peel_parens(e)).and_then(|i| i.signed) == Some(0)
-        };
-        if let Some((l, r)) = ast_utils::match_bin_op(c, SyntaxKind::R_ANGLE) {
-            same_pure_expr(&l, &idx_lhs) && is_zero(&r)
-        } else if let Some((l, r)) = ast_utils::match_bin_op(c, SyntaxKind::L_ANGLE) {
-            is_zero(&l) && same_pure_expr(&r, &idx_lhs)
-        } else if let Some((l, r)) = ast_utils::match_bin_op(c, SyntaxKind::NEQ) {
-            (same_pure_expr(&l, &idx_lhs) && is_zero(&r))
-                || (is_zero(&l) && same_pure_expr(&r, &idx_lhs))
-        } else {
-            false
-        }
-    };
-    let unwrap_neg_call = |c: &SyntaxNode| -> Option<SyntaxNode> {
-        if c.kind() == SyntaxKind::PREFIX_EXPR
-            && c.children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::BANG)
-        {
-            c.last_child()
-        } else {
-            None
-        }
-    };
-    let call = match clauses.as_slice() {
-        [only] => {
-            let Some(inner) = unwrap_neg_call(only) else {
-                return;
-            };
-            inner
-        }
-        [a, b] => {
-            if let Some(inner) = unwrap_neg_call(b)
-                && is_idx_gt_zero(a)
-            {
-                inner
-            } else if let Some(inner) = unwrap_neg_call(a)
-                && is_idx_gt_zero(b)
-            {
-                inner
-            } else {
-                ctx.reject(n, "extra while-loop condition is not `i > 0` / `i != 0`");
-                return;
-            }
-        }
-        _ => return,
     };
     let Some((s_recv, cm, c_args)) = ast_utils::match_method_call(&call) else {
         return;
     };
-    if strip_raw_ident(cm.text()) != "is_char_boundary"
-        || c_args.len() != 1
-        || !same_pure_expr(&idx_lhs, &c_args[0])
-    {
+    let [idx_arg] = c_args.as_slice() else {
+        return;
+    };
+    if strip_raw_ident(cm.text()) != "is_char_boundary" || !same_pure_expr(&idx_lhs, idx_arg) {
         return;
     }
     if !is_place_expr(&s_recv) {
@@ -378,11 +398,7 @@ fn check_floor_char_boundary(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![s_recv.text_range(), idx_lhs.text_range()]);
 }
 
-// ============================================================================
-// 12. `byte-slice-trim-ascii` (1.80::lib::byte_slice_trim_ascii, C3)
-// ============================================================================
-
-pub(crate) const BYTE_SLICE_TRIM_ASCII: RuleSpec = RuleSpec {
+const BYTE_SLICE_TRIM_ASCII: RuleSpec = RuleSpec {
     id: "byte-slice-trim-ascii",
     root_kinds: &[SyntaxKind::WHILE_EXPR],
     filter: DetectorFilter::all_idents(&["is_ascii_whitespace"]),
@@ -414,7 +430,6 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         "split_last" => "trim_ascii_end",
         _ => return,
     };
-    // Pattern `Some((elem, rest))`
     let Some(inner_some) = ast_utils::extract_tuple_pat_1(pat.syntax(), "Some") else {
         return;
     };
@@ -422,17 +437,15 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let fields: Vec<ast::Pat> = tuple_pat.fields().collect();
-    if fields.len() != 2 {
+    let [elem_pat, rest_pat] = fields.as_slice() else {
         return;
-    }
+    };
     let (Some(elem_id), Some(rest_id)) = (
-        extract_binding_ident_str(fields[0].syntax()),
-        extract_binding_ident_str(fields[1].syntax()),
+        extract_binding_ident_str(elem_pat.syntax()),
+        extract_binding_ident_str(rest_pat.syntax()),
     ) else {
         return;
     };
-
-    // Body: single `if elem.is_ascii_whitespace() { slice = rest; } else { break; }`
     let Some(if_node) = extract_single_block_expr(&body) else {
         return;
     };
@@ -470,7 +483,6 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(else_inner) = extract_single_block_expr(&else_b) else {
         return;
     };
-    // Must be an unlabeled `break` without value (NEVER delete `break 'outer;`!).
     let Some(brk) = ast::BreakExpr::cast(else_inner) else {
         return;
     };
@@ -492,190 +504,230 @@ fn check_byte_slice_trim_ascii(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![slice_recv.text_range()]);
 }
 
-// ============================================================================
-// 2. `strip-circumfix` (1.98::lib::strip_circumfix, C3)
-// ============================================================================
-
-pub(crate) const STRIP_CIRCUMFIX: RuleSpec = RuleSpec {
+const STRIP_CIRCUMFIX: RuleSpec = RuleSpec {
     id: "strip-circumfix",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::any_ident(&["strip_prefix", "strip_suffix", "starts_with"]),
     dispatch: DispatchHints {
-        method_names: &["and_then", "strip_suffix"],
-        bin_expr_mask: green_masks::BIN_STRIP_CIRCUMFIX,
+        methods: &[
+            MethodDispatch {
+                name: "and_then",
+                shape: MethodShape::args(1),
+            },
+            MethodDispatch {
+                name: "strip_suffix",
+                shape: MethodShape::args(1).with_recv(RecvShape::TryExpr),
+            },
+        ],
+        kind_gates: &[KindGate::BinExpr(green_masks::BIN_STRIP_CIRCUMFIX)],
         ..DispatchHints::DEFAULT
     },
     check: check_strip_circumfix,
 };
 
-fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if let Some((recv, m, args)) = ast_utils::match_method_call(n)
-        && args.len() == 1
-    {
-        let name = strip_raw_ident(m.text());
-        if name == "and_then" {
-            let Some((s, m1, a1)) = ast_utils::match_method_call(&recv) else {
-                return;
-            };
-            let Some((param, body)) = ast_utils::match_closure_1(&args[0]) else {
-                return;
-            };
-            let body = ast_utils::peel_blocks_and_parens(&body);
-            let Some((r2, m2, a2)) = ast_utils::match_method_call(&body) else {
-                return;
-            };
-            if a1.len() == 1 && a2.len() == 1 && ast_utils::path_eq_segments(&r2, &[&param]) {
-                let (p, q, lazy_arg, reversed_order) =
-                    match (strip_raw_ident(m1.text()), strip_raw_ident(m2.text())) {
-                        ("strip_prefix", "strip_suffix") => (&a1[0], &a2[0], &a2[0], false),
-                        ("strip_suffix", "strip_prefix") => (&a2[0], &a1[0], &a2[0], true),
-                        _ => return,
-                    };
-                if ast_utils::mentions_ident(q, &param) || ast_utils::mentions_ident(p, &param) {
-                    ctx.reject(n, "pattern references closure parameter");
-                    return;
-                }
-                if subtree_has_escaping_control_flow(lazy_arg) {
-                    ctx.reject(
-                        n,
-                        "second pattern contains escaping control flow and cannot be lifted out of `and_then`",
-                    );
-                    return;
-                }
-                let target_indent = ctx.line_indent(n);
-                let repl = format!(
-                    "{}.strip_circumfix({}, {})",
-                    sugg::recv(&s),
-                    sugg::reindent_node(p, target_indent, ctx),
-                    sugg::reindent_node(q, target_indent, ctx)
-                );
-                let mut eb = ctx
-                    .emit(ast_utils::non_attr_range(n), Some(repl))
-                    .preserved_holes(vec![s.text_range(), p.text_range(), q.text_range()]);
-                if reversed_order {
-                    eb = eb
-                        .downgrade_to_check(
-                            "reverses evaluation order from `(suffix, prefix)` to `(prefix, suffix)` and evaluates both eagerly",
-                        )
-                        .verified_by(VerifiedBy::Reading);
-                } else {
-                    eb = eb.verified_by(VerifiedBy::Build);
-                }
-                let _ = eb;
-            }
-        } else if name == "strip_suffix"
-            && recv.kind() == SyntaxKind::TRY_EXPR
-            && let Some(inner) = recv.first_child()
-            && let Some((s, m1, a1)) = ast_utils::match_method_call(&inner)
-            && strip_raw_ident(m1.text()) == "strip_prefix"
-            && a1.len() == 1
+fn check_strip_circumfix_and_then(
+    n: &SyntaxNode,
+    recv: &SyntaxNode,
+    arg: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let Some((s, m1, a1)) = ast_utils::match_method_call(recv) else {
+        return;
+    };
+    let Some((param, body)) = ast_utils::match_closure_1(arg) else {
+        return;
+    };
+    let body = ast_utils::peel_blocks_and_parens(&body);
+    let Some((r2, m2, a2)) = ast_utils::match_method_call(&body) else {
+        return;
+    };
+    let ([arg1], [arg2]) = (a1.as_slice(), a2.as_slice()) else {
+        return;
+    };
+    if !ast_utils::path_eq_segments(&r2, &[&param]) {
+        return;
+    }
+    let (p, q, lazy_arg, reversed_order) =
+        match (strip_raw_ident(m1.text()), strip_raw_ident(m2.text())) {
+            ("strip_prefix", "strip_suffix") => (arg1, arg2, arg2, false),
+            ("strip_suffix", "strip_prefix") => (arg2, arg1, arg2, true),
+            _ => return,
+        };
+    if ast_utils::mentions_ident(q, &param) || ast_utils::mentions_ident(p, &param) {
+        ctx.reject(n, "pattern references closure parameter");
+        return;
+    }
+    if subtree_has_escaping_control_flow(lazy_arg) {
+        ctx.reject(
+            n,
+            "second pattern contains escaping control flow and cannot be lifted out of `and_then`",
+        );
+        return;
+    }
+    let target_indent = ctx.line_indent(n);
+    let repl = format!(
+        "{}.strip_circumfix({}, {})",
+        sugg::recv(&s),
+        sugg::reindent_node(p, target_indent, ctx),
+        sugg::reindent_node(q, target_indent, ctx)
+    );
+    let verified_by = if reversed_order {
+        VerifiedBy::Reading
+    } else {
+        VerifiedBy::Build
+    };
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .preserved_holes(vec![s.text_range(), p.text_range(), q.text_range()])
+        .downgrade_if(
+            reversed_order,
+            "reverses evaluation order from `(suffix, prefix)` to `(prefix, suffix)` and evaluates both eagerly",
+        )
+        .verified_by(verified_by);
+}
+
+fn check_strip_circumfix_try_chain(
+    n: &SyntaxNode,
+    recv: &SyntaxNode,
+    suffix_arg: &SyntaxNode,
+    ctx: &mut RuleCtx<'_>,
+) {
+    if recv.kind() != SyntaxKind::TRY_EXPR {
+        return;
+    }
+    let Some(inner) = recv.first_child() else {
+        return;
+    };
+    let Some((s, m1, a1)) = ast_utils::match_method_call(&inner) else {
+        return;
+    };
+    let [prefix_arg] = a1.as_slice() else {
+        return;
+    };
+    if strip_raw_ident(m1.text()) != "strip_prefix" {
+        return;
+    }
+    let try_removal_safe = n
+        .parent()
+        .is_some_and(|p| matches!(p.kind(), SyntaxKind::TRY_EXPR | SyntaxKind::RETURN_EXPR))
+        || expr_is_tail_of_callable(n);
+    if !try_removal_safe {
+        ctx.reject(
+            n,
+            "removing `?` from `strip_prefix(p)?.strip_suffix(q)` would change early-return control flow",
+        );
+        return;
+    }
+    if subtree_has_escaping_control_flow(suffix_arg) {
+        ctx.reject(
+            n,
+            "suffix pattern contains escaping control flow that previously ran only when `strip_prefix` matched",
+        );
+        return;
+    }
+    let target_indent = ctx.line_indent(n);
+    let repl = format!(
+        "{}.strip_circumfix({}, {})",
+        sugg::recv(&s),
+        sugg::reindent_node(prefix_arg, target_indent, ctx),
+        sugg::reindent_node(suffix_arg, target_indent, ctx)
+    );
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build)
+        .preserved_holes(vec![
+            s.text_range(),
+            prefix_arg.text_range(),
+            suffix_arg.text_range(),
+        ]);
+}
+
+fn check_strip_circumfix_starts_ends_with(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ast_utils::match_bin_op(n, SyntaxKind::AMP2).is_none() {
+        return;
+    }
+    if n.parent().is_some_and(|p| {
+        p.kind() == SyntaxKind::BIN_EXPR && ast_utils::match_bin_op(&p, SyntaxKind::AMP2).is_some()
+    }) {
+        return;
+    }
+    let terms = ast_utils::flatten_bin_op(n, SyntaxKind::AMP2);
+    if terms.len() < 2 {
+        return;
+    }
+    for pair in terms.windows(2) {
+        let [lhs, rhs] = pair else {
+            continue;
+        };
+        let (Some((s1, m1, a1)), Some((s2, m2, a2))) = (
+            ast_utils::match_method_call(lhs),
+            ast_utils::match_method_call(rhs),
+        ) else {
+            continue;
+        };
+        let ([prefix_arg], [suffix_arg]) = (a1.as_slice(), a2.as_slice()) else {
+            continue;
+        };
+        if strip_raw_ident(m1.text()) != "starts_with"
+            || strip_raw_ident(m2.text()) != "ends_with"
+            || !same_pure_expr(&s1, &s2)
         {
-            // Removing `?` from `s.strip_prefix(p)?.strip_suffix(q)` is ONLY control-flow equivalent
-            // when the outer expression itself immediately propagates or returns `Option` (`...?`,
-            // `return ...`, or callable tail expression) — NOT inside `.unwrap_or(...)` or `if let ... else`!
-            let try_removal_safe = n.parent().is_some_and(|p| {
-                matches!(p.kind(), SyntaxKind::TRY_EXPR | SyntaxKind::RETURN_EXPR)
-            }) || expr_is_tail_of_callable(n);
-            if !try_removal_safe {
-                ctx.reject(
-                    n,
-                    "removing `?` from `strip_prefix(p)?.strip_suffix(q)` would change early-return control flow",
-                );
-                return;
-            }
-            if subtree_has_escaping_control_flow(&args[0]) {
-                ctx.reject(
-                    n,
-                    "suffix pattern contains escaping control flow that previously ran only when `strip_prefix` matched",
-                );
-                return;
-            }
-            let target_indent = ctx.line_indent(n);
-            let repl = format!(
-                "{}.strip_circumfix({}, {})",
-                sugg::recv(&s),
-                sugg::reindent_node(&a1[0], target_indent, ctx),
-                sugg::reindent_node(&args[0], target_indent, ctx)
+            continue;
+        }
+        let gap_start: usize = lhs.text_range().end().into();
+        let gap_end: usize = rhs.text_range().start().into();
+        if let Some(gap) = ctx.tree_text.get(gap_start..gap_end)
+            && gap.contains(['(', ')'])
+        {
+            continue;
+        }
+        let pair_span = TextRange::new(lhs.text_range().start(), rhs.text_range().end());
+        if subtree_has_escaping_control_flow(suffix_arg) {
+            ctx.reject(
+                n,
+                "suffix pattern contains escaping control flow that previously ran only when `starts_with` was true",
             );
-            ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-                .verified_by(VerifiedBy::Build)
-                .preserved_holes(vec![
-                    s.text_range(),
-                    a1[0].text_range(),
-                    args[0].text_range(),
-                ]);
+            continue;
         }
-    } else if n.kind() == SyntaxKind::BIN_EXPR
-        && ast_utils::match_bin_op(n, SyntaxKind::AMP2).is_some()
-    {
-        // Only run on the outermost `&&` chain so nested `&&` pairs are inspected once.
-        if n.parent().is_some_and(|p| {
-            p.kind() == SyntaxKind::BIN_EXPR
-                && ast_utils::match_bin_op(&p, SyntaxKind::AMP2).is_some()
-        }) {
-            return;
+        if !patterns_cannot_overlap(prefix_arg, suffix_arg) {
+            ctx.reject(
+                n,
+                "prefix and suffix patterns may overlap; `starts_with(p) && ends_with(q)` differs from `strip_circumfix(p, q).is_some()` on short overlapping inputs",
+            );
+            continue;
         }
-        let terms = ast_utils::flatten_bin_op(n, SyntaxKind::AMP2);
-        if terms.len() < 2 {
-            return;
-        }
-        for pair in terms.windows(2) {
-            let lhs = &pair[0];
-            let rhs = &pair[1];
-            let (Some((s1, m1, a1)), Some((s2, m2, a2))) = (
-                ast_utils::match_method_call(lhs),
-                ast_utils::match_method_call(rhs),
-            ) else {
-                continue;
+        let target_indent = ctx.line_indent(n);
+        let repl = format!(
+            "{}.strip_circumfix({}, {}).is_some()",
+            sugg::recv(&s1),
+            sugg::reindent_node(prefix_arg, target_indent, ctx),
+            sugg::reindent_node(suffix_arg, target_indent, ctx)
+        );
+        ctx.emit(pair_span, Some(repl))
+            .verified_by(VerifiedBy::Reading)
+            .preserved_holes(vec![
+                s1.text_range(),
+                prefix_arg.text_range(),
+                suffix_arg.text_range(),
+            ]);
+    }
+}
+
+fn check_strip_circumfix(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    match n.kind() {
+        SyntaxKind::METHOD_CALL_EXPR => {
+            let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+                return;
             };
-            if strip_raw_ident(m1.text()) != "starts_with"
-                || strip_raw_ident(m2.text()) != "ends_with"
-                || a1.len() != 1
-                || a2.len() != 1
-                || !same_pure_expr(&s1, &s2)
-            {
-                continue;
+            let [arg] = args.as_slice() else {
+                return;
+            };
+            match strip_raw_ident(m.text()) {
+                "and_then" => check_strip_circumfix_and_then(n, &recv, arg, ctx),
+                "strip_suffix" => check_strip_circumfix_try_chain(n, &recv, arg, ctx),
+                _ => {}
             }
-            // Do not bridge across explicit parentheses like `(a && s.starts_with(p)) && s.ends_with(q)`.
-            let gap_start: usize = lhs.text_range().end().into();
-            let gap_end: usize = rhs.text_range().start().into();
-            if let Some(gap) = ctx.tree_text.get(gap_start..gap_end)
-                && gap.contains(['(', ')'])
-            {
-                continue;
-            }
-            let pair_span = TextRange::new(lhs.text_range().start(), rhs.text_range().end());
-            if subtree_has_escaping_control_flow(&a2[0]) {
-                ctx.reject(
-                    n,
-                    "suffix pattern contains escaping control flow that previously ran only when `starts_with` was true",
-                );
-                continue;
-            }
-            // `s.starts_with(p) && s.ends_with(q)` is NOT equivalent to `s.strip_circumfix(p, q).is_some()`
-            // when `p` and `q` can overlap (e.g. `s = "\""` with `p = '"', q = '"'`, or `s = "aba"` with `"ab"`, `"ba"`).
-            if !patterns_cannot_overlap(&a1[0], &a2[0]) {
-                ctx.reject(
-                    n,
-                    "prefix and suffix patterns may overlap; `starts_with(p) && ends_with(q)` differs from `strip_circumfix(p, q).is_some()` on short overlapping inputs",
-                );
-                continue;
-            }
-            let target_indent = ctx.line_indent(n);
-            let repl = format!(
-                "{}.strip_circumfix({}, {}).is_some()",
-                sugg::recv(&s1),
-                sugg::reindent_node(&a1[0], target_indent, ctx),
-                sugg::reindent_node(&a2[0], target_indent, ctx)
-            );
-            ctx.emit(pair_span, Some(repl))
-                .verified_by(VerifiedBy::Reading)
-                .preserved_holes(vec![
-                    s1.text_range(),
-                    a1[0].text_range(),
-                    a2[0].text_range(),
-                ]);
         }
+        SyntaxKind::BIN_EXPR => check_strip_circumfix_starts_ends_with(n, ctx),
+        _ => {}
     }
 }
 
@@ -687,14 +739,10 @@ fn patterns_cannot_overlap(p: &SyntaxNode, q: &SyntaxNode) -> bool {
         return false;
     }
     let max_k = pb.len().min(qb.len());
-    !(1..=max_k).any(|k| pb.ends_with(&qb[..k]))
+    !(1..=max_k).any(|k| qb.get(..k).is_some_and(|prefix| pb.ends_with(prefix)))
 }
 
-// ============================================================================
-// 19. `c-str-literals` (1.77::lang::c_str_literals, C1)
-// ============================================================================
-
-pub(crate) const C_STR_LITERALS: RuleSpec = RuleSpec {
+const C_STR_LITERALS: RuleSpec = RuleSpec {
     id: "c-str-literals",
     root_kinds: &[
         SyntaxKind::METHOD_CALL_EXPR,
@@ -708,12 +756,19 @@ pub(crate) const C_STR_LITERALS: RuleSpec = RuleSpec {
         "cstr",
     ]),
     dispatch: DispatchHints {
-        method_names: &["unwrap", "expect"],
+        methods: &[
+            MethodDispatch {
+                name: "unwrap",
+                shape: MethodShape::ANY.with_recv(RecvShape::CallExpr),
+            },
+            MethodDispatch {
+                name: "expect",
+                shape: MethodShape::ANY.with_recv(RecvShape::CallExpr),
+            },
+        ],
         call_names: &["from_bytes_with_nul_unchecked"],
-        kind_gate: KindGreenGate::CStrBlock,
-        dep_gate: Some(|rk, fc, _| {
-            rk != SyntaxKind::MACRO_CALL || fc.has_dependency_anywhere("cstr")
-        }),
+        kind_gates: &[KindGate::CStrBlock],
+        deps: DepGate::PerKind(&[(SyntaxKind::MACRO_CALL, &["cstr"])]),
         ..DispatchHints::DEFAULT
     },
     check: check_c_str_literals,
@@ -728,9 +783,9 @@ fn emit_cstr_from_bytes_call(
     let Some((callee, c_args)) = ast_utils::match_call(call_expr) else {
         return;
     };
-    if c_args.len() != 1 {
+    let [arg] = c_args.as_slice() else {
         return;
-    }
+    };
     let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
@@ -741,7 +796,7 @@ fn emit_cstr_from_bytes_call(
     if res == Tri::No {
         return;
     }
-    let lit_text = ast_utils::peel_parens(&c_args[0]).text().to_string();
+    let lit_text = ast_utils::peel_parens(arg).text().to_string();
     let Some(body) = extract_c_str_literal_body(&lit_text) else {
         ctx.reject(
             emit_node,
@@ -751,38 +806,28 @@ fn emit_cstr_from_bytes_call(
     };
     let repl = format!("c\"{body}\"");
     let emit_range = ast_utils::non_attr_range(emit_node);
-    let enclosing_unsafe_expect = ctx.node_ctx(emit_node).enclosing_unsafe_expect;
-    let inside_enclosing_unsafe = expected_fn == "from_bytes_with_nul_unchecked"
+    let is_unchecked = expected_fn == "from_bytes_with_nul_unchecked";
+    let inside_enclosing_unsafe = is_unchecked
         && emit_node.kind() != SyntaxKind::BLOCK_EXPR
         && ctx.is_inside_enclosing_unsafe(emit_node);
-    let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
-    let mut notes = Vec::new();
-    if res != Tri::Yes {
-        notes.push("verify `CStr` resolves to `core::ffi::CStr`".to_string());
+    let enclosing_unsafe_expect = is_unchecked && ctx.node_ctx(emit_node).enclosing_unsafe_expect;
+    let needs_build_verify = res != Tri::Yes || inside_enclosing_unsafe || enclosing_unsafe_expect;
+    let eb = ctx
+        .emit(emit_range, Some(repl))
+        .const_ok(true)
+        .track_removed_import(qual.syntax())
+        .downgrade_if(res != Tri::Yes, "verify `CStr` resolves to `core::ffi::CStr`")
+        .downgrade_if(
+            inside_enclosing_unsafe,
+            "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`",
+        )
+        .downgrade_if(
+            enclosing_unsafe_expect,
+            "under enclosing #[expect(unsafe_code)] / #[expect(unused_unsafe)]: verify replacing unsafe `CStr::from_bytes_with_nul_unchecked` with `c\"...\"` does not leave an unfulfilled lint expectation",
+        );
+    if needs_build_verify {
+        eb.verified_by(VerifiedBy::Build);
     }
-    if expected_fn == "from_bytes_with_nul_unchecked" {
-        if inside_enclosing_unsafe {
-            notes.push(
-                "replacing `CStr::from_bytes_with_nul_unchecked` with safe `c\"...\"` inside an `unsafe` block may leave `unused_unsafe` under `-D warnings`"
-                    .to_string(),
-            );
-        }
-        if enclosing_unsafe_expect {
-            notes.push(
-                "under enclosing #[expect(unsafe_code)] / #[expect(unused_unsafe)]: verify replacing unsafe `CStr::from_bytes_with_nul_unchecked` with `c\"...\"` does not leave an unfulfilled lint expectation"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some((lead, is_mod_qual)) = removed_import_from_path(qual.syntax()) {
-        eb = eb.removes_import(lead.clone(), is_mod_qual);
-        if super::import_may_become_unused(emit_node, &lead, emit_range, is_mod_qual, |_| false) {
-            notes.push(format!(
-                "replacing `CStr::{expected_fn}` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
-            ));
-        }
-    }
-    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
 }
 
 fn plain_unsafe_block_single_tail(block: &SyntaxNode) -> Option<SyntaxNode> {
@@ -827,19 +872,92 @@ fn is_sole_tail_of_unsafe_block(expr: &SyntaxNode) -> bool {
     false
 }
 
+fn check_cstr_macro_call(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.has_dependency("cstr", n) {
+        return;
+    }
+    let Some(macro_expr) = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else {
+        return;
+    };
+    let Some(mc) = ast::MacroCall::cast(n.clone()) else {
+        return;
+    };
+    let Some(path) = mc.path() else { return };
+    let resolved = ctx.resolves_to(path.syntax(), &["cstr::cstr"]);
+    let is_cstr_macro = resolved == Tri::Yes
+        || (ast_utils::path_eq_segments(path.syntax(), &["cstr"])
+            && (resolved == Tri::Unknown || ctx.resolves_to(path.syntax(), &["cstr"]) == Tri::Yes));
+    if !is_cstr_macro {
+        return;
+    }
+    let Some(raw_inner) = ast_utils::macro_tt_interior(&mc) else {
+        return;
+    };
+    let Ok(lit_expr) = parse_snippet(raw_inner.trim(), FragmentEntryPoint::Expr, ctx.edition())
+    else {
+        return;
+    };
+    if lit_expr.kind() != SyntaxKind::LITERAL {
+        return;
+    }
+    let Some(tok) = lit_expr.first_token() else {
+        return;
+    };
+    let repl = match tok.kind() {
+        SyntaxKind::STRING => {
+            let Some(unescaped) = parse_string_token_value(&tok) else {
+                return;
+            };
+            if unescaped.contains('\0') {
+                ctx.reject(n, "`cstr!` string literal contains an interior NUL");
+                return;
+            }
+            format!("c{}", tok.text())
+        }
+        SyntaxKind::BYTE_STRING => {
+            let Some(after_b) = tok.text().strip_prefix('b') else {
+                return;
+            };
+            let ok = if after_b.starts_with('r') {
+                !after_b.contains('\0')
+            } else if let Some(body) = after_b.strip_circumfix('"', '"') {
+                byte_literal_body_has_no_nul(body)
+            } else {
+                false
+            };
+            if !ok {
+                ctx.reject(n, "`cstr!` byte string literal contains an interior NUL");
+                return;
+            }
+            format!("c{after_b}")
+        }
+        _ => return,
+    };
+    let emit_range = ast_utils::non_attr_range(&macro_expr);
+    let eb = ctx
+        .emit(emit_range, Some(repl))
+        .const_ok(true)
+        .track_removed_import(path.syntax())
+        .downgrade_if(
+            resolved != Tri::Yes,
+            "verify `cstr!` resolves to `cstr::cstr`",
+        );
+    if resolved != Tri::Yes {
+        eb.verified_by(VerifiedBy::Build);
+    }
+}
+
 fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     match n.kind() {
         SyntaxKind::METHOD_CALL_EXPR => {
             let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
                 return;
             };
-            let m_name = strip_raw_ident(m.text());
-            // Only drop `.expect(msg)` under MachineApplicable when `msg` is a pure string literal
-            // (never drop arbitrary side-effecting expressions!).
-            let valid_unwrap = (m_name == "unwrap" && args.is_empty())
-                || (m_name == "expect"
-                    && args.len() == 1
-                    && parse_string_literal_value(&args[0]).is_some());
+            let valid_unwrap = match (strip_raw_ident(m.text()), args.as_slice()) {
+                ("unwrap", []) => true,
+                ("expect", [msg]) => parse_string_literal_value(msg).is_some(),
+                _ => false,
+            };
             if valid_unwrap {
                 emit_cstr_from_bytes_call(n, &recv, "from_bytes_with_nul", ctx);
             }
@@ -856,172 +974,125 @@ fn check_c_str_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             }
             emit_cstr_from_bytes_call(n, n, "from_bytes_with_nul_unchecked", ctx);
         }
-        SyntaxKind::MACRO_CALL => {
-            if !ctx.has_dependency("cstr", n) {
-                return;
-            }
-            let Some(macro_expr) = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR) else {
-                return;
-            };
-            let Some(mc) = ast::MacroCall::cast(n.clone()) else {
-                return;
-            };
-            let Some(path) = mc.path() else { return };
-            let resolved = ctx.resolves_to(path.syntax(), &["cstr::cstr"]);
-            let is_cstr_macro = resolved == Tri::Yes
-                || (ast_utils::path_eq_segments(path.syntax(), &["cstr"])
-                    && (resolved == Tri::Unknown
-                        || ctx.resolves_to(path.syntax(), &["cstr"]) == Tri::Yes));
-            if !is_cstr_macro {
-                return;
-            }
-            let Some(raw_tt) = mc.token_tree().map(|tt| tt.syntax().text().to_string()) else {
-                return;
-            };
-            if raw_tt.len() < 2 {
-                return;
-            }
-            let inner = raw_tt[1..raw_tt.len() - 1].trim();
-            let Ok(lit_expr) = parse_snippet(inner, FragmentEntryPoint::Expr, ctx.edition()) else {
-                return;
-            };
-            if lit_expr.kind() != SyntaxKind::LITERAL {
-                return;
-            }
-            let Some(tok) = lit_expr.first_token() else {
-                return;
-            };
-            let repl = match tok.kind() {
-                SyntaxKind::STRING => {
-                    let Some(unescaped) = parse_string_token_value(&tok) else {
-                        return;
-                    };
-                    if unescaped.contains('\0') {
-                        ctx.reject(n, "`cstr!` string literal contains an interior NUL");
-                        return;
-                    }
-                    format!("c{}", tok.text())
-                }
-                SyntaxKind::BYTE_STRING => {
-                    let txt = tok.text();
-                    let Some(after_b) = txt.strip_prefix('b') else {
-                        return;
-                    };
-                    let ok = if after_b.starts_with('r') {
-                        !after_b.contains('\0')
-                    } else if let Some(body) = after_b.strip_circumfix('"', '"') {
-                        byte_literal_body_has_no_nul(body)
-                    } else {
-                        false
-                    };
-                    if !ok {
-                        ctx.reject(n, "`cstr!` byte string literal contains an interior NUL");
-                        return;
-                    }
-                    format!("c{after_b}")
-                }
-                _ => return,
-            };
-            let emit_range = ast_utils::non_attr_range(&macro_expr);
-            let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
-            let mut notes = Vec::new();
-            if resolved != Tri::Yes {
-                notes.push("verify `cstr!` resolves to `cstr::cstr`".to_string());
-            }
-            if let Some((lead, require_qual)) = removed_import_from_path(path.syntax()) {
-                eb = eb.removes_import(lead.clone(), require_qual);
-                if super::import_may_become_unused(
-                    &macro_expr,
-                    &lead,
-                    emit_range,
-                    require_qual,
-                    |_| false,
-                ) {
-                    notes.push(format!(
-                        "replacing `cstr!` with `c\"...\"` may leave imported `{lead}` unused under `-D warnings`"
-                    ));
-                }
-            }
-            let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
-        }
+        SyntaxKind::MACRO_CALL => check_cstr_macro_call(n, ctx),
         _ => {}
     }
 }
 
-/// Scans the interior of a non-raw byte string literal `b"..."` for NUL escapes (`\0` / `\x00`).
-/// Returns `None` on malformed escapes, literal `0x00` bytes, or multiple NUL escapes;
-/// `Some(None)` if zero NUL escapes exist; `Some(Some((start, end)))` if exactly one exists.
-fn scan_byte_literal_nuls(inner: &str) -> Option<Option<(usize, usize)>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ByteLiteralNuls {
+    None,
+    Single { start: usize, end: usize },
+    Invalid,
+}
+
+fn scan_byte_literal_nuls(inner: &str) -> ByteLiteralNuls {
     let bytes = inner.as_bytes();
     let mut i = 0usize;
     let mut nul_span: Option<(usize, usize)> = None;
 
-    while i < bytes.len() {
-        if bytes[i] == 0 {
-            return None;
+    while let Some(&b) = bytes.get(i) {
+        if b == 0 {
+            return ByteLiteralNuls::Invalid;
         }
-        if bytes[i] == b'\\' {
-            if i + 1 >= bytes.len() {
-                return None;
-            }
-            match bytes[i + 1] {
-                b'0' => {
-                    if nul_span.is_some() {
-                        return None;
-                    }
-                    nul_span = Some((i, i + 2));
-                    i += 2;
-                }
-                b'x' => {
-                    if i + 3 >= bytes.len() {
-                        return None;
-                    }
-                    if bytes[i + 2] == b'0' && bytes[i + 3] == b'0' {
-                        if nul_span.is_some() {
-                            return None;
-                        }
-                        nul_span = Some((i, i + 4));
-                    }
-                    i += 4;
-                }
-                _ => i += 2,
-            }
-        } else {
+        if b != b'\\' {
             i += 1;
+            continue;
+        }
+        let Some(&next) = bytes.get(i + 1) else {
+            return ByteLiteralNuls::Invalid;
+        };
+        match next {
+            b'0' => {
+                if nul_span.is_some() {
+                    return ByteLiteralNuls::Invalid;
+                }
+                nul_span = Some((i, i + 2));
+                i += 2;
+            }
+            b'x' => {
+                let Some(hex) = bytes.get(i + 2..i + 4) else {
+                    return ByteLiteralNuls::Invalid;
+                };
+                if hex == b"00" {
+                    if nul_span.is_some() {
+                        return ByteLiteralNuls::Invalid;
+                    }
+                    nul_span = Some((i, i + 4));
+                }
+                i += 4;
+            }
+            _ => i += 2,
         }
     }
-    Some(nul_span)
+    match nul_span {
+        Some((start, end)) => ByteLiteralNuls::Single { start, end },
+        None => ByteLiteralNuls::None,
+    }
 }
 
 fn byte_literal_body_has_no_nul(inner: &str) -> bool {
-    scan_byte_literal_nuls(inner) == Some(None)
+    scan_byte_literal_nuls(inner) == ByteLiteralNuls::None
 }
 
-/// Validates a non-raw byte string literal `b"..."` for conversion to `c"..."`:
-/// - Must end with an unescaped `\0` or `\x00` (even number of preceding backslashes).
-/// - Must contain NO interior unescaped `\0` or `\x00` (nor literal NUL byte `0x00`).
 fn extract_c_str_literal_body(lit_text: &str) -> Option<&str> {
     let inner = lit_text.strip_circumfix("b\"", '"')?;
     match scan_byte_literal_nuls(inner) {
-        Some(Some((nul_start, nul_end))) if nul_end == inner.len() => inner.get(..nul_start),
-        _ => None,
+        ByteLiteralNuls::Single { start, end } if end == inner.len() => inner.get(..start),
+        ByteLiteralNuls::None | ByteLiteralNuls::Single { .. } | ByteLiteralNuls::Invalid => None,
     }
 }
 
-// ============================================================================
-// 11. `from-utf8-lossy-owned` (1.99::lib::string_from_utf8_lossy_owned, C1)
-// ============================================================================
-
-pub(crate) const FROM_UTF8_LOSSY_OWNED: RuleSpec = RuleSpec {
+const FROM_UTF8_LOSSY_OWNED: RuleSpec = RuleSpec {
     id: "from-utf8-lossy-owned",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_utf8_lossy"]),
     dispatch: DispatchHints {
-        method_names: &["into_owned", "to_string"],
+        methods: &[
+            MethodDispatch {
+                name: "into_owned",
+                shape: MethodShape::args(0).with_recv(RecvShape::CallExpr),
+            },
+            MethodDispatch {
+                name: "to_string",
+                shape: MethodShape::args(0).with_recv(RecvShape::CallExpr),
+            },
+        ],
         ..DispatchHints::DEFAULT
     },
     check: check_from_utf8_lossy_owned,
 };
+
+fn extract_borrowed_owned_arg(arg_node: &SyntaxNode) -> Option<SyntaxNode> {
+    let arg = ast_utils::peel_parens(arg_node);
+    if arg.kind() == SyntaxKind::REF_EXPR
+        && !arg
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::MUT_KW)
+    {
+        return arg
+            .last_child()
+            .map(|c| ast_utils::peel_parens(&c))
+            .filter(|inner| {
+                !matches!(
+                    inner.kind(),
+                    SyntaxKind::INDEX_EXPR
+                        | SyntaxKind::ARRAY_EXPR
+                        | SyntaxKind::LITERAL
+                        | SyntaxKind::RANGE_EXPR
+                        | SyntaxKind::TUPLE_EXPR
+                        | SyntaxKind::RECORD_EXPR
+                )
+            });
+    }
+    if let Some((sl_recv, sl_m, sl_args)) = ast_utils::match_method_call(&arg)
+        && strip_raw_ident(sl_m.text()) == "as_slice"
+        && sl_args.is_empty()
+    {
+        return Some(ast_utils::peel_parens(&sl_recv));
+    }
+    None
+}
 
 fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
@@ -1033,9 +1104,9 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, c_args)) = ast_utils::match_call(&recv) else {
         return;
     };
-    if c_args.len() != 1 {
+    let [arg_node] = c_args.as_slice() else {
         return;
-    }
+    };
     let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
@@ -1049,36 +1120,7 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if res == Tri::No {
         return;
     }
-    // Only suggest `String::from_utf8_lossy_owned` when the input is `&owned_candidate` (excluding
-    // unsized slices `&buf[..n]`, array literals `&[1, 2]`, and byte literals `&b"..."`) or `v.as_slice()`.
-    let arg = ast_utils::peel_parens(&c_args[0]);
-    let owned_arg = if arg.kind() == SyntaxKind::REF_EXPR
-        && !arg
-            .children_with_tokens()
-            .any(|e| e.kind() == SyntaxKind::MUT_KW)
-    {
-        arg.last_child()
-            .map(|c| ast_utils::peel_parens(&c))
-            .filter(|inner| {
-                !matches!(
-                    inner.kind(),
-                    SyntaxKind::INDEX_EXPR
-                        | SyntaxKind::ARRAY_EXPR
-                        | SyntaxKind::LITERAL
-                        | SyntaxKind::RANGE_EXPR
-                        | SyntaxKind::TUPLE_EXPR
-                        | SyntaxKind::RECORD_EXPR
-                )
-            })
-    } else if let Some((sl_recv, sl_m, sl_args)) = ast_utils::match_method_call(&arg)
-        && strip_raw_ident(sl_m.text()) == "as_slice"
-        && sl_args.is_empty()
-    {
-        Some(ast_utils::peel_parens(&sl_recv))
-    } else {
-        None
-    };
-    let Some(owned) = owned_arg else {
+    let Some(owned) = extract_borrowed_owned_arg(arg_node) else {
         ctx.reject(
             n,
             "argument to `String::from_utf8_lossy` does not look like a borrowed owned `Vec<u8>`",
@@ -1124,6 +1166,60 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MoveTarget {
+    WholeValue,
+    Field,
+}
+
+impl MoveTarget {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::WholeValue => "",
+            Self::Field => "field out of ",
+        }
+    }
+
+    const fn requires_vec_u8(self) -> bool {
+        matches!(self, Self::WholeValue)
+    }
+}
+
+enum BindingCheck {
+    NotFound,
+    Owned,
+    Rejected(String),
+}
+
+fn find_last_let_binding(
+    stmt_list: &SyntaxNode,
+    ident: &str,
+    site_start: usize,
+) -> Option<ast::LetStmt> {
+    let mut found = None;
+    for stmt in stmt_list.children() {
+        if usize::from(stmt.text_range().start()) >= site_start {
+            break;
+        }
+        if let Some(ls) = ast::LetStmt::cast(stmt)
+            && ls
+                .pat()
+                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+        {
+            found = Some(ls);
+        }
+    }
+    found
+}
+
+fn find_param_binding(param_list: &ast::ParamList, ident: &str) -> Option<ast::Param> {
+    param_list.params().find(|param| {
+        param
+            .pat()
+            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+    })
+}
+
 fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
     match ty {
         ast::Type::RefType(_) | ast::Type::PtrType(_) => true,
@@ -1148,188 +1244,199 @@ fn pat_binds_ident_by_ref(pat: &SyntaxNode, ident: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
+struct BindingQuery<'a> {
+    ident: &'a str,
+    target: MoveTarget,
+    depth: u8,
+}
+
+fn check_let_stmt_binding(
+    stmt_list: &SyntaxNode,
+    site_start: usize,
+    query: BindingQuery<'_>,
+) -> BindingCheck {
+    let Some(ls) = find_last_let_binding(stmt_list, query.ident, site_start) else {
+        return BindingCheck::NotFound;
+    };
+    let noun = query.target.noun();
+    if ls
+        .pat()
+        .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), query.ident))
+    {
+        return BindingCheck::Rejected(format!(
+            "cannot move {noun}borrowed `ref` binding `{}` into `String::from_utf8_lossy_owned`",
+            query.ident
+        ));
+    }
+    let bad_ty = ls.ty().is_some_and(|ty| {
+        type_is_borrowed_or_shared(&ty)
+            || (query.target.requires_vec_u8() && type_is_non_vec_u8(&ty))
+    });
+    let bad_init = ls.initializer().is_some_and(|init| {
+        let init_syn = init.syntax();
+        (query.target.requires_vec_u8() && expr_produces_non_vec_u8(init_syn))
+            || expr_yields_borrowed_item_at(init_syn, ls.syntax(), query.depth)
+    });
+    if bad_ty || bad_init {
+        return BindingCheck::Rejected(format!(
+            "cannot move {noun}borrowed or non-`Vec<u8>` `{}` into `String::from_utf8_lossy_owned`",
+            query.ident
+        ));
+    }
+    BindingCheck::Owned
+}
+
+fn check_pattern_source_binding(
+    pat: &SyntaxNode,
+    source: Option<(SyntaxNode, SyntaxNode)>,
+    kind_label: &str,
+    query: BindingQuery<'_>,
+) -> BindingCheck {
+    if !pat_introduces_ident(pat, query.ident) {
+        return BindingCheck::NotFound;
+    }
+    let pat_has_ref = pat_binds_ident_by_ref(pat, query.ident);
+    let source_borrowed = source.is_some_and(|(expr, src_site)| {
+        expr_yields_borrowed_item_at(&expr, &src_site, query.depth)
+    });
+    if pat_has_ref || source_borrowed {
+        BindingCheck::Rejected(format!(
+            "cannot move {}borrowed {kind_label} `{}` into `String::from_utf8_lossy_owned`",
+            query.target.noun(),
+            query.ident
+        ))
+    } else {
+        BindingCheck::Owned
+    }
+}
+
+fn check_param_list_binding(
+    param_list: Option<ast::ParamList>,
+    kind_label: &str,
+    query: BindingQuery<'_>,
+) -> BindingCheck {
+    let Some(param) = param_list.and_then(|pl| find_param_binding(&pl, query.ident)) else {
+        return BindingCheck::NotFound;
+    };
+    let rejected = param
+        .pat()
+        .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), query.ident))
+        || param.ty().is_some_and(|ty| {
+            type_is_borrowed_or_shared(&ty)
+                || (query.target.requires_vec_u8() && type_is_non_vec_u8(&ty))
+        });
+    if rejected {
+        BindingCheck::Rejected(format!(
+            "cannot move {}borrowed or non-`Vec<u8>` {kind_label} `{}`",
+            query.target.noun(),
+            query.ident
+        ))
+    } else {
+        BindingCheck::Owned
+    }
+}
+
+fn check_let_cond_binding(
+    body: Option<ast::BlockExpr>,
+    cond: Option<ast::Expr>,
+    owner_site: &SyntaxNode,
+    site_range: TextRange,
+    kind_label: &str,
+    query: BindingQuery<'_>,
+) -> BindingCheck {
+    let Some(body) = body else {
+        return BindingCheck::NotFound;
+    };
+    if !body.syntax().text_range().contains_range(site_range) {
+        return BindingCheck::NotFound;
+    }
+    let Some(le) = cond.and_then(|c| find_let_expr_binding_ident(c.syntax(), query.ident)) else {
+        return BindingCheck::NotFound;
+    };
+    let Some(pat) = le.pat() else {
+        return BindingCheck::NotFound;
+    };
+    let source = le.expr().map(|e| (e.syntax().clone(), owner_site.clone()));
+    check_pattern_source_binding(pat.syntax(), source, kind_label, query)
+}
+
 fn borrowed_binding_reason(
     ident: &str,
     site: &SyntaxNode,
-    for_field: bool,
+    target: MoveTarget,
     depth: u8,
 ) -> Option<String> {
     let site_range = site.text_range();
-    let site_start = site_range.start();
-    let noun = if for_field { "field out of " } else { "" };
+    let site_start = usize::from(site_range.start());
+    let query = BindingQuery {
+        ident,
+        target,
+        depth,
+    };
     for anc in site.ancestors() {
-        if anc.kind() == SyntaxKind::STMT_LIST {
-            let mut found = None;
-            for stmt in anc.children() {
-                if stmt.text_range().start() >= site_start {
-                    break;
-                }
-                if let Some(ls) = ast::LetStmt::cast(stmt)
-                    && ls
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                {
-                    found = Some(ls);
-                }
-            }
-            if let Some(ls) = found {
-                if ls
-                    .pat()
-                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
-                {
-                    return Some(format!(
-                        "cannot move {noun}borrowed `ref` binding `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                if ls.ty().is_some_and(|ty| {
-                    type_is_borrowed_or_shared(&ty) || (!for_field && type_is_non_vec_u8(&ty))
-                }) {
-                    return Some(format!(
-                        "cannot move {noun}borrowed or non-`Vec<u8>` `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                if ls.initializer().is_some_and(|init| {
-                    let init_syn = init.syntax();
-                    (!for_field && expr_produces_non_vec_u8(init_syn))
-                        || expr_yields_borrowed_item_at(init_syn, ls.syntax(), depth)
-                }) {
-                    return Some(format!(
-                        "cannot move {noun}borrowed or non-`Vec<u8>` `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                return None;
-            }
+        let mut stop_at_fn = false;
+        let outcome = if anc.kind() == SyntaxKind::STMT_LIST {
+            check_let_stmt_binding(&anc, site_start, query)
         } else if let Some(fe) = ast::ForExpr::cast(anc.clone()) {
             if fe
                 .loop_body()
                 .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                && fe
-                    .pat()
-                    .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                && let Some(pat) = fe.pat()
             {
-                let pat_has_ref = fe
-                    .pat()
-                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
-                let iter_is_borrowed = fe.iterable().is_some_and(|it| {
-                    expr_yields_borrowed_item_at(it.syntax(), fe.syntax(), depth)
-                });
-                if pat_has_ref || iter_is_borrowed {
-                    return Some(format!(
-                        "cannot move {noun}borrowed loop item `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                return None;
+                let source = fe
+                    .iterable()
+                    .map(|it| (it.syntax().clone(), fe.syntax().clone()));
+                check_pattern_source_binding(pat.syntax(), source, "loop item", query)
+            } else {
+                BindingCheck::NotFound
             }
         } else if let Some(ie) = ast::IfExpr::cast(anc.clone()) {
-            if ie
-                .then_branch()
-                .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                && let Some(cond) = ie.condition()
-                && let Some(le) = find_let_expr_binding_ident(cond.syntax(), ident)
-            {
-                let pat_has_ref = le
-                    .pat()
-                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
-                let init_borrowed = le
-                    .expr()
-                    .is_some_and(|e| expr_yields_borrowed_item_at(e.syntax(), ie.syntax(), depth));
-                if pat_has_ref || init_borrowed {
-                    return Some(format!(
-                        "cannot move {noun}borrowed `if let` binding `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                return None;
-            }
+            check_let_cond_binding(
+                ie.then_branch(),
+                ie.condition(),
+                ie.syntax(),
+                site_range,
+                "`if let` binding",
+                query,
+            )
         } else if let Some(we) = ast::WhileExpr::cast(anc.clone()) {
-            if we
-                .loop_body()
-                .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                && let Some(cond) = we.condition()
-                && let Some(le) = find_let_expr_binding_ident(cond.syntax(), ident)
-            {
-                let pat_has_ref = le
-                    .pat()
-                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
-                let init_borrowed = le
-                    .expr()
-                    .is_some_and(|e| expr_yields_borrowed_item_at(e.syntax(), we.syntax(), depth));
-                if pat_has_ref || init_borrowed {
-                    return Some(format!(
-                        "cannot move {noun}borrowed `while let` binding `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                return None;
-            }
+            check_let_cond_binding(
+                we.loop_body(),
+                we.condition(),
+                we.syntax(),
+                site_range,
+                "`while let` binding",
+                query,
+            )
         } else if let Some(ma) = ast::MatchArm::cast(anc.clone()) {
-            if ma
-                .pat()
-                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-            {
-                let pat_has_ref = ma
-                    .pat()
-                    .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident));
-                let scrut_borrowed = ma
+            if let Some(pat) = ma.pat() {
+                let source = ma
                     .syntax()
                     .ancestors()
                     .find_map(ast::MatchExpr::cast)
-                    .and_then(|me| me.expr().map(|e| (me, e)))
-                    .is_some_and(|(me, e)| {
-                        expr_yields_borrowed_item_at(e.syntax(), me.syntax(), depth)
-                    });
-                if pat_has_ref || scrut_borrowed {
-                    return Some(format!(
-                        "cannot move {noun}borrowed match binding `{ident}` into `String::from_utf8_lossy_owned`"
-                    ));
-                }
-                return None;
+                    .and_then(|me| me.expr().map(|e| (e.syntax().clone(), me.syntax().clone())));
+                check_pattern_source_binding(pat.syntax(), source, "match binding", query)
+            } else {
+                BindingCheck::NotFound
             }
         } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
-            if let Some(pl) = cl.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    {
-                        if param
-                            .pat()
-                            .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
-                            || param.ty().is_some_and(|ty| {
-                                type_is_borrowed_or_shared(&ty)
-                                    || (!for_field && type_is_non_vec_u8(&ty))
-                            })
-                        {
-                            return Some(format!(
-                                "cannot move {noun}borrowed or non-`Vec<u8>` closure parameter `{ident}`"
-                            ));
-                        }
-                        return None;
-                    }
-                }
-            }
+            check_param_list_binding(cl.param_list(), "closure parameter", query)
         } else if let Some(fn_node) = ast::Fn::cast(anc) {
-            if let Some(pl) = fn_node.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    {
-                        if param
-                            .pat()
-                            .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
-                            || param.ty().is_some_and(|ty| {
-                                type_is_borrowed_or_shared(&ty)
-                                    || (!for_field && type_is_non_vec_u8(&ty))
-                            })
-                        {
-                            return Some(format!(
-                                "cannot move {noun}borrowed or non-`Vec<u8>` parameter `{ident}`"
-                            ));
-                        }
-                        return None;
-                    }
+            stop_at_fn = true;
+            check_param_list_binding(fn_node.param_list(), "parameter", query)
+        } else {
+            BindingCheck::NotFound
+        };
+
+        match outcome {
+            BindingCheck::NotFound => {
+                if stop_at_fn {
+                    break;
                 }
             }
-            break;
+            BindingCheck::Owned => return None,
+            BindingCheck::Rejected(reason) => return Some(reason),
         }
     }
     None
@@ -1371,19 +1478,19 @@ fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<S
         return None;
     }
     let ident = extract_binding_ident_str(&cur)?;
-    borrowed_binding_reason(&ident, site, true, 4)
+    borrowed_binding_reason(&ident, site, MoveTarget::Field, 4)
 }
 
 fn expr_yields_borrowed_item_at(expr: &SyntaxNode, site: &SyntaxNode, depth: u8) -> bool {
     if expr_yields_borrowed_item(expr) {
         return true;
     }
-    if depth == 0 {
+    let Some(next_depth) = depth.checked_sub(1) else {
         return false;
-    }
+    };
     let e = ast_utils::peel_parens(expr);
     if let Some(ident) = extract_binding_ident_str(&e) {
-        return borrowed_binding_reason(&ident, site, true, depth - 1).is_some();
+        return borrowed_binding_reason(&ident, site, MoveTarget::Field, next_depth).is_some();
     }
     false
 }
@@ -1539,9 +1646,9 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
     }
     if let Some((callee, _)) = ast_utils::match_call(&cur)
         && let Some((_, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
-        && segs.len() >= 2
+        && let [.., ty_seg, _] = segs.as_slice()
         && matches!(
-            segs[segs.len() - 2].as_str(),
+            ty_seg.as_str(),
             "Bytes"
                 | "BytesMut"
                 | "BString"
@@ -1578,19 +1685,24 @@ fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<Strin
         );
     }
     let ident = extract_binding_ident_str(owned)?;
-    borrowed_binding_reason(&ident, site, false, 4)
+    borrowed_binding_reason(&ident, site, MoveTarget::WholeValue, 4)
 }
 
-// ============================================================================
-// 12. `char-max-len` (1.93::lib::char_max_len_assoc, C1)
-// ============================================================================
-
-pub(crate) const CHAR_MAX_LEN: RuleSpec = RuleSpec {
+const CHAR_MAX_LEN: RuleSpec = RuleSpec {
     id: "char-max-len",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
     filter: DetectorFilter::any_ident(&["encode_utf8", "encode_utf16"]),
     dispatch: DispatchHints {
-        method_names: &["encode_utf8", "encode_utf16"],
+        methods: &[
+            MethodDispatch {
+                name: "encode_utf8",
+                shape: MethodShape::args(1),
+            },
+            MethodDispatch {
+                name: "encode_utf16",
+                shape: MethodShape::args(1),
+            },
+        ],
         ..DispatchHints::DEFAULT
     },
     check: check_char_max_len,
@@ -1600,28 +1712,25 @@ fn check_char_max_len(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((_recv, m, args)) = ast_utils::match_method_call(n) else {
         return;
     };
-    if args.len() != 1 {
+    let [arg_node] = args.as_slice() else {
         return;
-    }
+    };
     let (expected_len, const_name) = match strip_raw_ident(m.text()) {
         "encode_utf8" => (4i128, "char::MAX_LEN_UTF8"),
         "encode_utf16" => (2i128, "char::MAX_LEN_UTF16"),
         _ => return,
     };
-    let arg = ast_utils::peel_parens(&args[0]);
+    let arg = ast_utils::peel_parens(arg_node);
     let arr_node = if arg.kind() == SyntaxKind::REF_EXPR {
         arg.last_child().map(|c| ast_utils::peel_parens(&c))
     } else {
         Some(arg)
     };
     let Some(arr_node) = arr_node else { return };
-    if arr_node.kind() != SyntaxKind::ARRAY_EXPR {
-        return;
-    }
-    // Expect `[0; 4]` / `[0u8; 4]` (repeat array expression with `;`).
-    if !arr_node
-        .children_with_tokens()
-        .any(|e| e.kind() == SyntaxKind::SEMICOLON)
+    if arr_node.kind() != SyntaxKind::ARRAY_EXPR
+        || !arr_node
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::SEMICOLON)
     {
         return;
     }
@@ -1629,30 +1738,26 @@ fn check_char_max_len(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .children()
         .filter(|c| ast::Expr::can_cast(c.kind()))
         .collect();
-    if exprs.len() != 2 {
+    let [_, len_expr] = exprs.as_slice() else {
+        return;
+    };
+    if parse_int_literal_node(len_expr).and_then(|i| i.signed) != Some(expected_len) {
         return;
     }
-    if parse_int_literal_node(&exprs[1]).and_then(|i| i.signed) == Some(expected_len) {
-        let char_res = ctx.is_primitive_unshadowed("char", n);
-        if char_res == Tri::No {
-            ctx.reject(n, "`char` primitive is shadowed in local scope");
-            return;
-        }
-        let mut eb = ctx.emit(exprs[1].text_range(), Some(const_name.to_string()));
-        if char_res == Tri::Unknown {
-            eb = eb
-                .downgrade_to_check("opaque glob import in scope; verify `char` is not shadowed")
-                .verified_by(VerifiedBy::Build);
-        }
-        let _ = eb;
+    let char_res = ctx.is_primitive_unshadowed("char", n);
+    if char_res == Tri::No {
+        ctx.reject(n, "`char` primitive is shadowed in local scope");
+        return;
+    }
+    let eb = ctx
+        .emit(len_expr.text_range(), Some(const_name.to_string()))
+        .downgrade_on_unknown(char_res, "char");
+    if char_res == Tri::Unknown {
+        eb.verified_by(VerifiedBy::Build);
     }
 }
 
-// ============================================================================
-// 23. `string-leak` (1.72::lib::string_leak, C3)
-// ============================================================================
-
-pub(crate) const STRING_LEAK: RuleSpec = RuleSpec {
+const STRING_LEAK: RuleSpec = RuleSpec {
     id: "string-leak",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["Box", "leak", "into_boxed_str"]),
@@ -1667,9 +1772,9 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if args.len() != 1 {
+    let [arg] = args.as_slice() else {
         return;
-    }
+    };
     let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
@@ -1679,7 +1784,7 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if ctx.resolves_to(qual.syntax(), &["alloc::boxed::Box", "std::boxed::Box"]) == Tri::No {
         return;
     }
-    let Some((s_recv, m, m_args)) = ast_utils::match_method_call(&args[0]) else {
+    let Some((s_recv, m, m_args)) = ast_utils::match_method_call(arg) else {
         return;
     };
     if strip_raw_ident(m.text()) != "into_boxed_str" || !m_args.is_empty() {
@@ -1691,11 +1796,7 @@ fn check_string_leak(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .preserved_holes(vec![s_recv.text_range()]);
 }
 
-// ============================================================================
-// `str-from-utf8` (1.87::lib::inherent_str_constructors, C1)
-// ============================================================================
-
-pub(crate) const STR_FROM_UTF8: RuleSpec = RuleSpec {
+const STR_FROM_UTF8: RuleSpec = RuleSpec {
     id: "str-from-utf8",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::any_ident(&[
@@ -1736,14 +1837,10 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((_lc, q_segs)) = extract_path_segments(qual.syntax()) else {
         return;
     };
-    if !matches!(
-        q_segs
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice(),
-        ["std", "str"] | ["core", "str"]
-    ) {
+    let [root, leaf] = q_segs.as_slice() else {
+        return;
+    };
+    if !matches!((root.as_str(), leaf.as_str()), ("std" | "core", "str")) {
         return;
     }
     let source_res = ctx.resolves_to(qual.syntax(), &["core::str", "std::str"]);
@@ -1756,39 +1853,35 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "`str` is shadowed by a local or foreign item in scope");
         return;
     }
-    let mut eb = ctx
+    let ambiguous = source_res != Tri::Yes || target_res != Tri::Yes;
+    let eb = ctx
         .emit(qual.syntax().text_range(), Some("str".to_string()))
-        .replacement_kind(ReplacementKind::Path);
-    if source_res != Tri::Yes || target_res != Tri::Yes {
-        eb = eb
-            .downgrade_to_check(
-                "opaque glob import in scope; verify `std::str`/`core::str` and primitive `str` are not shadowed",
-            )
-            .verified_by(VerifiedBy::Build);
+        .replacement_kind(ReplacementKind::Path)
+        .downgrade_if(
+            ambiguous,
+            "opaque glob import in scope; verify `std::str`/`core::str` and primitive `str` are not shadowed",
+        );
+    if ambiguous {
+        eb.verified_by(VerifiedBy::Build);
     }
-    let _ = eb;
 }
 
-// ============================================================================
-// `os-str-display` (1.87::lib::os_str_display, C3 — `OsStr::display` 1.87 / `Path::display` 1.0)
-// ============================================================================
-
-pub(crate) const OS_STR_DISPLAY: RuleSpec = RuleSpec {
+const OS_STR_DISPLAY: RuleSpec = RuleSpec {
     id: "os-str-display",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["to_string_lossy"]),
     dispatch: DispatchHints {
-        macro_names: MacroNames::Static(&[
-            "format",
-            "format_args",
-            "write",
-            "writeln",
-            "print",
-            "println",
-            "eprint",
-            "eprintln",
-            "panic",
-        ]),
+        macros: &[
+            MacroDispatch::any("format"),
+            MacroDispatch::any("format_args"),
+            MacroDispatch::any("write"),
+            MacroDispatch::any("writeln"),
+            MacroDispatch::any("print"),
+            MacroDispatch::any("println"),
+            MacroDispatch::any("eprint"),
+            MacroDispatch::any("eprintln"),
+            MacroDispatch::any("panic"),
+        ],
         ..DispatchHints::DEFAULT
     },
     check: check_os_str_display,
@@ -1808,24 +1901,24 @@ fn fmt_macro_format_arg_index(path: &ast::Path) -> Option<usize> {
     }
 }
 
-/// Parses optional `name = <expr>` prefix on a format argument, returning `(Option<name>, val_start, val_end)`.
 fn split_named_fmt_arg(
     src: &str,
     start: usize,
     end: usize,
     edition: RustEdition,
 ) -> (Option<String>, usize, usize) {
-    let slice = &src[start..end];
+    let Some(slice) = src.get(start..end) else {
+        return (None, start, start);
+    };
     let lead_ws = slice.len() - slice.trim_start().len();
     let trail_ws = slice.len() - slice.trim_end().len();
-    let s = start + lead_ws;
+    let s = start.saturating_add(lead_ws);
     let e = end.saturating_sub(trail_ws);
-    if s >= e {
+    let Some(trimmed) = src.get(s..e).filter(|t| !t.is_empty()) else {
         return (None, s, e);
-    }
-    let trimmed = &src[s..e];
+    };
     let lexed = LexedBuffer::new(trimmed, edition);
-    let mut first_ident: Option<(String, usize)> = None;
+    let mut first_ident: Option<String> = None;
     for idx in 0..lexed.len() {
         let k = lexed.kind(idx);
         if is_noise_kind(k) {
@@ -1834,78 +1927,60 @@ fn split_named_fmt_arg(
         if first_ident.is_none() {
             if k == SyntaxKind::IDENT {
                 let r = lexed.text_range(idx);
-                first_ident = Some((strip_raw_ident(&trimmed[r.start..r.end]).to_string(), r.end));
+                let Some(ident_raw) = trimmed.get(r.start..r.end) else {
+                    break;
+                };
+                first_ident = Some(strip_raw_ident(ident_raw).to_string());
                 continue;
             }
             break;
         }
         if k == SyntaxKind::EQ {
             let eq_end = lexed.text_range(idx).end;
-            let rest = &trimmed[eq_end..];
+            let Some(rest) = trimmed.get(eq_end..) else {
+                break;
+            };
             let rest_ws = rest.len() - rest.trim_start().len();
-            return (first_ident.map(|(n, _)| n), s + eq_end + rest_ws, e);
+            return (first_ident, s + eq_end + rest_ws, e);
         }
         break;
     }
     (None, s, e)
 }
 
-/// Returns `(is_pure_display, extra_arg_refs)` for a Rust format specifier after `:`.
-/// Pure Display requires empty `type` (no `?`, `x`, `X`, `o`, `b`, `p`, `e`, `E`) and no `#`.
-fn analyze_fmt_spec(
+fn record_fmt_spec_arg_refs(
     spec: &str,
     named_map: &[(&str, usize)],
     next_pos: &mut usize,
     non_display_refs: &mut Vec<usize>,
-) -> bool {
-    if spec.is_empty() {
-        return true;
-    }
+) {
     let mut rest = spec;
-    // Optional [[fill]align]
     let mut chars = rest.chars();
     let c0 = chars.next();
-    let c1 = chars.next();
-    if let Some(ch1) = c1
-        && matches!(ch1, '<' | '^' | '>')
-    {
+    let after_c0 = chars.as_str();
+    if matches!(chars.next(), Some('<' | '^' | '>')) {
         rest = chars.as_str();
-    } else if let Some(ch0) = c0
-        && matches!(ch0, '<' | '^' | '>')
-    {
-        rest = &rest[ch0.len_utf8()..];
+    } else if matches!(c0, Some('<' | '^' | '>')) {
+        rest = after_c0;
     }
-    // Optional sign `+` / `-`
-    if let Some(r) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
+    if let Some(r) = rest.strip_prefix(['+', '-']) {
         rest = r;
     }
-    // Optional `#`: continue parsing width/precision so dynamic positional/named refs
-    // (such as `{:#.*}`) still advance argument tracking before returning `false` below.
     if let Some(r) = rest.strip_prefix('#') {
         rest = r;
     }
-    // Optional `0`
     if let Some(r) = rest.strip_prefix('0') {
         rest = r;
     }
-    // Optional width (`count` = `integer` | `parameter$`)
     rest = consume_fmt_count(rest, named_map, non_display_refs);
-    // Optional `.precision` (`*` | `count`)
     if let Some(after_dot) = rest.strip_prefix('.') {
-        if let Some(after_star) = after_dot.strip_prefix('*') {
+        if after_dot.starts_with('*') {
             non_display_refs.push(*next_pos);
             *next_pos += 1;
-            rest = after_star;
         } else {
-            rest = consume_fmt_count(after_dot, named_map, non_display_refs);
+            let _ = consume_fmt_count(after_dot, named_map, non_display_refs);
         }
     }
-    // Only accept plain `{}` (empty format spec). Width/alignment/precision (`{:>5}`, `{:10}`,
-    // `{:.2}`) still advance positional/named argument tracking above, but are rejected because
-    // on Windows `std::ffi::os_str::Display` delegates to `core::wtf8::Wtf8::fmt`, which writes
-    // directly without `pad()` or precision truncation after an unpaired UTF-16 surrogate.
-    let _ = rest;
-    false
 }
 
 fn consume_fmt_count<'a>(
@@ -1913,25 +1988,22 @@ fn consume_fmt_count<'a>(
     named_map: &[(&str, usize)],
     non_display_refs: &mut Vec<usize>,
 ) -> &'a str {
-    if let Some(dollar) = s.find('$') {
-        let param = &s[..dollar];
-        if !param.is_empty()
-            && param
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            if param.bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(idx) = param.parse::<usize>() {
-                    non_display_refs.push(idx);
-                }
-            } else if let Some(&(_, idx)) = named_map.iter().find(|&&(n, _)| n == param) {
+    if let Some((param, after_dollar)) = s.split_once('$')
+        && !param.is_empty()
+        && param
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        if param.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(idx) = param.parse::<usize>() {
                 non_display_refs.push(idx);
             }
-            return &s[dollar + 1..];
+        } else if let Some(&(_, idx)) = named_map.iter().find(|&&(n, _)| n == param) {
+            non_display_refs.push(idx);
         }
+        return after_dollar;
     }
-    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
-    &s[digits..]
+    s.trim_start_matches(|c: char| c.is_ascii_digit())
 }
 
 fn parse_display_only_arg_flags(
@@ -1944,26 +2016,24 @@ fn parse_display_only_arg_flags(
     let bytes = fmt_str.as_bytes();
     let mut i = 0usize;
     let mut next_pos = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
+    while let Some(&b) = bytes.get(i) {
+        match b {
             b'{' => {
                 if bytes.get(i + 1) == Some(&b'{') {
                     i += 2;
                     continue;
                 }
                 let start = i + 1;
-                let rel_end = fmt_str[start..].find('}')?;
-                let inside = &fmt_str[start..start + rel_end];
+                let rest = fmt_str.get(start..)?;
+                let rel_end = rest.find('}')?;
+                let inside = rest.get(..rel_end)?;
                 i = start + rel_end + 1;
-                let (arg_part, spec_part) = match inside.split_once(':') {
-                    Some((a, s)) => (a, s),
-                    None => (inside, ""),
-                };
+                let (arg_part, spec_part) = inside.split_once(':').unwrap_or((inside, ""));
                 let target_idx: Option<usize> = if arg_part.is_empty() {
                     let idx = next_pos;
                     next_pos += 1;
                     Some(idx)
-                } else if arg_part.bytes().all(|b| b.is_ascii_digit()) {
+                } else if arg_part.bytes().all(|ch| ch.is_ascii_digit()) {
                     arg_part.parse::<usize>().ok()
                 } else {
                     named_map
@@ -1971,21 +2041,29 @@ fn parse_display_only_arg_flags(
                         .find(|&&(n, _)| n == arg_part)
                         .map(|&(_, idx)| idx)
                 };
-                let mut extra_non_display = Vec::new();
-                let is_display =
-                    analyze_fmt_spec(spec_part, named_map, &mut next_pos, &mut extra_non_display);
-                for idx in extra_non_display {
-                    if let Some(slot) = used_non_display.get_mut(idx) {
-                        *slot = true;
+                let is_display = spec_part.is_empty();
+                if !is_display {
+                    let mut extra_non_display = Vec::new();
+                    record_fmt_spec_arg_refs(
+                        spec_part,
+                        named_map,
+                        &mut next_pos,
+                        &mut extra_non_display,
+                    );
+                    for idx in extra_non_display {
+                        if let Some(slot) = used_non_display.get_mut(idx) {
+                            *slot = true;
+                        }
                     }
                 }
-                if let Some(idx) = target_idx
-                    && idx < num_args
-                {
-                    if is_display {
-                        used_display[idx] = true;
+                if let Some(idx) = target_idx {
+                    let slot = if is_display {
+                        used_display.get_mut(idx)
                     } else {
-                        used_non_display[idx] = true;
+                        used_non_display.get_mut(idx)
+                    };
+                    if let Some(flag) = slot {
+                        *flag = true;
                     }
                 }
             }
@@ -2029,8 +2107,8 @@ fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
     }
     if let Some((callee, _)) = ast_utils::match_call(&cur)
         && let Some((_, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
-        && segs.len() >= 2
-        && matches!(segs[segs.len() - 2].as_str(), "CStr" | "CString")
+        && let [.., ty_seg, _] = segs.as_slice()
+        && matches!(ty_seg.as_str(), "CStr" | "CString")
     {
         return true;
     }
@@ -2044,54 +2122,98 @@ fn looks_like_cstr_receiver(recv: &SyntaxNode, site: &SyntaxNode) -> bool {
     let Some(ident) = extract_binding_ident_str(recv) else {
         return false;
     };
-    let site_start = site.text_range().start();
+    let site_start = usize::from(site.text_range().start());
     for anc in site.ancestors() {
         if anc.kind() == SyntaxKind::STMT_LIST {
-            let mut found = None;
-            for stmt in anc.children() {
-                if stmt.text_range().start() >= site_start {
-                    break;
-                }
-                if let Some(ls) = ast::LetStmt::cast(stmt)
-                    && ls
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                {
-                    found = Some(ls);
-                }
-            }
-            if let Some(ls) = found {
+            if let Some(ls) = find_last_let_binding(&anc, &ident, site_start) {
                 return ls.ty().is_some_and(|ty| type_is_cstr(&ty))
                     || ls
                         .initializer()
                         .is_some_and(|init| expr_produces_cstr(init.syntax()));
             }
         } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
-            if let Some(pl) = cl.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        return param.ty().is_some_and(|ty| type_is_cstr(&ty));
-                    }
-                }
+            if let Some(param) = cl
+                .param_list()
+                .and_then(|pl| find_param_binding(&pl, &ident))
+            {
+                return param.ty().is_some_and(|ty| type_is_cstr(&ty));
             }
         } else if let Some(fn_node) = ast::Fn::cast(anc) {
-            if let Some(pl) = fn_node.param_list() {
-                for param in pl.params() {
-                    if param
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        return param.ty().is_some_and(|ty| type_is_cstr(&ty));
-                    }
-                }
+            if let Some(param) = fn_node
+                .param_list()
+                .and_then(|pl| find_param_binding(&pl, &ident))
+            {
+                return param.ty().is_some_and(|ty| type_is_cstr(&ty));
             }
             break;
         }
     }
     false
+}
+
+fn check_os_str_display_arg(
+    n: &SyntaxNode,
+    interior: &str,
+    interior_start: usize,
+    val_range: std::ops::Range<usize>,
+    is_display_only: bool,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let val_s = val_range.start;
+    let Some(val_src) = interior.get(val_range).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if !val_src.contains("to_string_lossy") {
+        return;
+    }
+    let Ok(val_node) = parse_snippet(val_src, FragmentEntryPoint::Expr, ctx.edition()) else {
+        return;
+    };
+    let peeled = ast_utils::peel_parens(&val_node);
+    if ast::MethodCallExpr::cast(peeled.clone())
+        .and_then(|mc_expr| mc_expr.generic_arg_list())
+        .is_some()
+    {
+        return;
+    }
+    let Some((recv, m, m_args)) = ast_utils::match_method_call(&peeled) else {
+        return;
+    };
+    if strip_raw_ident(m.text()) != "to_string_lossy" || !m_args.is_empty() {
+        return;
+    }
+    if !is_display_only {
+        ctx.reject(
+            n,
+            "`OsStr::display()` formats non-Display specifiers (such as `{:?}`) differently from `to_string_lossy()`",
+        );
+        return;
+    }
+    if looks_like_cstr_receiver(&recv, n) {
+        ctx.reject(n, "`CStr` / `CString` does not have a `.display()` method");
+        return;
+    }
+    let Some(span_start) = interior_start
+        .checked_add(val_s)
+        .and_then(|o| o.checked_add(usize::from(peeled.text_range().start())))
+    else {
+        return;
+    };
+    let Some(span_end) = interior_start
+        .checked_add(val_s)
+        .and_then(|o| o.checked_add(usize::from(peeled.text_range().end())))
+    else {
+        return;
+    };
+    if ctx.tree_text.get(span_start..span_end) != Some(peeled.text().to_string().as_str()) {
+        return;
+    }
+    let (Ok(start_u32), Ok(end_u32)) = (u32::try_from(span_start), u32::try_from(span_end)) else {
+        return;
+    };
+    let repl = format!("{}.display()", sugg::recv(&recv));
+    ctx.emit(TextRange::new(start_u32.into(), end_u32.into()), Some(repl))
+        .verified_by(VerifiedBy::Build);
 }
 
 fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -2106,18 +2228,26 @@ fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let Some(tt) = mc.token_tree() else { return };
-    let tt_start = usize::from(tt.syntax().text_range().start());
-    let tt_raw = tt.syntax().text().to_string();
-    if tt_raw.len() < 2 {
+    let Some(inner_range) = token_tree_inner_range(tt.syntax()) else {
         return;
-    }
-    let interior = &tt_raw[1..tt_raw.len() - 1];
+    };
+    let interior_start = inner_range.start;
+    let Some(interior) = ctx.tree_text.get(inner_range) else {
+        return;
+    };
     let arg_spans = ast_utils::split_top_level_comma_spans(interior, ctx.edition());
-    if arg_spans.len() <= fmt_idx + 1 {
+    let Some(&(fmt_s, fmt_e)) = arg_spans.get(fmt_idx) else {
         return;
-    }
-    let (fmt_s, fmt_e) = arg_spans[fmt_idx];
-    let fmt_src = interior[fmt_s..fmt_e].trim();
+    };
+    let Some(value_arg_spans) = arg_spans
+        .get(fmt_idx.saturating_add(1)..)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let Some(fmt_src) = interior.get(fmt_s..fmt_e).map(str::trim) else {
+        return;
+    };
     let Ok(fmt_node) = parse_snippet(fmt_src, FragmentEntryPoint::Expr, ctx.edition()) else {
         return;
     };
@@ -2125,16 +2255,14 @@ fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
 
-    let value_arg_spans = &arg_spans[fmt_idx + 1..];
-    let mut parsed_args: Vec<(Option<String>, usize, usize)> =
-        Vec::with_capacity(value_arg_spans.len());
-    for &(s, e) in value_arg_spans {
-        parsed_args.push(split_named_fmt_arg(interior, s, e, ctx.edition()));
-    }
+    let parsed_args: Vec<(Option<String>, usize, usize)> = value_arg_spans
+        .iter()
+        .map(|&(s, e)| split_named_fmt_arg(interior, s, e, ctx.edition()))
+        .collect();
     let named_map: Vec<(&str, usize)> = parsed_args
         .iter()
         .enumerate()
-        .filter_map(|(i, (name, _, _))| name.as_deref().map(|n| (n, i)))
+        .filter_map(|(i, (name, _, _))| name.as_deref().map(|nm| (nm, i)))
         .collect();
     let Some(display_only_flags) =
         parse_display_only_arg_flags(&fmt_str, parsed_args.len(), &named_map)
@@ -2143,50 +2271,177 @@ fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     };
 
     for (i, &(_, val_s, val_e)) in parsed_args.iter().enumerate() {
-        if val_s >= val_e {
-            continue;
+        let is_display_only = display_only_flags.get(i).copied().unwrap_or(false);
+        check_os_str_display_arg(
+            n,
+            interior,
+            interior_start,
+            val_s..val_e,
+            is_display_only,
+            ctx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CatalogBundle;
+    use crate::context::FileContext;
+    use crate::engine::scan_file_default;
+    use crate::inventory::RustMinorVersion;
+    use crate::rule::Applicability;
+
+    #[test]
+    fn rules_declare_declarative_dispatch_hints() {
+        for spec in RULES {
+            if spec.root_kinds.contains(&SyntaxKind::METHOD_CALL_EXPR) {
+                assert!(
+                    !spec.dispatch.methods.is_empty(),
+                    "`{}` must declare `dispatch.methods`",
+                    spec.id
+                );
+            }
         }
-        let val_src = &interior[val_s..val_e];
-        if !val_src.contains("to_string_lossy") {
-            continue;
-        }
-        let Ok(val_node) = parse_snippet(val_src, FragmentEntryPoint::Expr, ctx.edition()) else {
-            continue;
-        };
-        let peeled = ast_utils::peel_parens(&val_node);
-        if ast::MethodCallExpr::cast(peeled.clone())
-            .and_then(|mc_expr| mc_expr.generic_arg_list())
-            .is_some()
-        {
-            continue;
-        }
-        let Some((recv, m, m_args)) = ast_utils::match_method_call(&peeled) else {
-            continue;
-        };
-        if strip_raw_ident(m.text()) != "to_string_lossy" || !m_args.is_empty() {
-            continue;
-        }
-        if !display_only_flags[i] {
-            ctx.reject(
-                n,
-                "`OsStr::display()` formats non-Display specifiers (such as `{:?}`) differently from `to_string_lossy()`",
+        assert_eq!(
+            TRIM_AFFIX.dispatch.kind_mask_for(SyntaxKind::IF_EXPR),
+            green_masks::IF_TRIM_AFFIX
+        );
+        assert_eq!(
+            STRIP_CIRCUMFIX.dispatch.kind_mask_for(SyntaxKind::BIN_EXPR),
+            green_masks::BIN_STRIP_CIRCUMFIX
+        );
+        assert_eq!(
+            C_STR_LITERALS
+                .dispatch
+                .kind_mask_for(SyntaxKind::BLOCK_EXPR),
+            1
+        );
+        assert_eq!(
+            C_STR_LITERALS.dispatch.deps,
+            DepGate::PerKind(&[(SyntaxKind::MACRO_CALL, &["cstr"])])
+        );
+    }
+
+    #[test]
+    fn malformed_multibyte_utf8_macro_token_trees_do_not_panic() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+            "cstr".to_string(),
+        ])));
+        let cases = [
+            "fn f(os: &std::ffi::OsStr) { let _ = os.to_string_lossy(); let _ = format!(\"€",
+            "use cstr::cstr;\nfn f() { let _ = cstr!(\"€",
+        ];
+        for src in cases {
+            let parsed = crate::syntax_adapter::parse_source_file(src, RustEdition::Edition2024);
+            let has_non_boundary_tt = parsed.root.descendants().any(|n| {
+                ast::MacroCall::cast(n)
+                    .and_then(|mc| mc.token_tree())
+                    .is_some_and(|tt| {
+                        let raw = tt.syntax().text().to_string();
+                        raw.len() >= 2 && !raw.is_char_boundary(raw.len() - 1)
+                    })
+            });
+            assert!(
+                has_non_boundary_tt,
+                "test input must exercise a non-char-boundary TOKEN_TREE end: {src:?}"
             );
-            continue;
+            let out = scan_file_default(src, &fc, &cat.ast_rules);
+            assert!(
+                !out.findings
+                    .iter()
+                    .any(|f| matches!(f.rule_id.as_str(), "os-str-display" | "c-str-literals")),
+                "malformed unclosed UTF-8 token tree must fail closed without panicking: {:?}",
+                out.findings
+            );
         }
-        if looks_like_cstr_receiver(&recv, n) {
-            ctx.reject(n, "`CStr` / `CString` does not have a `.display()` method");
-            continue;
+    }
+
+    #[test]
+    fn split_named_fmt_arg_handles_invalid_and_multibyte_bounds_without_panicking() {
+        let src = "€ = x";
+        assert_eq!(
+            split_named_fmt_arg(src, 1, 4, RustEdition::Edition2024),
+            (None, 1, 1)
+        );
+        assert_eq!(
+            split_named_fmt_arg(src, 10, 20, RustEdition::Edition2024),
+            (None, 10, 10)
+        );
+        assert_eq!(
+            split_named_fmt_arg(
+                "val = os.to_string_lossy()",
+                0,
+                26,
+                RustEdition::Edition2024
+            ),
+            (Some("val".to_string()), 6, 26)
+        );
+    }
+
+    #[test]
+    fn extract_c_str_literal_body_and_nul_scanner_edge_cases() {
+        assert_eq!(extract_c_str_literal_body(r#"b"hello\0""#), Some("hello"));
+        assert_eq!(extract_c_str_literal_body(r#"b"hello\x00""#), Some("hello"));
+        assert_eq!(extract_c_str_literal_body(r#"b"hello\\0""#), None);
+        assert_eq!(extract_c_str_literal_body(r#"b"a\0b\0""#), None);
+        assert_eq!(extract_c_str_literal_body(r#"b"a\x0""#), None);
+        assert_eq!(extract_c_str_literal_body("b\"a\0\""), None);
+        assert!(byte_literal_body_has_no_nul(r#"plain\x41\\0"#));
+        assert!(!byte_literal_body_has_no_nul(r#"bad\x00"#));
+    }
+
+    #[test]
+    fn c_str_literals_collective_unused_import_downgrades_across_multiple_sites() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        let all_removed = r#"
+use core::ffi::CStr;
+pub fn both() -> (&'static core::ffi::CStr, &'static core::ffi::CStr) {
+    (
+        CStr::from_bytes_with_nul(b"a\0").unwrap(),
+        CStr::from_bytes_with_nul(b"b\0").unwrap(),
+    )
+}
+"#;
+        let out_all = scan_file_default(all_removed, &fc, &cat.ast_rules);
+        let hits_all: Vec<_> = out_all
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "c-str-literals")
+            .collect();
+        assert_eq!(hits_all.len(), 2);
+        for hit in hits_all {
+            assert_eq!(hit.applicability, Some(Applicability::MaybeIncorrect));
+            assert_eq!(hit.verified_by, Some(VerifiedBy::Build));
+            assert!(
+                hit.check_condition
+                    .as_deref()
+                    .is_some_and(|c| c.contains("imported `CStr` unused")),
+                "expected collective unused import note: {hit:?}"
+            );
         }
-        let span_start = tt_start + 1 + val_s + usize::from(peeled.text_range().start());
-        let span_end = tt_start + 1 + val_s + usize::from(peeled.text_range().end());
-        if ctx.tree_text.get(span_start..span_end) != Some(peeled.text().to_string().as_str()) {
-            continue;
-        }
-        let repl = format!("{}.display()", sugg::recv(&recv));
-        ctx.emit(
-            TextRange::new((span_start as u32).into(), (span_end as u32).into()),
-            Some(repl),
-        )
-        .verified_by(VerifiedBy::Build);
+
+        let import_kept = r#"
+use core::ffi::CStr;
+pub fn kept() -> &'static CStr {
+    CStr::from_bytes_with_nul(b"a\0").unwrap()
+}
+"#;
+        let out_kept = scan_file_default(import_kept, &fc, &cat.ast_rules);
+        let hit_kept = out_kept
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "c-str-literals")
+            .expect("expected c-str-literals finding");
+        assert_eq!(
+            hit_kept.applicability,
+            Some(Applicability::MachineApplicable)
+        );
     }
 }

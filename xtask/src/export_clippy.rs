@@ -2,8 +2,10 @@
 //! (`cargo xtask export-clippy-candidates [--out <PATH>]`).
 
 use crate::check_catalog::load_disk_rule_metas;
-use cargo_modernize_core::rule::{ClippyRelation, InventoryIndex, RuleClass, RuleMeta};
-use cargo_modernize_core::triage::{TriageFile, TriageOutcome};
+use crate::cli_args::ArgCursor;
+use cargo_modernize_core::{
+    ClippyRelation, InventoryIndex, RuleClass, RuleMeta, TriageFile, TriageOutcome,
+};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,10 +15,9 @@ pub(crate) fn cmd_export_clippy_candidates(
     workspace_root: &Path,
 ) -> Result<(), String> {
     let mut out_path: Option<PathBuf> = None;
-
-    let mut i = 0;
-    while i < raw_args.len() {
-        match raw_args[i].as_str() {
+    let mut args = ArgCursor::new(raw_args);
+    while let Some(arg) = args.next_arg() {
+        match arg {
             "-h" | "--help" => {
                 println!(
                     "\
@@ -31,11 +32,7 @@ OPTIONS:
                 return Ok(());
             }
             "--out" => {
-                i += 1;
-                let p = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--out requires a <PATH>".to_string())?;
-                out_path = Some(PathBuf::from(p));
+                out_path = Some(args.next_path("--out")?);
             }
             other => {
                 return Err(format!(
@@ -43,12 +40,13 @@ OPTIONS:
                 ));
             }
         }
-        i += 1;
     }
 
     let catalog_dir = workspace_root.join("catalog");
-    let inventory = InventoryIndex::from_dir(&catalog_dir.join("inventory"))?;
-    let triage = TriageFile::load_from_path(&catalog_dir.join("triage.toml"))?;
+    let inventory =
+        InventoryIndex::from_dir(&catalog_dir.join("inventory")).map_err(|e| e.to_string())?;
+    let triage =
+        TriageFile::load_from_path(&catalog_dir.join("triage.toml")).map_err(|e| e.to_string())?;
 
     let mut c4_entries: Vec<RuleMeta> =
         load_disk_rule_metas(&catalog_dir.join("entries"), &inventory)?
@@ -66,7 +64,7 @@ OPTIONS:
     let covered_by_clippy: Vec<&RuleMeta> = c4_entries.iter().filter(is_covered).collect();
 
     let needs_types_triage_count = triage
-        .entries
+        .entries()
         .iter()
         .filter(|t| t.outcome == TriageOutcome::NeedsTypes)
         .count();
@@ -112,8 +110,11 @@ OPTIONS:
     }
 
     if let Some(path) = out_path {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
         fs::write(&path, &md).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         eprintln!(

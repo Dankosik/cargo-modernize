@@ -1,18 +1,19 @@
-//! Workspace scan coordinator, silent `catch_unwind` panic hook, single-file `why` attachment,
+//! Workspace scan coordinator, single-file `why` attachment,
 //! and unified `WorkspaceFinding` / `WorkspaceScanReport` output types.
 
 mod discovery;
+mod fs_walk;
+mod lexer;
 mod mod_tree;
 mod runner;
+mod target_env;
 
 use self::discovery::{
-    PlanScope, find_owning_any_package, make_manifest_task, make_text_task, plan_workspace_files,
-    to_ws_rel_unix,
+    PathFilter, PlanScope, make_manifest_task, make_text_task, plan_workspace_files,
 };
+use self::fs_walk::{find_owning_any_package, to_ws_rel_unix};
 use self::mod_tree::get_or_parse_discovery_file;
-pub(crate) use self::runner::{
-    BoundedRead, has_generated_marker_in_first_30_lines, read_bounded_utf8,
-};
+pub(crate) use self::runner::has_generated_marker_in_first_30_lines;
 use self::runner::{
     LazyWorkerPool, RustTaskResult, ScanAccumulator, TextTaskResult, build_scope_cache,
     run_manifest_file_scan, run_parallel_rust_scans, run_parallel_text_scans,
@@ -21,9 +22,11 @@ use crate::catalog::{CatalogBundle, CatalogRuleRef};
 use crate::config::EffectiveConfig;
 use crate::context::{FileContext, SemverPosition, TargetKind};
 use crate::engine::FindingOrigin;
+use crate::error::ModernizeError;
 use crate::filters::FileInlineKeeps;
 use crate::fingerprint::FingerprintV1;
 use crate::inventory::RustMinorVersion;
+use crate::path_util::CanonicalRoot;
 use crate::rule::{
     Applicability, BehaviorSpec, ClippyLintSpec, Confidence, RuleDefault, RuleStatus, SemverImpact,
     VerifiedBy,
@@ -32,76 +35,12 @@ use crate::scope_cache::WorkspaceScopeCache;
 use crate::syntax_adapter::{LineCol, RustEdition};
 use crate::workspace::{PackageModel, VersionBasis, WorkspaceModel};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
-pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
-
-// ============================================================================
-// Silent `catch_unwind` panic hook (opt-in from CLI binary only)
-// ============================================================================
-
-thread_local! {
-    static SILENT_PANIC_GUARD: Cell<bool> = const { Cell::new(false) };
-}
-
-static INSTALL_PANIC_HOOK: Once = Once::new();
-
-struct SilentPanicScope;
-
-impl SilentPanicScope {
-    fn enter() -> Self {
-        SILENT_PANIC_GUARD.with(|c| c.set(true));
-        Self
-    }
-}
-
-impl Drop for SilentPanicScope {
-    fn drop(&mut self) {
-        SILENT_PANIC_GUARD.with(|c| c.set(false));
-    }
-}
-
-/// Installs a panic-hook wrapper that suppresses default `stderr` output while a scan worker's
-/// `catch_unwind` scope is active. Must only be called by the CLI binary (`crates/cargo-modernize/src/main.rs`),
-/// never implicitly inside library calls.
-pub fn install_cli_silent_panic_hook() {
-    INSTALL_PANIC_HOOK.call_once(|| {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let suppress = SILENT_PANIC_GUARD.with(Cell::get);
-            if !suppress {
-                prev(info);
-            }
-        }));
-    });
-}
-
-pub(super) fn run_with_silent_catch_unwind<F, R>(f: F) -> Result<R, String>
-where
-    F: FnOnce() -> R,
-{
-    let _guard = SilentPanicScope::enter();
-    let res = catch_unwind(AssertUnwindSafe(f));
-    res.map_err(|payload| {
-        if let Some(s) = payload.downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = payload.downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "unexpected panic".to_string()
-        }
-    })
-}
-
-// ============================================================================
-// Public ScanScope & Unified WorkspaceFinding types
-// ============================================================================
 
 /// Scope of packages and paths to scan.
 #[derive(Debug, Clone, Default)]
@@ -115,8 +54,32 @@ pub struct ScanScope {
 }
 
 impl ScanScope {
+    /// Creates an unrestricted scan scope covering the whole workspace.
+    #[must_use]
+    pub fn all() -> Self {
+        Self::default()
+    }
+
+    /// Creates a restricted scan scope limited to `packages` and an exhaustive allowlist of `paths`.
+    #[must_use]
+    pub fn only(packages: BTreeSet<String>, paths: Vec<PathBuf>) -> Self {
+        Self {
+            packages,
+            paths,
+            paths_are_exhaustive: true,
+        }
+    }
+
+    pub(crate) fn path_filter(&self) -> PathFilter<'_> {
+        if self.paths_are_exhaustive || !self.paths.is_empty() {
+            PathFilter::Only(&self.paths)
+        } else {
+            PathFilter::All
+        }
+    }
+
     pub(crate) fn is_narrowed(&self) -> bool {
-        self.paths_are_exhaustive || !self.packages.is_empty() || !self.paths.is_empty()
+        !matches!(self.path_filter(), PathFilter::All) || !self.packages.is_empty()
     }
 }
 
@@ -257,38 +220,46 @@ pub struct WorkspaceScanReport {
     pub file_manifests: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
-// ============================================================================
-// Workspace Scanner Entry Point
-// ============================================================================
-
 pub fn scan_workspace(
     ws: &WorkspaceModel,
     catalog: &CatalogBundle,
     config: &EffectiveConfig,
     scope: &ScanScope,
-) -> Result<WorkspaceScanReport, crate::error::ModernizeError> {
+) -> Result<WorkspaceScanReport, ModernizeError> {
+    let canon_ws_root = CanonicalRoot::try_new(&ws.workspace_root).map_err(|err| {
+        ModernizeError::path_containment("failed to canonicalize workspace root", err)
+    })?;
+
     let mut warnings = ws.warnings.clone();
     validate_config_rule_ids(catalog, config, &ws.workspace_root, &mut warnings);
     let mut stats = WorkspaceScanStats::default();
-    if scope.packages.is_empty() && !scope.paths_are_exhaustive && scope.paths.is_empty() {
+    if !scope.is_narrowed() {
         stats.excluded_subworkspaces = ws.excluded_subworkspaces.clone();
     }
 
-    // 1. Canonicalize explicit scope paths relative to CWD / workspace_root.
-    let explicit_paths: Vec<PathBuf> = scope
-        .paths
-        .iter()
-        .map(|p| {
-            let abs = if p.is_absolute() {
-                p.clone()
-            } else {
-                ws.workspace_root.join(p)
-            };
-            abs.canonicalize().unwrap_or(abs)
-        })
-        .collect();
+    let raw_filter = scope.path_filter();
+    let explicit_paths: Vec<PathBuf> = match raw_filter {
+        PathFilter::All => Vec::new(),
+        PathFilter::Only(paths) => {
+            let mut resolved = Vec::with_capacity(paths.len());
+            for p in paths {
+                let contained = canon_ws_root.contain(p).map_err(|err| {
+                    ModernizeError::path_containment(
+                        format!("refusing to scan scope path `{}`", p.display()),
+                        err,
+                    )
+                })?;
+                resolved.push(contained.into_path_buf());
+            }
+            resolved
+        }
+    };
+    let path_filter = match raw_filter {
+        PathFilter::All => PathFilter::All,
+        PathFilter::Only(_) => PathFilter::Only(&explicit_paths),
+    };
+    let is_restricted = matches!(path_filter, PathFilter::Only(_));
 
-    // 2. Prefix-filter packages before reading any `.rs` files.
     let active_packages: Vec<&PackageModel> = ws
         .packages
         .iter()
@@ -296,7 +267,7 @@ pub fn scan_workspace(
             if !scope.packages.is_empty() && !scope.packages.contains(&pkg.name) {
                 return false;
             }
-            if scope.paths_are_exhaustive || !explicit_paths.is_empty() {
+            if is_restricted {
                 return explicit_paths.iter().any(|ep| {
                     ep.starts_with(&pkg.pkg_dir)
                         || pkg.pkg_dir.starts_with(ep)
@@ -310,7 +281,6 @@ pub fn scan_workspace(
         })
         .collect();
 
-    // Build `basis:` groups and check catalog ceiling (`covers[1]`).
     let basis_groups = build_basis_groups(&active_packages, ws, scope);
     let max_cov = catalog.max_covered();
     let min_cov = catalog.min_covered();
@@ -324,8 +294,7 @@ pub fn scan_workspace(
         }
     }
 
-    // Fast-path exit when `--diff` is empty (0 changed files), avoiding module discovery & worker pool.
-    if scope.paths_are_exhaustive && explicit_paths.is_empty() {
+    if is_restricted && explicit_paths.is_empty() {
         return Ok(WorkspaceScanReport {
             covers: [min_cov, max_cov],
             basis_groups,
@@ -338,18 +307,14 @@ pub fn scan_workspace(
         });
     }
 
-    // Lazily initialize a shared 16 MiB-stack worker pool only when a discovery wave has enough work;
-    // small crates and restricted scans cap their thread count to actual file count.
-    let is_restricted = scope.paths_are_exhaustive || !explicit_paths.is_empty();
     let mut shared_pool = LazyWorkerPool::new();
 
-    // 3. Plan Rust module files, manifests, and text files!
     let plan = plan_workspace_files(
         ws,
+        &canon_ws_root,
         PlanScope {
             active_packages: &active_packages,
-            explicit_paths: &explicit_paths,
-            paths_are_exhaustive: scope.paths_are_exhaustive,
+            path_filter,
         },
         config,
         &catalog.text_rules,
@@ -358,22 +323,21 @@ pub fn scan_workspace(
     );
     warnings.extend(plan.warnings);
 
-    // 4. Construct thread-safe `WorkspaceScopeCache` (`OnceLock<Option<Arc<ModuleScopeSummary>>>`),
-    // pre-seeded with crate-root & parent module scopes built during discovery.
     let scope_cache = build_scope_cache(
         &plan.all_known_mod_files,
         &plan.precomputed_scopes,
         plan.parent_attachments,
     );
 
-    // 5. Execute AST + in-worker `.rs` text-rule scans across `plan.rust_files` on the 16 MiB `rayon` pool.
+    let pool_work_hint = plan.rust_files.len().max(plan.text_files.len());
     let ast_outcomes = run_parallel_rust_scans(
         plan.rust_files,
         &catalog.ast_rules,
         &catalog.text_rules,
         config,
         &scope_cache,
-        shared_pool.as_ref(),
+        &mut shared_pool,
+        pool_work_hint,
     )?;
 
     let mut acc = ScanAccumulator {
@@ -392,6 +356,9 @@ pub fn scan_workspace(
             }
             RustTaskResult::SkippedNonUtf8 => {
                 acc.stats.skipped_non_utf8_files += 1;
+            }
+            RustTaskResult::ReadFailed { rel_path, reason } => {
+                warnings.push(format!("skipped `{rel_path}`: {reason}"));
             }
             RustTaskResult::SkippedGenerated => {
                 acc.stats.skipped_generated_files += 1;
@@ -441,7 +408,13 @@ pub fn scan_workspace(
         }
     }
 
-    // 6. Execute structural `Cargo.toml` rules (`catalog/manifest-rules.toml`).
+    for (lints, files) in crate_root_unconditional_lints.values_mut() {
+        lints.sort();
+        lints.dedup();
+        files.sort();
+        files.dedup();
+    }
+
     for mf_task in &plan.manifest_files {
         run_manifest_file_scan(
             mf_task,
@@ -450,16 +423,16 @@ pub fn scan_workspace(
             config,
             &crate_root_unconditional_lints,
             &mut acc,
+            &mut warnings,
         );
     }
 
-    // 7. Execute non-Rust text rules (`catalog/text-rules.toml`) in parallel on the shared worker pool.
     if !catalog.text_rules.is_empty() && !plan.text_files.is_empty() {
         let text_outcomes = run_parallel_text_scans(
             &plan.text_files,
             &catalog.text_rules,
             config,
-            shared_pool.as_ref(),
+            &mut shared_pool,
         )?;
         for outcome in text_outcomes {
             match outcome {
@@ -470,8 +443,16 @@ pub fn scan_workspace(
                 TextTaskResult::SkippedNonUtf8 => {
                     acc.stats.skipped_non_utf8_files += 1;
                 }
+                TextTaskResult::ReadFailed { rel_path, reason } => {
+                    warnings.push(format!("skipped `{rel_path}`: {reason}"));
+                }
                 TextTaskResult::SkippedGenerated => {
                     acc.stats.skipped_generated_files += 1;
+                }
+                TextTaskResult::Panicked { rel_path, reason } => {
+                    acc.stats
+                        .panicked_locations
+                        .push(format!("{rel_path} ({reason})"));
                 }
                 TextTaskResult::Scanned(done) => {
                     acc.stats.text_files_scanned += 1;
@@ -487,7 +468,6 @@ pub fn scan_workspace(
         }
     }
 
-    // Sort deterministically by `(rel_path, byte_range.start, byte_range.end, rule_id)`.
     acc.findings.sort_by(|a, b| {
         a.rel_path
             .cmp(&b.rel_path)
@@ -551,6 +531,15 @@ pub(crate) fn attach_single_file_in_workspace(
     canon_file: &Path,
 ) -> SingleFileAttachment {
     let rel_path = to_ws_rel_unix(&ws.workspace_root, canon_file);
+    let Ok(canon_ws_root) = CanonicalRoot::try_new(&ws.workspace_root) else {
+        return SingleFileAttachment::RustOutsideModuleTree { rel_path };
+    };
+    let Ok(contained_file) = canon_ws_root.contain(canon_file) else {
+        return SingleFileAttachment::RustOutsideModuleTree { rel_path };
+    };
+    let canon_file = contained_file.as_path();
+    let rel_path = to_ws_rel_unix(&ws.workspace_root, canon_file);
+
     let active_packages: Vec<&PackageModel> = ws
         .packages
         .iter()
@@ -578,14 +567,16 @@ pub(crate) fn attach_single_file_in_workspace(
                 if matches!(
                     t.kind,
                     TargetKind::Lib | TargetKind::ProcMacro | TargetKind::Bin
-                ) && t.src_path.is_file()
+                ) && let Ok(contained_src) = canon_ws_root.contain(&t.src_path)
+                    && contained_src.as_path().is_file()
                 {
-                    let root_disp = to_ws_rel_unix(&ws.workspace_root, &t.src_path);
+                    let root_disp = to_ws_rel_unix(&ws.workspace_root, contained_src.as_path());
                     if let Some(disc) = get_or_parse_discovery_file(
-                        &t.src_path,
+                        contained_src.as_path(),
                         &root_disp,
                         t.edition,
                         true,
+                        &canon_ws_root,
                         &mut dummy_cache,
                         &mut dummy_stats,
                     ) {
@@ -599,6 +590,10 @@ pub(crate) fn attach_single_file_in_workspace(
                 }
             }
         }
+        root_lints.sort();
+        root_lints.dedup();
+        root_lint_files.sort();
+        root_lint_files.dedup();
         return SingleFileAttachment::Manifest {
             is_workspace_root: mf.is_workspace_root,
             is_workspace_member: mf.is_workspace_member,
@@ -614,17 +609,16 @@ pub(crate) fn attach_single_file_in_workspace(
 
     if canon_file.extension().and_then(|s| s.to_str()) == Some("rs") {
         let mut stats = WorkspaceScanStats::default();
-        // Bypass `.cargo-modernize.toml` `exclude` when attaching for `why` so we can still explain excluded files!
         let mut unexcluded = config.clone();
         unexcluded.workspace_layer = None;
         unexcluded.package_layers.clear();
         let explicit = vec![canon_file.to_path_buf()];
         let plan = plan_workspace_files(
             ws,
+            &canon_ws_root,
             PlanScope {
                 active_packages: &active_packages,
-                explicit_paths: &explicit,
-                paths_are_exhaustive: true,
+                path_filter: PathFilter::Only(&explicit),
             },
             &unexcluded,
             &[],
@@ -770,5 +764,63 @@ fn validate_config_rule_ids(
         for id in &layer.disable {
             check(id, &src, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::DiscoveryOptions;
+    use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_workspace_rejects_escaping_scope_path_before_scanning() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws_dir = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir ws/src");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"scope-test\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\n",
+        )
+        .expect("write Cargo.toml");
+        fs::write(ws_dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("write lib.rs");
+        let secret = outside.join("secret.rs");
+        fs::write(&secret, "pub fn secret() {}\n").expect("write secret");
+        let link = ws_dir.join("src/escape.rs");
+        symlink(&secret, &link).expect("symlink escape");
+
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover ws");
+        let catalog = CatalogBundle::builtin().expect("builtin catalog");
+        let config = EffectiveConfig {
+            workspace_layer: None,
+            package_layers: BTreeMap::new(),
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: false,
+        };
+
+        let err = scan_workspace(
+            &ws,
+            catalog,
+            &config,
+            &ScanScope::only(BTreeSet::new(), vec![link]),
+        )
+        .expect_err("escaping scope path must fail closed");
+        assert!(
+            matches!(err, ModernizeError::PathContainment { .. }),
+            "expected PathContainment error, got: {err:?}"
+        );
     }
 }

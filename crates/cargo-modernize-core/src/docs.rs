@@ -1,10 +1,10 @@
 //! Fenced Rust doc-example extractor with `CRLF` safety, `compile_fail` exclusion,
 //! `edition20XX` fence overrides, and exact hidden-line (`# `) disk byte mapping.
 
-use crate::rules::CompiledIdentTable;
+use crate::ident_table::CompiledIdentTable;
 use crate::syntax_adapter::{
-    GreenTokenSummaryData, RustEdition, SyntaxNode, TextRange,
-    for_each_fenced_doc_group_green_in_spans, lex_token_summary, parse_source_file_lazy,
+    GreenTokenSummaryData, LexedSource, MAX_AST_DEPTH, RustEdition, SyntaxNode, TextRange,
+    for_each_fenced_doc_group_green_in_spans, parse_source_file_lazy,
 };
 use std::borrow::Cow;
 use std::ops::Range;
@@ -45,6 +45,12 @@ pub(crate) struct DocScanStats {
     pub doc_blocks_skipped_compile_fail: usize,
 }
 
+#[derive(Clone, Copy)]
+struct MappedDocOffset {
+    example_offset: usize,
+    line_idx: usize,
+}
+
 impl ExtractedDocBlock {
     /// Maps a `TextRange` inside `self.root` (`0..self.parse_src.len()`) back to exact bytes in the
     /// outer file `body` (0-based after BOM strip), and reports whether the span crosses both visible
@@ -55,17 +61,16 @@ impl ExtractedDocBlock {
         if raw_end < raw_start {
             return None;
         }
-        let (ex_start, start_line_idx) = self.line_idx_for_tree_offset(raw_start, false)?;
-        let (ex_end, end_line_idx) = self.line_idx_for_tree_offset(raw_end, true)?;
-        if ex_end > self.assembled_code_len || start_line_idx > end_line_idx {
+        let start = self.line_idx_for_tree_offset(raw_start, false)?;
+        let end = self.line_idx_for_tree_offset(raw_end, true)?;
+        if end.example_offset > self.assembled_code_len || start.line_idx > end.line_idx {
             return None;
         }
 
         let mut saw_hidden = false;
         let mut saw_visible = false;
-        for line in &self.lines[start_line_idx..=end_line_idx] {
+        for line in &self.lines[start.line_idx..=end.line_idx] {
             if line.unescaped_double_hash {
-                // `##` unescaping alters intra-line byte alignment by 1 byte; skip safely.
                 return None;
             }
             if line.is_hidden {
@@ -76,10 +81,12 @@ impl ExtractedDocBlock {
         }
         let crosses_hidden_line = saw_hidden && saw_visible;
 
-        let s_line = &self.lines[start_line_idx];
-        let e_line = &self.lines[end_line_idx];
-        let start_col_bytes = ex_start.checked_sub(s_line.example_range.start)?;
-        let end_col_bytes = ex_end.checked_sub(e_line.example_range.start)?;
+        let s_line = &self.lines[start.line_idx];
+        let e_line = &self.lines[end.line_idx];
+        let start_col_bytes = start
+            .example_offset
+            .checked_sub(s_line.example_range.start)?;
+        let end_col_bytes = end.example_offset.checked_sub(e_line.example_range.start)?;
         let body_start = s_line.body_code_range.start + start_col_bytes;
         let body_end = e_line.body_code_range.start + end_col_bytes;
 
@@ -101,9 +108,8 @@ impl ExtractedDocBlock {
         body: &'a str,
         tree_range: TextRange,
     ) -> Option<&'a str> {
-        let (_ex_start, start_line_idx) =
-            self.line_idx_for_tree_offset(usize::from(tree_range.start()), false)?;
-        let s_line = &self.lines[start_line_idx];
+        let start = self.line_idx_for_tree_offset(usize::from(tree_range.start()), false)?;
+        let s_line = &self.lines[start.line_idx];
         let code_start = s_line.body_code_range.start;
         let before = body.get(..code_start)?;
         let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
@@ -114,13 +120,20 @@ impl ExtractedDocBlock {
         Some(prefix)
     }
 
-    fn line_idx_for_tree_offset(&self, tree_offset: usize, is_end: bool) -> Option<(usize, usize)> {
+    fn line_idx_for_tree_offset(
+        &self,
+        tree_offset: usize,
+        is_end: bool,
+    ) -> Option<MappedDocOffset> {
         if tree_offset < self.wrapper_prefix_len || self.lines.is_empty() {
             return None;
         }
-        let ex_offset = tree_offset - self.wrapper_prefix_len;
-        let line_idx = self.find_line_for_offset(ex_offset, is_end)?;
-        Some((ex_offset, line_idx))
+        let example_offset = tree_offset - self.wrapper_prefix_len;
+        let line_idx = self.find_line_for_offset(example_offset, is_end)?;
+        Some(MappedDocOffset {
+            example_offset,
+            line_idx,
+        })
     }
 
     fn find_line_for_offset(&self, ex_offset: usize, is_end: bool) -> Option<usize> {
@@ -132,12 +145,21 @@ impl ExtractedDocBlock {
         if ex_offset <= line.example_range.end {
             return Some(idx);
         }
-        // If `is_end` lands right after a newline boundary, clamp to the end of `line`.
         if is_end && ex_offset == line.example_range.end + 1 {
             return Some(idx);
         }
         None
     }
+}
+
+/// Read-only inputs for streaming fenced Rust doc-example blocks from a parsed file.
+#[derive(Clone, Copy)]
+pub(crate) struct DocScanInput<'a> {
+    pub(crate) file_root: &'a SyntaxNode,
+    pub(crate) fenced_spans: &'a [(u32, u32)],
+    pub(crate) target_edition: RustEdition,
+    pub(crate) ident_table: &'a CompiledIdentTable,
+    pub(crate) eager_stats: bool,
 }
 
 /// Extracts and parses all fenced Rust doc-example blocks from `file_root`.
@@ -149,11 +171,13 @@ pub(crate) fn extract_doc_blocks(
 ) -> Vec<ExtractedDocBlock> {
     let mut out = Vec::new();
     for_each_doc_block_lazy(
-        file_root,
-        &[],
-        target_edition,
-        crate::rules::filter_ident_table(),
-        true,
+        DocScanInput {
+            file_root,
+            fenced_spans: &[],
+            target_edition,
+            ident_table: crate::rules::filter_ident_table(),
+            eager_stats: true,
+        },
         stats,
         |_, _| true,
         |_, _| Some(()),
@@ -162,26 +186,21 @@ pub(crate) fn extract_doc_blocks(
     out
 }
 
-/// Streams fenced Rust doc-example blocks from `file_root` using `parse_source_file_lazy`,
-/// avoiding `GreenNode` allocation for failed unwrapped parses and for blocks where `decide`
-/// returns `None`, and (when `!eager_stats`) using `lex_token_summary` + `lex_precheck` to skip
-/// `ra_ap_parser` completely for blocks whose tokens cannot match any rule.
-#[allow(clippy::too_many_arguments)]
+/// Streams fenced Rust doc-example blocks from `input.file_root` using `LexedSource` and
+/// `parse_source_file_lazy`, avoiding `GreenNode` allocation for failed unwrapped parses and for
+/// blocks where `decide` returns `None`, and (when `!input.eager_stats`) using `lex_precheck` to
+/// skip `ra_ap_parser` completely for blocks whose tokens cannot match any rule.
 pub(crate) fn for_each_doc_block_lazy<S>(
-    file_root: &SyntaxNode,
-    fenced_spans: &[(u32, u32)],
-    target_edition: RustEdition,
-    ident_table: &CompiledIdentTable,
-    eager_stats: bool,
+    input: DocScanInput<'_>,
     stats: &mut DocScanStats,
     lex_precheck: impl FnMut(RustEdition, &GreenTokenSummaryData) -> bool,
     decide: impl FnMut(RustEdition, GreenTokenSummaryData) -> Option<S>,
     on_block: impl FnMut(ExtractedDocBlock, S),
 ) {
     let mut emitter = DocBlockEmitter {
-        target_edition,
-        ident_table,
-        eager_stats,
+        target_edition: input.target_edition,
+        ident_table: input.ident_table,
+        eager_stats: input.eager_stats,
         stats,
         lex_precheck,
         decide,
@@ -190,8 +209,9 @@ pub(crate) fn for_each_doc_block_lazy<S>(
     };
     let mut raw_lines: Vec<RawDocLine<'_>> = Vec::new();
     for_each_fenced_doc_group_green_in_spans(
-        file_root,
-        fenced_spans,
+        input.file_root,
+        input.fenced_spans,
+        MAX_AST_DEPTH,
         |materialize_host, tokens| {
             raw_lines.clear();
             raw_lines.reserve(tokens.len());
@@ -213,7 +233,6 @@ struct RawDocLine<'a> {
 }
 
 fn append_token_doc_lines<'a>(tok_start: usize, raw: &'a str, out: &mut Vec<RawDocLine<'a>>) {
-    // Line doc comments: `///...` or `//!...`
     if is_line_doc_comment(raw) {
         const LINE_DOC_MARKER_LEN: usize = 3;
         let after_marker = &raw[LINE_DOC_MARKER_LEN..];
@@ -228,7 +247,6 @@ fn append_token_doc_lines<'a>(tok_start: usize, raw: &'a str, out: &mut Vec<RawD
         return;
     }
 
-    // Block doc comments: `/** ... */` or `/*! ... */`
     if (raw.starts_with("/**") && !raw.starts_with("/***")) || raw.starts_with("/*!") {
         if raw.len() < 5 || !raw.ends_with("*/") {
             return;
@@ -240,7 +258,6 @@ fn append_token_doc_lines<'a>(tok_start: usize, raw: &'a str, out: &mut Vec<RawD
             let seg_len = seg.len();
             let no_cr = seg.strip_suffix('\r').unwrap_or(seg);
             let line_body_pos = inner_base + cursor;
-            // Strip optional leading ` * ` convention on block doc lines if present.
             let trimmed_ws = no_cr.trim_start_matches(' ');
             let ws_len = no_cr.len() - trimmed_ws.len();
             let (stripped, delta) = if let Some(after_star) = trimmed_ws.strip_prefix("* ") {
@@ -302,7 +319,14 @@ fn classify_fence_info(info_raw: &str) -> FenceDisposition {
     FenceDisposition::Rust { fence_edition }
 }
 
-fn parse_fence_delimiter(line: &str) -> Option<(char, usize, &str)> {
+#[derive(Clone, Copy)]
+struct FenceDelimiter<'a> {
+    ch: char,
+    len: usize,
+    info: &'a str,
+}
+
+fn parse_fence_delimiter(line: &str) -> Option<FenceDelimiter<'_>> {
     let trimmed = line.trim_start_matches(' ');
     let indent = line.len() - trimmed.len();
     if indent > 3 {
@@ -317,11 +341,15 @@ fn parse_fence_delimiter(line: &str) -> Option<(char, usize, &str)> {
         return None;
     }
     let rest = &trimmed[count..];
-    // Per CommonMark, info strings on backtick fences cannot contain backticks.
+    // CommonMark 0.31.2 §4.5: backtick fence info strings cannot contain backticks.
     if first == '`' && rest.contains('`') {
         return None;
     }
-    Some((first, count, rest))
+    Some(FenceDelimiter {
+        ch: first,
+        len: count,
+        info: rest,
+    })
 }
 
 fn is_closing_fence(line: &str, fence_char: char, min_len: usize) -> bool {
@@ -352,18 +380,17 @@ where
 {
     fn extract_fenced_blocks(
         &mut self,
-        materialize_host: &mut dyn FnMut() -> SyntaxNode,
+        materialize_host: &mut dyn FnMut() -> Option<SyntaxNode>,
         lines: &[RawDocLine<'_>],
     ) {
         let mut i = 0usize;
         while i < lines.len() {
             let line_str = lines[i].stripped_text;
-            let Some((fence_ch, fence_len, info_str)) = parse_fence_delimiter(line_str) else {
+            let Some(fence) = parse_fence_delimiter(line_str) else {
                 i += 1;
                 continue;
             };
 
-            // Find matching closing fence.
             let content_start_idx = i + 1;
             let close_idx =
                 lines
@@ -371,14 +398,14 @@ where
                     .enumerate()
                     .skip(content_start_idx)
                     .find_map(|(j, line)| {
-                        is_closing_fence(line.stripped_text, fence_ch, fence_len).then_some(j)
+                        is_closing_fence(line.stripped_text, fence.ch, fence.len).then_some(j)
                     });
             let Some(end_idx) = close_idx else {
                 break;
             };
             i = end_idx + 1;
 
-            match classify_fence_info(info_str) {
+            match classify_fence_info(fence.info) {
                 FenceDisposition::NonRust => continue,
                 FenceDisposition::CompileFail => {
                     self.stats.doc_blocks_seen += 1;
@@ -401,7 +428,7 @@ where
 
     fn process_block(
         &mut self,
-        materialize_host: &mut dyn FnMut() -> SyntaxNode,
+        materialize_host: &mut dyn FnMut() -> Option<SyntaxNode>,
         raw_lines: &[RawDocLine<'_>],
         effective_edition: RustEdition,
         fence_edition: Option<RustEdition>,
@@ -418,26 +445,21 @@ where
             if idx > 0 {
                 assembled.push('\n');
             }
-            let (code_slice, delta_in_stripped, is_hidden, unescaped_double_hash) =
-                strip_rustdoc_hidden_prefix(rl.stripped_text);
+            let stripped = strip_rustdoc_hidden_prefix(rl.stripped_text);
 
             let ex_start = assembled.len();
-            assembled.push_str(code_slice.as_ref());
+            assembled.push_str(stripped.code.as_ref());
             let ex_end = assembled.len();
 
-            let body_code_start = rl.body_content_start + delta_in_stripped;
-            let body_code_end = body_code_start
-                + (if unescaped_double_hash {
-                    code_slice.len() + 1
-                } else {
-                    code_slice.len()
-                });
+            let body_code_start = rl.body_content_start + stripped.delta_in_stripped;
+            let body_code_end =
+                body_code_start + stripped.code.len() + usize::from(stripped.unescaped_double_hash);
 
             doc_lines.push(DocCodeLine {
                 example_range: ex_start..ex_end,
                 body_code_range: body_code_start..body_code_end,
-                is_hidden,
-                unescaped_double_hash,
+                is_hidden: stripped.is_hidden,
+                unescaped_double_hash: stripped.unescaped_double_hash,
             });
         }
 
@@ -445,34 +467,51 @@ where
             return;
         }
 
-        // Fast path when `doc_blocks_parsed` is not requested (`!eager_stats`): lex once without
-        // running `ra_ap_parser` and bail out immediately if no active/off rule can match the tokens.
-        if !self.eager_stats {
-            let lex_summary = lex_token_summary(&assembled, effective_edition, self.ident_table);
-            if !(self.lex_precheck)(effective_edition, &lex_summary) {
-                return;
-            }
-        }
-
         let assembled_code_len = assembled.len();
-        // 1. Try parsing directly as a standalone Rust `SourceFile` lazily (`error_count` is exact).
-        let assembled = match self.try_emit_parsed(
-            assembled,
-            DocParseSpec {
-                wrapper_prefix_len: 0,
-                assembled_code_len,
-                effective_edition,
-                fence_edition,
-            },
-            &mut doc_lines,
-            materialize_host,
-        ) {
-            Ok(()) => return,
-            Err(assembled) => assembled,
+        let unwrapped_outcome = {
+            let lexed = LexedSource::new(&assembled, effective_edition);
+            if !self.eager_stats {
+                let lex_summary = lexed.token_summary(self.ident_table);
+                if !(self.lex_precheck)(effective_edition, &lex_summary) {
+                    return;
+                }
+            }
+            if lexed.must_wrap_for_source_file() {
+                None
+            } else {
+                let (lazy, summary) = lexed.parse_source_file_lazy(false, self.ident_table);
+                if lazy.error_count == 0 {
+                    self.stats.doc_blocks_parsed += 1;
+                    let materialized = (self.decide)(effective_edition, summary)
+                        .map(|state| (lazy.materialize_green().root, state));
+                    Some(materialized)
+                } else {
+                    None
+                }
+            }
         };
 
-        // 2. Wrap inside `fn __modernize_doctest() {\n...\n}` (matching `rustdoc` implicit `main` wrapping!)
-        //    so mixed `use ...;` + `let ...;` + expressions parse cleanly with zero syntax errors.
+        if let Some(materialized) = unwrapped_outcome {
+            if let Some((root, state)) = materialized
+                && let Some(host_node) = materialize_host()
+            {
+                (self.on_block)(
+                    ExtractedDocBlock {
+                        root,
+                        parse_src: assembled,
+                        wrapper_prefix_len: 0,
+                        assembled_code_len,
+                        lines: doc_lines,
+                        effective_edition,
+                        fence_edition,
+                        host_node,
+                    },
+                    state,
+                );
+            }
+            return;
+        }
+
         const WRAP_PREFIX: &str = "fn __modernize_doctest() {\n";
         const WRAP_SUFFIX: &str = "\n}";
         let mut wrapped =
@@ -481,59 +520,42 @@ where
         wrapped.push_str(&assembled);
         wrapped.push_str(WRAP_SUFFIX);
 
-        let _ = self.try_emit_parsed(
-            wrapped,
-            DocParseSpec {
-                wrapper_prefix_len: WRAP_PREFIX.len(),
-                assembled_code_len,
-                effective_edition,
-                fence_edition,
-            },
-            &mut doc_lines,
-            materialize_host,
-        );
-    }
+        let wrapped_materialized = {
+            let (lazy, summary) =
+                parse_source_file_lazy(&wrapped, effective_edition, false, self.ident_table);
+            if lazy.error_count != 0 {
+                return;
+            }
+            self.stats.doc_blocks_parsed += 1;
+            (self.decide)(effective_edition, summary)
+                .map(|state| (lazy.materialize_green().root, state))
+        };
 
-    fn try_emit_parsed(
-        &mut self,
-        parse_src: String,
-        spec: DocParseSpec,
-        doc_lines: &mut Vec<DocCodeLine>,
-        materialize_host: &mut dyn FnMut() -> SyntaxNode,
-    ) -> Result<(), String> {
-        let (lazy, summary) =
-            parse_source_file_lazy(&parse_src, spec.effective_edition, false, self.ident_table);
-        if lazy.error_count != 0 {
-            drop(lazy);
-            return Err(parse_src);
-        }
-        self.stats.doc_blocks_parsed += 1;
-        if let Some(state) = (self.decide)(spec.effective_edition, summary) {
-            let parsed = lazy.materialize_green();
-            let host_node = materialize_host();
+        if let Some((root, state)) = wrapped_materialized
+            && let Some(host_node) = materialize_host()
+        {
             (self.on_block)(
                 ExtractedDocBlock {
-                    root: parsed.root,
-                    parse_src,
-                    wrapper_prefix_len: spec.wrapper_prefix_len,
-                    assembled_code_len: spec.assembled_code_len,
-                    lines: std::mem::take(doc_lines),
-                    effective_edition: spec.effective_edition,
-                    fence_edition: spec.fence_edition,
+                    root,
+                    parse_src: wrapped,
+                    wrapper_prefix_len: WRAP_PREFIX.len(),
+                    assembled_code_len,
+                    lines: doc_lines,
+                    effective_edition,
+                    fence_edition,
                     host_node,
                 },
                 state,
             );
         }
-        Ok(())
     }
 }
 
-struct DocParseSpec {
-    wrapper_prefix_len: usize,
-    assembled_code_len: usize,
-    effective_edition: RustEdition,
-    fence_edition: Option<RustEdition>,
+struct StrippedDocLine<'a> {
+    code: Cow<'a, str>,
+    delta_in_stripped: usize,
+    is_hidden: bool,
+    unescaped_double_hash: bool,
 }
 
 /// Applies `rustdoc`'s exact `#` hidden-line rule:
@@ -541,28 +563,43 @@ struct DocParseSpec {
 /// - Leading spaces + `# ` + rest -> hidden code line (`is_hidden = true`, stripped `# `).
 /// - Leading spaces + `##` + rest -> visible `#` + rest (`unescaped_double_hash = true`).
 /// - Everything else (including `#[attr]` and `#![attr]`) -> visible untouched line!
-fn strip_rustdoc_hidden_prefix(s: &str) -> (Cow<'_, str>, usize, bool, bool) {
+fn strip_rustdoc_hidden_prefix(s: &str) -> StrippedDocLine<'_> {
     let trimmed = s.trim_start_matches(' ');
     let lead_spaces = s.len() - trimmed.len();
     if trimmed == "#" {
-        return (Cow::Borrowed(""), s.len(), true, false);
+        return StrippedDocLine {
+            code: Cow::Borrowed(""),
+            delta_in_stripped: s.len(),
+            is_hidden: true,
+            unescaped_double_hash: false,
+        };
     }
     if let Some(after_hash_space) = trimmed.strip_prefix("# ") {
-        return (
-            Cow::Borrowed(after_hash_space),
-            lead_spaces + 2,
-            true,
-            false,
-        );
+        return StrippedDocLine {
+            code: Cow::Borrowed(after_hash_space),
+            delta_in_stripped: lead_spaces + 2,
+            is_hidden: true,
+            unescaped_double_hash: false,
+        };
     }
     if let Some(after_two_hashes) = trimmed.strip_prefix("##") {
         let mut unescaped = String::with_capacity(lead_spaces + 1 + after_two_hashes.len());
         unescaped.push_str(&s[..lead_spaces]);
         unescaped.push('#');
         unescaped.push_str(after_two_hashes);
-        return (Cow::Owned(unescaped), 0, false, true);
+        return StrippedDocLine {
+            code: Cow::Owned(unescaped),
+            delta_in_stripped: 0,
+            is_hidden: false,
+            unescaped_double_hash: true,
+        };
     }
-    (Cow::Borrowed(s), 0, false, false)
+    StrippedDocLine {
+        code: Cow::Borrowed(s),
+        delta_in_stripped: 0,
+        is_hidden: false,
+        unescaped_double_hash: false,
+    }
 }
 
 #[cfg(test)]
@@ -593,11 +630,9 @@ mod tests {
         assert_eq!(stats.doc_blocks_skipped_compile_fail, 1);
         assert_eq!(stats.doc_blocks_parsed, 1);
         assert_eq!(blocks.len(), 1);
-        // Even though the crate is Edition 2024 (`gen` reserved), `edition2021` fence parsed `let gen = ...`!
         assert_eq!(blocks[0].effective_edition, RustEdition::Edition2021);
         assert_eq!(blocks[0].fence_edition, Some(RustEdition::Edition2021));
 
-        // Locate `Duration::from_secs(3600)` inside `blocks[0].root` and verify exact CRLF disk slice!
         let call = blocks[0]
             .root
             .descendants()
@@ -606,5 +641,77 @@ mod tests {
         let (body_range, crosses_hidden) = blocks[0].map_range_to_body(call.text_range()).unwrap();
         assert!(!crosses_hidden);
         assert_eq!(&crlf_src[body_range], "Duration::from_secs(3600)");
+    }
+
+    #[test]
+    fn statement_and_item_doctests_preserve_wrapping_and_offsets_across_eager_and_lazy_paths() {
+        let src = concat!(
+            "/// ```\n",
+            "/// fn standalone() -> u32 { 1 }\n",
+            "/// ```\n",
+            "/// ```\n",
+            "/// const FLAG: bool = if let Some(x) = Some(1) { x == 1 } else { false };\n",
+            "/// ```\n",
+            "/// ```\n",
+            "/// # use std::time::Duration;\n",
+            "/// let d = Duration::from_secs(120);\n",
+            "/// ```\n",
+            "/// ```\n",
+            "/// const { 1 + 2 }\n",
+            "/// ```\n",
+            "/// ```\n",
+            "/// let broken = ;\n",
+            "/// ```\n",
+            "pub fn item() {}\n",
+        );
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+
+        let mut eager_stats = DocScanStats::default();
+        let eager_blocks =
+            extract_doc_blocks(&parsed.root, RustEdition::Edition2024, &mut eager_stats);
+
+        let mut lazy_stats = DocScanStats::default();
+        let mut lazy_blocks = Vec::new();
+        for_each_doc_block_lazy(
+            DocScanInput {
+                file_root: &parsed.root,
+                fenced_spans: &[],
+                target_edition: RustEdition::Edition2024,
+                ident_table: crate::rules::filter_ident_table(),
+                eager_stats: false,
+            },
+            &mut lazy_stats,
+            |_, _| true,
+            |_, _| Some(()),
+            |block, ()| lazy_blocks.push(block),
+        );
+
+        assert_eq!(eager_stats.doc_blocks_seen, 5);
+        assert_eq!(eager_stats.doc_blocks_parsed, 4);
+        assert_eq!(lazy_stats.doc_blocks_seen, 5);
+        assert_eq!(lazy_stats.doc_blocks_parsed, 4);
+
+        let proj = |blocks: &[ExtractedDocBlock]| -> Vec<(usize, String)> {
+            blocks
+                .iter()
+                .map(|b| (b.wrapper_prefix_len, b.parse_src.clone()))
+                .collect()
+        };
+        assert_eq!(proj(&eager_blocks), proj(&lazy_blocks));
+        assert_eq!(eager_blocks[0].wrapper_prefix_len, 0);
+        assert_eq!(eager_blocks[1].wrapper_prefix_len, 0);
+        assert!(eager_blocks[2].wrapper_prefix_len > 0);
+        assert!(eager_blocks[3].wrapper_prefix_len > 0);
+
+        let call = eager_blocks[2]
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .expect("Duration::from_secs call");
+        let (range, crosses_hidden) = eager_blocks[2]
+            .map_range_to_body(call.text_range())
+            .expect("mapped range");
+        assert!(!crosses_hidden);
+        assert_eq!(&src[range], "Duration::from_secs(120)");
     }
 }

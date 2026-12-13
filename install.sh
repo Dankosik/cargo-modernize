@@ -13,10 +13,12 @@ need_cmd() {
     fi
 }
 
+need_cmd awk
 need_cmd curl
+need_cmd install
+need_cmd mktemp
 need_cmd tar
 need_cmd uname
-need_cmd mktemp
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -65,6 +67,11 @@ case "${VERSION}" in
     *) VERSION="v${VERSION}" ;;
 esac
 
+if ! printf '%s\n' "${VERSION}" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z-]+)*)?$/ { ok = 1 } END { exit(NR == 1 && ok ? 0 : 1) }'; then
+    printf 'error: invalid VERSION "%s" (expected semver tag like v0.3.6)\n' "${VERSION}" >&2
+    exit 1
+fi
+
 ARCHIVE="${BIN_NAME}-${VERSION}-${TARGET}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
@@ -79,16 +86,24 @@ curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPDIR_PATH}/${ARCHIVE}"
 curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o "${TMPDIR_PATH}/${ARCHIVE}.sha256"
 
 if [ "${SKIP_CHECKSUM:-0}" != "1" ]; then
-    EXPECTED="$(awk '{print $1}' "${TMPDIR_PATH}/${ARCHIVE}.sha256")"
+    EXPECTED="$(awk 'NR == 1 {print $1}' "${TMPDIR_PATH}/${ARCHIVE}.sha256")"
+    if [ -z "${EXPECTED}" ]; then
+        printf 'error: empty SHA-256 checksum in %s.sha256\n' "${ARCHIVE}" >&2
+        exit 1
+    fi
+    if ! printf '%s\n' "${EXPECTED}" | awk 'length($0) == 64 && /^[0-9a-fA-F]+$/ { ok = 1 } END { exit(NR == 1 && ok ? 0 : 1) }'; then
+        printf 'error: invalid SHA-256 checksum "%s" in %s.sha256\n' "${EXPECTED}" "${ARCHIVE}" >&2
+        exit 1
+    fi
     if command -v sha256sum >/dev/null 2>&1; then
-        ACTUAL="$(sha256sum "${TMPDIR_PATH}/${ARCHIVE}" | awk '{print $1}')"
+        ACTUAL="$(sha256sum "${TMPDIR_PATH}/${ARCHIVE}" | awk 'NR == 1 {print $1}')"
     elif command -v shasum >/dev/null 2>&1; then
-        ACTUAL="$(shasum -a 256 "${TMPDIR_PATH}/${ARCHIVE}" | awk '{print $1}')"
+        ACTUAL="$(shasum -a 256 "${TMPDIR_PATH}/${ARCHIVE}" | awk 'NR == 1 {print $1}')"
     else
         printf 'error: neither sha256sum nor shasum found to verify checksum (set SKIP_CHECKSUM=1 to bypass)\n' >&2
         exit 1
     fi
-    if [ "${EXPECTED}" != "${ACTUAL}" ]; then
+    if [ -z "${ACTUAL}" ] || [ "${EXPECTED}" != "${ACTUAL}" ]; then
         printf 'error: SHA-256 mismatch for %s\n  expected: %s\n  actual:   %s\n' "${ARCHIVE}" "${EXPECTED}" "${ACTUAL}" >&2
         exit 1
     fi

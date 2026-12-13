@@ -18,7 +18,7 @@ env:
 
 jobs:
   check:
-    name: Format, Clippy, Tests & xtask
+    name: Format, Clippy, Docs, Tests & Package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -31,11 +31,19 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run strict no-panic clippy on libraries and binaries
+        run: cargo clippy --workspace --lib --bins --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
+      - name: Check rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --workspace --locked
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Check xtask CLI
-        run: cargo xtask --help
+        run: cargo --locked xtask --help
+      - name: Verify crate package file lists
+        run: cargo package --list --locked -p cargo-modernize-catalog -p cargo-modernize-core -p cargo-modernize
 
   catalog:
     name: Catalog & Fixture Verification
@@ -47,7 +55,21 @@ jobs:
       - name: Print toolchain version
         run: rustc --version
       - name: Verify catalog entries, triage, and compilable fixtures
-        run: cargo xtask check-catalog
+        run: cargo --locked xtask check-catalog
+
+  msrv-workspace:
+    name: Workspace MSRV (1.98.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: msrv-1.98.0
+      - name: Print toolchain version
+        run: rustc --version
+      - name: Check workspace on Rust 1.98.0
+        run: cargo check --workspace --all-targets --locked
 
   msrv-catalog:
     name: Catalog MSRV (1.85.0)
@@ -59,7 +81,20 @@ jobs:
         with:
           prefix-key: msrv-1.85.0
       - name: Check cargo-modernize-catalog on Rust 1.85.0
-        run: cargo check -p cargo-modernize-catalog
+        run: cargo check -p cargo-modernize-catalog --locked
+
+  workflows-and-scripts:
+    name: ShellCheck & Actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lint install.sh with shellcheck
+        run: shellcheck -x install.sh
+      - name: Install and run actionlint
+        run: |
+          set -euo pipefail
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" -verbose
 
   cross-os:
     name: Cross-OS Tests (${{ matrix.os }})
@@ -77,4 +112,4 @@ jobs:
       - name: Print toolchain version
         run: rustc --version
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked

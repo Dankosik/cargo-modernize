@@ -1,3 +1,7 @@
+use crate::syntax_adapter::RustEdition;
+use cargo_modernize_catalog::{
+    PrecomputedCrateTier, PrecomputedEntryKind, PrecomputedItemKind, PrecomputedTriageHint,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -10,11 +14,13 @@ pub struct RustMinorVersion {
 }
 
 impl RustMinorVersion {
+    #[must_use]
     pub const fn new(major: u32, minor: u32) -> Self {
         Self { major, minor }
     }
 
     /// Parses `"1.98"` or `"1.98.1"` (ignoring patch and optional `-beta` / `-nightly` suffixes).
+    #[must_use]
     pub fn parse_relaxed(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         let core_part = trimmed.split(['-', '+']).next()?;
@@ -30,10 +36,12 @@ impl RustMinorVersion {
         Some(Self { major, minor })
     }
 
+    #[must_use]
     pub fn full_tag(self) -> String {
         format!("{}.{}.0", self.major, self.minor)
     }
 
+    #[must_use]
     pub const fn prev_minor(self) -> Option<Self> {
         if self.minor > 0 {
             Some(Self {
@@ -84,6 +92,7 @@ pub enum CrateTier {
 }
 
 impl CrateTier {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Core => "core",
@@ -97,6 +106,31 @@ impl CrateTier {
 impl fmt::Display for CrateTier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CrateTier {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "core" => Ok(Self::Core),
+            "alloc" => Ok(Self::Alloc),
+            "std" => Ok(Self::Std),
+            "proc_macro" => Ok(Self::ProcMacro),
+            other => Err(format!("invalid crate tier `{other}`")),
+        }
+    }
+}
+
+impl From<PrecomputedCrateTier> for CrateTier {
+    fn from(value: PrecomputedCrateTier) -> Self {
+        match value {
+            PrecomputedCrateTier::Core => Self::Core,
+            PrecomputedCrateTier::Alloc => Self::Alloc,
+            PrecomputedCrateTier::Std => Self::Std,
+            PrecomputedCrateTier::ProcMacro => Self::ProcMacro,
+        }
     }
 }
 
@@ -118,6 +152,19 @@ pub enum EntryKind {
     Deprecated,
 }
 
+impl From<PrecomputedEntryKind> for EntryKind {
+    fn from(value: PrecomputedEntryKind) -> Self {
+        match value {
+            PrecomputedEntryKind::Lang => Self::Lang,
+            PrecomputedEntryKind::Lib => Self::Lib,
+            PrecomputedEntryKind::Const => Self::Const,
+            PrecomputedEntryKind::BoundRelaxation => Self::BoundRelaxation,
+            PrecomputedEntryKind::Note => Self::Note,
+            PrecomputedEntryKind::Deprecated => Self::Deprecated,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriageHint {
@@ -126,6 +173,18 @@ pub enum TriageHint {
     ConstLifting,
     PreludeOrPromotion,
     NonDeprecatedAliasCompanion,
+}
+
+impl From<PrecomputedTriageHint> for TriageHint {
+    fn from(value: PrecomputedTriageHint) -> Self {
+        match value {
+            PrecomputedTriageHint::HasTrivialBody => Self::HasTrivialBody,
+            PrecomputedTriageHint::TraitConversion => Self::TraitConversion,
+            PrecomputedTriageHint::ConstLifting => Self::ConstLifting,
+            PrecomputedTriageHint::PreludeOrPromotion => Self::PreludeOrPromotion,
+            PrecomputedTriageHint::NonDeprecatedAliasCompanion => Self::NonDeprecatedAliasCompanion,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -148,8 +207,31 @@ pub enum ItemKind {
     TypeParamDefault,
 }
 
+impl From<PrecomputedItemKind> for ItemKind {
+    fn from(value: PrecomputedItemKind) -> Self {
+        match value {
+            PrecomputedItemKind::Fn => Self::Fn,
+            PrecomputedItemKind::AssocFn => Self::AssocFn,
+            PrecomputedItemKind::AssocConst => Self::AssocConst,
+            PrecomputedItemKind::Const => Self::Const,
+            PrecomputedItemKind::Static => Self::Static,
+            PrecomputedItemKind::Struct => Self::Struct,
+            PrecomputedItemKind::Enum => Self::Enum,
+            PrecomputedItemKind::Union => Self::Union,
+            PrecomputedItemKind::Trait => Self::Trait,
+            PrecomputedItemKind::TypeAlias => Self::TypeAlias,
+            PrecomputedItemKind::Macro => Self::Macro,
+            PrecomputedItemKind::TraitImpl => Self::TraitImpl,
+            PrecomputedItemKind::CratePromotion => Self::CratePromotion,
+            PrecomputedItemKind::Reexport => Self::Reexport,
+            PrecomputedItemKind::TypeParamDefault => Self::TypeParamDefault,
+        }
+    }
+}
+
 /// Top-level `catalog/inventory/1.NN.toml` file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InventoryFile {
     pub schema_version: u32,
     pub rust_version: RustMinorVersion,
@@ -161,6 +243,7 @@ pub struct InventoryFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InventoryEntry {
     pub id: String,
     pub kind: EntryKind,
@@ -186,6 +269,7 @@ pub struct InventoryEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InventoryItem {
     pub item_kind: ItemKind,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,9 +306,10 @@ pub struct InventoryItem {
 
 /// Top-level `catalog/inventory/edition-2021.toml` / `edition-2024.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EditionInventoryFile {
     pub schema_version: u32,
-    pub edition: String,
+    pub edition: RustEdition,
     pub rust_version: RustMinorVersion,
     pub source_ref: String,
     #[serde(rename = "entry", default)]
@@ -232,6 +317,7 @@ pub struct EditionInventoryFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EditionChangeEntry {
     pub id: String,
     pub category: String,
@@ -251,15 +337,34 @@ mod tests {
 
     #[test]
     fn parses_and_orders_versions() {
-        let v64: RustMinorVersion = "1.64.0".parse().unwrap();
-        let v100: RustMinorVersion = "1.100".parse().unwrap();
+        let v64: RustMinorVersion = "1.64.0".parse().expect("valid 1.64.0");
+        let v100: RustMinorVersion = "1.100".parse().expect("valid 1.100");
         assert!(v64 < v100);
         assert_eq!(v100.to_string(), "1.100");
         assert_eq!(v100.prev_minor(), Some(RustMinorVersion::new(1, 99)));
+        assert_eq!(RustMinorVersion::parse_relaxed("1.80.foo"), None);
+        assert_eq!(RustMinorVersion::parse_relaxed("1.80.1.2"), None);
+        assert_eq!(RustMinorVersion::parse_relaxed("1.80."), None);
     }
 
     #[test]
-    fn round_trips_inventory_toml() {
+    fn crate_tier_from_str_parses_known_tiers_and_rejects_typos() {
+        assert_eq!("core".parse::<CrateTier>().expect("core"), CrateTier::Core);
+        assert_eq!(
+            "alloc".parse::<CrateTier>().expect("alloc"),
+            CrateTier::Alloc
+        );
+        assert_eq!("std".parse::<CrateTier>().expect("std"), CrateTier::Std);
+        assert_eq!(
+            "proc_macro".parse::<CrateTier>().expect("proc_macro"),
+            CrateTier::ProcMacro
+        );
+        assert!("cor".parse::<CrateTier>().is_err());
+        assert!("proc-macro".parse::<CrateTier>().is_err());
+    }
+
+    #[test]
+    fn round_trips_inventory_toml_and_rejects_unknown_fields_and_bad_edition() {
         let inv = InventoryFile {
             schema_version: 1,
             rust_version: RustMinorVersion::new(1, 98),
@@ -301,8 +406,37 @@ mod tests {
                 }],
             }],
         };
-        let encoded = toml::to_string_pretty(&inv).unwrap();
-        let decoded: InventoryFile = toml::from_str(&encoded).unwrap();
+        let encoded = toml::to_string_pretty(&inv).expect("encode inventory");
+        let decoded: InventoryFile = toml::from_str(&encoded).expect("decode inventory");
         assert_eq!(inv, decoded);
+
+        let with_unknown = format!("{encoded}\nunexpected_field = 1\n");
+        assert!(
+            toml::from_str::<InventoryFile>(&with_unknown).is_err(),
+            "unknown top-level field in InventoryFile must be rejected"
+        );
+
+        let bad_edition = r#"
+schema_version = 1
+edition = "2099"
+rust_version = "1.98"
+source_ref = "ref"
+"#;
+        assert!(
+            toml::from_str::<EditionInventoryFile>(bad_edition).is_err(),
+            "unknown RustEdition in EditionInventoryFile must be rejected"
+        );
+
+        let unknown_edition_field = r#"
+schema_version = 1
+edition = "2024"
+rust_version = "1.85"
+source_ref = "ref"
+extra_typo = true
+"#;
+        assert!(
+            toml::from_str::<EditionInventoryFile>(unknown_edition_field).is_err(),
+            "unknown field in EditionInventoryFile must be rejected"
+        );
     }
 }

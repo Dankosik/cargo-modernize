@@ -17,7 +17,7 @@ use crate::text_rules::TextRuleSpec;
 use cargo_modernize_catalog::{
     EMBEDDED_FIXTURES, PRECOMPUTED_EDITION_ENTRIES, PRECOMPUTED_MANIFEST_RULES,
     PRECOMPUTED_RELEASE_ENTRIES, PRECOMPUTED_RULE_ENTRIES, PRECOMPUTED_TEXT_RULES,
-    PrecomputedInventoryEntry,
+    PrecomputedEntryKind, PrecomputedInventoryEntry,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -45,16 +45,16 @@ pub(crate) fn explain_rule(
 
     match resolved.rule {
         CatalogRuleRef::Ast(rule) => {
-            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, &rule.meta)
+            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, &rule.meta);
         }
         CatalogRuleRef::Guideline(meta) => {
-            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, meta)
+            render_rule_meta_explain(&mut out, catalog.embedded_fixtures, meta);
         }
         CatalogRuleRef::Manifest(rule) => {
-            render_manifest_rule_explain(&mut out, catalog.embedded_fixtures, rule)
+            render_manifest_rule_explain(&mut out, catalog.embedded_fixtures, rule);
         }
         CatalogRuleRef::Text(rule) => {
-            render_text_rule_explain(&mut out, catalog.embedded_fixtures, &rule.spec)
+            render_text_rule_explain(&mut out, catalog.embedded_fixtures, &rule.spec);
         }
     }
 
@@ -93,12 +93,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pe.id);
             }
-            let meta = RuleMeta::from_precomputed_direct(pe).map_err(|e| {
-                crate::error::ModernizeError::Catalog(format!(
-                    "failed to load embedded rule `{}`: {e}",
-                    pe.id
-                ))
-            })?;
+            let meta = RuleMeta::from_precomputed_direct(pe);
             render_rule_meta_explain(&mut out, EMBEDDED_FIXTURES, &meta);
             return Ok(out);
         }
@@ -109,12 +104,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pm.id);
             }
-            let spec = ManifestRuleSpec::from_precomputed(pm).map_err(|e| {
-                crate::error::ModernizeError::Catalog(format!(
-                    "failed to load embedded manifest rule `{}`: {e}",
-                    pm.id
-                ))
-            })?;
+            let spec = ManifestRuleSpec::from_precomputed(pm);
             render_manifest_rule_explain(&mut out, EMBEDDED_FIXTURES, &spec);
             return Ok(out);
         }
@@ -125,12 +115,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pt.id);
             }
-            let spec = TextRuleSpec::from_precomputed(pt).map_err(|e| {
-                crate::error::ModernizeError::Catalog(format!(
-                    "failed to load embedded text rule `{}`: {e}",
-                    pt.id
-                ))
-            })?;
+            let spec = TextRuleSpec::from_precomputed(pt);
             render_text_rule_explain(&mut out, EMBEDDED_FIXTURES, &spec);
             return Ok(out);
         }
@@ -196,7 +181,6 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
     );
     let _ = writeln!(out, "Summary: {}", meta.message);
 
-    // Availability & gates
     let _ = writeln!(out, "\nAvailability:");
     let _ = writeln!(out, "  Minimum Rust version: {}", meta.since);
     let const_desc = if meta.const_allowed {
@@ -229,16 +213,12 @@ fn render_rule_meta_explain(out: &mut String, fixtures: &[(&str, &str)], meta: &
         let _ = writeln!(out, "  Supersedes: {}", meta.supersedes.join(", "));
     }
 
-    // Before / After examples from paired fixtures or declarative passport
     render_examples_section(out, fixtures, &meta.id, ExampleTrack::Rule(meta));
 
-    // Behavioral differences
     render_behavior_section(out, &meta.behavior);
 
-    // SemVer impact
     let _ = writeln!(out, "\nSemVer impact: {}", meta.semver.as_str());
 
-    // Keep-when & Check
     let _ = writeln!(
         out,
         "When to keep old form: {}",
@@ -357,7 +337,6 @@ fn render_examples_section(
 ) {
     let _ = writeln!(out, "\nBefore / After:");
 
-    // 1. Prefer declarative `before_example` / `after_example` from `RuleMeta` when present.
     if let ExampleTrack::Rule(m) = track
         && (m.before_example.is_some() || m.after_example.is_some())
     {
@@ -376,7 +355,6 @@ fn render_examples_section(
         return;
     }
 
-    // 2. Fall back to paired fixtures `<id>.<ext>` and `<id>.fixed.<ext>` in `fixtures`.
     let prefix = format!("{rule_id}.");
     let mut found_fixture = false;
     for &(key, before_content) in fixtures {
@@ -524,14 +502,11 @@ fn strip_inline_fixture_marker(line: &str) -> &str {
 fn render_behavior_section(out: &mut String, behavior: &BehaviorSpec) {
     let _ = writeln!(out, "\nBehavioral differences:");
     match behavior {
-        BehaviorSpec::Keyword(s) if s.trim() == "none" => {
+        BehaviorSpec::None => {
             let _ = writeln!(
                 out,
                 "  none (identical across evaluation, drop-order, panic-overflow, evaluation-count, type-inference, and const-eval)"
             );
-        }
-        BehaviorSpec::Keyword(other) => {
-            let _ = writeln!(out, "  {other}");
         }
         BehaviorSpec::Classes(c) => {
             let _ = writeln!(out, "  evaluation:       {}", c.evaluation);
@@ -626,7 +601,7 @@ fn render_single_precomputed_entry(out: &mut String, entry: &PrecomputedInventor
         if !item.paths.is_empty() {
             let _ = writeln!(out, "    api:       {}", item.paths.join(", "));
         }
-        if entry.kind == "bound_relaxation" {
+        if entry.kind == PrecomputedEntryKind::BoundRelaxation {
             if let Some(bsig) = item.before_signature {
                 let _ = writeln!(out, "    before:    {bsig}");
             }
@@ -656,7 +631,6 @@ mod tests {
     #[test]
     fn explain_builtin_rules_matches_catalog_bundle_across_all_tracks() {
         let cat = CatalogBundle::builtin().expect("builtin catalog");
-        // Test AST rule, C4 guideline, manifest rule, text rule, and unknown rule.
         let mut queries = vec![
             "duration-units".to_string(),
             "cargo-workspace-dep-inherit".to_string(),

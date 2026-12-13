@@ -4,17 +4,102 @@
 //! (`crates/<pkg>/.cargo-modernize.toml`), resolving paths and `exclude` globs relative to the
 //! directory containing the config file.
 
+use crate::error::ModernizeError;
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
+use crate::path_util::{CanonicalRoot, PathContainmentError, normalize_rel_path_unix};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use thiserror::Error;
 
 static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const CONFIG_FILE_NAME: &str = ".cargo-modernize.toml";
+
+const MAX_CONFIG_RULE_ENTRIES: usize = 4_096;
+const MAX_CONFIG_EXCLUDES: usize = 1_024;
+const MAX_CONFIG_KEEP_RULES: usize = 8_192;
+
+/// Effective enablement decision for a catalog rule under CLI flags and `.cargo-modernize.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuleEnablement {
+    Enabled,
+    Disabled,
+    SkippedDefaultOff,
+}
+
+#[derive(Debug, Error)]
+enum ConfigValidationError {
+    #[error("requires cargo-modernize version `{required}`, but running version is `{actual}`")]
+    VersionMismatch { required: String, actual: String },
+
+    #[error("`{field}` exceeds the {limit}-entry limit ({count} entries)")]
+    CollectionTooLarge {
+        field: &'static str,
+        count: usize,
+        limit: usize,
+    },
+
+    #[error("empty or degenerate exclude pattern `{pattern}`")]
+    EmptyExcludePattern { pattern: String },
+
+    #[error("invalid exclude glob `{pattern}`")]
+    InvalidExcludeGlob {
+        pattern: String,
+        #[source]
+        source: globset::Error,
+    },
+
+    #[error("failed to compile exclude globs")]
+    CompileExcludeGlobs(#[source] globset::Error),
+
+    #[error("`keep` table key `<path>` must not be empty")]
+    EmptyKeepTablePath,
+
+    #[error("empty `@scope` in `[keep.\"{path_key}\"]` selector `{selector}`")]
+    EmptyKeepScope { path_key: String, selector: String },
+
+    #[error("empty rule id in `[keep.\"{path_key}\"]` selector `{selector}`")]
+    EmptyKeepTableRuleId { path_key: String, selector: String },
+
+    #[error("`[[keep-entry]]` has empty `rule`")]
+    EmptyKeepEntryRuleId,
+
+    #[error(
+        "bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`"
+    )]
+    BareFingerprintTableRuleId { path_key: String, rule_id: String },
+
+    #[error("bare fingerprint hash `{rule_id}` is not allowed as `rule` in `[[keep-entry]]`")]
+    BareFingerprintEntryRuleId { rule_id: String },
+
+    #[error("keep entry for `{rule_id}` must provide a non-empty path")]
+    EmptyKeepPath { rule_id: String },
+
+    #[error("`keep` entry `{selector}` for `{path_key}` must provide a non-empty reason")]
+    EmptyKeepTableReason { path_key: String, selector: String },
+
+    #[error("`[[keep-entry]]` for `{rule_id}` must have a non-empty `reason`")]
+    EmptyKeepEntryReason { rule_id: String },
+
+    #[error("fingerprint `{fingerprint}` must be 8 to 16 hexadecimal characters")]
+    InvalidFingerprint { fingerprint: String },
+
+    #[error("invalid keep path glob `{pattern}`")]
+    InvalidKeepGlob {
+        pattern: String,
+        #[source]
+        source: globset::Error,
+    },
+
+    #[error("`keep-entry` exists as a non-array-of-tables key")]
+    NonArrayKeepEntry,
+}
 
 /// Verdict on a `keep` suppression entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -29,8 +114,8 @@ pub(crate) enum KeepVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct KeepMapDetailed {
-    #[serde(default, rename = "verdict")]
-    pub _verdict: KeepVerdict,
+    #[serde(default)]
+    pub verdict: KeepVerdict,
     #[serde(default)]
     pub fingerprint: Option<String>,
     #[serde(default)]
@@ -58,8 +143,8 @@ pub(crate) struct KeepTableEntry {
     pub contains: Option<String>,
     #[serde(default)]
     pub fingerprint: Option<String>,
-    #[serde(default, rename = "verdict")]
-    pub _verdict: KeepVerdict,
+    #[serde(default)]
+    pub verdict: KeepVerdict,
     pub reason: String,
 }
 
@@ -75,75 +160,92 @@ pub(crate) struct ResolvedKeepRule {
     pub scope_selector: Option<String>,
     pub contains: Option<String>,
     pub fingerprint: Option<String>,
+    pub verdict: KeepVerdict,
+}
+
+fn anchor_to_base_if_relative<'a>(path: &'a Path, base: Option<&Path>) -> Cow<'a, Path> {
+    if path.is_absolute() {
+        Cow::Borrowed(path)
+    } else if let Some(b) = base {
+        Cow::Owned(b.join(path))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+fn anchor_to_cwd_if_relative(path: &Path) -> io::Result<Cow<'_, Path>> {
+    if path.is_absolute() {
+        Ok(Cow::Borrowed(path))
+    } else {
+        Ok(Cow::Owned(std::env::current_dir()?.join(path)))
+    }
 }
 
 impl ResolvedKeepRule {
-    fn new(
-        config_file: PathBuf,
-        base_dir: PathBuf,
-        raw_path_pattern: &str,
-        rule_id: String,
-        scope_selector: Option<String>,
-        contains: Option<String>,
-        fingerprint: Option<String>,
-    ) -> Self {
-        let rel_path_pattern = raw_path_pattern.replace('\\', "/");
-        let norm_rel_path_pattern =
-            crate::fingerprint::normalize_pkg_rel_path_unix(&rel_path_pattern);
-        let compiled_glob = rel_path_pattern
-            .contains(['*', '?', '[', '{'])
-            .then(|| {
-                Glob::new(&norm_rel_path_pattern)
-                    .ok()
-                    .map(|g| g.compile_matcher())
-            })
-            .flatten();
-        Self {
-            config_file,
-            base_dir,
+    fn from_validated_input(input: KeepEntryInput<'_>) -> Result<Self, ConfigValidationError> {
+        let rel_path_pattern = input.raw_path.replace('\\', "/");
+        let norm_rel_path_pattern = normalize_rel_path_unix(&rel_path_pattern);
+        if norm_rel_path_pattern.is_empty() || norm_rel_path_pattern == "." {
+            return Err(ConfigValidationError::EmptyKeepPath {
+                rule_id: input.rule_id,
+            });
+        }
+        let compiled_glob = if rel_path_pattern.contains(['*', '?', '[', '{']) {
+            let glob = Glob::new(&norm_rel_path_pattern).map_err(|source| {
+                ConfigValidationError::InvalidKeepGlob {
+                    pattern: input.raw_path.to_string(),
+                    source,
+                }
+            })?;
+            Some(glob.compile_matcher())
+        } else {
+            None
+        };
+        Ok(Self {
+            config_file: input.cfg_path.to_path_buf(),
+            base_dir: input.base_dir.to_path_buf(),
             rel_path_pattern,
             norm_rel_path_pattern,
             compiled_glob,
-            rule_id,
-            scope_selector,
-            contains,
-            fingerprint,
-        }
+            rule_id: input.rule_id,
+            scope_selector: input.scope_selector,
+            contains: input.contains,
+            fingerprint: input.fingerprint,
+            verdict: input.verdict,
+        })
     }
 
     /// True if `rel_path_pattern` contains glob metacharacters (`*`, `?`, `[`, `{`).
+    #[must_use]
     pub(crate) fn is_glob(&self) -> bool {
-        self.rel_path_pattern.contains(['*', '?', '[', '{'])
+        self.compiled_glob.is_some()
     }
 
     /// Checks whether `disk_path` matches `self.base_dir` + `self.rel_path_pattern`.
+    #[must_use]
     pub(crate) fn matches_disk_path(&self, disk_path: &Path) -> bool {
         let Ok(rel) = disk_path.strip_prefix(&self.base_dir) else {
             return false;
         };
-        let rel_unix = crate::fingerprint::normalize_pkg_rel_path_unix(&rel.to_string_lossy());
-        if !self.is_glob() {
-            return rel_unix == self.norm_rel_path_pattern;
+        let rel_unix = normalize_rel_path_unix(&rel.to_string_lossy());
+        match &self.compiled_glob {
+            None => rel_unix == self.norm_rel_path_pattern,
+            Some(matcher) => matcher.is_match(&rel_unix),
         }
-        self.compiled_glob
-            .as_ref()
-            .is_some_and(|m| m.is_match(&rel_unix))
     }
 
-    /// When `!self.is_glob()`, resolves the exact workspace-relative `/` path for this `keep` entry.
+    /// When `!self.is_glob()`, resolves the exact workspace-relative `/` path strictly inside `workspace_root`.
+    #[must_use]
     pub(crate) fn exact_workspace_rel_path(&self, workspace_root: &Path) -> Option<String> {
         if self.is_glob() {
             return None;
         }
+        let canon_root = CanonicalRoot::try_new(workspace_root).ok()?;
         let full = self.base_dir.join(&self.norm_rel_path_pattern);
-        let full_canon = full.canonicalize().unwrap_or(full);
-        let ws_canon = workspace_root
-            .canonicalize()
-            .unwrap_or_else(|_| workspace_root.to_path_buf());
-        let rel = full_canon.strip_prefix(&ws_canon).ok()?;
-        Some(crate::fingerprint::normalize_pkg_rel_path_unix(
-            &rel.to_string_lossy(),
-        ))
+        let anchored = anchor_to_cwd_if_relative(&full).ok()?;
+        let contained = canon_root.contain(anchored.as_ref()).ok()?;
+        let rel = contained.relative_to(&canon_root)?;
+        Some(normalize_rel_path_unix(&rel.to_string_lossy()))
     }
 }
 
@@ -184,15 +286,80 @@ pub(crate) struct ConfigLayer {
 impl ConfigLayer {
     pub(crate) fn load_if_exists(
         dir: &Path,
+        workspace_root: &Path,
         current_tool_version: &str,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, ModernizeError> {
+        let cwd = if !dir.is_absolute() || !workspace_root.is_absolute() {
+            Some(std::env::current_dir().map_err(|e| {
+                ModernizeError::io(
+                    format!(
+                        "failed to resolve current directory while loading `{}`",
+                        dir.join(CONFIG_FILE_NAME).display()
+                    ),
+                    e,
+                )
+            })?)
+        } else {
+            None
+        };
+        Self::load_if_exists_with_base(dir, workspace_root, cwd.as_deref(), current_tool_version)
+    }
+
+    fn load_if_exists_with_base(
+        dir: &Path,
+        workspace_root: &Path,
+        base_cwd: Option<&Path>,
+        current_tool_version: &str,
+    ) -> Result<Option<Self>, ModernizeError> {
         let cfg_path = dir.join(CONFIG_FILE_NAME);
-        if !cfg_path.is_file() {
-            return Ok(None);
+        let anchored_cfg_path = anchor_to_base_if_relative(&cfg_path, base_cwd);
+        match fs::symlink_metadata(anchored_cfg_path.as_ref()) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(ModernizeError::io(
+                    format!("failed to inspect `{}`", cfg_path.display()),
+                    e,
+                ));
+            }
         }
-        let raw_str = fs::read_to_string(&cfg_path)
-            .map_err(|e| format!("failed to read {}: {e}", cfg_path.display()))?;
-        Self::from_toml_str(&raw_str, &cfg_path, dir, current_tool_version).map(Some)
+        let anchored_ws_root = anchor_to_base_if_relative(workspace_root, base_cwd);
+        let canon_root = CanonicalRoot::try_new(anchored_ws_root.as_ref()).map_err(|source| {
+            ModernizeError::path_containment(
+                format!(
+                    "failed to canonicalize workspace root `{}` while loading `{}`",
+                    workspace_root.display(),
+                    cfg_path.display()
+                ),
+                source,
+            )
+        })?;
+        let contained = canon_root
+            .contain(anchored_cfg_path.as_ref())
+            .map_err(|source| {
+                let context = match &source {
+                    PathContainmentError::EscapesRoot { .. } => format!(
+                        "refusing to read config `{}` because it escapes workspace root `{}`",
+                        cfg_path.display(),
+                        canon_root.as_path().display()
+                    ),
+                    _ => format!(
+                        "refusing to read config `{}` within workspace root `{}`",
+                        cfg_path.display(),
+                        canon_root.as_path().display()
+                    ),
+                };
+                ModernizeError::path_containment(context, source)
+            })?;
+        let raw_str = read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES)
+            .map_err(|source| ModernizeError::bounded_read(&cfg_path, source))?;
+        Self::from_toml_str(
+            strip_utf8_bom(&raw_str),
+            &cfg_path,
+            dir,
+            current_tool_version,
+        )
+        .map(Some)
     }
 
     pub(crate) fn from_toml_str(
@@ -200,103 +367,174 @@ impl ConfigLayer {
         cfg_path: &Path,
         base_dir: &Path,
         current_tool_version: &str,
-    ) -> Result<Self, String> {
-        let raw: RawModernizeConfig =
-            toml::from_str(raw_str).map_err(|e| format!("invalid {}: {e}", cfg_path.display()))?;
+    ) -> Result<Self, ModernizeError> {
+        let raw: RawModernizeConfig = toml::from_str(strip_utf8_bom(raw_str))
+            .map_err(|e| ModernizeError::config_file(cfg_path, e))?;
 
         if let Some(ref req_ver) = raw.required_version
             && !version_matches_requirement(current_tool_version, req_ver)
         {
-            return Err(format!(
-                "{} requires cargo-modernize version `{req_ver}`, but running version is `{current_tool_version}`",
-                cfg_path.display()
+            return Err(ModernizeError::config_file(
+                cfg_path,
+                ConfigValidationError::VersionMismatch {
+                    required: req_ver.clone(),
+                    actual: current_tool_version.to_string(),
+                },
             ));
         }
 
+        check_collection_limit(
+            cfg_path,
+            "enable",
+            raw.enable.len(),
+            MAX_CONFIG_RULE_ENTRIES,
+        )?;
+        check_collection_limit(
+            cfg_path,
+            "disable",
+            raw.disable.len(),
+            MAX_CONFIG_RULE_ENTRIES,
+        )?;
+        check_collection_limit(cfg_path, "exclude", raw.exclude.len(), MAX_CONFIG_EXCLUDES)?;
+        check_collection_limit(
+            cfg_path,
+            "keep-entry",
+            raw.keep_entries.len(),
+            MAX_CONFIG_KEEP_RULES,
+        )?;
+
         let mut builder = GlobSetBuilder::new();
         for pat in &raw.exclude {
-            let norm = pat.trim().trim_start_matches("./");
-            let glob = Glob::new(norm).map_err(|e| {
-                format!(
-                    "invalid exclude glob `{pat}` in {}: {e}",
-                    cfg_path.display()
+            let norm = normalize_rel_path_unix(pat.trim());
+            let trimmed = norm.trim_end_matches('/');
+            if trimmed.is_empty() || trimmed == "." {
+                return Err(ModernizeError::config_file(
+                    cfg_path,
+                    ConfigValidationError::EmptyExcludePattern {
+                        pattern: pat.clone(),
+                    },
+                ));
+            }
+            let glob = Glob::new(&norm).map_err(|source| {
+                ModernizeError::config_file(
+                    cfg_path,
+                    ConfigValidationError::InvalidExcludeGlob {
+                        pattern: pat.clone(),
+                        source,
+                    },
                 )
             })?;
             builder.add(glob);
-            // If pattern looks like a directory prefix (`vendor` or `gen/`), also match its contents (`vendor/**`).
-            if !norm.contains('*') && !norm.contains('?') {
-                let trimmed = norm.trim_end_matches('/');
-                if let Ok(sub) = Glob::new(&format!("{trimmed}/**")) {
-                    builder.add(sub);
-                }
+            if !norm.contains(['*', '?', '[', '{']) {
+                let sub = Glob::new(&format!("{trimmed}/**")).map_err(|source| {
+                    ModernizeError::config_file(
+                        cfg_path,
+                        ConfigValidationError::InvalidExcludeGlob {
+                            pattern: pat.clone(),
+                            source,
+                        },
+                    )
+                })?;
+                builder.add(sub);
             }
         }
-        let exclude_set = builder.build().map_err(|e| {
-            format!(
-                "failed to compile exclude globs in {}: {e}",
-                cfg_path.display()
+        let exclude_set = builder.build().map_err(|source| {
+            ModernizeError::config_file(
+                cfg_path,
+                ConfigValidationError::CompileExcludeGlobs(source),
             )
         })?;
 
         let mut keep_rules = Vec::new();
         for (path_key, selectors) in raw.keep {
             if path_key.trim().is_empty() {
-                return Err(format!(
-                    "{}: `keep` table key `<path>` must not be empty",
-                    cfg_path.display()
+                return Err(ModernizeError::config_file(
+                    cfg_path,
+                    ConfigValidationError::EmptyKeepTablePath,
                 ));
             }
             for (selector, val) in selectors {
+                if keep_rules.len() >= MAX_CONFIG_KEEP_RULES {
+                    return Err(ModernizeError::config_file(
+                        cfg_path,
+                        ConfigValidationError::CollectionTooLarge {
+                            field: "keep",
+                            count: keep_rules.len() + 1,
+                            limit: MAX_CONFIG_KEEP_RULES,
+                        },
+                    ));
+                }
                 let (rule_id, scope_selector) = match selector.split_once('@') {
                     Some((r, s)) => {
                         let sc = s.trim();
                         if sc.is_empty() {
-                            return Err(format!(
-                                "{}: empty `@scope` in `[keep.\"{path_key}\"]` selector `{selector}`",
-                                cfg_path.display()
+                            return Err(ModernizeError::config_file(
+                                cfg_path,
+                                ConfigValidationError::EmptyKeepScope {
+                                    path_key: path_key.clone(),
+                                    selector: selector.clone(),
+                                },
                             ));
                         }
                         (r.trim().to_string(), Some(sc.to_string()))
                     }
                     None => (selector.trim().to_string(), None),
                 };
-                let (fingerprint, contains, reason) = match val {
-                    KeepMapValue::Reason(r) => (None, None, r),
-                    KeepMapValue::Detailed(d) => (d.fingerprint, d.contains, d.reason),
+                let (fingerprint, contains, reason, verdict) = match val {
+                    KeepMapValue::Reason(r) => (None, None, r, KeepVerdict::Keep),
+                    KeepMapValue::Detailed(d) => (d.fingerprint, d.contains, d.reason, d.verdict),
                 };
-                keep_rules.push(validate_and_build_keep_rule(KeepEntryInput {
-                    source: KeepEntrySource::TableMap {
-                        path_key: &path_key,
-                        selector: &selector,
-                    },
-                    cfg_path,
-                    base_dir,
-                    raw_path: &path_key,
-                    rule_id,
-                    scope_selector,
-                    contains,
-                    fingerprint,
-                    reason: &reason,
-                })?);
+                keep_rules.push(
+                    validate_and_build_keep_rule(KeepEntryInput {
+                        source: KeepEntrySource::TableMap {
+                            path_key: &path_key,
+                            selector: &selector,
+                        },
+                        cfg_path,
+                        base_dir,
+                        raw_path: &path_key,
+                        rule_id,
+                        scope_selector,
+                        contains,
+                        fingerprint,
+                        verdict,
+                        reason: &reason,
+                    })
+                    .map_err(|e| ModernizeError::config_file(cfg_path, e))?,
+                );
             }
         }
         for entry in raw.keep_entries {
-            keep_rules.push(validate_and_build_keep_rule(KeepEntryInput {
-                source: KeepEntrySource::ArrayEntry {
-                    raw_rule: &entry.rule,
-                },
-                cfg_path,
-                base_dir,
-                raw_path: &entry.path,
-                rule_id: entry.rule.trim().to_string(),
-                scope_selector: entry
-                    .scope
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()),
-                contains: entry.contains,
-                fingerprint: entry.fingerprint,
-                reason: &entry.reason,
-            })?);
+            if keep_rules.len() >= MAX_CONFIG_KEEP_RULES {
+                return Err(ModernizeError::config_file(
+                    cfg_path,
+                    ConfigValidationError::CollectionTooLarge {
+                        field: "keep-entry",
+                        count: keep_rules.len() + 1,
+                        limit: MAX_CONFIG_KEEP_RULES,
+                    },
+                ));
+            }
+            keep_rules.push(
+                validate_and_build_keep_rule(KeepEntryInput {
+                    source: KeepEntrySource::ArrayEntry {
+                        raw_rule: &entry.rule,
+                    },
+                    cfg_path,
+                    base_dir,
+                    raw_path: &entry.path,
+                    rule_id: entry.rule.trim().to_string(),
+                    scope_selector: entry
+                        .scope
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    contains: entry.contains,
+                    fingerprint: entry.fingerprint,
+                    verdict: entry.verdict,
+                    reason: &entry.reason,
+                })
+                .map_err(|e| ModernizeError::config_file(cfg_path, e))?,
+            );
         }
 
         Ok(Self {
@@ -311,6 +549,7 @@ impl ConfigLayer {
     }
 
     /// Checks whether an absolute (or workspace-resolved) `path` is excluded by this layer's `exclude` globs.
+    #[must_use]
     pub(crate) fn is_excluded(&self, path: &Path) -> bool {
         let Ok(rel) = path.strip_prefix(&self.base_dir) else {
             return false;
@@ -318,6 +557,25 @@ impl ConfigLayer {
         let rel_unix = rel.to_string_lossy().replace('\\', "/");
         self.exclude_set.is_match(rel_unix.as_str())
     }
+}
+
+fn check_collection_limit(
+    cfg_path: &Path,
+    field: &'static str,
+    count: usize,
+    limit: usize,
+) -> Result<(), ModernizeError> {
+    if count > limit {
+        return Err(ModernizeError::config_file(
+            cfg_path,
+            ConfigValidationError::CollectionTooLarge {
+                field,
+                count,
+                limit,
+            },
+        ));
+    }
+    Ok(())
 }
 
 enum KeepEntrySource<'a> {
@@ -339,83 +597,70 @@ struct KeepEntryInput<'a> {
     scope_selector: Option<String>,
     contains: Option<String>,
     fingerprint: Option<String>,
+    verdict: KeepVerdict,
     reason: &'a str,
 }
 
-fn validate_and_build_keep_rule(input: KeepEntryInput<'_>) -> Result<ResolvedKeepRule, String> {
-    let KeepEntryInput {
-        source,
-        cfg_path,
-        base_dir,
-        raw_path,
-        rule_id,
-        scope_selector,
-        contains,
-        fingerprint,
-        reason,
-    } = input;
-
-    if rule_id.is_empty() {
-        return Err(match source {
-            KeepEntrySource::TableMap { path_key, selector } => format!(
-                "{}: empty rule id in `[keep.\"{path_key}\"]` selector `{selector}`",
-                cfg_path.display()
-            ),
+fn validate_and_build_keep_rule(
+    input: KeepEntryInput<'_>,
+) -> Result<ResolvedKeepRule, ConfigValidationError> {
+    if input.rule_id.is_empty() {
+        return Err(match input.source {
+            KeepEntrySource::TableMap { path_key, selector } => {
+                ConfigValidationError::EmptyKeepTableRuleId {
+                    path_key: path_key.to_string(),
+                    selector: selector.to_string(),
+                }
+            }
+            KeepEntrySource::ArrayEntry { .. } => ConfigValidationError::EmptyKeepEntryRuleId,
+        });
+    }
+    if crate::fingerprint::FingerprintV1::is_valid_prefix(&input.rule_id) {
+        return Err(match input.source {
+            KeepEntrySource::TableMap { path_key, .. } => {
+                ConfigValidationError::BareFingerprintTableRuleId {
+                    path_key: path_key.to_string(),
+                    rule_id: input.rule_id,
+                }
+            }
             KeepEntrySource::ArrayEntry { .. } => {
-                format!("{}: `[[keep-entry]]` has empty `rule`", cfg_path.display())
+                ConfigValidationError::BareFingerprintEntryRuleId {
+                    rule_id: input.rule_id,
+                }
             }
         });
     }
-    if crate::fingerprint::FingerprintV1::is_valid_prefix(&rule_id) {
-        return Err(match source {
-            KeepEntrySource::TableMap { path_key, .. } => format!(
-                "{}: bare fingerprint hash `{rule_id}` is not allowed as a rule id in `[keep.\"{path_key}\"]`; specify `<rule>[@<scope>]`",
-                cfg_path.display()
-            ),
-            KeepEntrySource::ArrayEntry { .. } => format!(
-                "{}: bare fingerprint hash `{rule_id}` is not allowed as `rule` in `[[keep-entry]]`",
-                cfg_path.display()
-            ),
+    if input.raw_path.trim().is_empty() {
+        return Err(ConfigValidationError::EmptyKeepPath {
+            rule_id: input.rule_id,
         });
     }
-    if raw_path.trim().is_empty() {
-        return Err(format!(
-            "{}: `[[keep-entry]]` for `{rule_id}` must provide a non-empty `path`",
-            cfg_path.display()
-        ));
-    }
-    if reason.trim().is_empty() {
-        return Err(match source {
-            KeepEntrySource::TableMap { path_key, selector } => format!(
-                "{}: `keep` entry `{selector}` for `{path_key}` must provide a non-empty reason",
-                cfg_path.display()
-            ),
-            KeepEntrySource::ArrayEntry { raw_rule } => format!(
-                "{}: `[[keep-entry]]` for `{raw_rule}` must have a non-empty `reason`",
-                cfg_path.display()
-            ),
+    if input.reason.trim().is_empty() {
+        return Err(match input.source {
+            KeepEntrySource::TableMap { path_key, selector } => {
+                ConfigValidationError::EmptyKeepTableReason {
+                    path_key: path_key.to_string(),
+                    selector: selector.to_string(),
+                }
+            }
+            KeepEntrySource::ArrayEntry { raw_rule } => {
+                ConfigValidationError::EmptyKeepEntryReason {
+                    rule_id: raw_rule.to_string(),
+                }
+            }
         });
     }
-    if let Some(ref fp) = fingerprint {
-        validate_fingerprint_prefix(fp, cfg_path)?;
+    if let Some(ref fp) = input.fingerprint {
+        validate_fingerprint_prefix(fp)?;
     }
-    Ok(ResolvedKeepRule::new(
-        cfg_path.to_path_buf(),
-        base_dir.to_path_buf(),
-        raw_path,
-        rule_id,
-        scope_selector,
-        contains,
-        fingerprint,
-    ))
+    ResolvedKeepRule::from_validated_input(input)
 }
 
-fn validate_fingerprint_prefix(fp: &str, cfg_path: &Path) -> Result<(), String> {
+fn validate_fingerprint_prefix(fp: &str) -> Result<(), ConfigValidationError> {
     if !crate::fingerprint::FingerprintV1::is_valid_prefix(fp) {
-        return Err(format!(
-            "{}: fingerprint `{fp}` must be 8 to 16 hexadecimal characters",
-            cfg_path.display()
-        ));
+        return Err(ConfigValidationError::InvalidFingerprint {
+            fingerprint: fp.to_string(),
+        });
     }
     Ok(())
 }
@@ -426,7 +671,6 @@ fn version_matches_requirement(actual: &str, req: &str) -> bool {
     if a == r {
         return true;
     }
-    // Allow `0.1` to match `0.1.0`.
     a.strip_prefix(r).is_some_and(|rest| rest.starts_with('.'))
 }
 
@@ -451,16 +695,16 @@ impl EffectiveConfig {
         cli_disable: BTreeSet<String>,
         cli_only_rules: BTreeSet<String>,
         cli_preview: bool,
-    ) -> Result<Self, crate::error::ModernizeError> {
-        let workspace_layer = ConfigLayer::load_if_exists(workspace_root, current_tool_version)
-            .map_err(crate::error::ModernizeError::Config)?;
+    ) -> Result<Self, ModernizeError> {
+        let workspace_layer =
+            ConfigLayer::load_if_exists(workspace_root, workspace_root, current_tool_version)?;
         let mut package_layers = BTreeMap::new();
         for pkg_dir in package_dirs {
             if pkg_dir == workspace_root {
                 continue;
             }
-            if let Some(layer) = ConfigLayer::load_if_exists(pkg_dir, current_tool_version)
-                .map_err(crate::error::ModernizeError::Config)?
+            if let Some(layer) =
+                ConfigLayer::load_if_exists(pkg_dir, workspace_root, current_tool_version)?
             {
                 package_layers.insert(pkg_dir.clone(), layer);
             }
@@ -475,6 +719,7 @@ impl EffectiveConfig {
         })
     }
 
+    #[must_use]
     pub(crate) fn is_path_excluded(&self, path: &Path, pkg_dir: Option<&Path>) -> bool {
         if let Some(ref ws) = self.workspace_layer
             && ws.is_excluded(path)
@@ -490,9 +735,10 @@ impl EffectiveConfig {
         false
     }
 
-    /// Evaluates whether a rule (`id`, `aliases`, `status`, `default`) is active for `pkg_dir`.
-    /// Also returns `Some(true)` in the second tuple element when the rule was skipped ONLY because `default == Off`
-    /// (used for `summary: N rules off by default (M sites)` accounting).
+    /// Evaluates whether a rule (`id`, `aliases`, `status`, `default`) is active for `pkg_dir`,
+    /// returning [`RuleEnablement::SkippedDefaultOff`] when skipped solely because
+    /// `default == RuleDefault::Off` (used for `summary: N rules off by default (M sites)` accounting).
+    #[must_use]
     pub(crate) fn is_rule_enabled(
         &self,
         rule_id: &str,
@@ -500,28 +746,29 @@ impl EffectiveConfig {
         status: crate::rule::RuleStatus,
         default: crate::rule::RuleDefault,
         pkg_dir: Option<&Path>,
-    ) -> (bool, bool) {
+    ) -> RuleEnablement {
         let matches_name = |set: &BTreeSet<String>| {
             set.contains(rule_id) || aliases.iter().any(|a| set.contains(a))
         };
 
-        // Explicit `--rule <id>` narrows solely to the named rule(s) (allowing both `off` and `preview`),
-        // while still honoring an explicit CLI `--disable <id>` override.
         if !self.cli_only_rules.is_empty() {
             if matches_name(&self.cli_disable) {
-                return (false, false);
+                return RuleEnablement::Disabled;
             }
-            return (matches_name(&self.cli_only_rules), false);
+            return if matches_name(&self.cli_only_rules) {
+                RuleEnablement::Enabled
+            } else {
+                RuleEnablement::Disabled
+            };
         }
 
         let pkg_layer = pkg_dir.and_then(|d| self.package_layers.get(d));
 
-        // Explicit disable (CLI > package > workspace).
         if matches_name(&self.cli_disable) {
-            return (false, false);
+            return RuleEnablement::Disabled;
         }
         if pkg_layer.is_some_and(|l| matches_name(&l.disable)) && !matches_name(&self.cli_enable) {
-            return (false, false);
+            return RuleEnablement::Disabled;
         }
         if self
             .workspace_layer
@@ -530,7 +777,7 @@ impl EffectiveConfig {
             && !pkg_layer.is_some_and(|l| matches_name(&l.enable))
             && !matches_name(&self.cli_enable)
         {
-            return (false, false);
+            return RuleEnablement::Disabled;
         }
 
         let explicitly_enabled = matches_name(&self.cli_enable)
@@ -543,16 +790,17 @@ impl EffectiveConfig {
         let preview_enabled = self.is_preview_enabled(pkg_dir);
 
         if status == crate::rule::RuleStatus::Preview && !preview_enabled && !explicitly_enabled {
-            return (false, false);
+            return RuleEnablement::Disabled;
         }
 
         if default == crate::rule::RuleDefault::Off && !explicitly_enabled {
-            return (false, true);
+            return RuleEnablement::SkippedDefaultOff;
         }
 
-        (true, false)
+        RuleEnablement::Enabled
     }
 
+    #[must_use]
     pub(crate) fn is_preview_enabled(&self, pkg_dir: Option<&Path>) -> bool {
         let pkg_layer = pkg_dir.and_then(|d| self.package_layers.get(d));
         self.cli_preview
@@ -562,6 +810,7 @@ impl EffectiveConfig {
                 .unwrap_or(false)
     }
 
+    #[must_use]
     pub(crate) fn has_keep_rules(&self) -> bool {
         self.workspace_layer
             .as_ref()
@@ -572,6 +821,7 @@ impl EffectiveConfig {
                 .any(|pl| !pl.keep_rules.is_empty())
     }
 
+    #[must_use]
     pub(crate) fn all_keep_rules(&self) -> Vec<&ResolvedKeepRule> {
         let mut out = Vec::new();
         if let Some(ref ws) = self.workspace_layer {
@@ -599,78 +849,88 @@ pub fn write_keep_entries_to_config(
     config_path: &Path,
     entries: &[BaselineKeepEntry],
     reason: &str,
-) -> Result<usize, crate::error::ModernizeError> {
+) -> Result<usize, ModernizeError> {
     let clean_reason = reason.trim();
     if clean_reason.is_empty() {
-        return Err(crate::error::ModernizeError::Config(
+        return Err(ModernizeError::Config(
             "`--write-keep` requires a non-empty `--reason <TEXT>`".to_string(),
         ));
     }
 
     let parent = config_path.parent().ok_or_else(|| {
-        crate::error::ModernizeError::Usage(format!(
+        ModernizeError::Usage(format!(
             "cannot determine parent directory for `{}`",
             config_path.display()
         ))
     })?;
     let canon_parent = fs::canonicalize(parent).map_err(|e| {
-        crate::error::ModernizeError::io(
-            format!("failed to canonicalize `{}`", parent.display()),
-            e,
-        )
+        ModernizeError::io(format!("failed to canonicalize `{}`", parent.display()), e)
     })?;
-    let target_path = match fs::symlink_metadata(config_path) {
-        Ok(_) => {
-            let canon_target = fs::canonicalize(config_path).map_err(|e| {
-                crate::error::ModernizeError::Usage(format!(
-                    "refusing to write `{}` because target cannot be resolved safely: {e}",
+    let (target_path, target_exists) = match fs::symlink_metadata(config_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                if let Ok(canon_target) = fs::canonicalize(config_path)
+                    && !canon_target.starts_with(&canon_parent)
+                {
+                    return Err(ModernizeError::Usage(format!(
+                        "refusing to write `{}` because canonical path `{}` escapes workspace root `{}`",
+                        config_path.display(),
+                        canon_target.display(),
+                        canon_parent.display()
+                    )));
+                }
+                return Err(ModernizeError::Usage(format!(
+                    "refusing to write `{}` because config path is a symbolic link",
                     config_path.display()
-                ))
+                )));
+            }
+            if !meta.file_type().is_file() {
+                return Err(ModernizeError::Usage(format!(
+                    "refusing to write `{}` because target is not a regular file",
+                    config_path.display()
+                )));
+            }
+            let canon_target = fs::canonicalize(config_path).map_err(|e| {
+                ModernizeError::io(
+                    format!("failed to canonicalize `{}`", config_path.display()),
+                    e,
+                )
             })?;
             if !canon_target.starts_with(&canon_parent) {
-                return Err(crate::error::ModernizeError::Usage(format!(
+                return Err(ModernizeError::Usage(format!(
                     "refusing to write `{}` because canonical path `{}` escapes workspace root `{}`",
                     config_path.display(),
                     canon_target.display(),
                     canon_parent.display()
                 )));
             }
-            canon_target
+            (canon_target, true)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let file_name = config_path.file_name().ok_or_else(|| {
-                crate::error::ModernizeError::Usage(format!(
-                    "invalid config path `{}`",
-                    config_path.display()
-                ))
+                ModernizeError::Usage(format!("invalid config path `{}`", config_path.display()))
             })?;
-            canon_parent.join(file_name)
+            (canon_parent.join(file_name), false)
         }
         Err(e) => {
-            return Err(crate::error::ModernizeError::Config(format!(
-                "failed to inspect {}: {e}",
-                config_path.display()
-            )));
+            return Err(ModernizeError::io(
+                format!("failed to inspect `{}`", config_path.display()),
+                e,
+            ));
         }
     };
 
-    let existing_raw = if target_path.is_file() {
-        fs::read_to_string(&target_path).map_err(|e| {
-            crate::error::ModernizeError::Config(format!(
-                "failed to read {}: {e}",
-                target_path.display()
-            ))
-        })?
+    let existing_raw = if target_exists {
+        read_bounded_utf8(&target_path, MAX_FILE_BYTES)
+            .map_err(|source| ModernizeError::bounded_read(&target_path, source))?
     } else {
         String::new()
     };
 
-    let mut doc: toml_edit::DocumentMut = existing_raw.parse().map_err(|e| {
-        crate::error::ModernizeError::Config(format!("invalid {}: {e}", config_path.display()))
-    })?;
+    let mut doc: toml_edit::DocumentMut = strip_utf8_bom(&existing_raw)
+        .parse()
+        .map_err(|e| ModernizeError::config_file(config_path, e))?;
 
-    // Collect already-present `(path, rule_id, fingerprint)` triples across `[[keep-entry]]`
-    // so repeated `--write-keep` invocations remain strictly idempotent.
     let mut existing_triples: BTreeSet<(String, String, String)> = BTreeSet::new();
     if let Some(aot) = doc
         .get("keep-entry")
@@ -683,7 +943,7 @@ pub fn write_keep_entries_to_config(
                 tbl.get("fingerprint").and_then(toml_edit::Item::as_str),
             ) {
                 existing_triples.insert((
-                    crate::fingerprint::normalize_pkg_rel_path_unix(p),
+                    normalize_rel_path_unix(p),
                     r.trim().to_string(),
                     fp.trim().to_string(),
                 ));
@@ -693,7 +953,7 @@ pub fn write_keep_entries_to_config(
 
     let mut sorted_unique: BTreeSet<BaselineKeepEntry> = BTreeSet::new();
     for e in entries {
-        let norm_path = crate::fingerprint::normalize_pkg_rel_path_unix(&e.path);
+        let norm_path = normalize_rel_path_unix(&e.path);
         if !existing_triples.contains(&(
             norm_path.clone(),
             e.rule_id.clone(),
@@ -717,12 +977,12 @@ pub fn write_keep_entries_to_config(
             toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()),
         );
     }
-    let aot = doc["keep-entry"].as_array_of_tables_mut().ok_or_else(|| {
-        crate::error::ModernizeError::Config(format!(
-            "{}: `keep-entry` exists as a non-array-of-tables key",
-            config_path.display()
-        ))
-    })?;
+    let aot = doc
+        .get_mut("keep-entry")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+        .ok_or_else(|| {
+            ModernizeError::config_file(config_path, ConfigValidationError::NonArrayKeepEntry)
+        })?;
 
     let added = sorted_unique.len();
     for item in sorted_unique {
@@ -741,12 +1001,9 @@ pub fn write_keep_entries_to_config(
 
 /// Atomically writes `bytes` to `path` via a unique sibling temporary file in the same directory,
 /// preserving existing file permissions when `path` already exists.
-pub fn write_file_atomically(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), crate::error::ModernizeError> {
+pub fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), ModernizeError> {
     let parent = path.parent().ok_or_else(|| {
-        crate::error::ModernizeError::Usage(format!(
+        ModernizeError::Usage(format!(
             "cannot determine parent directory for `{}`",
             path.display()
         ))
@@ -764,7 +1021,7 @@ pub fn write_file_atomically(
         .create_new(true)
         .open(&tmp_path)
         .map_err(|e| {
-            crate::error::ModernizeError::io(
+            ModernizeError::io(
                 format!("failed to create temporary file `{}`", tmp_path.display()),
                 e,
             )
@@ -775,7 +1032,7 @@ pub fn write_file_atomically(
     if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
-        return Err(crate::error::ModernizeError::io(
+        return Err(ModernizeError::io(
             format!("failed to write temporary file `{}`", tmp_path.display()),
             e,
         ));
@@ -784,7 +1041,7 @@ pub fn write_file_atomically(
 
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(crate::error::ModernizeError::io(
+        return Err(ModernizeError::io(
             format!(
                 "failed to atomically replace `{}` with `{}`",
                 path.display(),
@@ -799,7 +1056,9 @@ pub fn write_file_atomically(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_util::BoundedReadError;
     use crate::rule::{RuleDefault, RuleStatus};
+    use std::error::Error as _;
 
     #[test]
     fn package_preview_false_overrides_workspace_preview_true_unless_cli_preview() {
@@ -839,7 +1098,7 @@ mod tests {
                 RuleDefault::On,
                 Some(&pkg_dir),
             ),
-            (false, false),
+            RuleEnablement::Disabled,
             "package `preview = false` must override workspace `preview = true`"
         );
         assert_eq!(
@@ -850,8 +1109,14 @@ mod tests {
                 RuleDefault::On,
                 None,
             ),
-            (true, false),
+            RuleEnablement::Enabled,
             "workspace `preview = true` applies when package does not override"
+        );
+        assert_eq!(
+            cfg_no_cli
+                .is_rule_enabled("demo-off", &[], RuleStatus::Stable, RuleDefault::Off, None,),
+            RuleEnablement::SkippedDefaultOff,
+            "default-off stable rule must report SkippedDefaultOff"
         );
 
         let cfg_cli = EffectiveConfig {
@@ -870,7 +1135,7 @@ mod tests {
                 RuleDefault::On,
                 Some(&pkg_dir),
             ),
-            (true, false),
+            RuleEnablement::Enabled,
             "CLI `--preview` must override package `preview = false`"
         );
     }
@@ -896,5 +1161,580 @@ mod tests {
         )
         .expect("write_keep_entries_to_config");
         assert_eq!(added, 0, "existing `./src/lib.rs` must match `src/lib.rs`");
+    }
+
+    #[test]
+    fn malformed_keep_glob_fails_closed_preserving_error_source() {
+        let ws = PathBuf::from("/tmp/ws");
+        let cfg_path = ws.join(CONFIG_FILE_NAME);
+
+        let table_err = ConfigLayer::from_toml_str(
+            "[keep.\"src/[unclosed\"]\nbool-ok-or = \"reason\"\n",
+            &cfg_path,
+            &ws,
+            "0.1.0",
+        )
+        .expect_err("malformed keep table glob must fail closed");
+        assert!(
+            matches!(table_err, ModernizeError::ConfigFile { .. }),
+            "expected ConfigFile, got {table_err:?}"
+        );
+        let src1 = table_err.source().expect("ConfigValidationError source");
+        assert!(
+            src1.to_string().contains("invalid keep path glob"),
+            "unexpected source: {src1}"
+        );
+        assert!(
+            src1.source().is_some(),
+            "globset::Error must stay in source chain"
+        );
+
+        let entry_err = ConfigLayer::from_toml_str(
+            "[[keep-entry]]\nrule = \"bool-ok-or\"\npath = \"src/[unclosed\"\nreason = \"reason\"\n",
+            &cfg_path,
+            &ws,
+            "0.1.0",
+        )
+        .expect_err("malformed keep-entry glob must fail closed");
+        assert!(matches!(entry_err, ModernizeError::ConfigFile { .. }));
+    }
+
+    #[test]
+    fn unknown_toml_fields_and_degenerate_excludes_are_rejected() {
+        let ws = PathBuf::from("/tmp/ws");
+        let cfg_path = ws.join(CONFIG_FILE_NAME);
+
+        assert!(
+            ConfigLayer::from_toml_str("unknown_top = true\n", &cfg_path, &ws, "0.1.0").is_err()
+        );
+        assert!(
+            ConfigLayer::from_toml_str(
+                "[keep.\"src/lib.rs\"]\nbool-ok-or = { reason = \"ok\", extra = 1 }\n",
+                &cfg_path,
+                &ws,
+                "0.1.0",
+            )
+            .is_err()
+        );
+        assert!(
+            ConfigLayer::from_toml_str(
+                "[[keep-entry]]\nrule = \"bool-ok-or\"\npath = \"src/lib.rs\"\nreason = \"ok\"\nextra = 1\n",
+                &cfg_path,
+                &ws,
+                "0.1.0",
+            )
+            .is_err()
+        );
+
+        for bad in ["\"\"", "\"   \"", "\"./\"", "\"././\"", "\"/\"", "\".\""] {
+            let err = ConfigLayer::from_toml_str(
+                &format!("exclude = [{bad}]\n"),
+                &cfg_path,
+                &ws,
+                "0.1.0",
+            )
+            .expect_err(&format!("exclude = [{bad}] must fail closed"));
+            assert!(
+                matches!(err, ModernizeError::ConfigFile { .. }),
+                "expected ConfigFile for exclude = [{bad}], got {err:?}"
+            );
+        }
+
+        let valid =
+            ConfigLayer::from_toml_str("exclude = [\"vendor/\"]\n", &cfg_path, &ws, "0.1.0")
+                .expect("valid dir exclude");
+        assert!(valid.is_excluded(&ws.join("vendor/foo.rs")));
+        assert!(!valid.is_excluded(&ws.join("src/lib.rs")));
+    }
+
+    #[test]
+    fn oversized_config_and_excessive_collections_fail_closed() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let cfg_path = dir.path().join(CONFIG_FILE_NAME);
+        fs::write(&cfg_path, vec![b' '; MAX_FILE_BYTES + 1]).expect("write oversized config");
+
+        let load_err = EffectiveConfig::load(
+            dir.path(),
+            &[],
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("oversized config must fail closed on load");
+        assert!(
+            matches!(
+                load_err,
+                ModernizeError::BoundedRead {
+                    source: BoundedReadError::TooLarge { .. },
+                    ..
+                }
+            ),
+            "expected BoundedRead(TooLarge), got {load_err:?}"
+        );
+
+        let write_err = write_keep_entries_to_config(
+            &cfg_path,
+            &[BaselineKeepEntry {
+                path: "src/lib.rs".to_string(),
+                rule_id: "bool-ok-or".to_string(),
+                fingerprint: "0123456789abcdef".to_string(),
+            }],
+            "audit",
+        )
+        .expect_err("oversized config must fail closed on write-keep");
+        assert!(matches!(
+            write_err,
+            ModernizeError::BoundedRead {
+                source: BoundedReadError::TooLarge { .. },
+                ..
+            }
+        ));
+
+        let too_many_excludes: Vec<String> = (0..=MAX_CONFIG_EXCLUDES)
+            .map(|i| format!("\"dir_{i}\""))
+            .collect();
+        let cap_err = ConfigLayer::from_toml_str(
+            &format!("exclude = [{}]\n", too_many_excludes.join(", ")),
+            &cfg_path,
+            dir.path(),
+            "0.1.0",
+        )
+        .expect_err("excessive exclude entries must fail closed");
+        assert!(matches!(cap_err, ModernizeError::ConfigFile { .. }));
+
+        let too_many_rules: Vec<String> = (0..=MAX_CONFIG_RULE_ENTRIES)
+            .map(|i| format!("\"rule-{i}\""))
+            .collect();
+        let rules_csv = too_many_rules.join(", ");
+        assert!(
+            ConfigLayer::from_toml_str(
+                &format!("enable = [{rules_csv}]\n"),
+                &cfg_path,
+                dir.path(),
+                "0.1.0",
+            )
+            .is_err(),
+            "excessive enable entries must fail closed"
+        );
+        assert!(
+            ConfigLayer::from_toml_str(
+                &format!("disable = [{rules_csv}]\n"),
+                &cfg_path,
+                dir.path(),
+                "0.1.0",
+            )
+            .is_err(),
+            "excessive disable entries must fail closed"
+        );
+
+        let mut too_many_keeps = String::from("[keep.\"src/lib.rs\"]\n");
+        for i in 0..=MAX_CONFIG_KEEP_RULES {
+            use std::fmt::Write as _;
+            let _ = writeln!(too_many_keeps, "\"rule-{i}\" = \"reason\"");
+        }
+        assert!(
+            ConfigLayer::from_toml_str(&too_many_keeps, &cfg_path, dir.path(), "0.1.0").is_err(),
+            "excessive [keep] rules must fail closed"
+        );
+
+        let mut too_many_keep_entries = String::new();
+        for i in 0..=MAX_CONFIG_KEEP_RULES {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                too_many_keep_entries,
+                "[[keep-entry]]\nrule = \"rule-{i}\"\npath = \"src/lib.rs\"\nreason = \"reason\""
+            );
+        }
+        assert!(
+            ConfigLayer::from_toml_str(&too_many_keep_entries, &cfg_path, dir.path(), "0.1.0")
+                .is_err(),
+            "excessive [[keep-entry]] rules must fail closed"
+        );
+    }
+
+    #[test]
+    fn non_regular_config_path_fails_closed_preserving_error_source() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let cfg_dir = dir.path().join(CONFIG_FILE_NAME);
+        fs::create_dir(&cfg_dir).expect("create directory at config path");
+
+        let load_err = EffectiveConfig::load(
+            dir.path(),
+            &[],
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("directory at .cargo-modernize.toml must fail closed");
+        assert!(matches!(
+            load_err,
+            ModernizeError::BoundedRead {
+                source: BoundedReadError::NotRegularFile,
+                ..
+            }
+        ));
+        assert!(load_err.source().is_some());
+
+        let write_err = write_keep_entries_to_config(
+            &cfg_dir,
+            &[BaselineKeepEntry {
+                path: "src/lib.rs".to_string(),
+                rule_id: "bool-ok-or".to_string(),
+                fingerprint: "0123456789abcdef".to_string(),
+            }],
+            "audit",
+        )
+        .expect_err("directory at .cargo-modernize.toml must fail closed on write");
+        assert!(write_err.to_string().contains("not a regular file"));
+    }
+
+    #[test]
+    fn keep_verdict_is_preserved_and_non_array_keep_entry_rejected_without_panicking() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let cfg_path = dir.path().join(CONFIG_FILE_NAME);
+        let layer = ConfigLayer::from_toml_str(
+            r#"[keep."src/lib.rs"]
+bool-ok-or = { verdict = "not-applicable", reason = "custom type" }
+[[keep-entry]]
+rule = "trim-affix"
+path = "src/lib.rs"
+verdict = "keep"
+reason = "explicit"
+"#,
+            &cfg_path,
+            dir.path(),
+            "0.1.0",
+        )
+        .expect("parse verdicts");
+        assert_eq!(layer.keep_rules.len(), 2);
+        assert_eq!(layer.keep_rules[0].verdict, KeepVerdict::NotApplicable);
+        assert_eq!(layer.keep_rules[1].verdict, KeepVerdict::Keep);
+
+        assert!(
+            ConfigLayer::from_toml_str(
+                "[keep.\"src/lib.rs\"]\nbool-ok-or = { verdict = \"bogus\", reason = \"bad\" }\n",
+                &cfg_path,
+                dir.path(),
+                "0.1.0",
+            )
+            .is_err()
+        );
+
+        fs::write(&cfg_path, "keep-entry = \"not-an-array\"\n").expect("write scalar keep-entry");
+        let err = write_keep_entries_to_config(
+            &cfg_path,
+            &[BaselineKeepEntry {
+                path: "src/lib.rs".to_string(),
+                rule_id: "bool-ok-or".to_string(),
+                fingerprint: "0123456789abcdef".to_string(),
+            }],
+            "audit",
+        )
+        .expect_err("scalar keep-entry must return ConfigFile error");
+        assert!(matches!(err, ModernizeError::ConfigFile { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_keep_rejects_intra_workspace_and_dangling_symlinks_without_overwriting_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let cargo_toml = dir.path().join("Cargo.toml");
+        let original = "[package]\nname = \"victim\"\nversion = \"0.1.0\"\n";
+        fs::write(&cargo_toml, original).expect("write Cargo.toml");
+
+        let cfg_link = dir.path().join(CONFIG_FILE_NAME);
+        symlink(&cargo_toml, &cfg_link).expect("create intra-workspace symlink");
+
+        let err = write_keep_entries_to_config(
+            &cfg_link,
+            &[BaselineKeepEntry {
+                path: "src/lib.rs".to_string(),
+                rule_id: "bool-ok-or".to_string(),
+                fingerprint: "0123456789abcdef".to_string(),
+            }],
+            "audit",
+        )
+        .expect_err("intra-workspace symlink target must be rejected");
+        assert!(
+            err.to_string().contains("symbolic link"),
+            "expected symlink rejection, got: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&cargo_toml).expect("read Cargo.toml"),
+            original,
+            "Cargo.toml must remain completely untouched"
+        );
+
+        fs::remove_file(&cfg_link).expect("remove first symlink");
+        symlink(dir.path().join("nonexistent.toml"), &cfg_link).expect("create dangling symlink");
+        let dangling_err = write_keep_entries_to_config(
+            &cfg_link,
+            &[BaselineKeepEntry {
+                path: "src/lib.rs".to_string(),
+                rule_id: "bool-ok-or".to_string(),
+                fingerprint: "0123456789abcdef".to_string(),
+            }],
+            "audit",
+        )
+        .expect_err("dangling symlink must be rejected");
+        assert!(
+            dangling_err.to_string().contains("symbolic link"),
+            "expected symlink rejection, got: {dangling_err}"
+        );
+        assert!(
+            !dir.path().join("nonexistent.toml").exists(),
+            "dangling symlink target must not be created"
+        );
+
+        let load_dangling_err = EffectiveConfig::load(
+            dir.path(),
+            &[],
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("dangling symlink .cargo-modernize.toml must fail closed on load");
+        assert!(matches!(
+            load_dangling_err,
+            ModernizeError::PathContainment {
+                source: crate::path_util::PathContainmentError::CanonicalizeCandidate { .. },
+                ..
+            }
+        ));
+        assert!(load_dangling_err.source().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_if_exists_rejects_escaping_symlink_configs_at_workspace_and_package_roots() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws = outer.path().join("ws");
+        let pkg = ws.join("crates/sub");
+        fs::create_dir_all(&pkg).expect("mkdir pkg");
+        let outside_cfg = outer.path().join("outside-modernize.toml");
+        fs::write(&outside_cfg, "disable = [\"bool-ok-or\"]\n").expect("write outside config");
+
+        let ws_link = ws.join(CONFIG_FILE_NAME);
+        symlink(&outside_cfg, &ws_link).expect("create escaping workspace config symlink");
+        let ws_err = EffectiveConfig::load(
+            &ws,
+            std::slice::from_ref(&pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("escaping workspace .cargo-modernize.toml symlink must fail closed");
+        assert!(
+            matches!(
+                ws_err,
+                ModernizeError::PathContainment {
+                    source: crate::path_util::PathContainmentError::EscapesRoot { .. },
+                    ..
+                }
+            ),
+            "expected PathContainment(EscapesRoot), got: {ws_err:?}"
+        );
+        fs::remove_file(&ws_link).expect("remove escaping workspace symlink");
+
+        let pkg_link = pkg.join(CONFIG_FILE_NAME);
+        symlink(&outside_cfg, &pkg_link).expect("create escaping package config symlink");
+        let pkg_err = EffectiveConfig::load(
+            &ws,
+            std::slice::from_ref(&pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect_err("escaping package .cargo-modernize.toml symlink must fail closed");
+        assert!(
+            matches!(
+                pkg_err,
+                ModernizeError::PathContainment {
+                    source: crate::path_util::PathContainmentError::EscapesRoot { .. },
+                    ..
+                }
+            ),
+            "expected PathContainment(EscapesRoot) for package config, got: {pkg_err:?}"
+        );
+        fs::remove_file(&pkg_link).expect("remove escaping package symlink");
+
+        let inside_shared = ws.join("shared-modernize.toml");
+        fs::write(&inside_shared, "disable = [\"bool-ok-or\"]\n").expect("write inside config");
+        symlink(&inside_shared, &pkg_link).expect("create intra-workspace package config symlink");
+        let loaded = EffectiveConfig::load(
+            &ws,
+            std::slice::from_ref(&pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("intra-workspace symlink config must remain allowed");
+        assert!(
+            loaded
+                .package_layers
+                .get(&pkg)
+                .is_some_and(|layer| layer.disable.contains("bool-ok-or"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_workspace_rel_path_fails_closed_on_escaping_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws = outer.path().join("ws");
+        fs::create_dir_all(ws.join("src")).expect("mkdir ws/src");
+        let outside = outer.path().join("secret.rs");
+        fs::write(&outside, "pub fn secret() {}\n").expect("write outside");
+        symlink(&outside, ws.join("src/escape.rs")).expect("create escaping symlink");
+        fs::write(ws.join("src/inside.rs"), "pub fn inside() {}\n").expect("write inside");
+
+        let layer = ConfigLayer::from_toml_str(
+            "[keep.\"src/escape.rs\"]\nbool-ok-or = \"escape\"\n[keep.\"src/inside.rs\"]\nbool-ok-or = \"inside\"\n",
+            &ws.join(CONFIG_FILE_NAME),
+            &ws,
+            "0.1.0",
+        )
+        .expect("parse layer");
+        assert_eq!(layer.keep_rules[0].exact_workspace_rel_path(&ws), None);
+        assert_eq!(
+            layer.keep_rules[1].exact_workspace_rel_path(&ws).as_deref(),
+            Some("src/inside.rs")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_workspace_and_package_roots_do_not_double_path_or_bypass_escape_checks() {
+        use std::os::unix::fs::symlink;
+        use std::path::Component;
+
+        let cwd = std::env::current_dir().expect("cwd");
+        let cwd_depth = cwd
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let mut deep_parent = outer.path().to_path_buf();
+        for i in 0..=cwd_depth {
+            deep_parent.push(format!("d{i}"));
+        }
+        let ws_abs = deep_parent.join("ws");
+        let pkg_abs = ws_abs.join("crates/sub");
+        fs::create_dir_all(pkg_abs.join("src")).expect("mkdir pkg/src");
+        fs::write(pkg_abs.join("src/lib.rs"), "pub fn ok() {}\n").expect("write lib.rs");
+        fs::write(
+            ws_abs.join(CONFIG_FILE_NAME),
+            "disable = [\"duration-units\"]\n[keep.\"crates/sub/src/lib.rs\"]\nbool-ok-or = \"keep\"\n",
+        )
+        .expect("write ws config");
+        fs::write(pkg_abs.join(CONFIG_FILE_NAME), "disable = [\"let-else\"]\n")
+            .expect("write pkg config");
+
+        let ws_canon = fs::canonicalize(&ws_abs).expect("canon ws");
+        let mut rel_ws = PathBuf::new();
+        for _ in 0..cwd_depth {
+            rel_ws.push("..");
+        }
+        for comp in ws_canon.components() {
+            if let Component::Normal(seg) = comp {
+                rel_ws.push(seg);
+            }
+        }
+        assert!(!rel_ws.is_absolute());
+        let rel_pkg = rel_ws.join("crates/sub");
+
+        let loaded = EffectiveConfig::load(
+            &rel_ws,
+            std::slice::from_ref(&rel_pkg),
+            "0.1.0",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("relative workspace_root and package_dirs must load without path doubling");
+        let ws_layer = loaded.workspace_layer.as_ref().expect("ws layer");
+        assert!(ws_layer.disable.contains("duration-units"));
+        assert_eq!(
+            ws_layer.keep_rules[0]
+                .exact_workspace_rel_path(&rel_ws)
+                .as_deref(),
+            Some("crates/sub/src/lib.rs")
+        );
+        assert!(
+            loaded
+                .package_layers
+                .get(&rel_pkg)
+                .is_some_and(|l| l.disable.contains("let-else"))
+        );
+
+        let decoy_parent = tempfile::TempDir::new().expect("decoy temp dir");
+        let decoy_ws = decoy_parent.path().join("ws");
+        let decoy_nested = decoy_ws.join("ws");
+        let decoy_pkg = decoy_ws.join("crates/sub");
+        fs::create_dir_all(&decoy_nested).expect("mkdir ws/ws");
+        fs::create_dir_all(&decoy_pkg).expect("mkdir ws/crates/sub");
+        fs::write(
+            decoy_nested.join(CONFIG_FILE_NAME),
+            "disable = [\"decoy-rule\"]\n",
+        )
+        .expect("write decoy ws/ws/.cargo-modernize.toml");
+        fs::write(
+            decoy_pkg.join(CONFIG_FILE_NAME),
+            "disable = [\"pkg-rule\"]\n",
+        )
+        .expect("write valid pkg config");
+        let outside = decoy_parent.path().join("outside.toml");
+        fs::write(&outside, "disable = [\"outside-rule\"]\n").expect("write outside");
+        symlink(&outside, decoy_ws.join(CONFIG_FILE_NAME)).expect("create escaping ws symlink");
+
+        let escape_err = ConfigLayer::load_if_exists_with_base(
+            Path::new("ws"),
+            Path::new("ws"),
+            Some(decoy_parent.path()),
+            "0.1.0",
+        )
+        .expect_err(
+            "escaping ./ws/.cargo-modernize.toml must not read decoy ./ws/ws/.cargo-modernize.toml",
+        );
+        assert!(
+            matches!(
+                escape_err,
+                ModernizeError::PathContainment {
+                    source: PathContainmentError::EscapesRoot { .. },
+                    ..
+                }
+            ),
+            "expected EscapesRoot, got: {escape_err:?}"
+        );
+
+        let pkg_layer = ConfigLayer::load_if_exists_with_base(
+            Path::new("ws/crates/sub"),
+            Path::new("ws"),
+            Some(decoy_parent.path()),
+            "0.1.0",
+        )
+        .expect("relative package dir under relative workspace root must load")
+        .expect("package config present");
+        assert!(pkg_layer.disable.contains("pkg-rule"));
     }
 }

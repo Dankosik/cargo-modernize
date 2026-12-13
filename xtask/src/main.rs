@@ -1,21 +1,37 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+    )
+)]
+
 mod accepted;
 mod check_catalog;
+mod cli_args;
 mod editions;
 mod export_clippy;
 mod git_repo;
 mod lib_scan;
 mod msrvs;
 mod normalize;
+mod release_symbols;
 mod releases_md;
 mod stress_ui;
 
-use cargo_modernize_core::inventory::{
-    EntryKind, InventoryEntry, InventoryFile, ItemKind, ReleasesMdStatus, RustMinorVersion,
+use cargo_modernize_core::{
+    EntryKind, InventoryEntry, InventoryFile, ReleasesMdStatus, RustMinorVersion,
 };
+use cli_args::ArgCursor;
 use lib_scan::{
     LibraryScanSnapshot, assemble_library_entries_for_release, diff_bound_relaxations,
     scan_library_tree,
 };
+use release_symbols::{collect_covered_symbol_tokens, is_stabilized_bullet_covered};
 use releases_md::{ReleaseNoteBullet, ReleaseNotesSectionData};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -114,9 +130,9 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
     let mut out_dir = workspace_root.join("catalog/inventory");
     let mut gen_editions = false;
 
-    let mut i = 0;
-    while i < raw_args.len() {
-        match raw_args[i].as_str() {
+    let mut args = ArgCursor::new(raw_args);
+    while let Some(arg) = args.next_arg() {
+        match arg {
             "--all" => {
                 target = Some(InventoryTarget::Range(
                     RustMinorVersion::new(1, 56),
@@ -128,18 +144,10 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
                 gen_editions = true;
             }
             "--rust-repo" => {
-                i += 1;
-                let p = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--rust-repo requires a <PATH>".to_string())?;
-                rust_repo = Some(PathBuf::from(p));
+                rust_repo = Some(args.next_path("--rust-repo")?);
             }
             "--out-dir" => {
-                i += 1;
-                let p = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--out-dir requires a <PATH>".to_string())?;
-                out_dir = PathBuf::from(p);
+                out_dir = args.next_path("--out-dir")?;
             }
             "beta" => {
                 target = Some(InventoryTarget::Beta);
@@ -163,7 +171,6 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
                 return Err(format!("unknown option `{other}`"));
             }
         }
-        i += 1;
     }
 
     let target =
@@ -206,7 +213,6 @@ fn run_tag_range_inventory(
 
     git_repo::ensure_sparse_rust_repo(repo_dir, &needed_tags, false)?;
 
-    // Step 1: Read cumulative metadata (`accepted.rs`, `RELEASES.md`, `msrvs.rs`) from the highest tag (`1.100.0` or `hi`).
     let top_tag = top_meta_ver.full_tag();
     git_repo::checkout_ref(repo_dir, &top_tag)?;
     let accepted_map = read_accepted_from_repo(repo_dir)?;
@@ -237,30 +243,30 @@ fn run_tag_range_inventory(
         );
     }
 
-    // Step 2: Walk tags sequentially from `prev_start` (`1.(lo-1).0`) up to `hi` (`1.hi.0`),
-    // scanning `library/` once per tag and diffing adjacent public signatures!
     let prev_tag = prev_start.full_tag();
     eprintln!("Scanning baseline library/ at {prev_tag} ...");
     git_repo::checkout_ref(repo_dir, &prev_tag)?;
-    let mut prev_snapshot = scan_library_tree(&repo_dir.join("library"), prev_start);
+    let mut prev_snapshot = scan_library_tree(&repo_dir.join("library"), prev_start)?;
 
     for minor in lo.minor..=hi.minor {
         let ver = RustMinorVersion::new(1, minor);
         let cur_tag = ver.full_tag();
-        let prev_ver = ver.prev_minor().unwrap();
+        let prev_ver = ver
+            .prev_minor()
+            .ok_or_else(|| format!("cannot compute predecessor tag for {ver}"))?;
         git_repo::checkout_ref(repo_dir, &cur_tag)?;
-        let curr_snapshot = scan_library_tree(&repo_dir.join("library"), ver);
+        let curr_snapshot = scan_library_tree(&repo_dir.join("library"), ver)?;
 
-        let inv_file = build_release_inventory_file(
+        let inv_file = build_release_inventory_file(ReleaseInventoryInput {
             ver,
-            cur_tag.clone(),
-            prev_ver.full_tag(),
-            &prev_snapshot,
-            &curr_snapshot,
-            accepted_map.get(&ver).map(Vec::as_slice).unwrap_or(&[]),
-            releases_map.get(&ver),
-            msrvs_map.get(&ver).map(Vec::as_slice).unwrap_or(&[]),
-        )?;
+            source_ref: cur_tag,
+            prev_ref: prev_ver.full_tag(),
+            prev_snapshot: &prev_snapshot,
+            curr_snapshot: &curr_snapshot,
+            lang_features: accepted_map.get(&ver).map(Vec::as_slice).unwrap_or(&[]),
+            relnotes: releases_map.get(&ver),
+            clippy_gates: msrvs_map.get(&ver).map(Vec::as_slice).unwrap_or(&[]),
+        })?;
 
         let out_path = out_dir.join(format!("{ver}.toml"));
         write_toml_deterministic(&out_path, &inv_file)?;
@@ -290,27 +296,26 @@ fn run_beta_inventory(repo_dir: &Path, out_dir: &Path) -> Result<(), String> {
     let accepted_map = read_accepted_from_repo(repo_dir)?;
     let releases_map = read_releases_from_repo(repo_dir)?;
     let msrvs_map = read_msrvs_from_repo(repo_dir)?;
-    let beta_snapshot = scan_library_tree(&repo_dir.join("library"), beta_ver);
+    let beta_snapshot = scan_library_tree(&repo_dir.join("library"), beta_ver)?;
 
-    // Ensure `prev_ver` tag is fetched for AST bound-relaxation diff.
     git_repo::ensure_sparse_rust_repo(repo_dir, &[prev_ver], false)?;
     git_repo::checkout_ref(repo_dir, &prev_ver.full_tag())?;
-    let prev_snapshot = scan_library_tree(&repo_dir.join("library"), prev_ver);
+    let prev_snapshot = scan_library_tree(&repo_dir.join("library"), prev_ver)?;
 
     let source_ref = format!("beta ({} @ {beta_sha})", beta_ver.full_tag());
-    let inv_file = build_release_inventory_file(
-        beta_ver,
+    let inv_file = build_release_inventory_file(ReleaseInventoryInput {
+        ver: beta_ver,
         source_ref,
-        prev_ver.full_tag(),
-        &prev_snapshot,
-        &beta_snapshot,
-        accepted_map
+        prev_ref: prev_ver.full_tag(),
+        prev_snapshot: &prev_snapshot,
+        curr_snapshot: &beta_snapshot,
+        lang_features: accepted_map
             .get(&beta_ver)
             .map(Vec::as_slice)
             .unwrap_or(&[]),
-        releases_map.get(&beta_ver),
-        msrvs_map.get(&beta_ver).map(Vec::as_slice).unwrap_or(&[]),
-    )?;
+        relnotes: releases_map.get(&beta_ver),
+        clippy_gates: msrvs_map.get(&beta_ver).map(Vec::as_slice).unwrap_or(&[]),
+    })?;
 
     let out_path = out_dir.join(format!("{beta_ver}.toml"));
     write_toml_deterministic(&out_path, &inv_file)?;
@@ -322,22 +327,23 @@ fn run_beta_inventory(repo_dir: &Path, out_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_release_inventory_file(
+struct ReleaseInventoryInput<'a> {
     ver: RustMinorVersion,
     source_ref: String,
     prev_ref: String,
-    prev_snapshot: &LibraryScanSnapshot,
-    curr_snapshot: &LibraryScanSnapshot,
-    lang_features: &[accepted::LangFeatureRecord],
-    relnotes: Option<&ReleaseNotesSectionData>,
-    clippy_gates: &[String],
-) -> Result<InventoryFile, String> {
+    prev_snapshot: &'a LibraryScanSnapshot,
+    curr_snapshot: &'a LibraryScanSnapshot,
+    lang_features: &'a [accepted::LangFeatureRecord],
+    relnotes: Option<&'a ReleaseNotesSectionData>,
+    clippy_gates: &'a [String],
+}
+
+fn build_release_inventory_file(input: ReleaseInventoryInput<'_>) -> Result<InventoryFile, String> {
+    let ver = input.ver;
     let mut entries = Vec::new();
 
-    // 1. `kind = "lang"` from `accepted.rs`
-    for lf in lang_features {
-        let clippy_msrvs = msrvs::match_msrvs_for_entry(clippy_gates, Some(&lf.feature), &[]);
+    for lf in input.lang_features {
+        let clippy_msrvs = msrvs::match_msrvs_for_entry(input.clippy_gates, Some(&lf.feature), &[]);
         let pr_url = lf
             .issue
             .map(|iss| format!("https://github.com/rust-lang/rust/issues/{iss}"));
@@ -357,22 +363,21 @@ fn build_release_inventory_file(
         });
     }
 
-    // 2. `kind = "lib"`, `kind = "const"`, `kind = "deprecated"` from AST + `ra_ap_mbe`
     let (lib_const_depr, type_param_defaults) =
-        assemble_library_entries_for_release(ver, curr_snapshot, clippy_gates)?;
+        assemble_library_entries_for_release(ver, input.curr_snapshot, input.clippy_gates)?;
     entries.extend(lib_const_depr);
 
-    // 3. `kind = "bound_relaxation"` from `1.(NN-1).0 -> 1.NN.0` AST public signature diff
-    let relax_entries =
-        diff_bound_relaxations(ver, prev_snapshot, curr_snapshot, &type_param_defaults);
+    let relax_entries = diff_bound_relaxations(
+        ver,
+        input.prev_snapshot,
+        input.curr_snapshot,
+        &type_param_defaults,
+    );
     entries.extend(relax_entries);
 
-    // Build set of covered symbol tokens for cross-checking `Stabilized APIs` bullets in `RELEASES.md`.
     let covered_tokens = collect_covered_symbol_tokens(&entries);
 
-    // 4. `kind = "note"` from `RELEASES.md` (`Language`, `Libraries`, `Cargo`, `Rustdoc`, `Compatibility Notes`,
-    // plus any `Stabilized APIs` bullet not already covered by `lib`/`const`/`bound_relaxation`).
-    let releases_md_status = if let Some(rn) = relnotes {
+    let releases_md_status = if let Some(rn) = input.relnotes {
         let mut seen_note_ids = BTreeSet::new();
         for bullet in &rn.notes {
             push_note_bullet(&mut entries, &mut seen_note_ids, ver, bullet);
@@ -387,15 +392,14 @@ fn build_release_inventory_file(
         ReleasesMdStatus::Pending
     };
 
-    // Sort deterministically by `(kind, id)` and ensure unique IDs!
     entries.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.id.cmp(&b.id)));
     disambiguate_duplicate_ids(&mut entries);
 
     Ok(InventoryFile {
         schema_version: 1,
         rust_version: ver,
-        source_ref,
-        prev_ref,
+        source_ref: input.source_ref,
+        prev_ref: input.prev_ref,
         releases_md_status,
         entries,
     })
@@ -433,216 +437,6 @@ fn push_note_bullet(
         pr_url: bullet.pr_url.clone(),
         items: Vec::new(),
     });
-}
-
-fn strip_trailing_turbofish(s: &str) -> &str {
-    let trimmed = s.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once("::<")
-        && tail.ends_with('>')
-    {
-        return head.trim();
-    }
-    trimmed
-}
-
-fn insert_normalized_symbol_variants(path: &str, tokens: &mut BTreeSet<String>) {
-    tokens.insert(path.to_string());
-    let path_no_turbo = strip_trailing_turbofish(path);
-    if path_no_turbo != path {
-        tokens.insert(path_no_turbo.to_string());
-    }
-    let segs: Vec<&str> = path_no_turbo.split("::").collect();
-    if segs.len() < 2 {
-        return;
-    }
-    let raw_recv = segs[segs.len() - 2].trim();
-    let method = segs[segs.len() - 1]
-        .trim()
-        .trim_end_matches("()")
-        .trim_end_matches('!');
-    if method.is_empty() {
-        return;
-    }
-    let two = format!("{raw_recv}::{method}");
-    tokens.insert(two);
-    let recv_no_gen = raw_recv
-        .trim_start_matches('<')
-        .trim_end_matches('>')
-        .split('<')
-        .next()
-        .unwrap_or(raw_recv)
-        .trim();
-    if !recv_no_gen.is_empty() {
-        tokens.insert(format!("{recv_no_gen}::{method}"));
-    }
-
-    // Normalize primitive integer/float families, `NonZero*`, raw pointers, and slices/arrays.
-    match recv_no_gen {
-        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => {
-            tokens.insert(format!("{{integer}}::{method}"));
-            tokens.insert(format!("{{unsigned}}::{method}"));
-        }
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => {
-            tokens.insert(format!("{{integer}}::{method}"));
-            tokens.insert(format!("{{signed}}::{method}"));
-        }
-        "f16" | "f32" | "f64" | "f128" => {
-            tokens.insert(format!("{{float}}::{method}"));
-        }
-        _ => {}
-    }
-    if recv_no_gen.starts_with("NonZero") {
-        tokens.insert(format!("NonZero::{method}"));
-        tokens.insert(format!("NonZero*::{method}"));
-    }
-    let recv_unwrapped = raw_recv.trim_start_matches('<').trim_end_matches('>');
-    if recv_unwrapped.starts_with("*const") {
-        tokens.insert(format!("*const::{method}"));
-        tokens.insert(format!("<*const T>::{method}"));
-    } else if recv_unwrapped.starts_with("*mut") {
-        tokens.insert(format!("*mut::{method}"));
-        tokens.insert(format!("<*mut T>::{method}"));
-    } else if recv_unwrapped.starts_with('[') && recv_unwrapped.ends_with(']') {
-        if recv_unwrapped.contains(';') {
-            tokens.insert(format!("array::{method}"));
-            tokens.insert(format!("<[T; N]>::{method}"));
-        } else {
-            tokens.insert(format!("slice::{method}"));
-            tokens.insert(format!("<[T]>::{method}"));
-        }
-        tokens.insert(format!("{recv_unwrapped}::{method}"));
-    }
-}
-
-fn collect_covered_symbol_tokens(entries: &[InventoryEntry]) -> BTreeSet<String> {
-    let mut tokens = BTreeSet::new();
-    for entry in entries {
-        if let Some(ref f) = entry.feature {
-            tokens.insert(f.clone());
-        }
-        for item in &entry.items {
-            for p in &item.paths {
-                if item.item_kind == ItemKind::Macro
-                    && let Some((_, tail)) = p.rsplit_once("::")
-                {
-                    tokens.insert(tail.to_string());
-                }
-                // Insert `Type::method` and normalized family aliases, never bare method names like `new`/`get`.
-                insert_normalized_symbol_variants(p, &mut tokens);
-            }
-            if let Some(ref tr) = item.trait_ref {
-                let tr_head = tr.split('<').next().unwrap_or(tr);
-                let tr_tail = tr_head.rsplit("::").next().unwrap_or(tr_head);
-                tokens.insert(tr_tail.to_string());
-            }
-            for st in &item.self_types {
-                let st_head = st.split('<').next().unwrap_or(st);
-                let st_tail = st_head.rsplit("::").next().unwrap_or(st_head);
-                tokens.insert(st_tail.to_string());
-            }
-        }
-    }
-    tokens
-}
-
-fn strip_item_kw_prefix(s: &str) -> &str {
-    for kw in [
-        "mod ", "trait ", "struct ", "enum ", "fn ", "type ", "const ", "macro ",
-    ] {
-        if let Some(rest) = s.strip_prefix(kw) {
-            return rest.trim();
-        }
-    }
-    s
-}
-
-fn is_stabilized_bullet_covered(bullet: &ReleaseNoteBullet, covered: &BTreeSet<String>) -> bool {
-    if bullet.code_spans.is_empty() {
-        return false;
-    }
-    bullet.code_spans.iter().any(|span| {
-        let clean = strip_item_kw_prefix(span.trim())
-            .trim_end_matches("()")
-            .trim_end_matches('!');
-        if covered.contains(clean) {
-            return true;
-        }
-        let mut candidate_tokens = BTreeSet::new();
-        let clean_no_turbo = strip_trailing_turbofish(clean);
-        insert_normalized_symbol_variants(clean_no_turbo, &mut candidate_tokens);
-        // Handle `<&[T]>::method`, `<[T; N]>::method`, `<*const [T]>::method`, `NonZero<T>::method`, etc.
-        if let Some((raw_recv, raw_method)) = clean_no_turbo.rsplit_once("::") {
-            let method = raw_method.trim();
-            let recv_inner = raw_recv
-                .trim()
-                .trim_start_matches('<')
-                .trim_end_matches('>')
-                .trim();
-            let recv_no_ref = recv_inner
-                .strip_prefix("&mut ")
-                .or_else(|| recv_inner.strip_prefix('&'))
-                .unwrap_or(recv_inner)
-                .trim();
-            if recv_no_ref.starts_with("*const") {
-                candidate_tokens.insert(format!("*const::{method}"));
-            } else if recv_no_ref.starts_with("*mut") {
-                candidate_tokens.insert(format!("*mut::{method}"));
-            } else if recv_no_ref.starts_with('[') && recv_no_ref.ends_with(']') {
-                if recv_no_ref.contains(';') {
-                    candidate_tokens.insert(format!("array::{method}"));
-                    candidate_tokens.insert(format!("<[T; N]>::{method}"));
-                } else {
-                    candidate_tokens.insert(format!("slice::{method}"));
-                    candidate_tokens.insert(format!("<[T]>::{method}"));
-                }
-            }
-            let recv_tail = recv_no_ref
-                .split('<')
-                .next()
-                .unwrap_or(recv_no_ref)
-                .rsplit("::")
-                .next()
-                .unwrap_or(recv_no_ref)
-                .trim();
-            if recv_tail.starts_with("NonZero") {
-                candidate_tokens.insert(format!("NonZero::{method}"));
-            }
-            if !recv_tail.is_empty() {
-                candidate_tokens.insert(format!("{recv_tail}::{method}"));
-            }
-        }
-        if candidate_tokens.iter().any(|tok| covered.contains(tok)) {
-            return true;
-        }
-
-        // Check `[impl] Trait for Type` spans (`impl From<bool> for f64`, `FusedIterator for StepBy<I>`)
-        let rest = clean.strip_prefix("impl").unwrap_or(clean);
-        if let Some((tr_part, ty_part)) = rest.split_once(" for ") {
-            let tr_clean = tr_part
-                .rsplit('>')
-                .next()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(tr_part)
-                .trim();
-            let tr_head = tr_clean.split('<').next().unwrap_or(tr_clean).trim();
-            let tr_tail = tr_head.rsplit("::").next().unwrap_or(tr_head);
-            let ty_head = ty_part.trim().split('<').next().unwrap_or(ty_part).trim();
-            let ty_tail = ty_head.rsplit("::").next().unwrap_or(ty_head);
-            if covered.contains(tr_tail) && covered.contains(ty_tail) {
-                return true;
-            }
-        } else if let Some((ty_part, tr_part)) = clean.split_once(": ") {
-            // Also check `Type: Trait` shorthand (`MaybeUninit<[T; N]>: AsMut<...>`)
-            let ty_head = ty_part.trim().split('<').next().unwrap_or(ty_part).trim();
-            let ty_tail = ty_head.rsplit("::").next().unwrap_or(ty_head);
-            let tr_head = tr_part.trim().split('<').next().unwrap_or(tr_part).trim();
-            let tr_tail = tr_head.rsplit("::").next().unwrap_or(tr_head);
-            if covered.contains(tr_tail) && covered.contains(ty_tail) {
-                return true;
-            }
-        }
-        false
-    })
 }
 
 fn disambiguate_duplicate_ids(entries: &mut [InventoryEntry]) {
@@ -695,176 +489,4 @@ fn locate_workspace_root() -> Result<PathBuf, String> {
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| "cannot locate workspace root".to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cargo_modernize_core::inventory::{InventoryItem, ItemKind};
-
-    #[test]
-    fn stabilized_bullet_matching_avoids_bare_method_names_and_handles_macros() {
-        let entries = vec![
-            InventoryEntry {
-                id: "1.96::lib::assert_matches".to_string(),
-                kind: EntryKind::Lib,
-                feature: Some("assert_matches".to_string()),
-                since: RustMinorVersion::new(1, 96),
-                const_since: None,
-                available_in: None,
-                triage_hint: None,
-                clippy_msrvs: Vec::new(),
-                section: None,
-                summary: None,
-                pr_url: None,
-                items: vec![InventoryItem {
-                    item_kind: ItemKind::Macro,
-                    family: None,
-                    paths: vec!["core::assert_matches".to_string()],
-                    trait_ref: None,
-                    self_types: Vec::new(),
-                    where_bounds: None,
-                    previously_in: None,
-                    previous_since: None,
-                    reexport_of: None,
-                    is_prelude: None,
-                    signature: None,
-                    before_signature: None,
-                    after_signature: None,
-                    body: None,
-                    methods: Vec::new(),
-                    docs_url: None,
-                }],
-            },
-            InventoryEntry {
-                id: "1.96::lib::bar_new".to_string(),
-                kind: EntryKind::Lib,
-                feature: Some("bar_new".to_string()),
-                since: RustMinorVersion::new(1, 96),
-                const_since: None,
-                available_in: None,
-                triage_hint: None,
-                clippy_msrvs: Vec::new(),
-                section: None,
-                summary: None,
-                pr_url: None,
-                items: vec![InventoryItem {
-                    item_kind: ItemKind::AssocFn,
-                    family: None,
-                    paths: vec!["core::bar::Bar::new".to_string()],
-                    trait_ref: None,
-                    self_types: Vec::new(),
-                    where_bounds: None,
-                    previously_in: None,
-                    previous_since: None,
-                    reexport_of: None,
-                    is_prelude: None,
-                    signature: None,
-                    before_signature: None,
-                    after_signature: None,
-                    body: None,
-                    methods: Vec::new(),
-                    docs_url: None,
-                }],
-            },
-        ];
-
-        let covered = collect_covered_symbol_tokens(&entries);
-        let macro_bullet = ReleaseNoteBullet {
-            section: "Stabilized APIs".to_string(),
-            section_slug: "stabilized_apis".to_string(),
-            text: "`assert_matches!`".to_string(),
-            pr_url: None,
-            pr_number: None,
-            code_spans: vec!["assert_matches!".to_string()],
-        };
-        assert!(is_stabilized_bullet_covered(&macro_bullet, &covered));
-
-        let foo_new_bullet = ReleaseNoteBullet {
-            section: "Stabilized APIs".to_string(),
-            section_slug: "stabilized_apis".to_string(),
-            text: "`std::foo::Foo::new`".to_string(),
-            pr_url: None,
-            pr_number: None,
-            code_spans: vec!["std::foo::Foo::new".to_string()],
-        };
-        assert!(!is_stabilized_bullet_covered(&foo_new_bullet, &covered));
-    }
-
-    #[test]
-    fn stabilized_bullet_normalizes_nonzero_pointers_integers_and_slices() {
-        let make_entry = |id: &str, paths: Vec<&str>| InventoryEntry {
-            id: id.to_string(),
-            kind: EntryKind::Lib,
-            feature: None,
-            since: RustMinorVersion::new(1, 97),
-            const_since: None,
-            available_in: None,
-            triage_hint: None,
-            clippy_msrvs: Vec::new(),
-            section: None,
-            summary: None,
-            pr_url: None,
-            items: vec![InventoryItem {
-                item_kind: ItemKind::AssocFn,
-                family: None,
-                paths: paths.into_iter().map(str::to_string).collect(),
-                trait_ref: None,
-                self_types: Vec::new(),
-                where_bounds: None,
-                previously_in: None,
-                previous_since: None,
-                reexport_of: None,
-                is_prelude: None,
-                signature: None,
-                before_signature: None,
-                after_signature: None,
-                body: None,
-                methods: Vec::new(),
-                docs_url: None,
-            }],
-        };
-        let entries = vec![
-            make_entry("1.97::lib::a", vec!["core::num::NonZero::is_multiple_of"]),
-            make_entry("1.97::lib::b", vec!["*const T::as_ref_unchecked"]),
-            make_entry("1.97::lib::c", vec!["u32::bit_width"]),
-            make_entry("1.97::lib::d", vec!["[T]::as_chunks"]),
-            make_entry("1.97::lib::e", vec!["[T; N]::each_ref"]),
-        ];
-        let covered = collect_covered_symbol_tokens(&entries);
-        for span in [
-            "NonZero*::is_multiple_of",
-            "<*const T>::as_ref_unchecked",
-            "{integer}::bit_width",
-            "<[T]>::as_chunks",
-            "<[T]>::as_chunks::<N>",
-            "<[T; N]>::each_ref",
-        ] {
-            let b = ReleaseNoteBullet {
-                section: "Stabilized APIs".to_string(),
-                section_slug: "stabilized_apis".to_string(),
-                text: format!("`{span}`"),
-                pr_url: None,
-                pr_number: None,
-                code_spans: vec![span.to_string()],
-            };
-            assert!(
-                is_stabilized_bullet_covered(&b, &covered),
-                "expected `{span}` to be recognized as covered"
-            );
-        }
-        // Array and slice families must not cross-alias unrelated methods.
-        let array_only_mismatch = ReleaseNoteBullet {
-            section: "Stabilized APIs".to_string(),
-            section_slug: "stabilized_apis".to_string(),
-            text: "`<[T; N]>::as_chunks`".to_string(),
-            pr_url: None,
-            pr_number: None,
-            code_spans: vec!["<[T; N]>::as_chunks".to_string()],
-        };
-        assert!(!is_stabilized_bullet_covered(
-            &array_only_mismatch,
-            &covered
-        ));
-    }
 }

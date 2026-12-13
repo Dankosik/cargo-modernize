@@ -2,6 +2,8 @@
 //! and `InventoryIndex` metadata derivation.
 
 use crate::context::TargetKind;
+use crate::error::ModernizeError;
+use crate::fs_util::{MAX_FILE_BYTES, read_bounded_utf8, strip_utf8_bom};
 use crate::inventory::{
     CrateTier, EditionChangeEntry, EditionInventoryFile, EntryKind, InventoryEntry, InventoryFile,
     ItemKind, RustMinorVersion,
@@ -10,6 +12,12 @@ use crate::inventory::{
 use crate::inventory::{InventoryItem, TriageHint};
 use crate::rules::RuleSpec;
 use crate::syntax_adapter::{RustEdition, strip_raw_ident};
+use cargo_modernize_catalog::{
+    PrecomputedApplicability, PrecomputedBehavior, PrecomputedClippyRelation,
+    PrecomputedConfidence, PrecomputedEdition, PrecomputedRuleClass, PrecomputedRuleDefault,
+    PrecomputedRuleEntry, PrecomputedRuleImpact, PrecomputedRuleStatus, PrecomputedRuleTrackKind,
+    PrecomputedSemverImpact, PrecomputedTargetKind, PrecomputedVerifiedBy,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,6 +31,31 @@ use std::sync::OnceLock;
 /// Standard check note attached to findings whenever a crate's MSRV is unpinned/inferred.
 pub(crate) const UNPINNED_MSRV_NOTE: &str = "raises minimum supported Rust version (unpinned MSRV)";
 
+impl From<PrecomputedEdition> for RustEdition {
+    fn from(value: PrecomputedEdition) -> Self {
+        match value {
+            PrecomputedEdition::Edition2015 => Self::Edition2015,
+            PrecomputedEdition::Edition2018 => Self::Edition2018,
+            PrecomputedEdition::Edition2021 => Self::Edition2021,
+            PrecomputedEdition::Edition2024 => Self::Edition2024,
+        }
+    }
+}
+
+impl From<PrecomputedTargetKind> for TargetKind {
+    fn from(value: PrecomputedTargetKind) -> Self {
+        match value {
+            PrecomputedTargetKind::Lib => Self::Lib,
+            PrecomputedTargetKind::ProcMacro => Self::ProcMacro,
+            PrecomputedTargetKind::Bin => Self::Bin,
+            PrecomputedTargetKind::Test => Self::Test,
+            PrecomputedTargetKind::Example => Self::Example,
+            PrecomputedTargetKind::Bench => Self::Bench,
+            PrecomputedTargetKind::CustomBuild => Self::CustomBuild,
+        }
+    }
+}
+
 /// Rustc/rustfix suggestion applicability vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Applicability {
@@ -33,12 +66,24 @@ pub enum Applicability {
 }
 
 impl Applicability {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MachineApplicable => "MachineApplicable",
             Self::MaybeIncorrect => "MaybeIncorrect",
             Self::HasPlaceholders => "HasPlaceholders",
             Self::Unspecified => "Unspecified",
+        }
+    }
+}
+
+impl From<PrecomputedApplicability> for Applicability {
+    fn from(value: PrecomputedApplicability) -> Self {
+        match value {
+            PrecomputedApplicability::MachineApplicable => Self::MachineApplicable,
+            PrecomputedApplicability::MaybeIncorrect => Self::MaybeIncorrect,
+            PrecomputedApplicability::HasPlaceholders => Self::HasPlaceholders,
+            PrecomputedApplicability::Unspecified => Self::Unspecified,
         }
     }
 }
@@ -70,6 +115,7 @@ pub enum RuleClass {
 }
 
 impl RuleClass {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::C1 => "c1",
@@ -78,11 +124,22 @@ impl RuleClass {
         }
     }
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::C1 => "C1",
             Self::C3 => "C3",
             Self::C4 => "C4",
+        }
+    }
+}
+
+impl From<PrecomputedRuleClass> for RuleClass {
+    fn from(value: PrecomputedRuleClass) -> Self {
+        match value {
+            PrecomputedRuleClass::C1 => Self::C1,
+            PrecomputedRuleClass::C3 => Self::C3,
+            PrecomputedRuleClass::C4 => Self::C4,
         }
     }
 }
@@ -119,11 +176,22 @@ pub enum RuleImpact {
 }
 
 impl RuleImpact {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::High => "high",
             Self::Medium => "medium",
             Self::Low => "low",
+        }
+    }
+}
+
+impl From<PrecomputedRuleImpact> for RuleImpact {
+    fn from(value: PrecomputedRuleImpact) -> Self {
+        match value {
+            PrecomputedRuleImpact::Low => Self::Low,
+            PrecomputedRuleImpact::Medium => Self::Medium,
+            PrecomputedRuleImpact::High => Self::High,
         }
     }
 }
@@ -163,12 +231,24 @@ pub enum RuleTrackKind {
 }
 
 impl RuleTrackKind {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RustAst => "rust-ast",
             Self::Manifest => "manifest",
             Self::Text => "text",
             Self::GuidelineOnly => "guideline-only",
+        }
+    }
+}
+
+impl From<PrecomputedRuleTrackKind> for RuleTrackKind {
+    fn from(value: PrecomputedRuleTrackKind) -> Self {
+        match value {
+            PrecomputedRuleTrackKind::RustAst => Self::RustAst,
+            PrecomputedRuleTrackKind::Manifest => Self::Manifest,
+            PrecomputedRuleTrackKind::Text => Self::Text,
+            PrecomputedRuleTrackKind::GuidelineOnly => Self::GuidelineOnly,
         }
     }
 }
@@ -195,10 +275,20 @@ pub enum Confidence {
 }
 
 impl Confidence {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Exact => "exact",
             Self::Check => "check",
+        }
+    }
+}
+
+impl From<PrecomputedConfidence> for Confidence {
+    fn from(value: PrecomputedConfidence) -> Self {
+        match value {
+            PrecomputedConfidence::Exact => Self::Exact,
+            PrecomputedConfidence::Check => Self::Check,
         }
     }
 }
@@ -223,10 +313,20 @@ pub enum RuleStatus {
 }
 
 impl RuleStatus {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Preview => "preview",
             Self::Stable => "stable",
+        }
+    }
+}
+
+impl From<PrecomputedRuleStatus> for RuleStatus {
+    fn from(value: PrecomputedRuleStatus) -> Self {
+        match value {
+            PrecomputedRuleStatus::Preview => Self::Preview,
+            PrecomputedRuleStatus::Stable => Self::Stable,
         }
     }
 }
@@ -254,10 +354,20 @@ pub enum RuleDefault {
 }
 
 impl RuleDefault {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::On => "on",
             Self::Off => "off",
+        }
+    }
+}
+
+impl From<PrecomputedRuleDefault> for RuleDefault {
+    fn from(value: PrecomputedRuleDefault) -> Self {
+        match value {
+            PrecomputedRuleDefault::On => Self::On,
+            PrecomputedRuleDefault::Off => Self::Off,
         }
     }
 }
@@ -286,11 +396,22 @@ pub enum SemverImpact {
 }
 
 impl SemverImpact {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Breaking => "breaking",
             Self::Commitment => "commitment",
+        }
+    }
+}
+
+impl From<PrecomputedSemverImpact> for SemverImpact {
+    fn from(value: PrecomputedSemverImpact) -> Self {
+        match value {
+            PrecomputedSemverImpact::None => Self::None,
+            PrecomputedSemverImpact::Breaking => Self::Breaking,
+            PrecomputedSemverImpact::Commitment => Self::Commitment,
         }
     }
 }
@@ -316,10 +437,20 @@ pub enum VerifiedBy {
 }
 
 impl VerifiedBy {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Build => "build",
             Self::Reading => "reading",
+        }
+    }
+}
+
+impl From<PrecomputedVerifiedBy> for VerifiedBy {
+    fn from(value: PrecomputedVerifiedBy) -> Self {
+        match value {
+            PrecomputedVerifiedBy::Build => Self::Build,
+            PrecomputedVerifiedBy::Reading => Self::Reading,
         }
     }
 }
@@ -344,10 +475,20 @@ pub enum ClippyRelation {
 }
 
 impl ClippyRelation {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SameFix => "same-fix",
             Self::Risk => "risk",
+        }
+    }
+}
+
+impl From<PrecomputedClippyRelation> for ClippyRelation {
+    fn from(value: PrecomputedClippyRelation) -> Self {
+        match value {
+            PrecomputedClippyRelation::SameFix => Self::SameFix,
+            PrecomputedClippyRelation::Risk => Self::Risk,
         }
     }
 }
@@ -365,6 +506,7 @@ impl FromStr for ClippyRelation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClippyLintSpec {
     pub name: String,
     pub relation: ClippyRelation,
@@ -373,7 +515,7 @@ pub struct ClippyLintSpec {
 /// Six-axis behavioral edge-case specification.
 /// `"none"` is permitted iff all six classes preserve identical behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BehaviorClasses {
     pub evaluation: String,
     pub drop_order: String,
@@ -384,6 +526,7 @@ pub struct BehaviorClasses {
 }
 
 impl BehaviorClasses {
+    #[must_use]
     pub(crate) fn all_same(&self) -> bool {
         [
             &self.evaluation,
@@ -398,77 +541,113 @@ impl BehaviorClasses {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+/// Behavioral difference declaration (`"none"` or a structured six-axis `[behavior]` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BehaviorSpec {
-    Keyword(String),
+    None,
     Classes(BehaviorClasses),
 }
 
-impl BehaviorSpec {
-    pub(crate) fn from_precomputed(pb: cargo_modernize_catalog::PrecomputedBehavior) -> Self {
-        match pb {
-            cargo_modernize_catalog::PrecomputedBehavior::None => Self::Keyword("none".to_string()),
-            cargo_modernize_catalog::PrecomputedBehavior::Classes(c) => {
-                Self::Classes(BehaviorClasses {
-                    evaluation: c.evaluation.to_string(),
-                    drop_order: c.drop_order.to_string(),
-                    panic_overflow: c.panic_overflow.to_string(),
-                    evaluation_count: c.evaluation_count.to_string(),
-                    type_inference: c.type_inference.to_string(),
-                    const_eval: c.const_eval.to_string(),
-                })
+impl Serialize for BehaviorSpec {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_str("none"),
+            Self::Classes(classes) => classes.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BehaviorSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BehaviorSpecVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BehaviorSpecVisitor {
+            type Value = BehaviorSpec;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("\"none\" or a table with all 6 behavioral classes")
             }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value.trim() == "none" {
+                    Ok(BehaviorSpec::None)
+                } else {
+                    Err(E::invalid_value(
+                        serde::de::Unexpected::Str(value),
+                        &"\"none\"",
+                    ))
+                }
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let classes = BehaviorClasses::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(BehaviorSpec::Classes(classes))
+            }
+        }
+
+        deserializer.deserialize_any(BehaviorSpecVisitor)
+    }
+}
+
+impl BehaviorSpec {
+    #[must_use]
+    pub(crate) fn from_precomputed(pb: PrecomputedBehavior) -> Self {
+        match pb {
+            PrecomputedBehavior::None => Self::None,
+            PrecomputedBehavior::Classes(c) => Self::Classes(BehaviorClasses {
+                evaluation: c.evaluation.to_string(),
+                drop_order: c.drop_order.to_string(),
+                panic_overflow: c.panic_overflow.to_string(),
+                evaluation_count: c.evaluation_count.to_string(),
+                type_inference: c.type_inference.to_string(),
+                const_eval: c.const_eval.to_string(),
+            }),
         }
     }
 
+    #[must_use]
     pub fn is_none(&self) -> bool {
         match self {
-            Self::Keyword(s) => s.trim() == "none",
+            Self::None => true,
             Self::Classes(c) => c.all_same(),
         }
     }
 
-    pub(crate) fn validate(&self, rule_id: &str) -> Result<(), String> {
-        match self {
-            Self::Keyword(s) => {
-                if s.trim() != "none" {
-                    return Err(format!(
-                        "rule `{rule_id}`: `behavior` string must be `\"none\"`; otherwise provide all 6 structured `[behavior]` fields"
-                    ));
+    pub(crate) fn validate(&self, rule_id: &str) -> Result<(), ModernizeError> {
+        if let Self::Classes(c) = self {
+            for (field, val) in [
+                ("evaluation", &c.evaluation),
+                ("drop-order", &c.drop_order),
+                ("panic-overflow", &c.panic_overflow),
+                ("evaluation-count", &c.evaluation_count),
+                ("type-inference", &c.type_inference),
+                ("const-eval", &c.const_eval),
+            ] {
+                if val.trim().is_empty() {
+                    return Err(ModernizeError::Catalog(format!(
+                        "rule `{rule_id}`: `[behavior].{field}` must not be empty"
+                    )));
                 }
-                Ok(())
-            }
-            Self::Classes(c) => {
-                for (field, val) in [
-                    ("evaluation", &c.evaluation),
-                    ("drop-order", &c.drop_order),
-                    ("panic-overflow", &c.panic_overflow),
-                    ("evaluation-count", &c.evaluation_count),
-                    ("type-inference", &c.type_inference),
-                    ("const-eval", &c.const_eval),
-                ] {
-                    if val.trim().is_empty() {
-                        return Err(format!(
-                            "rule `{rule_id}`: `[behavior].{field}` must not be empty"
-                        ));
-                    }
-                }
-                Ok(())
             }
         }
+        Ok(())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum OneOrMany<T> {
+pub(crate) enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
 }
 
 impl<T> OneOrMany<T> {
-    pub fn into_vec(self) -> Vec<T> {
+    pub(crate) fn into_vec(self) -> Vec<T> {
         match self {
             Self::One(x) => vec![x],
             Self::Many(v) => v,
@@ -526,7 +705,7 @@ pub struct RawRuleEntry {
     #[serde(default)]
     pub keep_when: Option<String>,
     #[serde(default)]
-    pub clippy_lint: Option<OneOrMany<ClippyLintSpec>>,
+    pub(crate) clippy_lint: Option<OneOrMany<ClippyLintSpec>>,
     #[serde(default)]
     pub before_example: Option<String>,
     #[serde(default)]
@@ -536,7 +715,7 @@ pub struct RawRuleEntry {
 }
 
 /// Validated, inventory-enriched declarative passport for a modernization rule (`C1`, `C3`, or `C4`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleMeta {
     pub id: String,
     pub aliases: Vec<String>,
@@ -571,35 +750,44 @@ pub struct RuleMeta {
 }
 
 impl RuleMeta {
-    pub fn from_raw(raw: RawRuleEntry, inventory: &InventoryIndex) -> Result<Self, String> {
+    pub fn from_raw(raw: RawRuleEntry, inventory: &InventoryIndex) -> Result<Self, ModernizeError> {
         validate_kebab_id(&raw.id, "rule id")?;
         for al in &raw.aliases {
             validate_kebab_id(al, "rule alias")?;
             if al == &raw.id {
-                return Err(format!("rule `{}` lists itself in `aliases`", raw.id));
+                return Err(ModernizeError::Catalog(format!(
+                    "rule `{}` lists itself in `aliases`",
+                    raw.id
+                )));
             }
         }
         if raw.summary.trim().is_empty() {
-            return Err(format!("rule `{}`: `summary` must not be empty", raw.id));
+            return Err(ModernizeError::Catalog(format!(
+                "rule `{}`: `summary` must not be empty",
+                raw.id
+            )));
         }
         if raw.message.trim().is_empty() {
-            return Err(format!("rule `{}`: `message` must not be empty", raw.id));
+            return Err(ModernizeError::Catalog(format!(
+                "rule `{}`: `message` must not be empty",
+                raw.id
+            )));
         }
         raw.behavior.validate(&raw.id)?;
 
         if raw.confidence == Confidence::Check
             && raw.check.as_deref().is_none_or(|s| s.trim().is_empty())
         {
-            return Err(format!(
+            return Err(ModernizeError::Catalog(format!(
                 "rule `{}`: `confidence = \"check\"` requires a non-empty `check` explanation",
                 raw.id
-            ));
+            )));
         }
         if raw.class == RuleClass::C4 && raw.track == RuleTrackKind::RustAst {
-            return Err(format!(
+            return Err(ModernizeError::Catalog(format!(
                 "rule `{}`: class `c4` cannot use `track = \"rust-ast\"`; use `track = \"guideline-only\"`",
                 raw.id
-            ));
+            )));
         }
 
         let derived = derive_metadata_from_requires(
@@ -656,33 +844,33 @@ impl RuleMeta {
 
     #[cfg(test)]
     pub(crate) fn from_precomputed(
-        pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
+        pe: &PrecomputedRuleEntry,
         inventory: &InventoryIndex,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ModernizeError> {
         let behavior = BehaviorSpec::from_precomputed(pe.behavior);
-        let (clippy_lints, targets) = parse_precomputed_clippy_and_targets(pe)?;
+        let (clippy_lints, targets) = convert_precomputed_clippy_and_targets(pe);
         let raw = RawRuleEntry {
             id: pe.id.to_string(),
             aliases: pe.aliases.iter().map(|s| (*s).to_string()).collect(),
-            class: pe.class.parse()?,
-            impact: pe.impact.parse()?,
-            track: pe.track.parse()?,
+            class: pe.class.into(),
+            impact: pe.impact.into(),
+            track: pe.track.into(),
             summary: pe.summary.to_string(),
             message: pe.message.to_string(),
             requires: pe.requires.iter().map(|s| (*s).to_string()).collect(),
             requires_dependency: pe.requires_dependency.map(str::to_string),
-            crate_tier: pe.crate_tier.and_then(parse_crate_tier_str),
+            crate_tier: pe.crate_tier.map(CrateTier::from),
             const_override: pe.const_override,
-            edition: pe.edition.map(str::parse).transpose()?,
+            edition: pe.edition.map(RustEdition::from),
             targets,
             supersedes: pe.supersedes.iter().map(|s| (*s).to_string()).collect(),
-            semver: pe.semver.parse()?,
-            confidence: pe.confidence.parse()?,
-            status: pe.status.parse()?,
-            default: pe.default.parse()?,
-            earned: pe.earned.map(str::parse).transpose()?,
+            semver: pe.semver.into(),
+            confidence: pe.confidence.into(),
+            status: pe.status.into(),
+            default: pe.default.into(),
+            earned: pe.earned.map(Applicability::from),
             check: pe.check.map(str::to_string),
-            verified_by: pe.verified_by.map(str::parse).transpose()?,
+            verified_by: pe.verified_by.map(VerifiedBy::from),
             behavior,
             keep_when: pe.keep_when.map(str::to_string),
             clippy_lint: (!clippy_lints.is_empty()).then_some(OneOrMany::Many(clippy_lints)),
@@ -695,23 +883,16 @@ impl RuleMeta {
 
     /// Fast startup loader using build-time derived metadata from `PrecomputedRuleEntry`
     /// without materializing `InventoryIndex::builtin()` in heap memory.
-    pub(crate) fn from_precomputed_direct(
-        pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
-    ) -> Result<Self, String> {
+    #[must_use]
+    pub(crate) fn from_precomputed_direct(pe: &PrecomputedRuleEntry) -> Self {
         let behavior = BehaviorSpec::from_precomputed(pe.behavior);
-        let (clippy_lints, targets) = parse_precomputed_clippy_and_targets(pe)?;
-        let crate_tier = parse_crate_tier_str(pe.derived_crate_tier).ok_or_else(|| {
-            format!(
-                "invalid derived crate tier `{}` for rule `{}`",
-                pe.derived_crate_tier, pe.id
-            )
-        })?;
-        Ok(Self {
+        let (clippy_lints, targets) = convert_precomputed_clippy_and_targets(pe);
+        Self {
             id: pe.id.to_string(),
             aliases: pe.aliases.iter().map(|s| (*s).to_string()).collect(),
-            class: pe.class.parse()?,
-            impact: pe.impact.parse()?,
-            track: pe.track.parse()?,
+            class: pe.class.into(),
+            impact: pe.impact.into(),
+            track: pe.track.into(),
             summary: pe.summary.to_string(),
             message: pe.message.to_string(),
             requires: pe.requires.iter().map(|s| (*s).to_string()).collect(),
@@ -721,17 +902,17 @@ impl RuleMeta {
                 .derived_const_since
                 .map(|(ma, mi)| RustMinorVersion::new(ma, mi)),
             const_allowed: pe.derived_const_allowed,
-            crate_tier,
-            edition: pe.derived_edition.map(str::parse).transpose()?,
+            crate_tier: pe.derived_crate_tier.into(),
+            edition: pe.derived_edition.map(RustEdition::from),
             targets,
             supersedes: pe.supersedes.iter().map(|s| (*s).to_string()).collect(),
-            semver: pe.semver.parse()?,
-            confidence: pe.confidence.parse()?,
-            status: pe.status.parse()?,
-            default: pe.default.parse()?,
-            earned: pe.earned.map(str::parse).transpose()?,
+            semver: pe.semver.into(),
+            confidence: pe.confidence.into(),
+            status: pe.status.into(),
+            default: pe.default.into(),
+            earned: pe.earned.map(Applicability::from),
             check_message: pe.check.map(str::to_string),
-            verified_by: pe.verified_by.map(str::parse).transpose()?,
+            verified_by: pe.verified_by.map(VerifiedBy::from),
             behavior,
             keep_when: pe.keep_when.map(str::to_string),
             clippy_lints,
@@ -739,7 +920,7 @@ impl RuleMeta {
             before_example: pe.before_example.map(str::to_string),
             after_example: pe.after_example.map(str::to_string),
             clippy_candidate_note: pe.clippy_candidate_note.map(str::to_string),
-        })
+        }
     }
 }
 
@@ -751,6 +932,7 @@ pub struct CompiledRule {
 }
 
 impl CompiledRule {
+    #[must_use]
     #[inline]
     pub fn id(&self) -> &str {
         &self.meta.id
@@ -758,7 +940,7 @@ impl CompiledRule {
 }
 
 /// Validates kebab-case rule IDs / aliases (`[a-z][a-z0-9-]*`, no `--` or trailing `-`).
-pub(crate) fn validate_kebab_id(id: &str, label: &str) -> Result<(), String> {
+pub(crate) fn validate_kebab_id(id: &str, label: &str) -> Result<(), ModernizeError> {
     if id.is_empty()
         || !id.starts_with(|c: char| c.is_ascii_lowercase())
         || id.ends_with('-')
@@ -767,28 +949,33 @@ pub(crate) fn validate_kebab_id(id: &str, label: &str) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     {
-        return Err(format!("invalid {label} `{id}`: expected kebab-case"));
+        return Err(ModernizeError::Catalog(format!(
+            "invalid {label} `{id}`: expected kebab-case"
+        )));
     }
     Ok(())
 }
 
 /// Validates ID/alias uniqueness and ensures the `supersedes` graph is acyclic (DAG).
-pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), String> {
+pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), ModernizeError> {
     let mut seen_ids = BTreeSet::new();
     let mut alias_to_id: BTreeMap<&str, &str> = BTreeMap::new();
     for m in metas {
         if !seen_ids.insert(m.id.as_str()) {
-            return Err(format!("duplicate rule id `{}`", m.id));
+            return Err(ModernizeError::Catalog(format!(
+                "duplicate rule id `{}`",
+                m.id
+            )));
         }
         alias_to_id.insert(m.id.as_str(), m.id.as_str());
     }
     for m in metas {
         for al in &m.aliases {
             if let Some(prev) = alias_to_id.insert(al.as_str(), m.id.as_str()) {
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "duplicate rule alias `{al}` (claimed by `{prev}` and `{}`)",
                     m.id
-                ));
+                )));
             }
         }
     }
@@ -796,33 +983,32 @@ pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), String> {
     for m in metas {
         if m.earned == Some(Applicability::MachineApplicable) {
             if m.track != RuleTrackKind::RustAst {
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "rule `{}` sets `earned = \"MachineApplicable\"`, which is only valid for executable `rust-ast` rules",
                     m.id
-                ));
+                )));
             }
             if m.confidence != Confidence::Exact {
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "rule `{}` sets `earned = \"MachineApplicable\"`, which requires `confidence = \"exact\"`",
                     m.id
-                ));
+                )));
             }
             if !m.behavior.is_none() {
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "rule `{}` sets `earned = \"MachineApplicable\"`, which requires `behavior = \"none\"`",
                     m.id
-                ));
+                )));
             }
             if m.verified_by.is_some() {
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "rule `{}` sets `earned = \"MachineApplicable\"` alongside `verified-by`; omit `verified-by` for rules that do not require manual/build verification or drop `earned`",
                     m.id
-                ));
+                )));
             }
         }
     }
 
-    // Verify `supersedes` contains no cycles.
     let by_id: BTreeMap<&str, &RuleMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut visiting = BTreeSet::new();
     let mut visited = BTreeSet::new();
@@ -833,12 +1019,14 @@ pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), String> {
         alias_to_id: &BTreeMap<&'a str, &'a str>,
         visiting: &mut BTreeSet<&'a str>,
         visited: &mut BTreeSet<&'a str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ModernizeError> {
         if visited.contains(id) {
             return Ok(());
         }
         if !visiting.insert(id) {
-            return Err(format!("cycle detected in `supersedes` involving `{id}`"));
+            return Err(ModernizeError::Catalog(format!(
+                "cycle detected in `supersedes` involving `{id}`"
+            )));
         }
         if let Some(meta) = by_id.get(id) {
             for sup in &meta.supersedes {
@@ -847,7 +1035,9 @@ pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), String> {
                     .copied()
                     .unwrap_or(sup.as_str());
                 if target == id {
-                    return Err(format!("rule `{id}` cannot supersede itself"));
+                    return Err(ModernizeError::Catalog(format!(
+                        "rule `{id}` cannot supersede itself"
+                    )));
                 }
                 if by_id.contains_key(target) {
                     dfs(target, by_id, alias_to_id, visiting, visited)?;
@@ -871,10 +1061,7 @@ pub fn validate_rule_metas(metas: &[RuleMeta]) -> Result<(), String> {
     Ok(())
 }
 
-// ============================================================================
-// `InventoryIndex` (embedded `cargo-modernize-catalog` + disk loader)
-// ============================================================================
-
+/// Indexed view over release and edition inventories (`catalog/inventory/*.toml`).
 #[derive(Debug, Clone)]
 pub struct InventoryIndex {
     pub by_id: BTreeMap<String, InventoryEntry>,
@@ -886,6 +1073,7 @@ pub struct InventoryIndex {
 
 impl InventoryIndex {
     #[cfg(test)]
+    #[must_use]
     pub(crate) fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<InventoryIndex> = OnceLock::new();
         INSTANCE.get_or_init(|| {
@@ -897,29 +1085,29 @@ impl InventoryIndex {
                 idx.ingest_entry(convert_precomputed_entry(pe));
             }
             for ed_pe in cargo_modernize_catalog::PRECOMPUTED_EDITION_ENTRIES {
-                if let Ok(ed) = ed_pe.edition.parse::<RustEdition>() {
-                    let ver = RustMinorVersion::new(ed_pe.rust_version.0, ed_pe.rust_version.1);
-                    let entry = EditionChangeEntry {
-                        id: ed_pe.id.to_string(),
-                        category: ed_pe.category.to_string(),
-                        title: ed_pe.title.to_string(),
-                        chapter_path: ed_pe.chapter_path.to_string(),
-                        lang_features: ed_pe
-                            .lang_features
-                            .iter()
-                            .map(|s| (*s).to_string())
-                            .collect(),
-                        summary: ed_pe.summary.to_string(),
-                        docs_url: ed_pe.docs_url.to_string(),
-                        triage_hint: ed_pe.triage_hint.and_then(parse_triage_hint_str),
-                    };
-                    idx.edition_by_id.insert(entry.id.clone(), (ed, ver, entry));
-                }
+                let ed = RustEdition::from(ed_pe.edition);
+                let ver = RustMinorVersion::new(ed_pe.rust_version.0, ed_pe.rust_version.1);
+                let entry = EditionChangeEntry {
+                    id: ed_pe.id.to_string(),
+                    category: ed_pe.category.to_string(),
+                    title: ed_pe.title.to_string(),
+                    chapter_path: ed_pe.chapter_path.to_string(),
+                    lang_features: ed_pe
+                        .lang_features
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                    summary: ed_pe.summary.to_string(),
+                    docs_url: ed_pe.docs_url.to_string(),
+                    triage_hint: ed_pe.triage_hint.map(TriageHint::from),
+                };
+                idx.edition_by_id.insert(entry.id.clone(), (ed, ver, entry));
             }
             idx
         })
     }
 
+    #[must_use]
     pub(crate) fn empty() -> Self {
         Self {
             by_id: BTreeMap::new(),
@@ -930,26 +1118,56 @@ impl InventoryIndex {
         }
     }
 
-    pub fn from_dir(dir: &Path) -> Result<Self, String> {
+    pub fn from_dir(dir: &Path) -> Result<Self, ModernizeError> {
         let mut idx = Self::empty();
-        let rd = fs::read_dir(dir)
-            .map_err(|e| format!("failed to read inventory dir {}: {e}", dir.display()))?;
-        let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        let rd = fs::read_dir(dir).map_err(|e| {
+            ModernizeError::io(
+                format!("failed to read inventory dir `{}`", dir.display()),
+                e,
+            )
+        })?;
+        let mut paths = Vec::new();
+        for entry in rd {
+            let entry = entry.map_err(|e| {
+                ModernizeError::io(
+                    format!("failed to read directory entry in `{}`", dir.display()),
+                    e,
+                )
+            })?;
+            paths.push(entry.path());
+        }
         paths.sort();
         for p in paths {
             if p.extension().and_then(|s| s.to_str()) != Some("toml") {
                 continue;
             }
             let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-            let src = fs::read_to_string(&p)
-                .map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+            let src = read_bounded_utf8(&p, MAX_FILE_BYTES)
+                .map_err(|source| ModernizeError::bounded_read(&p, source))?;
+            let src = strip_utf8_bom(&src);
             if fname.starts_with("edition-") {
-                let ef: EditionInventoryFile =
-                    toml::from_str(&src).map_err(|e| format!("invalid {}: {e}", p.display()))?;
+                let ef: EditionInventoryFile = toml::from_str(src).map_err(|e| {
+                    ModernizeError::Catalog(format!("invalid {}: {e}", p.display()))
+                })?;
+                if ef.schema_version != 1 {
+                    return Err(ModernizeError::Catalog(format!(
+                        "unsupported schema_version {} in {} (expected 1)",
+                        ef.schema_version,
+                        p.display()
+                    )));
+                }
                 idx.ingest_edition_file(ef);
             } else if fname.starts_with("1.") {
-                let rf: InventoryFile =
-                    toml::from_str(&src).map_err(|e| format!("invalid {}: {e}", p.display()))?;
+                let rf: InventoryFile = toml::from_str(src).map_err(|e| {
+                    ModernizeError::Catalog(format!("invalid {}: {e}", p.display()))
+                })?;
+                if rf.schema_version != 1 {
+                    return Err(ModernizeError::Catalog(format!(
+                        "unsupported schema_version {} in {} (expected 1)",
+                        rf.schema_version,
+                        p.display()
+                    )));
+                }
                 idx.ingest_release_file(rf);
             }
         }
@@ -993,16 +1211,14 @@ impl InventoryIndex {
     }
 
     pub(crate) fn ingest_edition_file(&mut self, file: EditionInventoryFile) {
-        let Ok(ed) = file.edition.parse::<RustEdition>() else {
-            return;
-        };
+        let ed = file.edition;
         for entry in file.entries {
             self.edition_by_id
                 .insert(entry.id.clone(), (ed, file.rust_version, entry));
         }
     }
 
-    pub(crate) fn resolve_requirement(&self, key: &str) -> Result<ResolvedReq, String> {
+    pub(crate) fn resolve_requirement(&self, key: &str) -> Result<ResolvedReq, ModernizeError> {
         if let Some((ed, ver, _)) = self.edition_by_id.get(key) {
             return Ok(ResolvedReq::Edition {
                 edition: *ed,
@@ -1027,16 +1243,16 @@ impl InventoryIndex {
                 active.iter().map(|e| e.since).collect();
             if distinct_versions.len() > 1 {
                 let ids: Vec<&str> = active.iter().map(|e| e.id.as_str()).collect();
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "ambiguous bare feature `{key}` stabilized across multiple releases ({}); specify an explicit inventory id",
                     ids.join(", ")
-                ));
+                )));
             }
             return Ok(ResolvedReq::Entries(active));
         }
-        Err(format!(
+        Err(ModernizeError::Catalog(format!(
             "unknown `requires` key `{key}` (not in catalog/inventory)"
-        ))
+        )))
     }
 }
 
@@ -1044,26 +1260,17 @@ impl InventoryIndex {
 fn convert_precomputed_entry(
     pe: &cargo_modernize_catalog::PrecomputedInventoryEntry,
 ) -> InventoryEntry {
-    let kind = match pe.kind {
-        "lang" => EntryKind::Lang,
-        "lib" => EntryKind::Lib,
-        "const" => EntryKind::Const,
-        "bound_relaxation" => EntryKind::BoundRelaxation,
-        "note" => EntryKind::Note,
-        "deprecated" => EntryKind::Deprecated,
-        _ => EntryKind::Lib,
-    };
     let items = pe
         .items
         .iter()
         .map(|it| InventoryItem {
-            item_kind: parse_item_kind_str(it.item_kind),
+            item_kind: it.item_kind.into(),
             family: it.family.map(str::to_string),
             paths: it.paths.iter().map(|s| (*s).to_string()).collect(),
             trait_ref: it.trait_ref.map(str::to_string),
             self_types: it.self_types.iter().map(|s| (*s).to_string()).collect(),
             where_bounds: it.where_bounds.map(str::to_string),
-            previously_in: it.previously_in.and_then(parse_crate_tier_str),
+            previously_in: it.previously_in.map(CrateTier::from),
             previous_since: it
                 .previous_since
                 .map(|(ma, mi)| RustMinorVersion::new(ma, mi)),
@@ -1080,12 +1287,12 @@ fn convert_precomputed_entry(
 
     InventoryEntry {
         id: pe.id.to_string(),
-        kind,
+        kind: pe.kind.into(),
         feature: pe.feature.map(str::to_string),
         since: RustMinorVersion::new(pe.since.0, pe.since.1),
         const_since: pe.const_since.map(|(ma, mi)| RustMinorVersion::new(ma, mi)),
-        available_in: pe.available_in.and_then(parse_crate_tier_str),
-        triage_hint: pe.triage_hint.and_then(parse_triage_hint_str),
+        available_in: pe.available_in.map(CrateTier::from),
+        triage_hint: pe.triage_hint.map(TriageHint::from),
         clippy_msrvs: pe.clippy_msrvs.iter().map(|s| (*s).to_string()).collect(),
         section: pe.section.map(str::to_string),
         summary: pe.summary.map(str::to_string),
@@ -1094,65 +1301,19 @@ fn convert_precomputed_entry(
     }
 }
 
-fn parse_crate_tier_str(s: &str) -> Option<CrateTier> {
-    match s {
-        "core" => Some(CrateTier::Core),
-        "alloc" => Some(CrateTier::Alloc),
-        "std" => Some(CrateTier::Std),
-        "proc_macro" => Some(CrateTier::ProcMacro),
-        _ => None,
-    }
-}
-
-fn parse_precomputed_clippy_and_targets(
-    pe: &cargo_modernize_catalog::PrecomputedRuleEntry,
-) -> Result<(Vec<ClippyLintSpec>, Vec<TargetKind>), String> {
-    let mut clippy_lints = Vec::with_capacity(pe.clippy_lints.len());
-    for cl in pe.clippy_lints {
-        clippy_lints.push(ClippyLintSpec {
+fn convert_precomputed_clippy_and_targets(
+    pe: &PrecomputedRuleEntry,
+) -> (Vec<ClippyLintSpec>, Vec<TargetKind>) {
+    let clippy_lints = pe
+        .clippy_lints
+        .iter()
+        .map(|cl| ClippyLintSpec {
             name: cl.name.to_string(),
-            relation: cl.relation.parse()?,
-        });
-    }
-    let mut targets = Vec::with_capacity(pe.targets.len());
-    for t in pe.targets {
-        targets.push(t.parse()?);
-    }
-    Ok((clippy_lints, targets))
-}
-
-#[cfg(test)]
-fn parse_triage_hint_str(s: &str) -> Option<TriageHint> {
-    match s {
-        "has_trivial_body" => Some(TriageHint::HasTrivialBody),
-        "trait_conversion" => Some(TriageHint::TraitConversion),
-        "const_lifting" => Some(TriageHint::ConstLifting),
-        "prelude_or_promotion" => Some(TriageHint::PreludeOrPromotion),
-        "non_deprecated_alias_companion" => Some(TriageHint::NonDeprecatedAliasCompanion),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-fn parse_item_kind_str(s: &str) -> ItemKind {
-    match s {
-        "fn" => ItemKind::Fn,
-        "assoc_fn" => ItemKind::AssocFn,
-        "assoc_const" => ItemKind::AssocConst,
-        "const" => ItemKind::Const,
-        "static" => ItemKind::Static,
-        "struct" => ItemKind::Struct,
-        "enum" => ItemKind::Enum,
-        "union" => ItemKind::Union,
-        "trait" => ItemKind::Trait,
-        "type_alias" => ItemKind::TypeAlias,
-        "macro" => ItemKind::Macro,
-        "trait_impl" => ItemKind::TraitImpl,
-        "crate_promotion" => ItemKind::CratePromotion,
-        "reexport" => ItemKind::Reexport,
-        "type_param_default" => ItemKind::TypeParamDefault,
-        _ => ItemKind::Fn,
-    }
+            relation: cl.relation.into(),
+        })
+        .collect();
+    let targets = pe.targets.iter().copied().map(TargetKind::from).collect();
+    (clippy_lints, targets)
 }
 
 #[derive(Debug, Clone)]
@@ -1181,11 +1342,11 @@ fn derive_metadata_from_requires(
     explicit_const: Option<bool>,
     after_src_hint: Option<&str>,
     inventory: &InventoryIndex,
-) -> Result<DerivedMetadata, String> {
+) -> Result<DerivedMetadata, ModernizeError> {
     if requires.is_empty() {
-        return Err(format!(
+        return Err(ModernizeError::Catalog(format!(
             "rule `{rule_id}`: `requires` must reference at least one inventory entry"
-        ));
+        )));
     }
 
     let mut since = RustMinorVersion::new(1, 0);
@@ -1295,9 +1456,9 @@ fn derive_metadata_from_requires(
         Some(false) => (false, None),
         Some(true) => {
             if has_lib_req && !all_lib_reqs_const && !all_lib_reqs_allow_explicit_const {
-                return Err(format!(
+                return Err(ModernizeError::Catalog(format!(
                     "rule `{rule_id}` sets `const = true`, but required library API in `{requires:?}` has no `#[rustc_const_stable]` in inventory"
-                ));
+                )));
             }
             let cs = max_const_since.map_or(since, |c| c.max(since));
             (true, Some(cs))
@@ -1325,7 +1486,7 @@ fn derive_metadata_from_requires(
 fn infer_path_tier(path: &str, fallback: Option<CrateTier>) -> CrateTier {
     path.split("::")
         .next()
-        .and_then(parse_crate_tier_str)
+        .and_then(|head| head.parse::<CrateTier>().ok())
         .or(fallback)
         .unwrap_or(CrateTier::Core)
 }
@@ -1341,88 +1502,142 @@ fn extract_ident_set(src: &str) -> BTreeSet<String> {
 mod tests {
     use super::*;
 
+    fn sample_raw_rule(id: &str, aliases: Vec<&str>, sup: Vec<&str>) -> RawRuleEntry {
+        RawRuleEntry {
+            id: id.to_string(),
+            aliases: aliases.into_iter().map(str::to_string).collect(),
+            class: RuleClass::C1,
+            impact: RuleImpact::Medium,
+            track: RuleTrackKind::RustAst,
+            summary: "summary".to_string(),
+            message: "msg".to_string(),
+            requires: vec!["1.91::lib::duration_constructors_lite".to_string()],
+            requires_dependency: None,
+            crate_tier: None,
+            const_override: None,
+            edition: None,
+            targets: vec![],
+            supersedes: sup.into_iter().map(str::to_string).collect(),
+            semver: SemverImpact::None,
+            confidence: Confidence::Exact,
+            status: RuleStatus::Stable,
+            default: RuleDefault::On,
+            earned: None,
+            check: None,
+            verified_by: None,
+            behavior: BehaviorSpec::None,
+            keep_when: None,
+            clippy_lint: None,
+            before_example: None,
+            after_example: None,
+            clippy_candidate_note: None,
+        }
+    }
+
     #[test]
-    fn validates_kebab_ids_and_detects_supersedes_cycles() {
+    fn validates_kebab_ids_and_detects_supersedes_cycles_including_aliases() {
         assert!(validate_kebab_id("duration-units", "id").is_ok());
         assert!(validate_kebab_id("BadId", "id").is_err());
         assert!(validate_kebab_id("a--b", "id").is_err());
 
         let inv = InventoryIndex::builtin();
-        let make = |id: &str, sup: Vec<&str>| {
-            RuleMeta::from_raw(
-                RawRuleEntry {
-                    id: id.to_string(),
-                    aliases: vec![],
-                    class: RuleClass::C1,
-                    impact: RuleImpact::Medium,
-                    track: RuleTrackKind::RustAst,
-                    summary: "summary".to_string(),
-                    message: "msg".to_string(),
-                    requires: vec!["1.91::lib::duration_constructors_lite".to_string()],
-                    requires_dependency: None,
-                    crate_tier: None,
-                    const_override: None,
-                    edition: None,
-                    targets: vec![],
-                    supersedes: sup.into_iter().map(str::to_string).collect(),
-                    semver: SemverImpact::None,
-                    confidence: Confidence::Exact,
-                    status: RuleStatus::Stable,
-                    default: RuleDefault::On,
-                    earned: None,
-                    check: None,
-                    verified_by: None,
-                    behavior: BehaviorSpec::Keyword("none".to_string()),
-                    keep_when: None,
-                    clippy_lint: None,
-                    before_example: None,
-                    after_example: None,
-                    clippy_candidate_note: None,
-                },
-                inv,
-            )
-            .unwrap()
-        };
-
-        let a = make("rule-a", vec!["rule-b"]);
-        let b = make("rule-b", vec!["rule-a"]);
+        let a = RuleMeta::from_raw(sample_raw_rule("rule-a", vec![], vec!["rule-b"]), inv)
+            .expect("rule-a");
+        let b = RuleMeta::from_raw(sample_raw_rule("rule-b", vec![], vec!["rule-a"]), inv)
+            .expect("rule-b");
         assert!(validate_rule_metas(&[a, b]).is_err());
+
+        let self_via_alias = RuleMeta::from_raw(
+            sample_raw_rule("rule-self", vec!["legacy-self"], vec!["legacy-self"]),
+            inv,
+        )
+        .expect("rule-self");
+        assert!(
+            validate_rule_metas(&[self_via_alias]).is_err(),
+            "self-supersedes via alias must be rejected"
+        );
+
+        let a2 = RuleMeta::from_raw(
+            sample_raw_rule("rule-c", vec!["alias-c"], vec!["alias-d"]),
+            inv,
+        )
+        .expect("rule-c");
+        let b2 = RuleMeta::from_raw(
+            sample_raw_rule("rule-d", vec!["alias-d"], vec!["alias-c"]),
+            inv,
+        )
+        .expect("rule-d");
+        assert!(
+            validate_rule_metas(&[a2, b2]).is_err(),
+            "cycle through aliases must be rejected"
+        );
+    }
+
+    #[test]
+    fn behavior_spec_and_clippy_lint_reject_invalid_keywords_and_unknown_fields() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            behavior: BehaviorSpec,
+        }
+
+        let none_parsed: Wrapper = toml::from_str("behavior = \"none\"\n").expect("behavior none");
+        assert_eq!(none_parsed.behavior, BehaviorSpec::None);
+        assert_eq!(
+            serde_json::to_string(&none_parsed.behavior).expect("json none"),
+            "\"none\""
+        );
+
+        assert!(
+            toml::from_str::<Wrapper>("behavior = \"other\"\n").is_err(),
+            "non-none string behavior must fail deserialization"
+        );
+        assert!(
+            toml::from_str::<Wrapper>(
+                "[behavior]\nevaluation = \"same\"\ndrop-order = \"same\"\npanic-overflow = \"same\"\nevaluation-count = \"same\"\ntype-inference = \"same\"\nconst-eval = \"same\"\nextra = \"bad\"\n"
+            )
+            .is_err(),
+            "unknown field in BehaviorClasses must fail deserialization"
+        );
+        assert!(
+            toml::from_str::<ClippyLintSpec>(
+                "name = \"clippy::foo\"\nrelation = \"same-fix\"\nextra = true\n"
+            )
+            .is_err(),
+            "unknown field in ClippyLintSpec must fail deserialization"
+        );
+    }
+
+    #[test]
+    fn inventory_from_dir_rejects_unsupported_schema_version() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        fs::write(
+            dir.path().join("1.98.toml"),
+            "schema_version = 2\nrust_version = \"1.98\"\nsource_ref = \"1.98.0\"\nprev_ref = \"1.97.0\"\nreleases_md_status = \"complete\"\n",
+        )
+        .expect("write bad release inventory");
+        let err = InventoryIndex::from_dir(dir.path())
+            .expect_err("schema_version = 2 release inventory must fail");
+        assert!(err.to_string().contains("schema_version"), "{err}");
+
+        let ed_dir = tempfile::TempDir::new().expect("temp ed dir");
+        fs::write(
+            ed_dir.path().join("edition-2024.toml"),
+            "schema_version = 2\nedition = \"2024\"\nrust_version = \"1.85\"\nsource_ref = \"ref\"\n",
+        )
+        .expect("write bad edition inventory");
+        let ed_err = InventoryIndex::from_dir(ed_dir.path())
+            .expect_err("schema_version = 2 edition inventory must fail");
+        assert!(ed_err.to_string().contains("schema_version"), "{ed_err}");
     }
 
     #[test]
     fn precomputed_direct_rule_meta_matches_runtime_inventory_derivation() {
         let inv = InventoryIndex::builtin();
         for pe in cargo_modernize_catalog::PRECOMPUTED_RULE_ENTRIES {
-            let direct = RuleMeta::from_precomputed_direct(pe)
-                .unwrap_or_else(|e| panic!("direct load failed for `{}`: {e}", pe.id));
+            let direct = RuleMeta::from_precomputed_direct(pe);
             let runtime = RuleMeta::from_precomputed(pe, inv)
                 .unwrap_or_else(|e| panic!("runtime load failed for `{}`: {e}", pe.id));
-            assert_eq!(direct.since, runtime.since, "since mismatch for {}", pe.id);
-            assert_eq!(
-                direct.const_since, runtime.const_since,
-                "const_since mismatch for {}",
-                pe.id
-            );
-            assert_eq!(
-                direct.const_allowed, runtime.const_allowed,
-                "const_allowed mismatch for {}",
-                pe.id
-            );
-            assert_eq!(
-                direct.crate_tier, runtime.crate_tier,
-                "crate_tier mismatch for {}",
-                pe.id
-            );
-            assert_eq!(
-                direct.edition, runtime.edition,
-                "edition mismatch for {}",
-                pe.id
-            );
-            assert_eq!(
-                direct.introduces_new_syntax, runtime.introduces_new_syntax,
-                "introduces_new_syntax mismatch for {}",
-                pe.id
-            );
+            assert_eq!(direct, runtime, "RuleMeta mismatch for {}", pe.id);
         }
         let triage =
             crate::triage::TriageFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TRIAGE_TOML)
@@ -1430,7 +1645,7 @@ mod tests {
         let ((min_ma, min_mi), (max_ma, max_mi)) =
             cargo_modernize_catalog::PRECOMPUTED_TRIAGE_COVERS;
         assert_eq!(
-            triage.covers,
+            triage.covers(),
             [
                 RustMinorVersion::new(min_ma, min_mi),
                 RustMinorVersion::new(max_ma, max_mi)
