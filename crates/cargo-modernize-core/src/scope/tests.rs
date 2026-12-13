@@ -522,20 +522,142 @@ fn step_super_scopes_deduplicates_diamond_parents_and_caps_super_chain() {
         loader.calls.load(Ordering::SeqCst)
     );
 
-    let too_many_supers = format!(
+    let mut chain_map: BTreeMap<String, Vec<Arc<ModuleScopeSummary>>> = BTreeMap::new();
+    let chain_len = 34usize;
+    let mut prev_scope = Arc::clone(&root_scope);
+    for level in 1..=chain_len {
+        let key = format!("src/chain_{level}.rs");
+        let parsed = parse_source_file("", ed);
+        let scope = summarize_source_file_scopes(&parsed.root, &key, Some(key.clone()));
+        chain_map.insert(key, vec![Arc::clone(&prev_scope)]);
+        prev_scope = scope;
+    }
+    let chain_loader = CountingLoader {
+        calls: AtomicUsize::new(0),
+        map: chain_map,
+        children: BTreeMap::new(),
+        roots: BTreeMap::new(),
+    };
+
+    let at_cap_key = "src/chain_32.rs".to_string();
+    let at_cap_src = format!(
         "fn f() {{ let _ = {}Duration::from_secs(60); }}",
-        "super::".repeat(40)
+        "super::".repeat(32)
     );
-    let deep_parsed = parse_source_file(&too_many_supers, ed);
-    let deep_call = deep_parsed
+    let at_cap_parsed = parse_source_file(&at_cap_src, ed);
+    let at_cap_scope =
+        summarize_source_file_scopes(&at_cap_parsed.root, &at_cap_key, Some(at_cap_key.clone()));
+    let at_cap_callee = at_cap_parsed
         .root
         .descendants()
         .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
-        .expect("deep call");
-    let deep_callee = deep_call.first_child().expect("deep callee");
-    let (dlc, dsegs) = extract_path_segments(&deep_callee).expect("deep segs");
+        .and_then(|c| c.first_child())
+        .expect("at-cap callee");
+    let (alc, asegs) = extract_path_segments(&at_cap_callee).expect("at-cap segs");
     assert_eq!(
-        resolve_in_file(dlc, &dsegs, &deep_callee, &leaf_scope, &fctx, &loader),
+        resolve_in_file(
+            alc,
+            &asegs,
+            &at_cap_callee,
+            &at_cap_scope,
+            &fctx,
+            &chain_loader
+        ),
+        Res::Path("std::time::Duration::from_secs".to_string())
+    );
+
+    let calls_before_over_cap = chain_loader.calls.load(Ordering::SeqCst);
+    let over_cap_key = format!("src/chain_{chain_len}.rs");
+    let over_cap_src = format!(
+        "fn f() {{ let _ = {}Duration::from_secs(60); }}",
+        "super::".repeat(chain_len)
+    );
+    let over_cap_parsed = parse_source_file(&over_cap_src, ed);
+    let over_cap_scope = summarize_source_file_scopes(
+        &over_cap_parsed.root,
+        &over_cap_key,
+        Some(over_cap_key.clone()),
+    );
+    let over_cap_callee = over_cap_parsed
+        .root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
+        .and_then(|c| c.first_child())
+        .expect("over-cap callee");
+    let (olc, osegs) = extract_path_segments(&over_cap_callee).expect("over-cap segs");
+    assert_eq!(
+        resolve_in_file(
+            olc,
+            &osegs,
+            &over_cap_callee,
+            &over_cap_scope,
+            &fctx,
+            &chain_loader
+        ),
+        Res::Unknown
+    );
+    assert_eq!(
+        chain_loader.calls.load(Ordering::SeqCst),
+        calls_before_over_cap,
+        "exceeding MAX_SUPER_STEPS must fail closed before querying parent_loader"
+    );
+
+    let mut fanout_map: BTreeMap<String, Vec<Arc<ModuleScopeSummary>>> = BTreeMap::new();
+    let fanout_parents: Vec<Arc<ModuleScopeSummary>> = (0..65)
+        .map(|i| {
+            let parsed = parse_source_file("use std::time::Duration;", ed);
+            summarize_source_file_scopes(&parsed.root, &format!("src/fan_{i}.rs"), None)
+        })
+        .collect();
+    fanout_map.insert("src/fan_ok.rs".to_string(), fanout_parents[..64].to_vec());
+    fanout_map.insert("src/fan_over.rs".to_string(), fanout_parents);
+    let fanout_loader = CountingLoader {
+        calls: AtomicUsize::new(0),
+        map: fanout_map,
+        children: BTreeMap::new(),
+        roots: BTreeMap::new(),
+    };
+    let one_super_parsed =
+        parse_source_file("fn f() { let _ = super::Duration::from_secs(60); }", ed);
+    let one_super_callee = one_super_parsed
+        .root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::CALL_EXPR)
+        .and_then(|c| c.first_child())
+        .expect("fanout callee");
+    let (flc, fsegs) = extract_path_segments(&one_super_callee).expect("fanout segs");
+
+    let fan_ok_scope = summarize_source_file_scopes(
+        &one_super_parsed.root,
+        "src/fan_ok.rs",
+        Some("src/fan_ok.rs".to_string()),
+    );
+    assert_eq!(
+        resolve_in_file(
+            flc,
+            &fsegs,
+            &one_super_callee,
+            &fan_ok_scope,
+            &fctx,
+            &fanout_loader
+        ),
+        Res::Path("std::time::Duration::from_secs".to_string())
+    );
+
+    let fan_over_scope = summarize_source_file_scopes(
+        &one_super_parsed.root,
+        "src/fan_over.rs",
+        Some("src/fan_over.rs".to_string()),
+    );
+    assert_eq!(
+        resolve_in_file(
+            flc,
+            &fsegs,
+            &one_super_callee,
+            &fan_over_scope,
+            &fctx,
+            &fanout_loader
+        ),
         Res::Unknown
     );
 }

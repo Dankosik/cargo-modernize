@@ -1320,20 +1320,39 @@ fn g() {
 
     #[test]
     fn deeply_nested_borrow_alias_expr_fails_closed_without_stack_overflow() {
-        let deep_depth = MAX_ALIAS_EXPR_DEPTH + 40;
-        let mut src = String::from("fn f(buf: Vec<u8>, c: bool) { let mut slot = None; ");
-        for _ in 0..deep_depth {
-            src.push_str("if c { ");
-        }
-        src.push_str("slot = Some(&buf);");
-        for _ in 0..deep_depth {
-            src.push_str(" }");
-        }
-        src.push_str(" consume(&buf); let _ = slot; }");
-        let site = find_consume_call(&src);
+        let build_nested_if = |depth: usize, inner_stmt: &str| {
+            let mut src = String::from("fn f(buf: Vec<u8>, c: bool) { let mut slot = None; ");
+            for _ in 0..depth {
+                src.push_str("if c { ");
+            }
+            src.push_str(inner_stmt);
+            for _ in 0..depth {
+                src.push_str(" }");
+            }
+            src.push_str(" consume(&buf); let _ = slot; }");
+            src
+        };
+
+        let shallow_no_borrow = build_nested_if(4, "noop();");
+        let shallow_site = find_consume_call(&shallow_no_borrow);
         assert!(
-            !is_safe_to_move_after("buf", &site),
-            "exceeding MAX_ALIAS_EXPR_DEPTH must fail closed and reject moving `buf`"
+            is_safe_to_move_after("buf", &shallow_site),
+            "shallow nested `if` without borrowing `buf` must allow moving `buf`"
+        );
+
+        let deep_depth = MAX_ALIAS_EXPR_DEPTH + 40;
+        let deep_no_borrow = build_nested_if(deep_depth, "noop();");
+        let deep_no_borrow_site = find_consume_call(&deep_no_borrow);
+        assert!(
+            !is_safe_to_move_after("buf", &deep_no_borrow_site),
+            "exceeding MAX_ALIAS_EXPR_DEPTH without any borrow must still fail closed"
+        );
+
+        let deep_with_borrow = build_nested_if(deep_depth, "slot = Some(&buf);");
+        let deep_with_borrow_site = find_consume_call(&deep_with_borrow);
+        assert!(
+            !is_safe_to_move_after("buf", &deep_with_borrow_site),
+            "exceeding MAX_ALIAS_EXPR_DEPTH with an inner borrow must fail closed"
         );
     }
 }

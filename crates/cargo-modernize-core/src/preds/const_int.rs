@@ -833,5 +833,33 @@ mod tests {
         let deep_rhs_expr =
             parse_snippet(&deep_rhs, FragmentEntryPoint::Expr, ed).expect("parse deep rhs");
         assert_eq!(eval_const_int_typed(&deep_rhs_expr, ConstIntTy::U64), None);
+
+        fn balanced_sum(levels: usize) -> String {
+            if levels == 0 {
+                "0_u64".to_string()
+            } else {
+                let half = balanced_sum(levels - 1);
+                format!("({half} + {half})")
+            }
+        }
+        let within_budget = balanced_sum(8);
+        let within_expr = parse_snippet(&within_budget, FragmentEntryPoint::Expr, ed)
+            .expect("parse within budget");
+        assert_eq!(
+            eval_const_int_typed(&within_expr, ConstIntTy::U64),
+            Some(TypedConstInt {
+                value: ConstIntVal::Unsigned(0),
+                suffix: IntSuffix::Explicit(ConstIntTy::U64),
+                portable_ptr_width: true,
+            })
+        );
+        let over_budget = balanced_sum(10);
+        let over_expr =
+            parse_snippet(&over_budget, FragmentEntryPoint::Expr, ed).expect("parse over budget");
+        assert_eq!(
+            eval_const_int_typed(&over_expr, ConstIntTy::U64),
+            None,
+            "shallow tree exceeding MAX_CONST_EVAL_NODES must fail closed"
+        );
     }
 }
