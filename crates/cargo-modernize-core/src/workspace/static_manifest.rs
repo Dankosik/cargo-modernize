@@ -379,6 +379,7 @@ fn discover_static_member_manifests(
                         &matcher,
                         &exclude_matcher,
                         &mut found,
+                        warnings.as_deref_mut(),
                         0,
                     );
                 }
@@ -409,6 +410,7 @@ fn expand_member_globs_walk(
     member_globs: &GlobSet,
     exclude_matcher: &WorkspaceExcludeMatcher,
     out: &mut BTreeSet<PathBuf>,
+    mut warnings: Option<&mut Vec<String>>,
     depth: usize,
 ) {
     if depth >= MAX_GLOB_WALK_DEPTH {
@@ -417,10 +419,12 @@ fn expand_member_globs_walk(
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    for entry in rd.flatten() {
-        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.path());
+    for entry in entries {
+        let Ok(ft) = entry.file_type() else {
             continue;
-        }
+        };
         let p = entry.path();
         let dname = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
         if matches!(dname, "target" | ".git" | ".jj" | "node_modules") {
@@ -433,12 +437,41 @@ fn expand_member_globs_walk(
         if exclude_matcher.is_excluded_rel_unix(&rel_unix) {
             continue;
         }
+        if ft.is_symlink() {
+            if member_globs.is_match(&rel_unix)
+                && let Err(PathContainmentError::EscapesRoot { resolved, .. }) =
+                    canon_ws_root.contain(&p)
+                && let Some(ws_warnings) = warnings.as_deref_mut()
+            {
+                ws_warnings.push(format!(
+                    "skipped workspace member `{}` because canonical path `{}` escapes workspace root `{}`",
+                    p.display(),
+                    resolved.display(),
+                    canon_ws_root.as_path().display()
+                ));
+            }
+            continue;
+        }
+        if !ft.is_dir() {
+            continue;
+        }
         if member_globs.is_match(&rel_unix) {
             let cand = p.join("Cargo.toml");
-            if let Ok(contained) = canon_ws_root.contain(&cand)
-                && contained.as_path().is_file()
-            {
-                out.insert(contained.into_path_buf());
+            match canon_ws_root.contain(&cand) {
+                Ok(contained) if contained.as_path().is_file() => {
+                    out.insert(contained.into_path_buf());
+                }
+                Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                    if let Some(ws_warnings) = warnings.as_deref_mut() {
+                        ws_warnings.push(format!(
+                            "skipped workspace member `{}` because canonical path `{}` escapes workspace root `{}`",
+                            cand.display(),
+                            resolved.display(),
+                            canon_ws_root.as_path().display()
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
         expand_member_globs_walk(
@@ -447,6 +480,7 @@ fn expand_member_globs_walk(
             member_globs,
             exclude_matcher,
             out,
+            warnings.as_deref_mut(),
             depth + 1,
         );
     }
@@ -688,7 +722,20 @@ impl<'a> TargetCollector<'a> {
     }
 
     fn push_dir(&mut self, dir: &Path, kind: TargetKind, edition: RustEdition) {
-        let Ok(rd) = fs::read_dir(dir) else {
+        let contained_dir = match self.canon_ws_root.contain(dir) {
+            Ok(c) if c.as_path().is_dir() => c,
+            Err(PathContainmentError::EscapesRoot { resolved, .. }) => {
+                self.warnings.push(format!(
+                    "skipped target directory `{}` because canonical path `{}` escapes workspace root `{}`",
+                    dir.display(),
+                    resolved.display(),
+                    self.canon_ws_root.as_path().display()
+                ));
+                return;
+            }
+            _ => return,
+        };
+        let Ok(rd) = fs::read_dir(contained_dir.as_path()) else {
             return;
         };
         let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
@@ -1228,6 +1275,137 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("malformed nested manifest")),
             "expected malformed nested manifest warning: {:?}",
+            ws.warnings
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn static_workspace_rejects_escaping_literal_and_glob_members_and_target_dir_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws_dir = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws_dir.join("crates/good/src")).expect("mkdir good");
+        fs::create_dir_all(ws_dir.join("crates/escaped_manifest/src"))
+            .expect("mkdir escaped_manifest");
+        fs::create_dir_all(outside.join("ext_literal/src")).expect("mkdir ext_literal");
+        fs::create_dir_all(outside.join("ext_glob_dir/src")).expect("mkdir ext_glob_dir");
+        fs::create_dir_all(outside.join("ext_manifest/src")).expect("mkdir ext_manifest");
+        fs::create_dir_all(outside.join("ext_tests")).expect("mkdir ext_tests");
+
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/good\", \"escaped_literal\", \"crates/*\"]\n",
+        )
+        .expect("write root Cargo.toml");
+        fs::write(
+            ws_dir.join("crates/good/Cargo.toml"),
+            "[package]\nname = \"good\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\n",
+        )
+        .expect("write good Cargo.toml");
+        fs::write(ws_dir.join("crates/good/src/lib.rs"), "pub fn good() {}\n")
+            .expect("write good lib.rs");
+
+        for (dir_name, pkg_name) in [
+            ("ext_literal", "ext_literal"),
+            ("ext_glob_dir", "ext_glob_dir"),
+            ("ext_manifest", "ext_manifest"),
+        ] {
+            fs::write(
+                outside.join(dir_name).join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\n"
+                ),
+            )
+            .expect("write outside Cargo.toml");
+            fs::write(
+                outside.join(dir_name).join("src/lib.rs"),
+                "pub fn leaked() {}\n",
+            )
+            .expect("write outside lib.rs");
+        }
+        fs::write(
+            outside.join("ext_tests/secret_canary.rs"),
+            "fn canary() {}\n",
+        )
+        .expect("write secret canary test");
+
+        symlink(outside.join("ext_literal"), ws_dir.join("escaped_literal"))
+            .expect("symlink literal member");
+        symlink(
+            outside.join("ext_glob_dir"),
+            ws_dir.join("crates/escaped_glob_dir"),
+        )
+        .expect("symlink glob dir member");
+        symlink(
+            outside.join("ext_manifest/Cargo.toml"),
+            ws_dir.join("crates/escaped_manifest/Cargo.toml"),
+        )
+        .expect("symlink glob manifest");
+        symlink(outside.join("ext_tests"), ws_dir.join("crates/good/tests"))
+            .expect("symlink tests target dir");
+
+        let mut cached_rustc = None;
+        let mut warnings = Vec::new();
+        let manifest = fs::canonicalize(ws_dir.join("Cargo.toml")).expect("canon root manifest");
+        let ws = build_from_static_manifests(
+            &manifest,
+            &DiscoveryOptions {
+                ignore_clippy_conf_dir: true,
+                ..Default::default()
+            },
+            &mut cached_rustc,
+            &mut warnings,
+        )
+        .expect("static workspace discovery succeeds");
+
+        let names: Vec<&str> = ws.packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["good"],
+            "only in-workspace member `good` must be discovered: {names:?}"
+        );
+        assert!(
+            ws.packages[0]
+                .targets
+                .iter()
+                .all(|t| t.kind == TargetKind::Lib),
+            "symlinked `tests/` outside workspace must not contribute targets: {:?}",
+            ws.packages[0].targets
+        );
+        assert!(
+            ws.warnings
+                .iter()
+                .any(|w| w.contains("escaped_literal") && w.contains("escapes workspace root")),
+            "expected escape warning for literal member symlink: {:?}",
+            ws.warnings
+        );
+        assert!(
+            ws.warnings
+                .iter()
+                .any(|w| w.contains("escaped_glob_dir") && w.contains("escapes workspace root")),
+            "expected escape warning for glob directory symlink: {:?}",
+            ws.warnings
+        );
+        assert!(
+            ws.warnings
+                .iter()
+                .any(|w| w.contains("escaped_manifest") && w.contains("escapes workspace root")),
+            "expected escape warning for glob manifest symlink: {:?}",
+            ws.warnings
+        );
+        assert!(
+            ws.warnings
+                .iter()
+                .any(|w| w.contains("target directory") && w.contains("escapes workspace root")),
+            "expected escape warning for symlinked `tests` target dir: {:?}",
+            ws.warnings
+        );
+        assert!(
+            ws.warnings.iter().all(|w| !w.contains("secret_canary.rs")),
+            "escaping target dir must not be traversed or leak external filenames into warnings: {:?}",
             ws.warnings
         );
     }

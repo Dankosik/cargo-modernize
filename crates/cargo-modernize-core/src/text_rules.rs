@@ -625,9 +625,12 @@ fn uses_hash_line_comments(rel_path_unix: &str) -> bool {
 }
 
 fn is_in_hash_comment(raw_text: &str, byte_pos: usize) -> bool {
-    let prefix = &raw_text[..byte_pos.min(raw_text.len())];
-    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
-    let bytes = &prefix.as_bytes()[line_start..];
+    let prefix = &raw_text.as_bytes()[..byte_pos.min(raw_text.len())];
+    let line_start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let bytes = &prefix[line_start..];
     let mut in_single = false;
     let mut in_double = false;
     let mut i = 0;
@@ -1093,5 +1096,38 @@ RUSTFLAGS += \"-D warnings\"
         let load_err = TextRulesFile::load_from_path(&huge_toml)
             .expect_err("oversized text-rules.toml must fail closed");
         assert!(load_err.contains("limit"), "got: {load_err}");
+
+        let multibyte_rule = CompiledTextRule::compile(&TextRuleSpec {
+            id: "test-multibyte-tail".to_string(),
+            aliases: vec![],
+            requires: vec![],
+            since: RustMinorVersion::new(1, 56),
+            edition: None,
+            confidence: Confidence::Exact,
+            status: RuleStatus::Stable,
+            default: RuleDefault::On,
+            behavior: BehaviorSpec::Keyword("none".to_string()),
+            summary: "multibyte tail".to_string(),
+            explanation: None,
+            keep_when: None,
+            check_message: None,
+            verified_by: None,
+            files: vec!["*.yml".to_string()],
+            exclude_files: vec![],
+            pattern: r"foo.*".to_string(),
+            replacement: None,
+        })
+        .expect("compile multibyte rule");
+        let yml = "foo🦀\n# foo🦀\n";
+        let mb_hits = scan_text_file(
+            yml,
+            ".github/workflows/ci.yml",
+            RustMinorVersion::new(1, 85),
+            Some(RustEdition::Edition2024),
+            true,
+            &[&multibyte_rule],
+        );
+        assert_eq!(mb_hits.len(), 1);
+        assert_eq!(&yml[mb_hits[0].byte_range.clone()], "foo🦀");
     }
 }

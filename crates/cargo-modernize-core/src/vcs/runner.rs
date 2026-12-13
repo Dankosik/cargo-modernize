@@ -255,8 +255,8 @@ pub(super) fn resolve_git_diff(
             if right_oid != head_oid {
                 return Err(format!(
                     "`--diff {rev}` right-hand revision `{right}` ({}) does not match checked-out `HEAD` ({}); `--diff` scans files in the current working tree, so check out `{right}` first or pass a base revision like `--diff {left}`",
-                    &right_oid[..right_oid.len().min(12)],
-                    &head_oid[..head_oid.len().min(12)],
+                    &right_oid[..right_oid.floor_char_boundary(12)],
+                    &head_oid[..head_oid.floor_char_boundary(12)],
                 ));
             }
             if is_triple_dot {
