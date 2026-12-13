@@ -1102,33 +1102,52 @@ fn collect_nested_manifests_walk(
         true
     });
 
+    let mut walked_manifests: Vec<(PathBuf, PathBuf)> = Vec::new();
     for dent in builder.build().flatten() {
-        let p = dent.path();
-        if !dent.file_type().is_some_and(|ft| ft.is_dir()) || p == canon_ws_root.as_path() {
+        if dent.file_name() != "Cargo.toml" {
             continue;
         }
-        let can_dir = if dent.path_is_symlink() {
-            let Ok(contained) = canon_ws_root.contain(p) else {
-                continue;
-            };
-            contained.into_path_buf()
-        } else {
-            p.to_path_buf()
+        if !dent
+            .file_type()
+            .is_some_and(|ft| ft.is_file() || ft.is_symlink())
+        {
+            continue;
+        }
+        let p = dent.path();
+        let Some(parent_dir) = p.parent() else {
+            continue;
         };
+        if parent_dir == canon_ws_root.as_path() {
+            continue;
+        }
+        if !dent.path_is_symlink() && known_manifests.contains(p) {
+            continue;
+        }
+        if let Ok(contained) = canon_ws_root.contain(p)
+            && contained.as_path().is_file()
+            && !known_manifests.contains(contained.as_path())
+        {
+            walked_manifests.push((parent_dir.to_path_buf(), contained.into_path_buf()));
+        }
+    }
+
+    walked_manifests.sort_by(|(a_dir, a_mf), (b_dir, b_mf)| {
+        a_dir
+            .components()
+            .count()
+            .cmp(&b_dir.components().count())
+            .then_with(|| a_dir.cmp(b_dir))
+            .then_with(|| a_mf.cmp(b_mf))
+    });
+    for (can_dir, manifest) in walked_manifests {
         if nested_crate_roots
             .iter()
             .any(|root| can_dir != *root && can_dir.starts_with(root))
         {
             continue;
         }
-        let cand_manifest = can_dir.join("Cargo.toml");
-        if let Ok(contained) = canon_ws_root.contain(&cand_manifest)
-            && contained.as_path().is_file()
-            && !known_manifests.contains(contained.as_path())
-        {
-            nested_crate_roots.push(can_dir);
-            found_set.insert(contained.into_path_buf());
-        }
+        nested_crate_roots.push(can_dir);
+        found_set.insert(manifest);
     }
 
     for ep in explicit_paths {
@@ -1407,6 +1426,108 @@ mod tests {
             ws.warnings.iter().all(|w| !w.contains("secret_canary.rs")),
             "escaping target dir must not be traversed or leak external filenames into warnings: {:?}",
             ws.warnings
+        );
+    }
+
+    #[test]
+    fn collect_nested_manifests_walk_prunes_ascii_earlier_children_and_rejects_escapes() {
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws_dir = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws_dir.join("crates/member/src/deep/sub")).expect("mkdir member");
+        fs::create_dir_all(ws_dir.join("examples/tool/src")).expect("mkdir tool");
+        fs::create_dir_all(ws_dir.join("subws/AAA/src")).expect("mkdir subws/AAA");
+        fs::create_dir_all(ws_dir.join("subws/zzz/src")).expect("mkdir subws/zzz");
+        fs::create_dir_all(outside.join("ext_pkg/src")).expect("mkdir ext_pkg");
+
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/member\"]\n",
+        )
+        .expect("write root Cargo.toml");
+        fs::write(
+            ws_dir.join("crates/member/Cargo.toml"),
+            "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write member");
+        fs::write(
+            ws_dir.join("crates/member/src/deep/sub/mod.rs"),
+            "pub fn f() {}\n",
+        )
+        .expect("write mod.rs");
+        fs::write(
+            ws_dir.join("examples/tool/Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write tool");
+        fs::write(
+            ws_dir.join("subws/Cargo.toml"),
+            "[workspace]\nmembers = [\"AAA\", \"zzz\"]\n",
+        )
+        .expect("write subws");
+        fs::write(
+            ws_dir.join("subws/AAA/Cargo.toml"),
+            "[package]\nname = \"aaa\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write subws/AAA");
+        fs::write(
+            ws_dir.join("subws/zzz/Cargo.toml"),
+            "[package]\nname = \"zzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write subws/zzz");
+        fs::write(
+            outside.join("ext_pkg/Cargo.toml"),
+            "[package]\nname = \"ext_pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write ext_pkg");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::create_dir_all(ws_dir.join("nested_escape")).expect("mkdir nested_escape");
+            fs::create_dir_all(ws_dir.join("alias_nested")).expect("mkdir alias_nested");
+            symlink(
+                outside.join("ext_pkg/Cargo.toml"),
+                ws_dir.join("nested_escape/Cargo.toml"),
+            )
+            .expect("symlink escaping manifest");
+            symlink(outside.join("ext_pkg"), ws_dir.join("escaped_dir"))
+                .expect("symlink escaping dir");
+            symlink(
+                ws_dir.join("examples/tool/Cargo.toml"),
+                ws_dir.join("alias_nested/Cargo.toml"),
+            )
+            .expect("symlink in-ws manifest");
+        }
+
+        let canon_ws = CanonicalRoot::try_new(&ws_dir).expect("canon ws");
+        let mut known = BTreeSet::new();
+        known.insert(
+            canon_ws
+                .contain("crates/member/Cargo.toml")
+                .expect("member")
+                .into_path_buf(),
+        );
+        let (found, excluded) = collect_nested_manifests_walk(
+            &canon_ws,
+            &WorkspaceExcludeMatcher::default(),
+            &[],
+            &known,
+        );
+        assert!(excluded.is_empty());
+        assert_eq!(
+            found,
+            vec![
+                canon_ws
+                    .contain("examples/tool/Cargo.toml")
+                    .expect("tool")
+                    .into_path_buf(),
+                canon_ws
+                    .contain("subws/Cargo.toml")
+                    .expect("subws")
+                    .into_path_buf(),
+            ],
+            "nested walk must return deterministic outer manifests, prune ASCII-earlier children, and reject escaping symlinks"
         );
     }
 }

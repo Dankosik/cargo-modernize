@@ -30,9 +30,10 @@ impl ChangedLines {
     pub(crate) fn intersects(&self, start_line: usize, end_line: usize) -> bool {
         match self {
             Self::All => true,
-            Self::Ranges(ranges) => ranges
-                .iter()
-                .any(|r| *r.start() <= end_line && start_line <= *r.end()),
+            Self::Ranges(ranges) => {
+                let idx = ranges.partition_point(|r| *r.end() < start_line);
+                ranges.get(idx).is_some_and(|r| *r.start() <= end_line)
+            }
         }
     }
 
@@ -43,20 +44,42 @@ impl ChangedLines {
         match self {
             Self::All => {}
             Self::Ranges(ranges) => {
-                ranges.push(start..=end);
-                ranges.sort_by_key(|r| (*r.start(), *r.end()));
-                let mut merged: Vec<RangeInclusive<usize>> = Vec::with_capacity(ranges.len());
-                for r in ranges.drain(..) {
-                    if let Some(last) = merged.last_mut()
-                        && *r.start() <= last.end().saturating_add(1)
-                    {
-                        let new_end = (*last.end()).max(*r.end());
+                if let Some(last) = ranges.last_mut() {
+                    if start > last.end().saturating_add(1) {
+                        ranges.push(start..=end);
+                        return;
+                    }
+                    if start >= *last.start() {
+                        let new_end = (*last.end()).max(end);
                         *last = *last.start()..=new_end;
-                    } else {
-                        merged.push(r);
+                        return;
+                    }
+                } else {
+                    ranges.push(start..=end);
+                    return;
+                }
+
+                let idx = ranges.partition_point(|r| r.end().saturating_add(1) < start);
+                let mut merged_start = start;
+                let mut merged_end = end;
+                let mut merge_end_idx = idx;
+                while let Some(existing) = ranges.get(merge_end_idx)
+                    && *existing.start() <= merged_end.saturating_add(1)
+                {
+                    merged_start = merged_start.min(*existing.start());
+                    merged_end = merged_end.max(*existing.end());
+                    merge_end_idx += 1;
+                }
+                if merge_end_idx == idx {
+                    ranges.insert(idx, start..=end);
+                } else {
+                    if let Some(slot) = ranges.get_mut(idx) {
+                        *slot = merged_start..=merged_end;
+                    }
+                    if merge_end_idx > idx + 1 {
+                        ranges.drain((idx + 1)..merge_end_idx);
                     }
                 }
-                *ranges = merged;
             }
         }
     }
@@ -199,6 +222,7 @@ pub(super) fn parse_unified_diff_checked(diff_text: &str) -> Result<Vec<ParsedFi
             let mut rem_new = new_count;
             let mut curr_new_line = new_start;
             let mut saw_body_line = false;
+            let mut pending_run: Option<(usize, usize)> = None;
 
             i += 1;
             while i < lines.len() && (rem_old > 0 || rem_new > 0) {
@@ -212,13 +236,21 @@ pub(super) fn parse_unified_diff_checked(diff_text: &str) -> Result<Vec<ParsedFi
                         break;
                     }
                     saw_body_line = true;
-                    cur.changed_lines.add_range(curr_new_line, curr_new_line);
+                    if curr_new_line > 0 {
+                        match pending_run {
+                            Some((_, ref mut end)) => *end = curr_new_line,
+                            None => pending_run = Some((curr_new_line, curr_new_line)),
+                        }
+                    }
                     curr_new_line += 1;
                     rem_new -= 1;
                     i += 1;
                 } else if bline.starts_with('-') {
                     if rem_old == 0 {
                         break;
+                    }
+                    if let Some((rs, re)) = pending_run.take() {
+                        cur.changed_lines.add_range(rs, re);
                     }
                     saw_body_line = true;
                     rem_old -= 1;
@@ -228,6 +260,9 @@ pub(super) fn parse_unified_diff_checked(diff_text: &str) -> Result<Vec<ParsedFi
                     if rem_old == 0 || rem_new == 0 {
                         break;
                     }
+                    if let Some((rs, re)) = pending_run.take() {
+                        cur.changed_lines.add_range(rs, re);
+                    }
                     saw_body_line = true;
                     curr_new_line += 1;
                     rem_old -= 1;
@@ -236,6 +271,9 @@ pub(super) fn parse_unified_diff_checked(diff_text: &str) -> Result<Vec<ParsedFi
                 } else {
                     break;
                 }
+            }
+            if let Some((rs, re)) = pending_run {
+                cur.changed_lines.add_range(rs, re);
             }
             while i < lines.len() && lines[i].starts_with('\\') {
                 i += 1;
@@ -497,5 +535,93 @@ index 1111111..2222222 100644
         );
         assert_eq!(unquote_c_escaped_path("\"src/\\1🦀.rs\""), "src/1🦀.rs");
         assert_eq!(unquote_c_escaped_path(r#""src/\777.rs""#), "src/777.rs");
+    }
+
+    #[test]
+    fn changed_lines_coalesces_sorted_unsorted_overlapping_adjacent_and_intersects_accurately() {
+        let mut cl = ChangedLines::default();
+        cl.add_range(0, 5);
+        cl.add_range(8, 3);
+        assert!(cl.is_empty());
+
+        cl.add_range(1, 2);
+        cl.add_range(5, 6);
+        cl.add_range(10, 12);
+        assert_eq!(cl, ChangedLines::Ranges(vec![1..=2, 5..=6, 10..=12]));
+
+        cl.add_range(13, 14);
+        cl.add_range(11, 12);
+        cl.add_range(12, 16);
+        assert_eq!(cl, ChangedLines::Ranges(vec![1..=2, 5..=6, 10..=16]));
+
+        cl.add_range(3, 4);
+        assert_eq!(cl, ChangedLines::Ranges(vec![1..=6, 10..=16]));
+
+        let mut bridged = ChangedLines::default();
+        for (s, e) in [(20, 21), (2, 3), (10, 11), (6, 7), (3, 12)] {
+            bridged.add_range(s, e);
+        }
+        assert_eq!(bridged, ChangedLines::Ranges(vec![2..=12, 20..=21]));
+
+        let oracle = [2..=12usize, 20..=21usize];
+        for start in 0..=24 {
+            for end in 0..=24 {
+                let expected = oracle
+                    .iter()
+                    .any(|r| *r.start() <= end && start <= *r.end());
+                assert_eq!(
+                    bridged.intersects(start, end),
+                    expected,
+                    "intersects({start}, {end}) diverged"
+                );
+            }
+        }
+
+        let mut env = ChangedLines::default();
+        env.add_range(5, 7);
+        env.add_range(1, 10);
+        assert_eq!(env, ChangedLines::Ranges(std::iter::once(1..=10).collect()));
+
+        let mut extreme = ChangedLines::default();
+        extreme.add_range(1, 2);
+        extreme.add_range(usize::MAX, usize::MAX);
+        extreme.add_range(usize::MAX - 2, usize::MAX);
+        assert_eq!(
+            extreme,
+            ChangedLines::Ranges(vec![1..=2, (usize::MAX - 2)..=usize::MAX])
+        );
+        assert!(extreme.intersects(usize::MAX - 1, usize::MAX));
+        assert!(!extreme.intersects(3, usize::MAX - 3));
+
+        env.merge_from(&bridged);
+        assert_eq!(env, ChangedLines::Ranges(vec![1..=12, 20..=21]));
+        env.merge_from(&ChangedLines::All);
+        assert_eq!(env, ChangedLines::All);
+    }
+
+    #[test]
+    fn parse_unified_diff_batches_contiguous_additions_and_splits_on_context() {
+        let patch = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,8 @@
+ ctx1
++add2
++add3
++add4
+-del
++add5
+ ctx6
++add7
++add8
+\\ No newline at end of file
+";
+        let files = parse_unified_diff_checked(patch).expect("parse patch");
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].changed_lines,
+            ChangedLines::Ranges(vec![2..=5, 7..=8])
+        );
     }
 }

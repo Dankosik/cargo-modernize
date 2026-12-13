@@ -16,10 +16,13 @@ mod fix;
 mod report;
 
 use crate::cli::{
-    CliAction, CliArgs, ClippyInput, DiffInput, FixPlan, GuidelinesFormat, GuidelinesListPlan,
-    KeepPlan, OutputFormat, ScanInputArgs, ScanPlan, WhyPlan, WorkspaceScopeArgs,
+    CliAction, CliArgs, ClippyInput, DiffInput, DirtyTreePolicy, FixExecutionMode, FixPlan,
+    GuidelinesFormat, GuidelinesListPlan, KeepPlan, OutputFormat, ScanInputArgs, ScanPlan, WhyPlan,
+    WorkspaceScopeArgs,
 };
-use crate::fix::{FixContext, FollowUpPasses, run_fix_mode};
+use crate::fix::{
+    FixContext, FollowUpPasses, VerifiedCleanGitTree, ensure_clean_git_tree, run_fix_mode,
+};
 use crate::report::{
     CompactRenderOptions, GithubRenderOptions, JsonRenderOptions, TextDetailMode,
     TextRenderOptions, write_compact_report, write_github_report, write_json_report,
@@ -84,7 +87,7 @@ fn run(action: CliAction) -> Result<ExitCode, ModernizeError> {
         CliAction::Why(plan) => run_why(plan),
         CliAction::Scan(plan) => {
             let catalog: &CatalogBundle = CatalogBundle::builtin()?;
-            let prepared = execute_scan_pipeline(&plan.scan, catalog)?;
+            let prepared = execute_scan_pipeline(&plan.scan, catalog, PreScanGuard::None)?;
             let mut stdout = io::BufWriter::with_capacity(64 * 1024, io::stdout().lock());
             let code = finish_scan_action(
                 &prepared.report,
@@ -100,7 +103,18 @@ fn run(action: CliAction) -> Result<ExitCode, ModernizeError> {
         }
         CliAction::Fix(plan) => {
             let catalog: &CatalogBundle = CatalogBundle::builtin()?;
-            let prepared = execute_scan_pipeline(&plan.scan, catalog)?;
+            let pre_scan_guard = match plan.execution {
+                FixExecutionMode::Apply {
+                    dirty_tree: DirtyTreePolicy::RequireClean,
+                    ..
+                } => PreScanGuard::RequireCleanGitTree,
+                FixExecutionMode::DryRun
+                | FixExecutionMode::Apply {
+                    dirty_tree: DirtyTreePolicy::AllowDirty,
+                    ..
+                } => PreScanGuard::None,
+            };
+            let prepared = execute_scan_pipeline(&plan.scan, catalog, pre_scan_guard)?;
             let mut stdout = io::stdout().lock();
             let mut stderr = io::stderr().lock();
             let code = finish_fix_action(&prepared, &plan, catalog, &mut stdout, &mut stderr)?;
@@ -111,7 +125,7 @@ fn run(action: CliAction) -> Result<ExitCode, ModernizeError> {
         }
         CliAction::WriteKeep(plan) => {
             let catalog: &CatalogBundle = CatalogBundle::builtin()?;
-            let prepared = execute_scan_pipeline(&plan.scan, catalog)?;
+            let prepared = execute_scan_pipeline(&plan.scan, catalog, PreScanGuard::None)?;
             let mut stdout = io::stdout().lock();
             let mut stderr = io::stderr().lock();
             let code = finish_write_keep_action(&prepared, &plan, &mut stdout, &mut stderr)?;
@@ -123,18 +137,26 @@ fn run(action: CliAction) -> Result<ExitCode, ModernizeError> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreScanGuard {
+    None,
+    RequireCleanGitTree,
+}
+
 struct PreparedScan {
     ws: WorkspaceModel,
     config: EffectiveConfig,
     pkg_set: BTreeSet<String>,
     clippy_index: Option<ClippyMessagesIndex>,
     has_diff: bool,
+    verified_clean_tree: Option<VerifiedCleanGitTree>,
     report: WorkspaceScanReport,
 }
 
 fn execute_scan_pipeline(
     scan_args: &ScanInputArgs,
     catalog: &CatalogBundle,
+    pre_scan_guard: PreScanGuard,
 ) -> Result<PreparedScan, ModernizeError> {
     if !scan_args.rules_only.is_empty() {
         validate_known_rules(&scan_args.rules_only, catalog)?;
@@ -189,6 +211,11 @@ fn execute_scan_pipeline(
             resolve_cli_scope_path(raw_p, &cwd, &ws.workspace_root, &canon_ws)?.into_path_buf(),
         );
     }
+
+    let verified_clean_tree = match pre_scan_guard {
+        PreScanGuard::None => None,
+        PreScanGuard::RequireCleanGitTree => Some(ensure_clean_git_tree(&ws)?),
+    };
 
     let pkg_dirs: Vec<PathBuf> = ws.packages.iter().map(|p| p.pkg_dir.clone()).collect();
     let config = EffectiveConfig::load(
@@ -265,6 +292,7 @@ fn execute_scan_pipeline(
         pkg_set,
         clippy_index,
         has_diff: resolved_diff.is_some(),
+        verified_clean_tree,
         report: scan_report,
     })
 }
@@ -367,6 +395,7 @@ fn finish_fix_action(
         applicability: plan.applicability,
         execution: plan.execution,
         follow_up,
+        verified_clean_tree: prepared.verified_clean_tree,
     };
     run_fix_mode(
         &ctx,
@@ -738,6 +767,7 @@ mod tests {
                 pkg_set: BTreeSet::new(),
                 clippy_index: None,
                 has_diff: false,
+                verified_clean_tree: None,
                 report,
             },
         )

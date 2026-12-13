@@ -13,12 +13,15 @@ use crate::process_util::{
 };
 use crate::syntax_adapter::{RustEdition, SyntaxKind, Utf8BomText, parse_source_file};
 use std::env;
+use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use toml_edit::{DocumentMut, Item};
 
 const RUSTC_VERSION_MAX_BYTES: usize = 64 * 1024;
 const RUSTC_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+const CRATE_PREAMBLE_PEEK_BYTES: usize = 8 * 1024;
 
 /// Parsed `rust-toolchain.toml` or `rust-toolchain` channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -550,6 +553,288 @@ impl DiscoveryCtx<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreambleScan {
+    Ended(usize),
+    Incomplete,
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn skip_block_comment(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut pos = start + 2;
+    let mut depth = 1usize;
+    while depth > 0 {
+        if pos + 1 >= bytes.len() {
+            return None;
+        }
+        if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+            depth += 1;
+            pos += 2;
+        } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+            depth -= 1;
+            pos += 2;
+        } else {
+            pos += 1;
+        }
+    }
+    Some(pos)
+}
+
+fn skip_ascii_ws_and_comments(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    loop {
+        while let Some(&b) = bytes.get(pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        match bytes.get(pos) {
+            Some(&b'/') => match bytes.get(pos + 1) {
+                Some(&b'/') => {
+                    let nl = bytes[pos + 2..].iter().position(|&b| b == b'\n')?;
+                    pos = pos + 2 + nl + 1;
+                }
+                Some(&b'*') => {
+                    pos = skip_block_comment(bytes, pos)?;
+                }
+                None => return None,
+                Some(_) => return Some(pos),
+            },
+            Some(&b) if b >= 0x80 => return None,
+            _ => return Some(pos),
+        }
+    }
+}
+
+fn skip_raw_string_if_present(bytes: &[u8], pos: usize) -> Option<Option<usize>> {
+    let r_pos = match bytes.get(pos) {
+        Some(&b'r') => pos,
+        Some(&b'b' | &b'c') => match bytes.get(pos + 1) {
+            Some(&b'r') => pos + 1,
+            Some(_) => return Some(None),
+            None => return None,
+        },
+        _ => return Some(None),
+    };
+
+    let mut cur = r_pos + 1;
+    let mut hashes = 0usize;
+    while let Some(&b) = bytes.get(cur) {
+        if b == b'#' {
+            hashes += 1;
+            cur += 1;
+        } else {
+            break;
+        }
+    }
+    let &delim = bytes.get(cur)?;
+    if delim != b'"' {
+        return Some(None);
+    }
+    cur += 1;
+    while cur < bytes.len() {
+        if bytes[cur] == b'"' {
+            let end_hashes = cur.checked_add(1)?.checked_add(hashes)?;
+            if end_hashes > bytes.len() {
+                return None;
+            }
+            if bytes[cur + 1..end_hashes].iter().all(|&h| h == b'#') {
+                return Some(Some(end_hashes));
+            }
+        }
+        cur += 1;
+    }
+    None
+}
+
+fn skip_balanced_brackets(bytes: &[u8], open_bracket: usize) -> Option<usize> {
+    let mut pos = open_bracket + 1;
+    let mut depth = 1usize;
+    while depth > 0 {
+        let &b = bytes.get(pos)?;
+        match b {
+            b'[' => {
+                depth += 1;
+                pos += 1;
+            }
+            b']' => {
+                depth -= 1;
+                pos += 1;
+            }
+            b'/' => match bytes.get(pos + 1)? {
+                b'/' => {
+                    let nl = bytes[pos + 2..].iter().position(|&c| c == b'\n')?;
+                    pos = pos + 2 + nl + 1;
+                }
+                b'*' => {
+                    pos = skip_block_comment(bytes, pos)?;
+                }
+                _ => pos += 1,
+            },
+            b'"' => {
+                pos += 1;
+                loop {
+                    let &c = bytes.get(pos)?;
+                    if c == b'\\' {
+                        let _ = bytes.get(pos + 1)?;
+                        pos += 2;
+                    } else if c == b'"' {
+                        pos += 1;
+                        break;
+                    } else {
+                        pos += 1;
+                    }
+                }
+            }
+            b'\'' => {
+                let &next = bytes.get(pos + 1)?;
+                if next == b'\\' {
+                    let _ = bytes.get(pos + 2)?;
+                    pos += 3;
+                    loop {
+                        let &c = bytes.get(pos)?;
+                        if c == b'\'' {
+                            pos += 1;
+                            break;
+                        }
+                        if c == b'\n' || c == b'\r' {
+                            return None;
+                        }
+                        pos += 1;
+                    }
+                } else if next < 0x80 && next != b'\n' && next != b'\r' {
+                    match bytes.get(pos + 2) {
+                        Some(&b'\'') => pos += 3,
+                        Some(_) => pos += 1,
+                        None => return None,
+                    }
+                } else {
+                    return None;
+                }
+            }
+            b'r' | b'b' | b'c' => {
+                let prev_is_ident = pos > open_bracket + 1
+                    && bytes
+                        .get(pos - 1)
+                        .is_some_and(|&p| p.is_ascii_alphanumeric() || p == b'_');
+                if !prev_is_ident && let Some(next_pos) = skip_raw_string_if_present(bytes, pos)? {
+                    pos = next_pos;
+                } else {
+                    pos += 1;
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    Some(pos)
+}
+
+fn scan_crate_preamble_end(bytes: &[u8]) -> PreambleScan {
+    let mut pos = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
+
+    if bytes.get(pos..pos + 2) == Some(b"#!") {
+        let Some(after_bang) = skip_ascii_ws_and_comments(bytes, pos + 2) else {
+            return PreambleScan::Incomplete;
+        };
+        if bytes.get(after_bang) != Some(&b'[') {
+            let Some(nl) = bytes[pos + 2..].iter().position(|&b| b == b'\n') else {
+                return PreambleScan::Incomplete;
+            };
+            pos = pos + 2 + nl + 1;
+        }
+    }
+
+    loop {
+        let Some(next) = skip_ascii_ws_and_comments(bytes, pos) else {
+            return PreambleScan::Incomplete;
+        };
+        pos = next;
+        let Some(&b) = bytes.get(pos) else {
+            return PreambleScan::Incomplete;
+        };
+        if b == b'#' {
+            let Some(after_hash) = skip_ascii_ws_and_comments(bytes, pos + 1) else {
+                return PreambleScan::Incomplete;
+            };
+            match bytes.get(after_hash) {
+                Some(&b'!') => {
+                    let Some(after_bang) = skip_ascii_ws_and_comments(bytes, after_hash + 1) else {
+                        return PreambleScan::Incomplete;
+                    };
+                    if bytes.get(after_bang) != Some(&b'[') {
+                        return PreambleScan::Incomplete;
+                    }
+                    let Some(after_attr) = skip_balanced_brackets(bytes, after_bang) else {
+                        return PreambleScan::Incomplete;
+                    };
+                    pos = after_attr;
+                }
+                Some(&b'[') => return PreambleScan::Ended(pos),
+                _ => return PreambleScan::Incomplete,
+            }
+        } else if b.is_ascii_alphabetic() || b == b'_' || b == b';' {
+            return PreambleScan::Ended(pos);
+        } else {
+            return PreambleScan::Incomplete;
+        }
+    }
+}
+
+fn read_crate_root_if_clippy_msrv_possible(path: &Path) -> Option<String> {
+    let pre_meta = fs::metadata(path).ok()?;
+    if !pre_meta.file_type().is_file() || pre_meta.len() > MAX_FILE_BYTES as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let open_meta = file.metadata().ok()?;
+    if !open_meta.file_type().is_file() || open_meta.len() > MAX_FILE_BYTES as u64 {
+        return None;
+    }
+
+    let peek_cap = CRATE_PREAMBLE_PEEK_BYTES.min(MAX_FILE_BYTES);
+    let hint = usize::try_from(open_meta.len())
+        .unwrap_or(peek_cap)
+        .min(peek_cap);
+    let mut buf = Vec::with_capacity(hint.saturating_add(1));
+    (&mut file)
+        .take((peek_cap as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+
+    if buf.len() <= peek_cap {
+        if !contains_bytes(&buf, b"clippy::msrv") {
+            return None;
+        }
+        return String::from_utf8(buf).ok();
+    }
+
+    if let PreambleScan::Ended(end) = scan_crate_preamble_end(&buf)
+        && !contains_bytes(&buf[..end], b"clippy::msrv")
+    {
+        return None;
+    }
+
+    let rem_limit = MAX_FILE_BYTES.saturating_sub(buf.len());
+    file.take((rem_limit as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_FILE_BYTES || !contains_bytes(&buf, b"clippy::msrv") {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 /// Inspects crate-root inner attributes (`#![clippy::msrv = "1.NN"]`) in `src/lib.rs` / `src/main.rs`
 /// when no `clippy.toml` `msrv` is found.
 fn find_crate_root_clippy_msrv_attr(
@@ -572,12 +857,9 @@ fn find_crate_root_clippy_msrv_attr(
             }
             _ => continue,
         };
-        let Ok(raw) = read_bounded_utf8(contained.as_path(), MAX_FILE_BYTES) else {
+        let Some(raw) = read_crate_root_if_clippy_msrv_possible(contained.as_path()) else {
             continue;
         };
-        if !raw.contains("clippy::msrv") {
-            continue;
-        }
         let bom = Utf8BomText::new(&raw);
         match run_with_silent_catch_unwind(|| {
             let parsed = parse_source_file(bom.body, RustEdition::Edition2024);
@@ -692,6 +974,55 @@ mod tests {
         assert!(
             w2.iter().any(|w| w.contains("limit")),
             "expected size limit warning: {w2:?}"
+        );
+    }
+
+    #[test]
+    fn crate_root_clippy_msrv_preamble_handles_large_files_long_docs_shebang_and_brackets() {
+        let filler = "pub fn pad() {}\n".repeat(1000);
+
+        let check = |src: &str| -> Option<RustMinorVersion> {
+            let td = tempfile::TempDir::new().expect("tempdir");
+            fs::create_dir_all(td.path().join("src")).expect("mkdir src");
+            fs::write(td.path().join("src/lib.rs"), src).expect("write lib.rs");
+            let canon_ws = CanonicalRoot::try_new(td.path()).expect("canon ws");
+            let mut warnings = Vec::new();
+            find_crate_root_clippy_msrv_attr(canon_ws.as_path(), &canon_ws, &mut warnings)
+                .map(|(v, _)| v)
+        };
+
+        assert_eq!(check(&filler), None);
+
+        let in_preamble = format!("#![allow(dead_code)]\n#![clippy::msrv = \"1.77\"]\n{filler}");
+        assert_eq!(check(&in_preamble), Some(RustMinorVersion::new(1, 77)));
+
+        let long_doc = format!(
+            "{}#! [ clippy::msrv = \"1.76\" ]\n{filler}",
+            "//! crate documentation line padding to exceed 8 KiB\n".repeat(220)
+        );
+        assert_eq!(check(&long_doc), Some(RustMinorVersion::new(1, 76)));
+
+        let shebang_and_raw_bracket = format!(
+            "#!/usr/bin/env rust-script\n/* nested /* ] */ comment */\n#![doc = r#\" ] \"#]\n#![cfg_attr(all(), doc = \"]\")]\n#![clippy::msrv = \"1.78\"]\n{filler}"
+        );
+        assert_eq!(
+            check(&shebang_and_raw_bracket),
+            Some(RustMinorVersion::new(1, 78))
+        );
+
+        let string_in_body = format!(
+            "pub fn body() -> &'static str {{ \"#![clippy::msrv = \\\"1.70\\\"]\" }}\n{filler}"
+        );
+        assert_eq!(check(&string_in_body), None);
+
+        let td_bad = tempfile::TempDir::new().expect("tempdir");
+        fs::create_dir_all(td_bad.path().join("src")).expect("mkdir src");
+        fs::write(td_bad.path().join("src/lib.rs"), [0xFF, 0xFE, 0x00]).expect("write non-utf8");
+        let canon_bad = CanonicalRoot::try_new(td_bad.path()).expect("canon bad");
+        let mut warnings = Vec::new();
+        assert_eq!(
+            find_crate_root_clippy_msrv_attr(canon_bad.as_path(), &canon_bad, &mut warnings),
+            None
         );
     }
 }

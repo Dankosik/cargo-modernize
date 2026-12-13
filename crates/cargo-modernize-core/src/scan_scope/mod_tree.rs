@@ -18,7 +18,7 @@ use crate::syntax_adapter::{
     GreenDecision, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode, Utf8BomText, ast_utils,
     parse_source_file, parse_string_token_value, strip_raw_ident, walk_green_matching,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +32,12 @@ pub(super) struct ModEdge {
 }
 
 #[derive(Debug, Clone)]
+struct ClaimingEdgeIndex {
+    canon_ws_root: CanonicalRoot,
+    by_child: FxHashMap<PathBuf, Vec<usize>>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct ParsedDiscoveryFile {
     pub(super) is_generated: bool,
     pub(super) parsed_as_crate_root: bool,
@@ -42,6 +48,7 @@ pub(super) struct ParsedDiscoveryFile {
     pub(super) unconditional_root_lints: Vec<String>,
     pub(super) root_inner_attrs: Vec<String>,
     pub(super) precomputed_scope: Option<Arc<ModuleScopeSummary>>,
+    claiming_edge_index: Option<ClaimingEdgeIndex>,
 }
 
 impl ParsedDiscoveryFile {
@@ -56,6 +63,7 @@ impl ParsedDiscoveryFile {
             unconditional_root_lints: Vec::new(),
             root_inner_attrs: Vec::new(),
             precomputed_scope: None,
+            claiming_edge_index: None,
         }
     }
 
@@ -68,6 +76,33 @@ impl ParsedDiscoveryFile {
         } else {
             self.root_lib_env.clone()
         }
+    }
+
+    fn ensure_claiming_edge_index(&mut self, canon_ws_root: &CanonicalRoot) {
+        if self
+            .claiming_edge_index
+            .as_ref()
+            .is_some_and(|idx| idx.canon_ws_root == *canon_ws_root)
+        {
+            return;
+        }
+        let mut by_child: FxHashMap<PathBuf, Vec<usize>> = FxHashMap::default();
+        for (edge_idx, edge) in self.mod_edges.iter().enumerate() {
+            for cand in &edge.child_candidates {
+                if let Ok(contained) = canon_ws_root.contain(cand)
+                    && contained.as_path().is_file()
+                {
+                    let indices = by_child.entry(contained.into_path_buf()).or_default();
+                    if indices.last().copied() != Some(edge_idx) {
+                        indices.push(edge_idx);
+                    }
+                }
+            }
+        }
+        self.claiming_edge_index = Some(ClaimingEdgeIndex {
+            canon_ws_root: canon_ws_root.clone(),
+            by_child,
+        });
     }
 }
 
@@ -95,23 +130,25 @@ pub(super) fn record_discovery_panic(
 }
 
 pub(super) fn disc_claiming_edges<'a>(
-    disc: &'a ParsedDiscoveryFile,
+    disc: &'a mut ParsedDiscoveryFile,
     child: &Path,
     canon_ws_root: &CanonicalRoot,
 ) -> Vec<&'a ModEdge> {
-    let mut out = Vec::new();
-    for edge in &disc.mod_edges {
-        let matches_child = edge.child_candidates.iter().any(|cand| {
-            cand == child
-                || canon_ws_root
-                    .contain(cand)
-                    .is_ok_and(|c| c.as_path() == child && c.as_path().is_file())
-        });
-        if matches_child {
-            out.push(edge);
-        }
+    if disc.mod_edges.is_empty() {
+        return Vec::new();
     }
-    out
+    disc.ensure_claiming_edge_index(canon_ws_root);
+    let Some(indices) = disc
+        .claiming_edge_index
+        .as_ref()
+        .and_then(|idx| idx.by_child.get(child))
+    else {
+        return Vec::new();
+    };
+    indices
+        .iter()
+        .filter_map(|&idx| disc.mod_edges.get(idx))
+        .collect()
 }
 
 pub(super) fn get_or_parse_discovery_file<'a>(
@@ -123,6 +160,27 @@ pub(super) fn get_or_parse_discovery_file<'a>(
     cache: &'a mut HashMap<PathBuf, ParsedDiscoveryFile>,
     stats: &mut WorkspaceScanStats,
 ) -> Option<&'a ParsedDiscoveryFile> {
+    get_or_parse_discovery_file_mut(
+        path,
+        display_path,
+        edition,
+        is_crate_root,
+        canon_ws_root,
+        cache,
+        stats,
+    )
+    .map(|d| &*d)
+}
+
+pub(super) fn get_or_parse_discovery_file_mut<'a>(
+    path: &Path,
+    display_path: &str,
+    edition: RustEdition,
+    is_crate_root: bool,
+    canon_ws_root: &CanonicalRoot,
+    cache: &'a mut HashMap<PathBuf, ParsedDiscoveryFile>,
+    stats: &mut WorkspaceScanStats,
+) -> Option<&'a mut ParsedDiscoveryFile> {
     let needs_upgrade = cache
         .get(path)
         .is_some_and(|d| is_crate_root && !d.parsed_as_crate_root);
@@ -153,7 +211,7 @@ pub(super) fn get_or_parse_discovery_file<'a>(
             DiscoveryParseOutcome::Skipped => return None,
         }
     }
-    cache.get(path)
+    cache.get_mut(path)
 }
 
 /// Reads and inspects a single `.rs` file for discovery inside a silent `catch_unwind` guard.
@@ -379,6 +437,7 @@ fn parse_discovery_file_inner(
             unconditional_root_lints,
             root_inner_attrs,
             precomputed_scope,
+            claiming_edge_index: None,
         },
         true,
     )
@@ -904,5 +963,87 @@ mod inner {
             ],
             "only in-workspace include! targets may be recorded"
         );
+    }
+
+    #[test]
+    fn disc_claiming_edges_caches_multi_edge_order_dedups_and_rejects_escape() {
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws.join("src/sub")).expect("mkdir ws/src/sub");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let shared = ws.join("src/shared.rs");
+        let normal = ws.join("src/normal.rs");
+        let secret = outside.join("secret.rs");
+        fs::write(&shared, "pub fn s() {}\n").expect("write shared");
+        fs::write(&normal, "pub fn n() {}\n").expect("write normal");
+        fs::write(&secret, "pub fn secret() {}\n").expect("write secret");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&normal, ws.join("src/alias.rs")).expect("symlink in-ws alias");
+            symlink(&secret, ws.join("src/escaped.rs")).expect("symlink escape");
+        }
+
+        let canon_ws = CanonicalRoot::try_new(&ws).expect("canon ws");
+        let lib_path = canon_ws.as_path().join("src/lib.rs");
+        let src = r#"
+#[cfg(unix)]
+#[path = "shared.rs"]
+pub mod first_unix;
+
+#[cfg(windows)]
+#[path = "shared.rs"]
+pub mod second_win;
+
+pub mod normal;
+pub mod alias;
+pub mod escaped;
+"#;
+        fs::write(&lib_path, src).expect("write lib.rs");
+
+        let (mut disc, _) = parse_discovery_file_inner(
+            &lib_path,
+            "src/lib.rs",
+            src,
+            false,
+            RustEdition::Edition2024,
+            true,
+            Some(&canon_ws),
+        );
+        disc.mod_edges[2]
+            .child_candidates
+            .push(canon_ws.as_path().join("src/sub/../normal.rs"));
+
+        let shared_can = canon_ws.contain("src/shared.rs").expect("shared");
+        let normal_can = canon_ws.contain("src/normal.rs").expect("normal");
+        assert!(disc.claiming_edge_index.is_none());
+
+        let shared_edges: Vec<&str> =
+            disc_claiming_edges(&mut disc, shared_can.as_path(), &canon_ws)
+                .into_iter()
+                .map(|e| e.mod_name.as_str())
+                .collect();
+        assert_eq!(shared_edges, vec!["first_unix", "second_win"]);
+        assert!(disc.claiming_edge_index.is_some());
+
+        let normal_edges: Vec<&str> =
+            disc_claiming_edges(&mut disc, normal_can.as_path(), &canon_ws)
+                .into_iter()
+                .map(|e| e.mod_name.as_str())
+                .collect();
+        #[cfg(unix)]
+        assert_eq!(normal_edges, vec!["normal", "alias"]);
+        #[cfg(not(unix))]
+        assert_eq!(normal_edges, vec!["normal"]);
+
+        let secret_can = fs::canonicalize(&secret).expect("canon secret");
+        assert!(disc_claiming_edges(&mut disc, &secret_can, &canon_ws).is_empty());
+        assert!(disc_claiming_edges(&mut disc, &ws.join("src/escaped.rs"), &canon_ws).is_empty());
+
+        let other_root = CanonicalRoot::try_new(&outside).expect("outside root");
+        assert!(disc_claiming_edges(&mut disc, normal_can.as_path(), &other_root).is_empty());
     }
 }

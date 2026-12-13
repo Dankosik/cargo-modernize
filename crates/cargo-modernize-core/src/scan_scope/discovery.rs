@@ -8,7 +8,7 @@ use super::fs_walk::{
 };
 use super::mod_tree::{
     DiscoveryParseOutcome, ParsedDiscoveryFile, disc_claiming_edges, get_or_parse_discovery_file,
-    parse_discovery_file_from_disk, record_discovery_panic,
+    get_or_parse_discovery_file_mut, parse_discovery_file_from_disk, record_discovery_panic,
 };
 use super::runner::LazyWorkerPool;
 use super::target_env::{
@@ -708,7 +708,7 @@ struct ParentAttachCtx<'a> {
 fn try_attach_parent_file(ctx: &mut ParentAttachCtx<'_>, par_can: &Path) -> bool {
     let par_is_root = ctx.pkg.targets.iter().any(|t| t.src_path == par_can);
     let par_disp = to_ws_rel_unix(&ctx.ws.workspace_root, par_can);
-    let Some(disc) = get_or_parse_discovery_file(
+    let Some(disc) = get_or_parse_discovery_file_mut(
         par_can,
         &par_disp,
         ctx.pkg.edition,
@@ -1369,5 +1369,93 @@ mod tests {
             "escaping candidate must never attach in bottom-up mode"
         );
         assert_eq!(stats.discovery_rs_files_parsed, 0);
+    }
+
+    #[test]
+    fn path_filter_only_attaches_many_siblings_and_multi_edges_reusing_parent_parse() {
+        let outer = tempfile::TempDir::new().expect("outer temp dir");
+        let ws_dir = outer.path().join("ws");
+        let outside = outer.path().join("outside");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir ws/src");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"only-batch\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\n",
+        )
+        .expect("write Cargo.toml");
+
+        let mut lib_src = String::from(
+            "#[cfg(unix)]\n#[path = \"shared.rs\"]\npub mod unix_shared;\n#[cfg(windows)]\n#[path = \"shared.rs\"]\npub mod win_shared;\n",
+        );
+        let mut only_paths = Vec::new();
+        for idx in 0..12 {
+            lib_src.push_str(&format!("pub mod m{idx};\n"));
+            let mod_file = ws_dir.join(format!("src/m{idx}.rs"));
+            fs::write(&mod_file, format!("pub const V: usize = {idx};\n")).expect("write mod");
+            only_paths.push(mod_file);
+        }
+        let shared_file = ws_dir.join("src/shared.rs");
+        fs::write(&shared_file, "pub fn shared() {}\n").expect("write shared");
+        only_paths.push(shared_file);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            lib_src.push_str("pub mod escaped;\n");
+            let secret = outside.join("secret.rs");
+            fs::write(&secret, "pub fn leaked() {}\n").expect("write secret");
+            let escape_link = ws_dir.join("src/escaped.rs");
+            symlink(&secret, &escape_link).expect("symlink escape");
+            only_paths.push(escape_link);
+        }
+
+        fs::write(ws_dir.join("src/lib.rs"), lib_src).expect("write lib.rs");
+
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover ws");
+        let canon_ws = CanonicalRoot::try_new(&ws.workspace_root).expect("canon ws");
+        let active: Vec<&PackageModel> = ws.packages.iter().collect();
+        let config = EffectiveConfig {
+            workspace_layer: None,
+            package_layers: BTreeMap::new(),
+            cli_enable: BTreeSet::new(),
+            cli_disable: BTreeSet::new(),
+            cli_only_rules: BTreeSet::new(),
+            cli_preview: false,
+        };
+        let mut stats = WorkspaceScanStats::default();
+        let plan = plan_workspace_files(
+            &ws,
+            &canon_ws,
+            PlanScope {
+                active_packages: &active,
+                path_filter: PathFilter::Only(&only_paths),
+            },
+            &config,
+            &[],
+            &mut stats,
+            None,
+        );
+
+        assert_eq!(stats.discovery_rs_files_parsed, 1);
+        assert_eq!(plan.rust_files.len(), 13);
+        assert!(
+            plan.rust_files
+                .iter()
+                .all(|f| f.rel_path != "src/escaped.rs")
+        );
+        let shared_parents: Vec<&str> = plan
+            .parent_attachments
+            .get("src/shared.rs")
+            .expect("shared parent attachments")
+            .iter()
+            .map(|a| a.child_mod_name.as_str())
+            .collect();
+        assert_eq!(shared_parents, vec!["unix_shared", "win_shared"]);
     }
 }

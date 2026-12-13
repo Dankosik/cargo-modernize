@@ -1454,3 +1454,56 @@ pub fn step(p: Poll<()>) -> Poll<()> {
         "default --fix must not strip inline comments inside features array:\n{after_m4}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn fix_dirty_git_tree_fails_before_scanning_while_dry_run_still_scans() {
+    use std::os::unix::fs::symlink;
+
+    let parent = TempDir::new().expect("tempdir");
+    let outside_file = parent.path().join("outside.rs");
+    write_file_all(&outside_file, "pub fn ext() {}\n");
+
+    let ws_dir = parent.path().join("ws");
+    write_file_all(
+        &ws_dir.join("Cargo.toml"),
+        "[package]\nname = \"dirty-preflight\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+    );
+    write_file_all(
+        &ws_dir.join("src/lib.rs"),
+        "pub mod escaped;\npub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
+    );
+    symlink(&outside_file, ws_dir.join("src/escaped.rs")).expect("symlink escape");
+    init_clean_git_repo(&ws_dir);
+
+    write_file_all(
+        &ws_dir.join("src/lib.rs"),
+        "pub mod escaped;\npub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n// dirty\n",
+    );
+
+    let dirty_fix = run_modernize(&ws_dir, &["--fix"]);
+    assert_eq!(dirty_fix.code, 2, "stderr: {}", dirty_fix.stderr);
+    assert!(
+        dirty_fix.stderr.contains("dirty Git working tree"),
+        "expected dirty-tree error: {}",
+        dirty_fix.stderr
+    );
+    assert!(
+        !dirty_fix.stderr.contains("escapes workspace root"),
+        "dirty `--fix` must fail BEFORE scanning workspace; stderr: {}",
+        dirty_fix.stderr
+    );
+
+    let dry_run = run_modernize(&ws_dir, &["--fix", "--dry-run"]);
+    assert_eq!(dry_run.code, 0, "stderr: {}", dry_run.stderr);
+    assert!(
+        dry_run.stderr.contains("escapes workspace root"),
+        "`--fix --dry-run` on dirty tree must still scan; stderr: {}",
+        dry_run.stderr
+    );
+    assert!(
+        dry_run.stdout.contains("dry-run: would apply 1 fix"),
+        "stdout: {}",
+        dry_run.stdout
+    );
+}

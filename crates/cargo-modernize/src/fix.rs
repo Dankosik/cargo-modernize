@@ -39,6 +39,10 @@ enum PassStage {
     FollowUp,
 }
 
+/// Proof that the workspace's Git working tree was checked clean for `--fix`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerifiedCleanGitTree(());
+
 /// Shared immutable context for one `--fix` invocation.
 pub(crate) struct FixContext<'a> {
     pub ws: &'a WorkspaceModel,
@@ -50,6 +54,7 @@ pub(crate) struct FixContext<'a> {
     pub applicability: FixApplicabilityPolicy,
     pub execution: FixExecutionMode,
     pub follow_up: FollowUpPasses,
+    pub verified_clean_tree: Option<VerifiedCleanGitTree>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +140,7 @@ pub(crate) fn run_fix_mode(
         dirty_tree: DirtyTreePolicy::RequireClean,
         ..
     } = ctx.execution
+        && ctx.verified_clean_tree.is_none()
     {
         ensure_clean_git_tree(ctx.ws)?;
     }
@@ -379,7 +385,7 @@ fn apply_pass(
                 canon_target.as_path().display()
             )));
         }
-        let text = String::from_utf8(raw_bytes.clone()).map_err(|_| {
+        let text = std::str::from_utf8(&raw_bytes).map_err(|_| {
             ModernizeError::Usage(format!(
                 "refusing to modify non-UTF-8 file `{}`",
                 canon_target.as_path().display()
@@ -387,60 +393,34 @@ fn apply_pass(
         })?;
 
         edits.sort_by(|a, b| {
-            b.byte_range
+            a.byte_range
                 .start
-                .cmp(&a.byte_range.start)
-                .then_with(|| b.byte_range.end.cmp(&a.byte_range.end))
+                .cmp(&b.byte_range.start)
+                .then_with(|| a.byte_range.end.cmp(&b.byte_range.end))
         });
 
-        let mut updated = text.clone();
-        let mut last_start = usize::MAX;
-        let mut file_applied = 0usize;
+        let Some((updated, file_applied)) = apply_sorted_edits(text, &edits)? else {
+            continue;
+        };
 
         for f in &edits {
-            let s = f.byte_range.start;
-            let e = f.byte_range.end;
-            let Some(repl) = f.suggested_replacement.as_deref() else {
-                continue;
-            };
-            if e > last_start
-                || s > e
-                || e > text.len()
-                || !text.is_char_boundary(s)
-                || !text.is_char_boundary(e)
-            {
-                return Err(ModernizeError::Workspace(format!(
-                    "refusing to apply invalid/overlapping byte range {s}..{e} in `{}`",
-                    f.rel_path
-                )));
+            if f.suggested_replacement.is_some() {
+                summary.applied_rules.insert(f.rule_id.clone());
             }
-            if text.get(s..e) != Some(f.matched_text.as_str()) {
-                return Err(ModernizeError::Workspace(format!(
-                    "file `{}` changed on disk since scan (expected `{}` at {s}..{e})",
-                    f.rel_path, f.matched_text
-                )));
-            }
-            updated.replace_range(s..e, repl);
-            last_start = s;
-            file_applied += 1;
-            summary.applied_edits += 1;
-            summary.applied_rules.insert(f.rule_id.clone());
-            *summary.touched_files.entry(canon_key.clone()).or_insert(0) += 1;
         }
-
-        if file_applied > 0 {
-            applied_in_pass += file_applied;
-            if matches!(execution, FixExecutionMode::Apply { .. }) {
-                let updated_bytes = updated.into_bytes();
-                write_file_atomically(canon_target.as_path(), &updated_bytes)?;
-                originals
-                    .entry(canon_target)
-                    .and_modify(|backup| backup.last_written = updated_bytes.clone())
-                    .or_insert(FileBackup {
-                        original: raw_bytes,
-                        last_written: updated_bytes,
-                    });
-            }
+        summary.applied_edits += file_applied;
+        *summary.touched_files.entry(canon_key).or_insert(0) += file_applied;
+        applied_in_pass += file_applied;
+        if matches!(execution, FixExecutionMode::Apply { .. }) {
+            let updated_bytes = updated.into_bytes();
+            write_file_atomically(canon_target.as_path(), &updated_bytes)?;
+            originals
+                .entry(canon_target)
+                .and_modify(|backup| backup.last_written = updated_bytes.clone())
+                .or_insert(FileBackup {
+                    original: raw_bytes,
+                    last_written: updated_bytes,
+                });
         }
     }
 
@@ -451,12 +431,75 @@ fn apply_pass(
     })
 }
 
-fn ensure_clean_git_tree(ws: &WorkspaceModel) -> Result<(), ModernizeError> {
+fn apply_sorted_edits(
+    text: &str,
+    edits: &[&WorkspaceFinding],
+) -> Result<Option<(String, usize)>, ModernizeError> {
+    let mut cursor = 0usize;
+    let mut out_len = text.len();
+    let mut file_applied = 0usize;
+
+    for f in edits {
+        let s = f.byte_range.start;
+        let e = f.byte_range.end;
+        let Some(repl) = f.suggested_replacement.as_deref() else {
+            continue;
+        };
+        if s < cursor
+            || s > e
+            || e > text.len()
+            || !text.is_char_boundary(s)
+            || !text.is_char_boundary(e)
+        {
+            return Err(ModernizeError::Workspace(format!(
+                "refusing to apply invalid/overlapping byte range {s}..{e} in `{}`",
+                f.rel_path
+            )));
+        }
+        if text.get(s..e) != Some(f.matched_text.as_str()) {
+            return Err(ModernizeError::Workspace(format!(
+                "file `{}` changed on disk since scan (expected `{}` at {s}..{e})",
+                f.rel_path, f.matched_text
+            )));
+        }
+        out_len = out_len.saturating_sub(e - s).saturating_add(repl.len());
+        cursor = e;
+        file_applied += 1;
+    }
+
+    if file_applied == 0 {
+        return Ok(None);
+    }
+
+    let mut updated = String::with_capacity(out_len);
+    let mut pos = 0usize;
+    for f in edits {
+        let Some(repl) = f.suggested_replacement.as_deref() else {
+            continue;
+        };
+        let s = f.byte_range.start;
+        let e = f.byte_range.end;
+        if let Some(unchanged) = text.get(pos..s) {
+            updated.push_str(unchanged);
+        }
+        updated.push_str(repl);
+        pos = e;
+    }
+    if let Some(tail) = text.get(pos..) {
+        updated.push_str(tail);
+    }
+
+    Ok(Some((updated, file_applied)))
+}
+
+pub(crate) fn ensure_clean_git_tree(
+    ws: &WorkspaceModel,
+) -> Result<VerifiedCleanGitTree, ModernizeError> {
     let Some(ref vcs_root) = ws.vcs_root else {
-        return Ok(());
+        return Ok(VerifiedCleanGitTree(()));
     };
     if !vcs_root.join(".git").exists() {
-        return Ok(());
+        return Ok(VerifiedCleanGitTree(()));
     }
     let cmd_opts = BoundedCommandOptions {
         max_stdout_bytes: GIT_STATUS_MAX_OUTPUT_BYTES,
@@ -492,7 +535,7 @@ fn ensure_clean_git_tree(ws: &WorkspaceModel) -> Result<(), ModernizeError> {
                 .to_string(),
         ));
     }
-    Ok(())
+    Ok(VerifiedCleanGitTree(()))
 }
 
 fn resolve_contained_target(
@@ -1153,6 +1196,7 @@ mod tests {
                 verify: VerifyMode::Skip,
             },
             follow_up: FollowUpPasses::SinglePassOnly,
+            verified_clean_tree: None,
         };
         let mut out = Vec::new();
         let mut err_out = Vec::new();
@@ -1244,6 +1288,7 @@ mod tests {
                 verify: VerifyMode::Skip,
             },
             follow_up: FollowUpPasses::Bounded,
+            verified_clean_tree: None,
         };
         let mut out = Vec::new();
         let mut err_out = Vec::new();
@@ -1351,6 +1396,7 @@ pub fn trigger_modernize_test_panic() {}
                 verify: VerifyMode::Skip,
             },
             follow_up: FollowUpPasses::Bounded,
+            verified_clean_tree: None,
         };
         let mut out = Vec::new();
         let mut err_out = Vec::new();
@@ -1372,5 +1418,98 @@ pub fn trigger_modernize_test_panic() {}
             orig,
             "Pass 1 edit must be rolled back byte-for-byte on Pass 2 worker panic"
         );
+    }
+
+    fn stub_edit_finding(
+        template: &WorkspaceFinding,
+        range: std::ops::Range<usize>,
+        matched: &str,
+        replacement: Option<&str>,
+    ) -> WorkspaceFinding {
+        let mut f = template.clone();
+        f.byte_range = range;
+        f.matched_text = matched.to_string();
+        f.suggested_replacement = replacement.map(ToString::to_string);
+        f
+    }
+
+    #[test]
+    fn apply_sorted_edits_handles_adjacent_unicode_growth_shrink_and_rejects_invalid_ranges() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ws_dir = dir.path();
+        fs::write(
+            ws_dir.join("Cargo.toml"),
+            "[package]\nname = \"edit-asm\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.98\"\n",
+        )
+        .expect("write Cargo.toml");
+        fs::create_dir_all(ws_dir.join("src")).expect("mkdir src");
+        fs::write(
+            ws_dir.join("src/lib.rs"),
+            "pub fn d() -> std::time::Duration { std::time::Duration::from_secs(60) }\n",
+        )
+        .expect("write lib.rs");
+
+        let catalog = CatalogBundle::builtin().expect("catalog");
+        let ws = WorkspaceModel::discover(&DiscoveryOptions {
+            cwd: Some(ws_dir.to_path_buf()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        })
+        .expect("discover");
+        let cfg = EffectiveConfig::load(
+            &ws.workspace_root,
+            &[ws.packages[0].pkg_dir.clone()],
+            "0.3.6",
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .expect("config");
+        let report = scan_workspace(&ws, catalog, &cfg, &ScanScope::default()).expect("scan");
+        let template = &report.findings[0];
+
+        let src = "let 🦀 = alpha + beta + café + omega;";
+        let alpha_start = src.find("alpha").expect("alpha");
+        let alpha_end = alpha_start + "alpha".len();
+        let plus_end = alpha_end + " + ".len();
+        let beta_end = plus_end + "beta".len();
+        let omega_start = src.find("omega").expect("omega");
+        let omega_end = omega_start + "omega".len();
+
+        let e1 = stub_edit_finding(template, alpha_start..alpha_end, "alpha", Some("A"));
+        let e_ins = stub_edit_finding(template, alpha_end..alpha_end, "", Some("/*ins*/"));
+        let e2 = stub_edit_finding(template, alpha_end..plus_end, " + ", Some(" * "));
+        let e3 = stub_edit_finding(template, plus_end..beta_end, "beta", Some("LONGER_BETA"));
+        let e4 = stub_edit_finding(template, omega_start..omega_end, "omega", Some("Ω"));
+        let edits = [&e1, &e_ins, &e2, &e3, &e4];
+
+        let (updated, count) = apply_sorted_edits(src, &edits)
+            .expect("valid adjacent and unicode edits must succeed")
+            .expect("must apply edits");
+        assert_eq!(count, 5);
+        assert_eq!(updated, "let 🦀 = A/*ins*/ * LONGER_BETA + café + Ω;");
+
+        let no_repl = stub_edit_finding(template, alpha_start..alpha_end, "alpha", None);
+        assert!(
+            apply_sorted_edits(src, &[&no_repl])
+                .expect("none replacement")
+                .is_none()
+        );
+
+        let ov1 = stub_edit_finding(template, alpha_start..plus_end, "alpha + ", Some("X"));
+        let ov2 = stub_edit_finding(template, alpha_end..beta_end, " + beta", Some("Y"));
+        let ov_err = apply_sorted_edits(src, &[&ov1, &ov2]).expect_err("overlap must fail");
+        assert!(ov_err.to_string().contains("invalid/overlapping"));
+
+        let crab_start = src.find('🦀').expect("crab");
+        let mid_utf8 =
+            stub_edit_finding(template, (crab_start + 1)..(crab_start + 2), "", Some("x"));
+        let utf8_err = apply_sorted_edits(src, &[&mid_utf8]).expect_err("mid-char must fail");
+        assert!(utf8_err.to_string().contains("invalid/overlapping"));
+
+        let mismatch = stub_edit_finding(template, alpha_start..alpha_end, "wrong", Some("A"));
+        let mm_err = apply_sorted_edits(src, &[&mismatch]).expect_err("mismatch must fail");
+        assert!(mm_err.to_string().contains("changed on disk since scan"));
     }
 }

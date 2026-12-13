@@ -78,10 +78,16 @@ impl ResolvedDiff {
         start_line: usize,
         end_line: usize,
     ) -> bool {
-        let norm = normalize_rel_path_unix(rel_path);
-        self.changed_lines_by_rel_path
-            .get(&norm)
-            .is_some_and(|cl| cl.intersects(start_line, end_line))
+        let cl = if !rel_path.contains('\\')
+            && !rel_path.starts_with('/')
+            && !rel_path.starts_with("./")
+        {
+            self.changed_lines_by_rel_path.get(rel_path)
+        } else {
+            let norm = normalize_rel_path_unix(rel_path);
+            self.changed_lines_by_rel_path.get(&norm)
+        };
+        cl.is_some_and(|cl| cl.intersects(start_line, end_line))
     }
 }
 
@@ -352,5 +358,36 @@ diff --git a/../outside/secret.rs b/../outside/secret.rs
             inj_err.to_string().contains("must not start with `-`"),
             "unexpected injection error: {inj_err}"
         );
+    }
+
+    #[test]
+    fn matches_finding_handles_normalized_and_unnormalized_paths() {
+        let mut changed_lines_by_rel_path = BTreeMap::new();
+        let mut cl = ChangedLines::default();
+        cl.add_range(10, 12);
+        changed_lines_by_rel_path.insert("crates/a/src/lib.rs".to_string(), cl);
+        let diff = ResolvedDiff {
+            changed_lines_by_rel_path,
+            changed_disk_paths: Vec::new(),
+            warnings: Vec::new(),
+        };
+
+        for rel in [
+            "crates/a/src/lib.rs",
+            "crates\\a\\src\\lib.rs",
+            "./crates/a/src/lib.rs",
+            "/crates/a/src/lib.rs",
+            ".\\crates\\a\\src\\lib.rs",
+        ] {
+            assert!(
+                diff.matches_finding(rel, 10, 10),
+                "expected match for `{rel}`"
+            );
+            assert!(
+                !diff.matches_finding(rel, 9, 9),
+                "unexpected match on untouched line for `{rel}`"
+            );
+        }
+        assert!(!diff.matches_finding("crates/b/src/lib.rs", 10, 10));
     }
 }
