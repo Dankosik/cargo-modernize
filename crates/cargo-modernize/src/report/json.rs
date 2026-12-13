@@ -538,7 +538,7 @@ mod tests {
             keep_when: None,
             check_condition: None,
             verified_by: None,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             semver: SemverImpact::None,
             semver_position: SemverPosition::Body,
             cfg_guarded: false,

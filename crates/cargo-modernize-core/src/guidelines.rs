@@ -2,14 +2,17 @@
 //! covering 100% of `C1`, `C3`, and `C4` knowledge entries across all tracks.
 
 use crate::catalog::CatalogBundle;
+use crate::error::ModernizeError;
 use crate::inventory::RustMinorVersion;
 use crate::rule::{RuleClass, RuleImpact, RuleStatus, RuleTrackKind};
 use crate::syntax_adapter::RustEdition;
+use crate::workspace::GuidelineMemberBound;
 use cargo_modernize_catalog::{
     PRECOMPUTED_MANIFEST_RULES, PRECOMPUTED_RULE_ENTRIES, PRECOMPUTED_TEXT_RULES,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
+use std::io;
 
 /// Filter options for `cargo modernize guidelines list`.
 #[derive(Debug, Clone, Default)]
@@ -26,7 +29,7 @@ pub struct GuidelinesFilter {
     pub class: Option<RuleClass>,
     /// Optional per-member `(msrv, edition)` bounds for heterogeneous workspaces: when non-empty,
     /// a guideline is eligible iff at least one member pair satisfies both its `since` and `edition`.
-    pub member_bounds: Vec<(Option<RustMinorVersion>, Option<RustEdition>)>,
+    pub member_bounds: Vec<GuidelineMemberBound>,
     /// Include `status = "preview"` entries (default `true` for guidelines knowledge index).
     pub include_preview: bool,
 }
@@ -150,7 +153,6 @@ fn push_matching_row(
 fn sort_guideline_rows(
     mut rows: Vec<(RustMinorVersion, RuleImpact, GuidelineRow)>,
 ) -> Vec<GuidelineRow> {
-    // Sort newest first, then highest impact, then alphabetically by ID (optimal for AI agent scanning).
     rows.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| b.1.cmp(&a.1))
@@ -161,21 +163,13 @@ fn sort_guideline_rows(
 
 /// Zero-bundle fast path for `cargo modernize guidelines list`: reads precompiled `&'static`
 /// catalog tables directly without materializing `CatalogBundle::builtin()`.
+#[must_use]
 pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
     let mut rows = Vec::new();
 
     for pe in PRECOMPUTED_RULE_ENTRIES {
         let since = RustMinorVersion::new(pe.derived_since.0, pe.derived_since.1);
-        let edition = pe
-            .derived_edition
-            .and_then(|s| s.parse::<RustEdition>().ok());
-        let (Ok(class), Ok(impact), Ok(status)) = (
-            pe.class.parse::<RuleClass>(),
-            pe.impact.parse::<RuleImpact>(),
-            pe.status.parse::<RuleStatus>(),
-        ) else {
-            continue;
-        };
+        let edition = pe.derived_edition.map(RustEdition::from);
         push_matching_row(
             &mut rows,
             filter,
@@ -183,11 +177,11 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
                 id: pe.id,
                 since,
                 edition,
-                class,
-                impact,
-                track: pe.track,
-                status,
-                default: pe.default,
+                class: pe.class.into(),
+                impact: pe.impact.into(),
+                track: pe.track.as_str(),
+                status: pe.status.into(),
+                default: pe.default.as_str(),
                 summary: pe.summary,
             },
             || {
@@ -200,21 +194,18 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
     }
 
     for pm in PRECOMPUTED_MANIFEST_RULES {
-        let Ok(status) = pm.status.parse::<RuleStatus>() else {
-            continue;
-        };
         push_matching_row(
             &mut rows,
             filter,
             GuidelineRowInput {
                 id: pm.id,
                 since: RustMinorVersion::new(pm.since.0, pm.since.1),
-                edition: pm.edition.and_then(|s| s.parse::<RustEdition>().ok()),
+                edition: pm.edition.map(RustEdition::from),
                 class: RuleClass::C1,
                 impact: RuleImpact::Medium,
                 track: RuleTrackKind::Manifest.as_str(),
-                status,
-                default: pm.default,
+                status: pm.status.into(),
+                default: pm.default.as_str(),
                 summary: pm.summary,
             },
             Vec::new,
@@ -222,21 +213,18 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
     }
 
     for pt in PRECOMPUTED_TEXT_RULES {
-        let Ok(status) = pt.status.parse::<RuleStatus>() else {
-            continue;
-        };
         push_matching_row(
             &mut rows,
             filter,
             GuidelineRowInput {
                 id: pt.id,
                 since: RustMinorVersion::new(pt.since.0, pt.since.1),
-                edition: pt.edition.and_then(|s| s.parse::<RustEdition>().ok()),
+                edition: pt.edition.map(RustEdition::from),
                 class: RuleClass::C1,
                 impact: RuleImpact::Medium,
                 track: RuleTrackKind::Text.as_str(),
-                status,
-                default: pt.default,
+                status: pt.status.into(),
+                default: pt.default.as_str(),
                 summary: pt.summary,
             },
             Vec::new,
@@ -248,10 +236,11 @@ pub fn list_builtin_guidelines(filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
 
 /// Collects and deterministically sorts all matching guidelines across Rust (`C1 + C3 + C4`),
 /// `Cargo.toml` manifest, and text rule tracks.
+#[must_use]
 pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Vec<GuidelineRow> {
     let mut rows = Vec::new();
 
-    for e in &catalog.entries {
+    for e in catalog.entries() {
         push_matching_row(
             &mut rows,
             filter,
@@ -270,7 +259,7 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
         );
     }
 
-    for m in &catalog.manifest_rules {
+    for m in catalog.manifest_rules() {
         push_matching_row(
             &mut rows,
             filter,
@@ -289,7 +278,7 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
         );
     }
 
-    for t in &catalog.text_rules {
+    for t in catalog.text_rules() {
         push_matching_row(
             &mut rows,
             filter,
@@ -312,6 +301,7 @@ pub fn list_guidelines(catalog: &CatalogBundle, filter: &GuidelinesFilter) -> Ve
 }
 
 /// Renders an ultra-compact 1-line-per-rule index for tight AI agent context budgets.
+#[must_use]
 pub fn render_guidelines_compact(rows: &[GuidelineRow], filter: &GuidelinesFilter) -> String {
     let mut out = String::new();
     let scope_desc = format_scope_desc(filter);
@@ -336,6 +326,7 @@ pub fn render_guidelines_compact(rows: &[GuidelineRow], filter: &GuidelinesFilte
 }
 
 /// Renders the ultra-compact 1-line-per-rule index for AI coding agents and humans.
+#[must_use]
 pub fn render_guidelines_text(rows: &[GuidelineRow], filter: &GuidelinesFilter) -> String {
     let mut out = String::new();
     let scope_desc = format_scope_desc(filter);
@@ -406,12 +397,13 @@ fn format_scope_desc(filter: &GuidelinesFilter) -> String {
     }
 }
 
-/// Renders the guidelines list as JSON.
-pub fn render_guidelines_json(
-    rows: &[GuidelineRow],
-) -> Result<String, crate::error::ModernizeError> {
+/// Renders the guidelines list as JSON, preserving any serialization error in the error source chain.
+pub fn render_guidelines_json(rows: &[GuidelineRow]) -> Result<String, ModernizeError> {
     let mut s = serde_json::to_string_pretty(rows).map_err(|e| {
-        crate::error::ModernizeError::Catalog(format!("JSON serialization failed: {e}"))
+        ModernizeError::io(
+            "failed to serialize guidelines as JSON",
+            io::Error::other(e),
+        )
     })?;
     s.push('\n');
     Ok(s)
@@ -522,5 +514,19 @@ mod tests {
             !ids.contains(&"let-chains"),
             "1.88 + Ed2024 rule cannot run on either (1.98, Ed2021) or (1.85, Ed2024): {ids:?}"
         );
+    }
+
+    #[test]
+    fn render_guidelines_json_emits_valid_json_with_trailing_newline() {
+        let rows = list_builtin_guidelines(&GuidelinesFilter {
+            msrv: Some(RustMinorVersion::new(1, 80)),
+            include_preview: true,
+            ..Default::default()
+        });
+        let rendered = render_guidelines_json(&rows).expect("render guidelines json");
+        assert!(rendered.ends_with('\n'));
+        let decoded: Vec<serde_json::Value> =
+            serde_json::from_str(&rendered).expect("valid guidelines json");
+        assert_eq!(decoded.len(), rows.len());
     }
 }

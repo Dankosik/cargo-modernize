@@ -407,9 +407,13 @@ fn write_finding_suppression(
                 .as_deref()
                 .map(|fp| format!(" (fingerprint `{fp}`)"))
                 .unwrap_or_default();
+            let verdict_suffix = match k.verdict {
+                crate::config::KeepVerdict::Keep => "",
+                crate::config::KeepVerdict::NotApplicable => " (verdict = not-applicable)",
+            };
             let _ = writeln!(
                 out,
-                "Result: rule `{rule_id}` matched on line {start_line}, but is suppressed by `.cargo-modernize.toml` keep rule `{}{scope_suffix}` for `{}`{fp_suffix}.",
+                "Result: rule `{rule_id}` matched on line {start_line}, but is suppressed by `.cargo-modernize.toml` keep rule `{}{scope_suffix}` for `{}`{fp_suffix}{verdict_suffix}.",
                 k.rule_id, k.rel_path_pattern
             );
         }

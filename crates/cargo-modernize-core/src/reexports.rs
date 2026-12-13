@@ -1,12 +1,14 @@
 //! One-way canonical path & ecosystem re-export table (`catalog/reexports.toml`).
 
 use crate::syntax_adapter::strip_raw_ident;
+use cargo_modernize_catalog::{PRECOMPUTED_REEXPORTS, PrecomputedReexports};
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::Deserialize;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-#[derive(Debug, Deserialize)]
+#[cfg(test)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReexportsFile {
     schema_version: u32,
     #[serde(default)]
@@ -23,14 +25,16 @@ struct ReexportsFile {
     ecosystem_reexport: Vec<PathRewriteEntry>,
 }
 
-#[derive(Debug, Deserialize)]
+#[cfg(test)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PathRewriteEntry {
     from: String,
     to: String,
 }
 
 /// Compiled lookup structure for canonicalizing paths and evaluating `resolves_to(...)`.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ReexportsTable {
     exceptions: FxHashSet<String>,
     std_to_core_modules: FxHashSet<String>,
@@ -62,14 +66,51 @@ fn normalize_path_cow(path: &str) -> Cow<'_, str> {
 }
 
 impl ReexportsTable {
+    #[must_use]
     pub(crate) fn builtin() -> &'static Self {
         static INSTANCE: OnceLock<ReexportsTable> = OnceLock::new();
-        INSTANCE.get_or_init(|| {
-            Self::from_toml_str(cargo_modernize_catalog::EMBEDDED_REEXPORTS_TOML)
-                .expect("built-in catalog/reexports.toml must be valid")
-        })
+        INSTANCE.get_or_init(|| Self::from_precomputed(&PRECOMPUTED_REEXPORTS))
     }
 
+    #[must_use]
+    fn from_precomputed(pre: &PrecomputedReexports) -> Self {
+        let mut prefix_rewrites = FxHashMap::with_capacity_and_hasher(
+            pre.prefix_map.len() + pre.ecosystem_reexport.len(),
+            Default::default(),
+        );
+        for entry in pre.prefix_map.iter().chain(pre.ecosystem_reexport.iter()) {
+            prefix_rewrites.insert(
+                normalize_path_segments(entry.from),
+                normalize_path_segments(entry.to),
+            );
+        }
+
+        Self {
+            exceptions: pre
+                .exceptions
+                .iter()
+                .map(|s| normalize_path_segments(s))
+                .collect(),
+            std_to_core_modules: pre
+                .std_to_core_modules
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            alloc_to_core_modules: pre
+                .alloc_to_core_modules
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            std_to_alloc_modules: pre
+                .std_to_alloc_modules
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            prefix_rewrites,
+        }
+    }
+
+    #[cfg(test)]
     fn from_toml_str(src: &str) -> Result<Self, String> {
         let parsed: ReexportsFile =
             toml::from_str(src).map_err(|e| format!("invalid reexports.toml: {e}"))?;
@@ -108,10 +149,12 @@ impl ReexportsTable {
     /// Maps a concrete item path (`std::time::Duration`, `tokio::time::Duration`, etc.)
     /// one-way to its canonical definition path (`core::time::Duration`).
     /// Never maps `core::` upward to `std::`, and respects `exceptions` (`std::panic::PanicInfo`).
+    #[must_use]
     pub(crate) fn canonicalize_path(&self, raw_path: &str) -> String {
         self.canonicalize_path_cow(raw_path).into_owned()
     }
 
+    #[must_use]
     pub(crate) fn canonicalize_path_cow<'a>(&self, raw_path: &'a str) -> Cow<'a, str> {
         let norm = normalize_path_cow(raw_path);
         if norm.is_empty() {
@@ -121,7 +164,6 @@ impl ReexportsTable {
             return norm;
         };
 
-        // 1. Explicit ecosystem or item-level prefix rewrites (longest prefix first, zero-alloc slice probes).
         let candidate_ends = std::iter::once(norm.len()).chain(
             norm.rmatch_indices("::")
                 .map(|(i, _)| i)
@@ -131,7 +173,6 @@ impl ReexportsTable {
             let candidate = &norm[..prefix_end];
             if let Some(mapped) = self.prefix_rewrites.get(candidate) {
                 let out = concat_prefix_tail(mapped, &norm[prefix_end..]);
-                // Run one more pass in case an ecosystem re-export mapped into `std::` which maps to `core::`.
                 if mapped.starts_with("std::") || mapped.starts_with("alloc::") {
                     return Cow::Owned(
                         self.canonicalize_std_or_alloc_cow(Cow::Owned(out))
@@ -155,7 +196,6 @@ impl ReexportsTable {
         }
 
         let after_krate = &norm[first_cc + 2..];
-        // Check exceptions on any prefix (`std::panic::PanicInfo`, `std::panic::PanicInfo::payload`, etc.).
         let prefix_ends = after_krate
             .match_indices("::")
             .map(|(rel, _)| first_cc + 2 + rel)
@@ -163,8 +203,6 @@ impl ReexportsTable {
         for prefix_end in prefix_ends {
             let candidate = &norm[..prefix_end];
             if self.exceptions.contains(candidate) {
-                // Still check explicit `prefix_rewrites` if an exception from module-level `core`
-                // instead maps `std` -> `alloc` (e.g. `std::fmt::format` -> `alloc::fmt::format`).
                 if let Some(mapped) = self.prefix_rewrites.get(candidate) {
                     return Cow::Owned(concat_prefix_tail(mapped, &norm[prefix_end..]));
                 }
@@ -189,6 +227,7 @@ impl ReexportsTable {
 
     /// Evaluates whether resolved path `found` matches `target_pattern` (which may end with `*`
     /// on its final segment, e.g. `core::num::NonZero*` or `std::num::NonZero*`).
+    #[must_use]
     pub(crate) fn matches_target(&self, found: &str, target_pattern: &str) -> bool {
         let canon_found = self.canonicalize_path_cow(found);
         if let Some(raw_prefix) = target_pattern.trim().strip_suffix('*') {
@@ -196,7 +235,6 @@ impl ReexportsTable {
             let Some(rest) = canon_found.strip_prefix(canon_prefix.as_ref()) else {
                 return false;
             };
-            // Wildcard `*` only matches within the same module segment, never crossing `::`.
             !rest.contains("::")
         } else {
             let canon_target = self.canonicalize_path_cow(target_pattern);
@@ -219,6 +257,7 @@ fn normalize_path_segments(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn canonicalizes_one_way_and_protects_panic_info() {
@@ -232,8 +271,6 @@ mod tests {
             "core::time::Duration"
         );
         assert_eq!(table.canonicalize_path("std::vec::Vec"), "alloc::vec::Vec");
-        // Critical invariant: `core::panic::PanicInfo` is distinct from `std::panic::PanicInfo`
-        // and `std::panic::PanicHookInfo` and must never be aliased across crate boundaries.
         assert!(!table.matches_target("core::panic::PanicInfo", "std::panic::PanicInfo"));
         assert!(!table.matches_target("std::panic::PanicInfo", "core::panic::PanicInfo"));
         assert!(table.matches_target("std::panic::Location", "core::panic::Location"));
@@ -245,7 +282,6 @@ mod tests {
     #[test]
     fn canonicalize_path_cow_handles_long_paths_and_normalization() {
         let table = ReexportsTable::builtin();
-        // More than 16 segments must spill cleanly without truncating trailing segments.
         let deep = "std::iter::a::b::c::d::e::f::g::h::i::j::k::l::m::n::o::p::q::Once";
         assert_eq!(
             table.canonicalize_path_cow(deep).as_ref(),
@@ -260,7 +296,6 @@ mod tests {
             table.canonicalize_path_cow(deep_no_rewrite).as_ref(),
             deep_no_rewrite
         );
-        // Leading/trailing `::`, raw identifiers, and whitespace still normalize identically.
         assert_eq!(
             table
                 .canonicalize_path_cow(" ::std::r#time::Duration ")
@@ -270,6 +305,26 @@ mod tests {
         assert_eq!(
             table.canonicalize_path_cow("std::fmt::format").as_ref(),
             "alloc::fmt::format"
+        );
+    }
+
+    #[test]
+    fn precomputed_reexports_matches_disk_toml_and_rejects_unknown_fields() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/reexports.toml");
+        let raw = std::fs::read_to_string(&path).expect("read catalog/reexports.toml");
+        let parsed = ReexportsTable::from_toml_str(&raw).expect("parse disk reexports.toml");
+        assert_eq!(ReexportsTable::builtin(), &parsed);
+
+        assert!(
+            ReexportsTable::from_toml_str("schema_version = 1\nunknown_field = []\n").is_err(),
+            "unknown top-level field in reexports.toml must be rejected"
+        );
+        assert!(
+            ReexportsTable::from_toml_str(
+                "schema_version = 1\n[[prefix_map]]\nfrom = \"std::a\"\nto = \"core::a\"\nextra = 1\n"
+            )
+            .is_err(),
+            "unknown field in PathRewriteEntry must be rejected"
         );
     }
 }

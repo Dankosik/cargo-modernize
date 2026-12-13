@@ -55,8 +55,10 @@ OPTIONS:
     }
 
     let catalog_dir = workspace_root.join("catalog");
-    let inventory = InventoryIndex::from_dir(&catalog_dir.join("inventory"))?;
-    let triage = TriageFile::load_from_path(&catalog_dir.join("triage.toml"))?;
+    let inventory =
+        InventoryIndex::from_dir(&catalog_dir.join("inventory")).map_err(|e| e.to_string())?;
+    let triage =
+        TriageFile::load_from_path(&catalog_dir.join("triage.toml")).map_err(|e| e.to_string())?;
     let manifest_file =
         ManifestRulesFile::load_from_path(&catalog_dir.join("manifest-rules.toml"))?;
     let text_file = TextRulesFile::load_from_path(&catalog_dir.join("text-rules.toml"))?;
@@ -65,7 +67,7 @@ OPTIONS:
     validate_reexports_file(&catalog_dir.join("reexports.toml"))?;
 
     let metas = load_disk_rule_metas(&catalog_dir.join("entries"), &inventory)?;
-    validate_rule_metas(&metas)?;
+    validate_rule_metas(&metas).map_err(|e| e.to_string())?;
 
     let all_ids =
         validate_cross_track_rules(&metas, &manifest_file.rules, &text_rules, &inventory)?;
@@ -256,7 +258,7 @@ OPTIONS:
         ast_rules.len(),
         manifest_file.rules.len(),
         text_rules.len(),
-        triage.entries.len(),
+        triage.entries().len(),
         checked_fixtures,
         compiled_count,
         rustc_bin
@@ -356,7 +358,7 @@ fn validate_triage(
     strict_triage: bool,
 ) -> Result<(), String> {
     let mut triage_keys = BTreeSet::new();
-    for te in &triage.entries {
+    for te in triage.entries() {
         if !triage_keys.insert(te.key.clone()) {
             return Err(format!("duplicate triage key `{}` in triage.toml", te.key));
         }
@@ -534,10 +536,11 @@ fn verify_disk_builtin_parity(
     disk_text_rules: &[CompiledTextRule],
     builtin: &CatalogBundle,
 ) -> Result<(), String> {
-    if triage.covers != builtin.covers {
+    if triage.covers() != builtin.covers() {
         return Err(format!(
             "disk vs builtin parity mismatch: triage covers {:?} != builtin {:?}",
-            triage.covers, builtin.covers
+            triage.covers(),
+            builtin.covers()
         ));
     }
 
@@ -561,7 +564,7 @@ fn verify_disk_builtin_parity(
                 "disk vs builtin parity mismatch: rule `{id}` exists on disk but not in `CatalogBundle::builtin()`"
             ));
         };
-        if !rule_meta_eq(dm, bm) {
+        if dm != bm {
             return Err(format!(
                 "disk vs builtin parity mismatch for rule `{id}`: disk metadata differs from `CatalogBundle::builtin()`"
             ));
@@ -627,39 +630,6 @@ fn verify_disk_builtin_parity(
     }
 
     Ok(())
-}
-
-fn rule_meta_eq(a: &RuleMeta, b: &RuleMeta) -> bool {
-    a.id == b.id
-        && a.aliases == b.aliases
-        && a.class == b.class
-        && a.impact == b.impact
-        && a.track == b.track
-        && a.summary == b.summary
-        && a.message == b.message
-        && a.requires == b.requires
-        && a.requires_dependency == b.requires_dependency
-        && a.since == b.since
-        && a.const_since == b.const_since
-        && a.const_allowed == b.const_allowed
-        && a.crate_tier == b.crate_tier
-        && a.edition == b.edition
-        && a.targets == b.targets
-        && a.supersedes == b.supersedes
-        && a.semver == b.semver
-        && a.confidence == b.confidence
-        && a.status == b.status
-        && a.default == b.default
-        && a.earned == b.earned
-        && a.check_message == b.check_message
-        && a.verified_by == b.verified_by
-        && a.behavior == b.behavior
-        && a.keep_when == b.keep_when
-        && a.clippy_lints == b.clippy_lints
-        && a.introduces_new_syntax == b.introduces_new_syntax
-        && a.before_example == b.before_example
-        && a.after_example == b.after_example
-        && a.clippy_candidate_note == b.clippy_candidate_note
 }
 
 fn validate_no_orphan_fixtures(
@@ -1056,7 +1026,7 @@ mod tests {
             earned: Some(Applicability::MachineApplicable),
             check_message: None,
             verified_by: None,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             keep_when: None,
             clippy_lints: Vec::new(),
             introduces_new_syntax: false,

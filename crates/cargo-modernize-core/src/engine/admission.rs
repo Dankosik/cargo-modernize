@@ -1,6 +1,6 @@
 //! Single-owner rule and finding admission predicates shared by the scan engine and `why` tracer.
 
-use crate::config::{EffectiveConfig, ResolvedKeepRule};
+use crate::config::{EffectiveConfig, ResolvedKeepRule, RuleEnablement};
 use crate::context::{FileContext, TargetKind, normalize_clippy_lint_name};
 use crate::fingerprint::{FingerprintV1, scope_chain_matches_selector};
 use crate::inventory::RustMinorVersion;
@@ -87,15 +87,16 @@ pub(crate) fn admit_rule_config(
     default: RuleDefault,
     pkg_dir: Option<&Path>,
 ) -> RuleAdmission {
-    let (enabled, only_off) = cfg.is_rule_enabled(rule_id, aliases, status, default, pkg_dir);
-    if enabled {
-        RuleAdmission::Active
-    } else if only_off {
-        RuleAdmission::OffByDefault
-    } else if status == RuleStatus::Preview && !cfg.is_preview_enabled(pkg_dir) {
-        RuleAdmission::PreviewDisabled
-    } else {
-        RuleAdmission::DisabledByConfig
+    match cfg.is_rule_enabled(rule_id, aliases, status, default, pkg_dir) {
+        RuleEnablement::Enabled => RuleAdmission::Active,
+        RuleEnablement::SkippedDefaultOff => RuleAdmission::OffByDefault,
+        RuleEnablement::Disabled => {
+            if status == RuleStatus::Preview && !cfg.is_preview_enabled(pkg_dir) {
+                RuleAdmission::PreviewDisabled
+            } else {
+                RuleAdmission::DisabledByConfig
+            }
+        }
     }
 }
 

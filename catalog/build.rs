@@ -1,35 +1,458 @@
-//! Pre-digests `catalog/inventory/*.toml` and `catalog/entries/**/*.toml` into compact `&'static`
-//! Rust tables at build time and embeds `catalog/` fixtures and config TOMLs from inside
-//! `CARGO_MANIFEST_DIR` with recursive subdirectory `cargo::rerun-if-changed` tracking.
+//! Pre-digests `catalog/inventory/*.toml`, `catalog/entries/**/*.toml`, `catalog/reexports.toml`,
+//! `catalog/triage.toml`, `catalog/manifest-rules.toml`, and `catalog/text-rules.toml` into
+//! typed `#![no_std]` `&'static` tables at build time with recursive `cargo::rerun-if-changed`.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize)]
-struct RawTriageHeader {
-    covers: [String; 2],
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawCrateTier {
+    Core,
+    Alloc,
+    Std,
+    ProcMacro,
+}
+
+impl RawCrateTier {
+    fn parse_path_head(head: &str) -> Option<Self> {
+        match head {
+            "core" => Some(Self::Core),
+            "alloc" => Some(Self::Alloc),
+            "std" => Some(Self::Std),
+            "proc_macro" => Some(Self::ProcMacro),
+            _ => None,
+        }
+    }
+
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Core => "PrecomputedCrateTier::Core",
+            Self::Alloc => "PrecomputedCrateTier::Alloc",
+            Self::Std => "PrecomputedCrateTier::Std",
+            Self::ProcMacro => "PrecomputedCrateTier::ProcMacro",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawReleasesMdStatus {
+    Complete,
+    Pending,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawEntryKind {
+    Lang,
+    Lib,
+    Const,
+    BoundRelaxation,
+    Note,
+    Deprecated,
+}
+
+impl RawEntryKind {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Lang => "PrecomputedEntryKind::Lang",
+            Self::Lib => "PrecomputedEntryKind::Lib",
+            Self::Const => "PrecomputedEntryKind::Const",
+            Self::BoundRelaxation => "PrecomputedEntryKind::BoundRelaxation",
+            Self::Note => "PrecomputedEntryKind::Note",
+            Self::Deprecated => "PrecomputedEntryKind::Deprecated",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawTriageHint {
+    HasTrivialBody,
+    TraitConversion,
+    ConstLifting,
+    PreludeOrPromotion,
+    NonDeprecatedAliasCompanion,
+}
+
+impl RawTriageHint {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::HasTrivialBody => "PrecomputedTriageHint::HasTrivialBody",
+            Self::TraitConversion => "PrecomputedTriageHint::TraitConversion",
+            Self::ConstLifting => "PrecomputedTriageHint::ConstLifting",
+            Self::PreludeOrPromotion => "PrecomputedTriageHint::PreludeOrPromotion",
+            Self::NonDeprecatedAliasCompanion => {
+                "PrecomputedTriageHint::NonDeprecatedAliasCompanion"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawItemKind {
+    Fn,
+    AssocFn,
+    AssocConst,
+    Const,
+    Static,
+    Struct,
+    Enum,
+    Union,
+    Trait,
+    TypeAlias,
+    Macro,
+    TraitImpl,
+    CratePromotion,
+    Reexport,
+    TypeParamDefault,
+}
+
+impl RawItemKind {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Fn => "PrecomputedItemKind::Fn",
+            Self::AssocFn => "PrecomputedItemKind::AssocFn",
+            Self::AssocConst => "PrecomputedItemKind::AssocConst",
+            Self::Const => "PrecomputedItemKind::Const",
+            Self::Static => "PrecomputedItemKind::Static",
+            Self::Struct => "PrecomputedItemKind::Struct",
+            Self::Enum => "PrecomputedItemKind::Enum",
+            Self::Union => "PrecomputedItemKind::Union",
+            Self::Trait => "PrecomputedItemKind::Trait",
+            Self::TypeAlias => "PrecomputedItemKind::TypeAlias",
+            Self::Macro => "PrecomputedItemKind::Macro",
+            Self::TraitImpl => "PrecomputedItemKind::TraitImpl",
+            Self::CratePromotion => "PrecomputedItemKind::CratePromotion",
+            Self::Reexport => "PrecomputedItemKind::Reexport",
+            Self::TypeParamDefault => "PrecomputedItemKind::TypeParamDefault",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+enum RawEdition {
+    #[serde(rename = "2015")]
+    Edition2015,
+    #[serde(rename = "2018")]
+    Edition2018,
+    #[serde(rename = "2021")]
+    Edition2021,
+    #[serde(rename = "2024")]
+    Edition2024,
+}
+
+impl RawEdition {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Edition2015 => "PrecomputedEdition::Edition2015",
+            Self::Edition2018 => "PrecomputedEdition::Edition2018",
+            Self::Edition2021 => "PrecomputedEdition::Edition2021",
+            Self::Edition2024 => "PrecomputedEdition::Edition2024",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawRuleClass {
+    C1,
+    C3,
+    C4,
+}
+
+impl RawRuleClass {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::C1 => "PrecomputedRuleClass::C1",
+            Self::C3 => "PrecomputedRuleClass::C3",
+            Self::C4 => "PrecomputedRuleClass::C4",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawRuleImpact {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl RawRuleImpact {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Low => "PrecomputedRuleImpact::Low",
+            Self::Medium => "PrecomputedRuleImpact::Medium",
+            Self::High => "PrecomputedRuleImpact::High",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawRuleTrackKind {
+    #[default]
+    RustAst,
+    Manifest,
+    Text,
+    GuidelineOnly,
+}
+
+impl RawRuleTrackKind {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::RustAst => "PrecomputedRuleTrackKind::RustAst",
+            Self::Manifest => "PrecomputedRuleTrackKind::Manifest",
+            Self::Text => "PrecomputedRuleTrackKind::Text",
+            Self::GuidelineOnly => "PrecomputedRuleTrackKind::GuidelineOnly",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+enum RawTargetKind {
+    #[serde(rename = "lib")]
+    Lib,
+    #[serde(rename = "proc-macro")]
+    ProcMacro,
+    #[serde(rename = "bin")]
+    Bin,
+    #[serde(rename = "test")]
+    Test,
+    #[serde(rename = "example")]
+    Example,
+    #[serde(rename = "bench")]
+    Bench,
+    #[serde(rename = "custom-build")]
+    CustomBuild,
+}
+
+impl RawTargetKind {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Lib => "PrecomputedTargetKind::Lib",
+            Self::ProcMacro => "PrecomputedTargetKind::ProcMacro",
+            Self::Bin => "PrecomputedTargetKind::Bin",
+            Self::Test => "PrecomputedTargetKind::Test",
+            Self::Example => "PrecomputedTargetKind::Example",
+            Self::Bench => "PrecomputedTargetKind::Bench",
+            Self::CustomBuild => "PrecomputedTargetKind::CustomBuild",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawSemverImpact {
+    #[default]
+    None,
+    Breaking,
+    Commitment,
+}
+
+impl RawSemverImpact {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::None => "PrecomputedSemverImpact::None",
+            Self::Breaking => "PrecomputedSemverImpact::Breaking",
+            Self::Commitment => "PrecomputedSemverImpact::Commitment",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawConfidence {
+    Exact,
+    Check,
+}
+
+impl RawConfidence {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Exact => "PrecomputedConfidence::Exact",
+            Self::Check => "PrecomputedConfidence::Check",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawRuleStatus {
+    Preview,
+    Stable,
+}
+
+impl RawRuleStatus {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Preview => "PrecomputedRuleStatus::Preview",
+            Self::Stable => "PrecomputedRuleStatus::Stable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawRuleDefault {
+    #[default]
+    On,
+    Off,
+}
+
+impl RawRuleDefault {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::On => "PrecomputedRuleDefault::On",
+            Self::Off => "PrecomputedRuleDefault::Off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+enum RawApplicability {
+    MachineApplicable,
+    MaybeIncorrect,
+    HasPlaceholders,
+    Unspecified,
+}
+
+impl RawApplicability {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::MachineApplicable => "PrecomputedApplicability::MachineApplicable",
+            Self::MaybeIncorrect => "PrecomputedApplicability::MaybeIncorrect",
+            Self::HasPlaceholders => "PrecomputedApplicability::HasPlaceholders",
+            Self::Unspecified => "PrecomputedApplicability::Unspecified",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawVerifiedBy {
+    Build,
+    Reading,
+}
+
+impl RawVerifiedBy {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Build => "PrecomputedVerifiedBy::Build",
+            Self::Reading => "PrecomputedVerifiedBy::Reading",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawClippyRelation {
+    SameFix,
+    Risk,
+}
+
+impl RawClippyRelation {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::SameFix => "PrecomputedClippyRelation::SameFix",
+            Self::Risk => "PrecomputedClippyRelation::Risk",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawManifestDetector {
+    RedundantResolverV2,
+    RedundantResolverV3,
+    WorkspaceDependencyInheritance,
+    WorkspacePackageInheritance,
+    CrateLintsTable,
+    DeprecatedUnderscoreKeys,
+}
+
+impl RawManifestDetector {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::RedundantResolverV2 => "PrecomputedManifestDetector::RedundantResolverV2",
+            Self::RedundantResolverV3 => "PrecomputedManifestDetector::RedundantResolverV3",
+            Self::WorkspaceDependencyInheritance => {
+                "PrecomputedManifestDetector::WorkspaceDependencyInheritance"
+            }
+            Self::WorkspacePackageInheritance => {
+                "PrecomputedManifestDetector::WorkspacePackageInheritance"
+            }
+            Self::CrateLintsTable => "PrecomputedManifestDetector::CrateLintsTable",
+            Self::DeprecatedUnderscoreKeys => {
+                "PrecomputedManifestDetector::DeprecatedUnderscoreKeys"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawTriageOutcome {
+    Rule,
+    NoOldForm,
+    EcosystemCrate,
+    NeedsTypes,
+    Unmatched,
+    OutOfScope,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawTriageEntry {
+    key: String,
+    since: String,
+    outcome: RawTriageOutcome,
+    #[serde(default)]
+    rules: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    checked_sources: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawTriageFile {
+    covers: [String; 2],
+    #[serde(default, rename = "entry")]
+    entries: Vec<RawTriageEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawInvFile {
+    schema_version: u32,
     rust_version: String,
+    source_ref: String,
+    prev_ref: String,
+    releases_md_status: RawReleasesMdStatus,
     #[serde(rename = "entry", default)]
     entries: Vec<RawInvEntry>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawInvEntry {
     id: String,
-    kind: String,
+    kind: RawEntryKind,
     feature: Option<String>,
     since: String,
     const_since: Option<String>,
-    available_in: Option<String>,
-    triage_hint: Option<String>,
+    available_in: Option<RawCrateTier>,
+    triage_hint: Option<RawTriageHint>,
     #[serde(default)]
     clippy_msrvs: Vec<String>,
     section: Option<String>,
@@ -40,8 +463,9 @@ struct RawInvEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawInvItem {
-    item_kind: String,
+    item_kind: RawItemKind,
     family: Option<String>,
     #[serde(default)]
     paths: Vec<String>,
@@ -49,7 +473,7 @@ struct RawInvItem {
     #[serde(default)]
     self_types: Vec<String>,
     where_bounds: Option<String>,
-    previously_in: Option<String>,
+    previously_in: Option<RawCrateTier>,
     previous_since: Option<String>,
     reexport_of: Option<String>,
     is_prelude: Option<bool>,
@@ -63,14 +487,18 @@ struct RawInvItem {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawEditionFile {
-    edition: String,
+    schema_version: u32,
+    edition: RawEdition,
     rust_version: String,
+    source_ref: String,
     #[serde(rename = "entry", default)]
     entries: Vec<RawEditionEntry>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawEditionEntry {
     id: String,
     category: String,
@@ -80,7 +508,7 @@ struct RawEditionEntry {
     lang_features: Vec<String>,
     summary: String,
     docs_url: String,
-    triage_hint: Option<String>,
+    triage_hint: Option<RawTriageHint>,
 }
 
 #[derive(Deserialize)]
@@ -117,18 +545,95 @@ struct RawBehaviorClasses {
     const_eval: String,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
+impl RawBehaviorClasses {
+    fn all_same(&self) -> bool {
+        [
+            &self.evaluation,
+            &self.drop_order,
+            &self.panic_overflow,
+            &self.evaluation_count,
+            &self.type_inference,
+            &self.const_eval,
+        ]
+        .iter()
+        .all(|s| s.trim().eq_ignore_ascii_case("same"))
+    }
+}
+
 enum RawBehavior {
-    Keyword(String),
+    None,
     Classes(RawBehaviorClasses),
+}
+
+impl RawBehavior {
+    fn is_none(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Classes(c) => c.all_same(),
+        }
+    }
+
+    fn validate(&self, rule_id: &str) {
+        if let Self::Classes(c) = self {
+            for (field, val) in [
+                ("evaluation", &c.evaluation),
+                ("drop-order", &c.drop_order),
+                ("panic-overflow", &c.panic_overflow),
+                ("evaluation-count", &c.evaluation_count),
+                ("type-inference", &c.type_inference),
+                ("const-eval", &c.const_eval),
+            ] {
+                assert!(
+                    !val.trim().is_empty(),
+                    "rule `{rule_id}`: `[behavior].{field}` must not be empty"
+                );
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RawBehavior {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = RawBehavior;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("\"none\" or a table with all 6 behavioral classes")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value.trim() == "none" {
+                    Ok(RawBehavior::None)
+                } else {
+                    Err(E::invalid_value(
+                        serde::de::Unexpected::Str(value),
+                        &"\"none\"",
+                    ))
+                }
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let classes = RawBehaviorClasses::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(RawBehavior::Classes(classes))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawClippyLint {
     name: String,
-    relation: String,
+    relation: RawClippyRelation,
 }
 
 #[derive(Deserialize)]
@@ -137,38 +642,38 @@ struct RawRuleEntry {
     id: String,
     #[serde(default)]
     aliases: Vec<String>,
-    class: String,
-    #[serde(default = "default_impact")]
-    impact: String,
-    #[serde(default = "default_track")]
-    track: String,
+    class: RawRuleClass,
+    #[serde(default)]
+    impact: RawRuleImpact,
+    #[serde(default)]
+    track: RawRuleTrackKind,
     summary: String,
     message: String,
     requires: Vec<String>,
     #[serde(default)]
     requires_dependency: Option<String>,
     #[serde(default)]
-    crate_tier: Option<String>,
+    crate_tier: Option<RawCrateTier>,
     #[serde(default, rename = "const")]
     const_override: Option<bool>,
     #[serde(default)]
-    edition: Option<String>,
+    edition: Option<RawEdition>,
     #[serde(default)]
-    targets: Vec<String>,
+    targets: Vec<RawTargetKind>,
     #[serde(default)]
     supersedes: Vec<String>,
-    #[serde(default = "default_semver")]
-    semver: String,
-    confidence: String,
-    status: String,
-    #[serde(default = "default_rule_default")]
-    default: String,
     #[serde(default)]
-    earned: Option<String>,
+    semver: RawSemverImpact,
+    confidence: RawConfidence,
+    status: RawRuleStatus,
+    #[serde(default)]
+    default: RawRuleDefault,
+    #[serde(default)]
+    earned: Option<RawApplicability>,
     #[serde(default)]
     check: Option<String>,
     #[serde(default)]
-    verified_by: Option<String>,
+    verified_by: Option<RawVerifiedBy>,
     behavior: RawBehavior,
     #[serde(default)]
     keep_when: Option<String>,
@@ -197,17 +702,17 @@ struct RawManifestRule {
     aliases: Vec<String>,
     since: String,
     #[serde(default)]
-    edition: Option<String>,
-    confidence: String,
-    status: String,
-    #[serde(default = "default_rule_default")]
-    default: String,
+    edition: Option<RawEdition>,
+    confidence: RawConfidence,
+    status: RawRuleStatus,
     #[serde(default)]
-    earned: Option<String>,
+    default: RawRuleDefault,
+    #[serde(default)]
+    earned: Option<RawApplicability>,
     behavior: RawBehavior,
-    #[serde(default = "default_semver")]
-    semver: String,
-    detector: String,
+    #[serde(default)]
+    semver: RawSemverImpact,
+    detector: RawManifestDetector,
     summary: String,
     #[serde(default)]
     explanation: Option<String>,
@@ -216,7 +721,7 @@ struct RawManifestRule {
     #[serde(default)]
     check_message: Option<String>,
     #[serde(default)]
-    verified_by: Option<String>,
+    verified_by: Option<RawVerifiedBy>,
     #[serde(default)]
     requires: Vec<String>,
 }
@@ -238,11 +743,11 @@ struct RawTextRule {
     requires: Vec<String>,
     since: String,
     #[serde(default)]
-    edition: Option<String>,
-    confidence: String,
-    status: String,
-    #[serde(default = "default_rule_default")]
-    default: String,
+    edition: Option<RawEdition>,
+    confidence: RawConfidence,
+    status: RawRuleStatus,
+    #[serde(default)]
+    default: RawRuleDefault,
     behavior: RawBehavior,
     summary: String,
     #[serde(default)]
@@ -252,7 +757,7 @@ struct RawTextRule {
     #[serde(default)]
     check_message: Option<String>,
     #[serde(default)]
-    verified_by: Option<String>,
+    verified_by: Option<RawVerifiedBy>,
     files: Vec<String>,
     #[serde(default)]
     exclude_files: Vec<String>,
@@ -261,20 +766,29 @@ struct RawTextRule {
     replacement: Option<String>,
 }
 
-fn default_impact() -> String {
-    "medium".to_string()
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPathRewriteEntry {
+    from: String,
+    to: String,
 }
 
-fn default_track() -> String {
-    "rust-ast".to_string()
-}
-
-fn default_semver() -> String {
-    "none".to_string()
-}
-
-fn default_rule_default() -> String {
-    "on".to_string()
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawReexportsFile {
+    schema_version: u32,
+    #[serde(default)]
+    exceptions: Vec<String>,
+    #[serde(default)]
+    std_to_core_modules: Vec<String>,
+    #[serde(default)]
+    alloc_to_core_modules: Vec<String>,
+    #[serde(default)]
+    std_to_alloc_modules: Vec<String>,
+    #[serde(default)]
+    prefix_map: Vec<RawPathRewriteEntry>,
+    #[serde(default)]
+    ecosystem_reexport: Vec<RawPathRewriteEntry>,
 }
 
 fn parse_ver_pair(raw: &str) -> (u32, u32) {
@@ -292,7 +806,29 @@ fn parse_ver_pair(raw: &str) -> (u32, u32) {
         .next()
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| panic!("invalid minor version in `{raw}`"));
+    if let Some(patch_str) = parts.next() {
+        let _: u32 = patch_str
+            .parse()
+            .unwrap_or_else(|_| panic!("invalid patch version `{patch_str}` in `{raw}`"));
+    }
+    assert!(
+        parts.next().is_none(),
+        "invalid Rust version string with extra components: `{raw}`"
+    );
     (maj, min)
+}
+
+fn validate_kebab_id(id: &str, label: &str) {
+    assert!(
+        !id.is_empty()
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && !id.ends_with('-')
+            && !id.contains("--")
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+        "invalid {label} `{id}`: expected kebab-case"
+    );
 }
 
 fn collect_toml_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -364,6 +900,13 @@ fn fmt_opt_ver(opt: &Option<String>) -> String {
     }
 }
 
+fn fmt_opt_code<T>(opt: Option<T>, code_fn: fn(T) -> &'static str) -> String {
+    match opt {
+        Some(v) => format!("Some({})", code_fn(v)),
+        None => "None".to_string(),
+    }
+}
+
 fn fmt_str_slice(list: &[String]) -> String {
     if list.is_empty() {
         return "&[]".to_string();
@@ -372,16 +915,18 @@ fn fmt_str_slice(list: &[String]) -> String {
     format!("&[{}]", items.join(", "))
 }
 
+fn fmt_target_slice(list: &[RawTargetKind]) -> String {
+    if list.is_empty() {
+        return "&[]".to_string();
+    }
+    let items: Vec<&'static str> = list.iter().copied().map(RawTargetKind::code).collect();
+    format!("&[{}]", items.join(", "))
+}
+
 fn fmt_behavior(beh: &RawBehavior, id: &str) -> String {
+    beh.validate(id);
     match beh {
-        RawBehavior::Keyword(k) => {
-            assert_eq!(
-                k.trim(),
-                "none",
-                "rule `{id}`: behavior keyword must be `none`"
-            );
-            "PrecomputedBehavior::None".to_string()
-        }
+        RawBehavior::None => "PrecomputedBehavior::None".to_string(),
         RawBehavior::Classes(c) => format!(
             "PrecomputedBehavior::Classes(PrecomputedBehaviorClasses {{ evaluation: {:?}, drop_order: {:?}, panic_overflow: {:?}, evaluation_count: {:?}, type_inference: {:?}, const_eval: {:?} }})",
             c.evaluation,
@@ -403,71 +948,37 @@ fn fmt_clippy_lints(opt: Option<RawOneOrMany<RawClippyLint>>) -> String {
         .into_iter()
         .map(|cl| {
             format!(
-                "PrecomputedClippyLint {{ name: {:?}, relation: {:?} }}",
-                cl.name, cl.relation
+                "PrecomputedClippyLint {{ name: {:?}, relation: {} }}",
+                cl.name,
+                cl.relation.code()
             )
         })
         .collect();
     format!("&[{}]", items.join(", "))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BuildTier {
-    Core,
-    Alloc,
-    Std,
-    ProcMacro,
+fn fmt_path_rewrites(list: &[RawPathRewriteEntry]) -> String {
+    if list.is_empty() {
+        return "&[]".to_string();
+    }
+    let items: Vec<String> = list
+        .iter()
+        .map(|e| {
+            format!(
+                "PrecomputedPathRewrite {{ from: {:?}, to: {:?} }}",
+                e.from, e.to
+            )
+        })
+        .collect();
+    format!("&[{}]", items.join(", "))
 }
 
-impl BuildTier {
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "core" => Some(Self::Core),
-            "alloc" => Some(Self::Alloc),
-            "std" => Some(Self::Std),
-            "proc_macro" => Some(Self::ProcMacro),
-            _ => None,
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Core => "core",
-            Self::Alloc => "alloc",
-            Self::Std => "std",
-            Self::ProcMacro => "proc_macro",
-        }
-    }
-}
-
-fn infer_path_tier(path: &str, fallback: Option<BuildTier>) -> BuildTier {
-    match path.split("::").next().unwrap_or_default() {
-        "core" => BuildTier::Core,
-        "alloc" => BuildTier::Alloc,
-        "std" => BuildTier::Std,
-        "proc_macro" => BuildTier::ProcMacro,
-        _ => fallback.unwrap_or(BuildTier::Core),
-    }
-}
-
-fn edition_rank(ed: &str) -> u32 {
-    match ed.trim() {
-        "2015" => 2015,
-        "2018" => 2018,
-        "2021" => 2021,
-        "2024" => 2024,
-        other => panic!("unknown Rust edition `{other}` in catalog"),
-    }
-}
-
-fn edition_from_rank(rank: u32) -> &'static str {
-    match rank {
-        2015 => "2015",
-        2018 => "2018",
-        2021 => "2021",
-        2024 => "2024",
-        _ => panic!("unknown Rust edition rank {rank}"),
-    }
+fn infer_path_tier(path: &str, fallback: Option<RawCrateTier>) -> RawCrateTier {
+    path.split("::")
+        .next()
+        .and_then(RawCrateTier::parse_path_head)
+        .or(fallback)
+        .unwrap_or(RawCrateTier::Core)
 }
 
 fn strip_raw_ident(s: &str) -> &str {
@@ -482,15 +993,15 @@ fn extract_ident_set(src: &str) -> BTreeSet<String> {
 }
 
 struct BuildInvItem {
-    item_kind: String,
+    item_kind: RawItemKind,
     paths: Vec<String>,
 }
 
 struct BuildInvEntry {
-    kind: String,
+    kind: RawEntryKind,
     since: (u32, u32),
     const_since: Option<(u32, u32)>,
-    available_in: Option<BuildTier>,
+    available_in: Option<RawCrateTier>,
     items: Vec<BuildInvItem>,
 }
 
@@ -499,15 +1010,15 @@ struct BuildInvIndex {
     by_id: BTreeMap<String, usize>,
     by_feature: BTreeMap<String, Vec<usize>>,
     path_const_since: BTreeMap<String, (u32, u32)>,
-    edition_by_id: BTreeMap<String, (u32, (u32, u32))>,
+    edition_by_id: BTreeMap<String, (RawEdition, (u32, u32))>,
 }
 
 struct BuildDerivedMeta {
     since: (u32, u32),
     const_since: Option<(u32, u32)>,
     const_allowed: bool,
-    crate_tier: BuildTier,
-    edition: Option<&'static str>,
+    crate_tier: RawCrateTier,
+    edition: Option<RawEdition>,
     introduces_new_syntax: bool,
 }
 
@@ -539,20 +1050,19 @@ impl BuildInvIndex {
             }
         }
         let idx = self.entries.len();
-        let available_in = e.available_in.as_deref().and_then(BuildTier::parse);
         let items = e
             .items
             .iter()
             .map(|it| BuildInvItem {
-                item_kind: it.item_kind.clone(),
+                item_kind: it.item_kind,
                 paths: it.paths.clone(),
             })
             .collect();
         self.entries.push(BuildInvEntry {
-            kind: e.kind.clone(),
+            kind: e.kind,
             since,
             const_since,
-            available_in,
+            available_in: e.available_in,
             items,
         });
         if let Some(ref feat) = e.feature {
@@ -568,13 +1078,13 @@ impl BuildInvIndex {
             rule.id
         );
         let mut since = (1u32, 0u32);
-        let mut inferred_tier = BuildTier::Core;
-        let mut matched_specific_item_tier: Option<BuildTier> = None;
+        let mut inferred_tier = RawCrateTier::Core;
+        let mut matched_specific_item_tier: Option<RawCrateTier> = None;
         let mut has_lib_req = false;
         let mut all_lib_reqs_const = true;
         let mut all_lib_reqs_allow_explicit_const = true;
         let mut max_const_since: Option<(u32, u32)> = None;
-        let mut min_edition: Option<u32> = None;
+        let mut min_edition: Option<RawEdition> = None;
         let mut introduces_new_syntax = false;
 
         let hint_idents = rule
@@ -584,9 +1094,9 @@ impl BuildInvIndex {
             .unwrap_or_default();
 
         for req in &rule.requires {
-            if let Some(&(ed_rank, ed_since)) = self.edition_by_id.get(req) {
+            if let Some(&(ed, ed_since)) = self.edition_by_id.get(req) {
                 since = since.max(ed_since);
-                min_edition = Some(min_edition.map_or(ed_rank, |prev| prev.max(ed_rank)));
+                min_edition = Some(min_edition.map_or(ed, |prev| prev.max(ed)));
                 introduces_new_syntax = true;
                 continue;
             }
@@ -596,7 +1106,7 @@ impl BuildInvIndex {
                 let non_depr: Vec<usize> = list
                     .iter()
                     .copied()
-                    .filter(|&i| self.entries[i].kind != "deprecated")
+                    .filter(|&i| self.entries[i].kind != RawEntryKind::Deprecated)
                     .collect();
                 let active = if non_depr.is_empty() {
                     list.clone()
@@ -621,7 +1131,7 @@ impl BuildInvIndex {
             for idx in entry_indices {
                 let entry = &self.entries[idx];
                 since = since.max(entry.since);
-                if entry.kind == "lang" {
+                if entry.kind == RawEntryKind::Lang {
                     introduces_new_syntax = true;
                 }
                 if let Some(tier) = entry.available_in {
@@ -639,29 +1149,31 @@ impl BuildInvIndex {
                         }
                     }
                 }
-                if matches!(entry.kind.as_str(), "lib" | "const") {
+                if matches!(entry.kind, RawEntryKind::Lib | RawEntryKind::Const) {
                     has_lib_req = true;
                     let all_pure_const_or_type = !entry.items.is_empty()
                         && entry.items.iter().all(|it| {
                             matches!(
-                                it.item_kind.as_str(),
-                                "assoc_const" | "const" | "type_alias"
+                                it.item_kind,
+                                RawItemKind::AssocConst
+                                    | RawItemKind::Const
+                                    | RawItemKind::TypeAlias
                             )
                         });
                     let all_non_fn_items = !entry.items.is_empty()
                         && entry.items.iter().all(|it| {
                             matches!(
-                                it.item_kind.as_str(),
-                                "assoc_const"
-                                    | "const"
-                                    | "type_alias"
-                                    | "struct"
-                                    | "enum"
-                                    | "union"
-                                    | "macro"
-                                    | "trait_impl"
-                                    | "reexport"
-                                    | "crate_promotion"
+                                it.item_kind,
+                                RawItemKind::AssocConst
+                                    | RawItemKind::Const
+                                    | RawItemKind::TypeAlias
+                                    | RawItemKind::Struct
+                                    | RawItemKind::Enum
+                                    | RawItemKind::Union
+                                    | RawItemKind::Macro
+                                    | RawItemKind::TraitImpl
+                                    | RawItemKind::Reexport
+                                    | RawItemKind::CratePromotion
                             )
                         });
                     let effective_cs = entry.const_since.or_else(|| {
@@ -694,11 +1206,7 @@ impl BuildInvIndex {
         }
 
         let auto_tier = matched_specific_item_tier.unwrap_or(inferred_tier);
-        let crate_tier = rule
-            .crate_tier
-            .as_deref()
-            .and_then(BuildTier::parse)
-            .unwrap_or(auto_tier);
+        let crate_tier = rule.crate_tier.unwrap_or(auto_tier);
 
         let (const_allowed, const_since) = match rule.const_override {
             Some(false) => (false, None),
@@ -721,11 +1229,10 @@ impl BuildInvIndex {
             }
         };
 
-        let explicit_ed = rule.edition.as_deref().map(edition_rank);
-        let edition = match (explicit_ed, min_edition) {
-            (Some(a), Some(b)) => Some(edition_from_rank(a.max(b))),
-            (Some(a), None) => Some(edition_from_rank(a)),
-            (None, Some(b)) => Some(edition_from_rank(b)),
+        let edition = match (rule.edition, min_edition) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
             (None, None) => None,
         };
 
@@ -747,15 +1254,181 @@ fn fmt_opt_ver_pair(opt: Option<(u32, u32)>) -> String {
     }
 }
 
-fn fmt_opt_static_str(opt: Option<&str>) -> String {
-    match opt {
-        Some(s) => format!("Some({s:?})"),
-        None => "None".to_string(),
+fn validate_unique_non_empty(list: &[String], section: &str) {
+    let mut seen = BTreeSet::new();
+    for item in list {
+        let trimmed = item.trim();
+        assert!(
+            !trimmed.is_empty(),
+            "catalog/reexports.toml `{section}` contains an empty entry"
+        );
+        assert!(
+            seen.insert(trimmed),
+            "catalog/reexports.toml `{section}` contains duplicate entry `{trimmed}`"
+        );
     }
+}
+
+fn validate_reexports(parsed: &RawReexportsFile) {
+    assert_eq!(
+        parsed.schema_version, 1,
+        "unsupported catalog/reexports.toml schema_version {} (expected 1)",
+        parsed.schema_version
+    );
+    validate_unique_non_empty(&parsed.exceptions, "exceptions");
+    validate_unique_non_empty(&parsed.std_to_core_modules, "std_to_core_modules");
+    validate_unique_non_empty(&parsed.alloc_to_core_modules, "alloc_to_core_modules");
+    validate_unique_non_empty(&parsed.std_to_alloc_modules, "std_to_alloc_modules");
+    assert!(
+        parsed
+            .exceptions
+            .iter()
+            .any(|e| e == "std::panic::PanicInfo"),
+        "catalog/reexports.toml `exceptions` must protect `std::panic::PanicInfo`"
+    );
+
+    let mut seen_from = BTreeSet::new();
+    for (section, entries) in [
+        ("prefix_map", &parsed.prefix_map),
+        ("ecosystem_reexport", &parsed.ecosystem_reexport),
+    ] {
+        assert!(
+            !entries.is_empty(),
+            "catalog/reexports.toml `{section}` must not be empty"
+        );
+        for entry in entries {
+            let from = entry.from.trim();
+            let to = entry.to.trim();
+            assert!(
+                !from.is_empty() && !to.is_empty(),
+                "catalog/reexports.toml `{section}` contains empty `from` or `to`"
+            );
+            assert!(
+                from != to,
+                "catalog/reexports.toml `{section}` has no-op rewrite `{from}` -> `{to}`"
+            );
+            assert!(
+                seen_from.insert(from),
+                "catalog/reexports.toml contains duplicate rewrite source `{from}`"
+            );
+            assert!(
+                to.starts_with("core::") || to.starts_with("alloc::") || to.starts_with("std::"),
+                "catalog/reexports.toml `{section}` target `{to}` must start with `core::`, `alloc::`, or `std::`"
+            );
+            assert!(
+                !(from.starts_with("core::")
+                    || (from.starts_with("alloc::") && !to.starts_with("core::"))
+                    || (from.starts_with("std::") && to.starts_with("std::"))),
+                "catalog/reexports.toml `{section}` violates one-way tier rewrite: `{from}` -> `{to}`"
+            );
+        }
+    }
+}
+
+fn validate_rule_entry(e: &RawRuleEntry) {
+    validate_kebab_id(&e.id, "rule id");
+    for al in &e.aliases {
+        validate_kebab_id(al, "rule alias");
+        assert!(al != &e.id, "rule `{}` lists itself in `aliases`", e.id);
+    }
+    assert!(
+        !e.summary.trim().is_empty(),
+        "rule `{}`: `summary` must not be empty",
+        e.id
+    );
+    assert!(
+        !e.message.trim().is_empty(),
+        "rule `{}`: `message` must not be empty",
+        e.id
+    );
+    e.behavior.validate(&e.id);
+    if e.confidence == RawConfidence::Check {
+        let has_check = e
+            .check
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        assert!(
+            has_check,
+            "rule `{}`: `confidence = \"check\"` requires a non-empty `check` explanation",
+            e.id
+        );
+    }
+    if e.class == RawRuleClass::C4 {
+        assert!(
+            e.track != RawRuleTrackKind::RustAst,
+            "rule `{}`: class `c4` cannot use `track = \"rust-ast\"`; use `track = \"guideline-only\"`",
+            e.id
+        );
+    }
+    if e.earned == Some(RawApplicability::MachineApplicable) {
+        assert!(
+            e.track == RawRuleTrackKind::RustAst,
+            "rule `{}` sets `earned = \"MachineApplicable\"`, which is only valid for executable `rust-ast` rules",
+            e.id
+        );
+        assert!(
+            e.confidence == RawConfidence::Exact,
+            "rule `{}` sets `earned = \"MachineApplicable\"`, which requires `confidence = \"exact\"`",
+            e.id
+        );
+        assert!(
+            e.behavior.is_none(),
+            "rule `{}` sets `earned = \"MachineApplicable\"`, which requires `behavior = \"none\"`",
+            e.id
+        );
+        assert!(
+            e.verified_by.is_none(),
+            "rule `{}` sets `earned = \"MachineApplicable\"` alongside `verified-by`",
+            e.id
+        );
+    }
+}
+
+fn check_dag<'a>(
+    id: &'a str,
+    graph: &'a BTreeMap<String, Vec<String>>,
+    alias_to_id: &'a BTreeMap<String, String>,
+    visiting: &mut BTreeSet<&'a str>,
+    visited: &mut BTreeSet<&'a str>,
+) {
+    if visited.contains(id) {
+        return;
+    }
+    assert!(
+        visiting.insert(id),
+        "cycle detected in `supersedes` graph involving `{id}`"
+    );
+    if let Some(deps) = graph.get(id) {
+        for dep in deps {
+            let target = alias_to_id
+                .get(dep.as_str())
+                .map(String::as_str)
+                .unwrap_or(dep.as_str());
+            assert!(target != id, "rule `{id}` cannot supersede itself");
+            if graph.contains_key(target) {
+                check_dag(target, graph, alias_to_id, visiting, visited);
+            }
+        }
+    }
+    visiting.remove(id);
+    visited.insert(id);
 }
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+
+    for rel_file in [
+        "reexports.toml",
+        "triage.toml",
+        "manifest-rules.toml",
+        "text-rules.toml",
+    ] {
+        println!(
+            "cargo::rerun-if-changed={}",
+            manifest_dir.join(rel_file).display()
+        );
+    }
 
     let mut inv_files = Vec::new();
     collect_toml_files(&manifest_dir.join("inventory"), &mut inv_files);
@@ -776,19 +1449,35 @@ fn main() {
     let mut build_inv = BuildInvIndex::new();
 
     for p in &inv_files {
-        let fname = p.file_name().unwrap().to_string_lossy();
+        let fname = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_else(|| panic!("invalid inventory filename: {}", p.display()));
         let raw = fs::read_to_string(p).expect("read inventory file");
         if fname.starts_with("edition-") {
             let ef: RawEditionFile = toml::from_str(&raw)
                 .unwrap_or_else(|e| panic!("invalid edition inventory {}: {e}", p.display()));
+            assert_eq!(
+                ef.schema_version,
+                1,
+                "unsupported schema_version {} in {}",
+                ef.schema_version,
+                p.display()
+            );
+            assert!(
+                !ef.source_ref.trim().is_empty(),
+                "empty source_ref in {}",
+                p.display()
+            );
             let rv = parse_ver_pair(&ef.rust_version);
-            let ed_rank = edition_rank(&ef.edition);
             for e in &ef.entries {
-                build_inv.edition_by_id.insert(e.id.clone(), (ed_rank, rv));
+                build_inv
+                    .edition_by_id
+                    .insert(e.id.clone(), (ef.edition, rv));
                 let _ = writeln!(
                     edition_entries_code,
-                    "    PrecomputedEditionEntry {{ edition: {:?}, rust_version: ({}, {}), id: {:?}, category: {:?}, title: {:?}, chapter_path: {:?}, lang_features: {}, summary: {:?}, docs_url: {:?}, triage_hint: {} }},",
-                    ef.edition,
+                    "    PrecomputedEditionEntry {{ edition: {}, rust_version: ({}, {}), id: {:?}, category: {:?}, title: {:?}, chapter_path: {:?}, lang_features: {}, summary: {:?}, docs_url: {:?}, triage_hint: {} }},",
+                    ef.edition.code(),
                     rv.0,
                     rv.1,
                     e.id,
@@ -798,12 +1487,32 @@ fn main() {
                     fmt_str_slice(&e.lang_features),
                     e.summary,
                     e.docs_url,
-                    fmt_opt_str(&e.triage_hint),
+                    fmt_opt_code(e.triage_hint, RawTriageHint::code),
                 );
             }
         } else if fname.starts_with("1.") {
             let rf: RawInvFile = toml::from_str(&raw)
                 .unwrap_or_else(|e| panic!("invalid release inventory {}: {e}", p.display()));
+            assert_eq!(
+                rf.schema_version,
+                1,
+                "unsupported schema_version {} in {}",
+                rf.schema_version,
+                p.display()
+            );
+            assert!(
+                !rf.source_ref.trim().is_empty() && !rf.prev_ref.trim().is_empty(),
+                "empty source_ref or prev_ref in {}",
+                p.display()
+            );
+            assert!(
+                matches!(
+                    rf.releases_md_status,
+                    RawReleasesMdStatus::Complete | RawReleasesMdStatus::Pending
+                ),
+                "unexpected releases_md_status in {}",
+                p.display()
+            );
             let rv = parse_ver_pair(&rf.rust_version);
             if rv > max_ver {
                 max_ver = rv;
@@ -815,14 +1524,14 @@ fn main() {
                 for it in &e.items {
                     let _ = write!(
                         items_buf,
-                        "PrecomputedInventoryItem {{ item_kind: {:?}, family: {}, paths: {}, trait_ref: {}, self_types: {}, where_bounds: {}, previously_in: {}, previous_since: {}, reexport_of: {}, is_prelude: {}, signature: {}, before_signature: {}, after_signature: {}, body: {}, methods: {}, docs_url: {} }}, ",
-                        it.item_kind,
+                        "PrecomputedInventoryItem {{ item_kind: {}, family: {}, paths: {}, trait_ref: {}, self_types: {}, where_bounds: {}, previously_in: {}, previous_since: {}, reexport_of: {}, is_prelude: {}, signature: {}, before_signature: {}, after_signature: {}, body: {}, methods: {}, docs_url: {} }}, ",
+                        it.item_kind.code(),
                         fmt_opt_str(&it.family),
                         fmt_str_slice(&it.paths),
                         fmt_opt_str(&it.trait_ref),
                         fmt_str_slice(&it.self_types),
                         fmt_opt_str(&it.where_bounds),
-                        fmt_opt_str(&it.previously_in),
+                        fmt_opt_code(it.previously_in, RawCrateTier::code),
                         fmt_opt_ver(&it.previous_since),
                         fmt_opt_str(&it.reexport_of),
                         fmt_opt_bool(it.is_prelude),
@@ -837,15 +1546,15 @@ fn main() {
                 items_buf.push(']');
                 let _ = writeln!(
                     release_entries_code,
-                    "    PrecomputedInventoryEntry {{ id: {:?}, kind: {:?}, feature: {}, since: ({}, {}), const_since: {}, available_in: {}, triage_hint: {}, clippy_msrvs: {}, section: {}, summary: {}, pr_url: {}, items: {} }},",
+                    "    PrecomputedInventoryEntry {{ id: {:?}, kind: {}, feature: {}, since: ({}, {}), const_since: {}, available_in: {}, triage_hint: {}, clippy_msrvs: {}, section: {}, summary: {}, pr_url: {}, items: {} }},",
                     e.id,
-                    e.kind,
+                    e.kind.code(),
                     fmt_opt_str(&e.feature),
                     since.0,
                     since.1,
                     fmt_opt_ver(&e.const_since),
-                    fmt_opt_str(&e.available_in),
-                    fmt_opt_str(&e.triage_hint),
+                    fmt_opt_code(e.available_in, RawCrateTier::code),
+                    fmt_opt_code(e.triage_hint, RawTriageHint::code),
                     fmt_str_slice(&e.clippy_msrvs),
                     fmt_opt_str(&e.section),
                     fmt_opt_str(&e.summary),
@@ -858,15 +1567,42 @@ fn main() {
 
     let triage_raw =
         fs::read_to_string(manifest_dir.join("triage.toml")).expect("read catalog/triage.toml");
-    let triage_header_src = triage_raw.split("[[entry]]").next().unwrap_or(&triage_raw);
-    let triage_header: RawTriageHeader =
-        toml::from_str(triage_header_src).expect("invalid covers header in catalog/triage.toml");
-    let cov_min = parse_ver_pair(&triage_header.covers[0]);
-    let cov_max = parse_ver_pair(&triage_header.covers[1]);
+    let triage_file: RawTriageFile =
+        toml::from_str(&triage_raw).expect("invalid catalog/triage.toml");
+    let cov_min = parse_ver_pair(&triage_file.covers[0]);
+    let cov_max = parse_ver_pair(&triage_file.covers[1]);
     assert!(
         cov_min <= cov_max,
         "invalid `covers` range in catalog/triage.toml: {cov_min:?} > {cov_max:?}"
     );
+    for te in &triage_file.entries {
+        assert!(
+            !te.key.trim().is_empty(),
+            "empty `key` in catalog/triage.toml entry"
+        );
+        let _ = parse_ver_pair(&te.since);
+        if te.outcome == RawTriageOutcome::Rule {
+            assert!(
+                !te.rules.is_empty(),
+                "triage entry `{}` has outcome = \"rule\" with empty `rules`",
+                te.key
+            );
+        }
+        if let Some(ref reason) = te.reason {
+            assert!(
+                !reason.trim().is_empty(),
+                "triage entry `{}` has empty `reason`",
+                te.key
+            );
+        }
+        for src in &te.checked_sources {
+            assert!(
+                !src.trim().is_empty(),
+                "triage entry `{}` has empty `checked-sources` item",
+                te.key
+            );
+        }
+    }
     let _ = writeln!(
         code,
         "pub const PRECOMPUTED_TRIAGE_COVERS: ((u32, u32), (u32, u32)) = (({}, {}), ({}, {}));",
@@ -886,9 +1622,9 @@ fn main() {
     code.push_str(&edition_entries_code);
     code.push_str("];\n\n");
 
-    // Precompile declarative rule passports (`catalog/entries/**/*.toml`) covering 100% C1+C3+C4.
     let mut seen_rule_ids: BTreeSet<String> = BTreeSet::new();
     let mut seen_all_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut entry_alias_to_id: BTreeMap<String, String> = BTreeMap::new();
     let mut supersedes_graph: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     code.push_str("pub const PRECOMPUTED_RULE_ENTRIES: &[PrecomputedRuleEntry] = &[\n");
@@ -897,6 +1633,7 @@ fn main() {
         let parsed: RawRuleEntriesFile = toml::from_str(&raw)
             .unwrap_or_else(|e| panic!("invalid rule entries file {}: {e}", p.display()));
         for e in parsed.entries {
+            validate_rule_entry(&e);
             assert!(
                 seen_rule_ids.insert(e.id.clone()),
                 "duplicate rule id `{}`",
@@ -905,6 +1642,7 @@ fn main() {
             if let Some(prev) = seen_all_names.insert(e.id.clone(), e.id.clone()) {
                 panic!("duplicate rule id/alias `{}` (also `{prev}`)", e.id);
             }
+            entry_alias_to_id.insert(e.id.clone(), e.id.clone());
             for al in &e.aliases {
                 if let Some(prev) = seen_all_names.insert(al.clone(), e.id.clone()) {
                     panic!(
@@ -912,6 +1650,7 @@ fn main() {
                         e.id
                     );
                 }
+                entry_alias_to_id.insert(al.clone(), e.id.clone());
             }
             supersedes_graph.insert(e.id.clone(), e.supersedes.clone());
 
@@ -920,28 +1659,28 @@ fn main() {
             let cl_code = fmt_clippy_lints(e.clippy_lint);
             let _ = writeln!(
                 code,
-                "    PrecomputedRuleEntry {{ id: {:?}, aliases: {}, class: {:?}, impact: {:?}, track: {:?}, summary: {:?}, message: {:?}, requires: {}, requires_dependency: {}, crate_tier: {}, const_override: {}, edition: {}, targets: {}, supersedes: {}, semver: {:?}, confidence: {:?}, status: {:?}, default: {:?}, earned: {}, check: {}, verified_by: {}, behavior: {}, keep_when: {}, clippy_lints: {}, before_example: {}, after_example: {}, clippy_candidate_note: {}, derived_since: ({}, {}), derived_const_since: {}, derived_const_allowed: {}, derived_crate_tier: {:?}, derived_edition: {}, derived_introduces_new_syntax: {} }},",
+                "    PrecomputedRuleEntry {{ id: {:?}, aliases: {}, class: {}, impact: {}, track: {}, summary: {:?}, message: {:?}, requires: {}, requires_dependency: {}, crate_tier: {}, const_override: {}, edition: {}, targets: {}, supersedes: {}, semver: {}, confidence: {}, status: {}, default: {}, earned: {}, check: {}, verified_by: {}, behavior: {}, keep_when: {}, clippy_lints: {}, before_example: {}, after_example: {}, clippy_candidate_note: {}, derived_since: ({}, {}), derived_const_since: {}, derived_const_allowed: {}, derived_crate_tier: {}, derived_edition: {}, derived_introduces_new_syntax: {} }},",
                 e.id,
                 fmt_str_slice(&e.aliases),
-                e.class,
-                e.impact,
-                e.track,
+                e.class.code(),
+                e.impact.code(),
+                e.track.code(),
                 e.summary,
                 e.message,
                 fmt_str_slice(&e.requires),
                 fmt_opt_str(&e.requires_dependency),
-                fmt_opt_str(&e.crate_tier),
+                fmt_opt_code(e.crate_tier, RawCrateTier::code),
                 fmt_opt_bool(e.const_override),
-                fmt_opt_str(&e.edition),
-                fmt_str_slice(&e.targets),
+                fmt_opt_code(e.edition, RawEdition::code),
+                fmt_target_slice(&e.targets),
                 fmt_str_slice(&e.supersedes),
-                e.semver,
-                e.confidence,
-                e.status,
-                e.default,
-                fmt_opt_str(&e.earned),
+                e.semver.code(),
+                e.confidence.code(),
+                e.status.code(),
+                e.default.code(),
+                fmt_opt_code(e.earned, RawApplicability::code),
                 fmt_opt_str(&e.check),
-                fmt_opt_str(&e.verified_by),
+                fmt_opt_code(e.verified_by, RawVerifiedBy::code),
                 beh_code,
                 fmt_opt_str(&e.keep_when),
                 cl_code,
@@ -952,53 +1691,48 @@ fn main() {
                 derived.since.1,
                 fmt_opt_ver_pair(derived.const_since),
                 derived.const_allowed,
-                derived.crate_tier.as_str(),
-                fmt_opt_static_str(derived.edition),
+                derived.crate_tier.code(),
+                fmt_opt_code(derived.edition, RawEdition::code),
                 derived.introduces_new_syntax,
             );
         }
     }
     code.push_str("];\n\n");
 
-    // Verify `supersedes` is acyclic at build time.
     let mut visiting: BTreeSet<&str> = BTreeSet::new();
     let mut visited: BTreeSet<&str> = BTreeSet::new();
-    fn check_dag<'a>(
-        id: &'a str,
-        graph: &'a BTreeMap<String, Vec<String>>,
-        visiting: &mut BTreeSet<&'a str>,
-        visited: &mut BTreeSet<&'a str>,
-    ) {
-        if visited.contains(id) {
-            return;
-        }
-        assert!(
-            visiting.insert(id),
-            "cycle detected in `supersedes` graph involving `{id}`"
-        );
-        if let Some(deps) = graph.get(id) {
-            for dep in deps {
-                check_dag(dep.as_str(), graph, visiting, visited);
-            }
-        }
-        visiting.remove(id);
-        visited.insert(id);
-    }
     for id in supersedes_graph.keys() {
-        check_dag(id.as_str(), &supersedes_graph, &mut visiting, &mut visited);
+        check_dag(
+            id.as_str(),
+            &supersedes_graph,
+            &entry_alias_to_id,
+            &mut visiting,
+            &mut visited,
+        );
     }
 
-    // Precompile `catalog/manifest-rules.toml` (zero startup TOML parsing).
     let manifest_rules_raw = fs::read_to_string(manifest_dir.join("manifest-rules.toml"))
         .expect("read catalog/manifest-rules.toml");
     let manifest_rules_file: RawManifestRulesFile =
         toml::from_str(&manifest_rules_raw).expect("invalid catalog/manifest-rules.toml");
     code.push_str("pub const PRECOMPUTED_MANIFEST_RULES: &[PrecomputedManifestRule] = &[\n");
     for r in &manifest_rules_file.rules {
+        validate_kebab_id(&r.id, "manifest rule id");
+        assert!(
+            !r.summary.trim().is_empty(),
+            "manifest rule `{}`: `summary` must not be empty",
+            r.id
+        );
         if let Some(prev) = seen_all_names.insert(r.id.clone(), r.id.clone()) {
             panic!("duplicate manifest rule id `{}` (also `{prev}`)", r.id);
         }
         for al in &r.aliases {
+            validate_kebab_id(al, "manifest rule alias");
+            assert!(
+                al != &r.id,
+                "manifest rule `{}` lists itself in `aliases`",
+                r.id
+            );
             if let Some(prev) = seen_all_names.insert(al.clone(), r.id.clone()) {
                 panic!(
                     "duplicate manifest rule alias `{al}` (claimed by `{prev}` and `{}`)",
@@ -1008,49 +1742,78 @@ fn main() {
         }
         let since = parse_ver_pair(&r.since);
         let beh_code = fmt_behavior(&r.behavior, &r.id);
-        if r.confidence == "exact" {
-            assert_eq!(
-                beh_code, "PrecomputedBehavior::None",
+        if r.confidence == RawConfidence::Exact {
+            assert!(
+                r.behavior.is_none(),
                 "manifest rule `{}` has confidence = \"exact\" with non-none behavior",
+                r.id
+            );
+        } else {
+            let has_check = r
+                .check_message
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            assert!(
+                has_check,
+                "manifest rule `{}` has confidence = \"check\" without non-empty `check-message`",
+                r.id
+            );
+        }
+        for req in &r.requires {
+            assert!(
+                build_inv.by_id.contains_key(req) || build_inv.edition_by_id.contains_key(req),
+                "manifest rule `{}` references unknown inventory key `{req}`",
                 r.id
             );
         }
         let _ = writeln!(
             code,
-            "    PrecomputedManifestRule {{ id: {:?}, aliases: {}, since: ({}, {}), edition: {}, confidence: {:?}, status: {:?}, default: {:?}, earned: {}, behavior: {}, semver: {:?}, detector: {:?}, summary: {:?}, explanation: {}, keep_when: {}, check_message: {}, verified_by: {}, requires: {} }},",
+            "    PrecomputedManifestRule {{ id: {:?}, aliases: {}, since: ({}, {}), edition: {}, confidence: {}, status: {}, default: {}, earned: {}, behavior: {}, semver: {}, detector: {}, summary: {:?}, explanation: {}, keep_when: {}, check_message: {}, verified_by: {}, requires: {} }},",
             r.id,
             fmt_str_slice(&r.aliases),
             since.0,
             since.1,
-            fmt_opt_str(&r.edition),
-            r.confidence,
-            r.status,
-            r.default,
-            fmt_opt_str(&r.earned),
+            fmt_opt_code(r.edition, RawEdition::code),
+            r.confidence.code(),
+            r.status.code(),
+            r.default.code(),
+            fmt_opt_code(r.earned, RawApplicability::code),
             beh_code,
-            r.semver,
-            r.detector,
+            r.semver.code(),
+            r.detector.code(),
             r.summary,
             fmt_opt_str(&r.explanation),
             fmt_opt_str(&r.keep_when),
             fmt_opt_str(&r.check_message),
-            fmt_opt_str(&r.verified_by),
+            fmt_opt_code(r.verified_by, RawVerifiedBy::code),
             fmt_str_slice(&r.requires),
         );
     }
     code.push_str("];\n\n");
 
-    // Precompile `catalog/text-rules.toml` (zero startup TOML parsing).
     let text_rules_raw = fs::read_to_string(manifest_dir.join("text-rules.toml"))
         .expect("read catalog/text-rules.toml");
     let text_rules_file: RawTextRulesFile =
         toml::from_str(&text_rules_raw).expect("invalid catalog/text-rules.toml");
     code.push_str("pub const PRECOMPUTED_TEXT_RULES: &[PrecomputedTextRule] = &[\n");
     for r in &text_rules_file.rules {
+        validate_kebab_id(&r.id, "text rule id");
+        assert!(
+            !r.summary.trim().is_empty(),
+            "text rule `{}`: `summary` must not be empty",
+            r.id
+        );
         if let Some(prev) = seen_all_names.insert(r.id.clone(), r.id.clone()) {
             panic!("duplicate text rule id `{}` (also `{prev}`)", r.id);
         }
         for al in &r.aliases {
+            validate_kebab_id(al, "text rule alias");
+            assert!(
+                al != &r.id,
+                "text rule `{}` lists itself in `aliases`",
+                r.id
+            );
             if let Some(prev) = seen_all_names.insert(al.clone(), r.id.clone()) {
                 panic!(
                     "duplicate text rule alias `{al}` (claimed by `{prev}` and `{}`)",
@@ -1072,24 +1835,43 @@ fn main() {
         );
         let since = parse_ver_pair(&r.since);
         let beh_code = fmt_behavior(&r.behavior, &r.id);
+        if r.confidence == RawConfidence::Check {
+            let has_check = r
+                .check_message
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            assert!(
+                has_check,
+                "text rule `{}` has confidence = \"check\" without non-empty `check-message`",
+                r.id
+            );
+        }
+        for req in &r.requires {
+            assert!(
+                build_inv.by_id.contains_key(req) || build_inv.edition_by_id.contains_key(req),
+                "text rule `{}` references unknown inventory key `{req}`",
+                r.id
+            );
+        }
         let _ = writeln!(
             code,
-            "    PrecomputedTextRule {{ id: {:?}, aliases: {}, requires: {}, since: ({}, {}), edition: {}, confidence: {:?}, status: {:?}, default: {:?}, behavior: {}, summary: {:?}, explanation: {}, keep_when: {}, check_message: {}, verified_by: {}, files: {}, exclude_files: {}, pattern: {:?}, replacement: {} }},",
+            "    PrecomputedTextRule {{ id: {:?}, aliases: {}, requires: {}, since: ({}, {}), edition: {}, confidence: {}, status: {}, default: {}, behavior: {}, summary: {:?}, explanation: {}, keep_when: {}, check_message: {}, verified_by: {}, files: {}, exclude_files: {}, pattern: {:?}, replacement: {} }},",
             r.id,
             fmt_str_slice(&r.aliases),
             fmt_str_slice(&r.requires),
             since.0,
             since.1,
-            fmt_opt_str(&r.edition),
-            r.confidence,
-            r.status,
-            r.default,
+            fmt_opt_code(r.edition, RawEdition::code),
+            r.confidence.code(),
+            r.status.code(),
+            r.default.code(),
             beh_code,
             r.summary,
             fmt_opt_str(&r.explanation),
             fmt_opt_str(&r.keep_when),
             fmt_opt_str(&r.check_message),
-            fmt_opt_str(&r.verified_by),
+            fmt_opt_code(r.verified_by, RawVerifiedBy::code),
             fmt_str_slice(&r.files),
             fmt_str_slice(&r.exclude_files),
             r.pattern,
@@ -1097,6 +1879,23 @@ fn main() {
         );
     }
     code.push_str("];\n\n");
+
+    let reexports_raw = fs::read_to_string(manifest_dir.join("reexports.toml"))
+        .expect("read catalog/reexports.toml");
+    let reexports_file: RawReexportsFile =
+        toml::from_str(&reexports_raw).expect("invalid catalog/reexports.toml");
+    validate_reexports(&reexports_file);
+    let _ = writeln!(
+        code,
+        "pub const PRECOMPUTED_REEXPORTS: PrecomputedReexports = PrecomputedReexports {{ schema_version: {}, exceptions: {}, std_to_core_modules: {}, alloc_to_core_modules: {}, std_to_alloc_modules: {}, prefix_map: {}, ecosystem_reexport: {} }};\n",
+        reexports_file.schema_version,
+        fmt_str_slice(&reexports_file.exceptions),
+        fmt_str_slice(&reexports_file.std_to_core_modules),
+        fmt_str_slice(&reexports_file.alloc_to_core_modules),
+        fmt_str_slice(&reexports_file.std_to_alloc_modules),
+        fmt_path_rewrites(&reexports_file.prefix_map),
+        fmt_path_rewrites(&reexports_file.ecosystem_reexport),
+    );
 
     code.push_str("pub const EMBEDDED_FIXTURES: &[(&str, &str)] = &[\n");
     for p in &fixture_files {
@@ -1116,19 +1915,9 @@ fn main() {
     }
     code.push_str("];\n\n");
 
-    for (const_name, rel_file) in [
-        ("EMBEDDED_REEXPORTS_TOML", "reexports.toml"),
-        ("EMBEDDED_TRIAGE_TOML", "triage.toml"),
-        ("EMBEDDED_MANIFEST_RULES_TOML", "manifest-rules.toml"),
-        ("EMBEDDED_TEXT_RULES_TOML", "text-rules.toml"),
-    ] {
-        let p = manifest_dir.join(rel_file);
-        println!("cargo::rerun-if-changed={}", p.display());
-        let _ = writeln!(
-            code,
-            "pub const {const_name}: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {rel_file:?}));",
-        );
-    }
+    code.push_str(
+        "pub const EMBEDDED_TRIAGE_TOML: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/triage.toml\"));\n",
+    );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(out_dir.join("embedded_catalog.rs"), code)

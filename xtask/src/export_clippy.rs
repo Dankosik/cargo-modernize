@@ -43,8 +43,10 @@ OPTIONS:
     }
 
     let catalog_dir = workspace_root.join("catalog");
-    let inventory = InventoryIndex::from_dir(&catalog_dir.join("inventory"))?;
-    let triage = TriageFile::load_from_path(&catalog_dir.join("triage.toml"))?;
+    let inventory =
+        InventoryIndex::from_dir(&catalog_dir.join("inventory")).map_err(|e| e.to_string())?;
+    let triage =
+        TriageFile::load_from_path(&catalog_dir.join("triage.toml")).map_err(|e| e.to_string())?;
 
     let mut c4_entries: Vec<RuleMeta> =
         load_disk_rule_metas(&catalog_dir.join("entries"), &inventory)?
@@ -62,7 +64,7 @@ OPTIONS:
     let covered_by_clippy: Vec<&RuleMeta> = c4_entries.iter().filter(is_covered).collect();
 
     let needs_types_triage_count = triage
-        .entries
+        .entries()
         .iter()
         .filter(|t| t.outcome == TriageOutcome::NeedsTypes)
         .count();

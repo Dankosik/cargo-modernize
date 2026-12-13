@@ -41,81 +41,113 @@ pub struct CatalogBundle {
     pub(crate) embedded_fixtures: &'static [(&'static str, &'static str)],
 }
 
-static BUILTIN_BUNDLE: OnceLock<Result<CatalogBundle, String>> = OnceLock::new();
+static BUILTIN_BUNDLE: OnceLock<CatalogBundle> = OnceLock::new();
 
 impl CatalogBundle {
+    #[must_use]
+    #[inline]
+    pub const fn covers(&self) -> [RustMinorVersion; 2] {
+        self.covers
+    }
+
+    #[must_use]
     #[inline]
     pub const fn min_covered(&self) -> RustMinorVersion {
         self.covers[0]
     }
 
+    #[must_use]
     #[inline]
     pub const fn max_covered(&self) -> RustMinorVersion {
         self.covers[1]
     }
 
+    #[must_use]
+    #[inline]
+    pub fn entries(&self) -> &[Arc<RuleMeta>] {
+        &self.entries
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn ast_rules(&self) -> &[CompiledRule] {
+        &self.ast_rules
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn manifest_rules(&self) -> &[ManifestRuleSpec] {
+        &self.manifest_rules
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn text_rules(&self) -> &[CompiledTextRule] {
+        &self.text_rules
+    }
+
+    fn build_builtin() -> Result<Self, ModernizeError> {
+        let ((min_maj, min_min), (max_maj, max_min)) = embedded::PRECOMPUTED_TRIAGE_COVERS;
+        let covers = [
+            RustMinorVersion::new(min_maj, min_min),
+            RustMinorVersion::new(max_maj, max_min),
+        ];
+        let manifest_rules: Vec<ManifestRuleSpec> = embedded::PRECOMPUTED_MANIFEST_RULES
+            .iter()
+            .map(ManifestRuleSpec::from_precomputed)
+            .collect();
+
+        let mut text_rules = Vec::with_capacity(embedded::PRECOMPUTED_TEXT_RULES.len());
+        for pt in embedded::PRECOMPUTED_TEXT_RULES {
+            text_rules.push(CompiledTextRule::from_precomputed_lazy(pt).map_err(|e| {
+                ModernizeError::Catalog(format!(
+                    "failed to load embedded text rule `{}`: {e}",
+                    pt.id
+                ))
+            })?);
+        }
+
+        let mut entries = Vec::with_capacity(embedded::PRECOMPUTED_RULE_ENTRIES.len());
+        let mut ast_rules = Vec::with_capacity(embedded::PRECOMPUTED_RULE_ENTRIES.len());
+        for pe in embedded::PRECOMPUTED_RULE_ENTRIES {
+            let meta = Arc::new(RuleMeta::from_precomputed_direct(pe));
+            if meta.track == RuleTrackKind::RustAst {
+                let Some(spec) = find_rule_spec(&meta.id) else {
+                    return Err(ModernizeError::Catalog(format!(
+                        "catalog entry `{}` declares track = \"rust-ast\" but has no matching Rust `RuleSpec`",
+                        meta.id
+                    )));
+                };
+                ast_rules.push(CompiledRule {
+                    meta: Arc::clone(&meta),
+                    spec,
+                });
+            }
+            entries.push(meta);
+        }
+
+        Ok(Self {
+            covers,
+            entries,
+            ast_rules,
+            manifest_rules,
+            text_rules,
+            embedded_fixtures: embedded::EMBEDDED_FIXTURES,
+        })
+    }
+
     /// Loads the built-in embedded catalog once (`&'static`, zero startup TOML parsing and lazy text regex/glob compilation).
     pub fn builtin() -> Result<&'static Self, ModernizeError> {
-        match BUILTIN_BUNDLE.get_or_init(|| {
-            let ((min_maj, min_min), (max_maj, max_min)) = embedded::PRECOMPUTED_TRIAGE_COVERS;
-            let covers = [
-                RustMinorVersion::new(min_maj, min_min),
-                RustMinorVersion::new(max_maj, max_min),
-            ];
-            let mut manifest_rules =
-                Vec::with_capacity(embedded::PRECOMPUTED_MANIFEST_RULES.len());
-            for pm in embedded::PRECOMPUTED_MANIFEST_RULES {
-                manifest_rules.push(
-                    ManifestRuleSpec::from_precomputed(pm)
-                        .map_err(|e| format!("failed to load embedded manifest rule `{}`: {e}", pm.id))?,
-                );
-            }
-            let mut text_rules = Vec::with_capacity(embedded::PRECOMPUTED_TEXT_RULES.len());
-            for pt in embedded::PRECOMPUTED_TEXT_RULES {
-                text_rules.push(
-                    CompiledTextRule::from_precomputed_lazy(pt)
-                        .map_err(|e| format!("failed to load embedded text rule `{}`: {e}", pt.id))?,
-                );
-            }
-
-            let mut entries = Vec::with_capacity(embedded::PRECOMPUTED_RULE_ENTRIES.len());
-            let mut ast_rules = Vec::with_capacity(embedded::PRECOMPUTED_RULE_ENTRIES.len());
-            for pe in embedded::PRECOMPUTED_RULE_ENTRIES {
-                let meta = Arc::new(
-                    RuleMeta::from_precomputed_direct(pe)
-                        .map_err(|e| format!("failed to load embedded rule `{}`: {e}", pe.id))?,
-                );
-                if meta.track == RuleTrackKind::RustAst {
-                    let Some(spec) = find_rule_spec(&meta.id) else {
-                        return Err(format!(
-                            "catalog entry `{}` declares track = \"rust-ast\" but has no matching Rust `RuleSpec`",
-                            meta.id
-                        ));
-                    };
-                    ast_rules.push(CompiledRule {
-                        meta: Arc::clone(&meta),
-                        spec,
-                    });
-                }
-                entries.push(meta);
-            }
-
-            Ok(Self {
-                covers,
-                entries,
-                ast_rules,
-                manifest_rules,
-                text_rules,
-                embedded_fixtures: embedded::EMBEDDED_FIXTURES,
-            })
-        }) {
-            Ok(bundle) => Ok(bundle),
-            Err(msg) => Err(ModernizeError::Catalog(msg.clone())),
+        if let Some(bundle) = BUILTIN_BUNDLE.get() {
+            return Ok(bundle);
         }
+        let bundle = Self::build_builtin()?;
+        Ok(BUILTIN_BUNDLE.get_or_init(|| bundle))
     }
 
     /// Returns a cloned catalog with an extra synthetic panicking CST rule appended, for testing
     /// `catch_unwind` worker panic isolation without weakening production validation.
+    #[must_use]
     pub fn clone_with_test_panic_rule(&self) -> Self {
         use crate::inventory::CrateTier;
         use crate::rule::{
@@ -146,7 +178,7 @@ impl CatalogBundle {
             earned: None,
             check_message: None,
             verified_by: None,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             keep_when: None,
             clippy_lints: Vec::new(),
             introduces_new_syntax: false,
@@ -163,12 +195,14 @@ impl CatalogBundle {
     }
 
     /// Returns `true` when `query` matches a canonical rule ID or legacy alias in this catalog.
+    #[must_use]
     pub fn has_rule(&self, query: &str) -> bool {
         self.find_rule(query).is_some()
     }
 
     /// Resolves `query` by canonical rule ID or legacy alias across AST, guideline-only (`C4`),
     /// `Cargo.toml` manifest, and text rule tracks.
+    #[must_use]
     pub(crate) fn find_rule<'a>(&'a self, query: &str) -> Option<ResolvedCatalogRule<'a>> {
         for r in &self.ast_rules {
             if let Some(matched_via_alias) = match_id_or_alias(query, &r.meta.id, &r.meta.aliases) {
@@ -215,6 +249,7 @@ impl CatalogBundle {
 
 /// Matches `query` against canonical `id` or `aliases`, returning `Some(None)` on canonical hit
 /// and `Some(Some(matched_alias))` on alias hit.
+#[must_use]
 pub(crate) fn match_id_or_alias<'a, S: AsRef<str>>(
     query: &str,
     id: &str,
@@ -238,6 +273,7 @@ mod tests {
     use crate::rule::validate_rule_metas;
     use crate::text_rules::TextRulesFile;
     use rustc_hash::FxHashSet;
+    use std::path::PathBuf;
 
     fn validate_cross_track_rule_ids(
         entries: &[Arc<RuleMeta>],
@@ -287,17 +323,18 @@ mod tests {
     }
 
     #[test]
-    fn builtin_catalog_passes_full_validation_and_matches_embedded_tomls() {
+    fn builtin_catalog_passes_full_validation_and_matches_disk_tomls() {
         let cat = CatalogBundle::builtin().expect("builtin catalog");
-        let owned_metas: Vec<RuleMeta> = cat.entries.iter().map(|m| (**m).clone()).collect();
+        let owned_metas: Vec<RuleMeta> = cat.entries().iter().map(|m| (**m).clone()).collect();
         validate_rule_metas(&owned_metas).expect("valid rule metas");
-        validate_cross_track_rule_ids(&cat.entries, &cat.manifest_rules, &cat.text_rules)
+        validate_cross_track_rule_ids(cat.entries(), cat.manifest_rules(), cat.text_rules())
             .expect("unique cross-track IDs");
 
-        let mf = ManifestRulesFile::parse_toml(embedded::EMBEDDED_MANIFEST_RULES_TOML)
+        let catalog_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
+        let mf = ManifestRulesFile::load_from_path(&catalog_dir.join("manifest-rules.toml"))
             .expect("parse manifest-rules.toml");
-        assert_eq!(cat.manifest_rules.len(), mf.rules.len());
-        for (a, b) in cat.manifest_rules.iter().zip(&mf.rules) {
+        assert_eq!(cat.manifest_rules().len(), mf.rules.len());
+        for (a, b) in cat.manifest_rules().iter().zip(&mf.rules) {
             assert_eq!(a.id, b.id);
             assert_eq!(a.since, b.since);
             assert_eq!(a.edition, b.edition);
@@ -305,10 +342,10 @@ mod tests {
             assert_eq!(a.summary, b.summary);
         }
 
-        let tf = TextRulesFile::parse_toml(embedded::EMBEDDED_TEXT_RULES_TOML)
+        let tf = TextRulesFile::load_from_path(&catalog_dir.join("text-rules.toml"))
             .expect("parse text-rules.toml");
-        assert_eq!(cat.text_rules.len(), tf.rules.len());
-        for (a, b) in cat.text_rules.iter().zip(&tf.rules) {
+        assert_eq!(cat.text_rules().len(), tf.rules.len());
+        for (a, b) in cat.text_rules().iter().zip(&tf.rules) {
             assert_eq!(a.spec.id, b.id);
             assert_eq!(a.spec.since, b.since);
             assert_eq!(a.spec.pattern, b.pattern);

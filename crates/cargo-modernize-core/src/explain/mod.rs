@@ -17,7 +17,7 @@ use crate::text_rules::TextRuleSpec;
 use cargo_modernize_catalog::{
     EMBEDDED_FIXTURES, PRECOMPUTED_EDITION_ENTRIES, PRECOMPUTED_MANIFEST_RULES,
     PRECOMPUTED_RELEASE_ENTRIES, PRECOMPUTED_RULE_ENTRIES, PRECOMPUTED_TEXT_RULES,
-    PrecomputedInventoryEntry,
+    PrecomputedEntryKind, PrecomputedInventoryEntry,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -93,12 +93,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pe.id);
             }
-            let meta = RuleMeta::from_precomputed_direct(pe).map_err(|e| {
-                crate::error::ModernizeError::Catalog(format!(
-                    "failed to load embedded rule `{}`: {e}",
-                    pe.id
-                ))
-            })?;
+            let meta = RuleMeta::from_precomputed_direct(pe);
             render_rule_meta_explain(&mut out, EMBEDDED_FIXTURES, &meta);
             return Ok(out);
         }
@@ -109,12 +104,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pm.id);
             }
-            let spec = ManifestRuleSpec::from_precomputed(pm).map_err(|e| {
-                crate::error::ModernizeError::Catalog(format!(
-                    "failed to load embedded manifest rule `{}`: {e}",
-                    pm.id
-                ))
-            })?;
+            let spec = ManifestRuleSpec::from_precomputed(pm);
             render_manifest_rule_explain(&mut out, EMBEDDED_FIXTURES, &spec);
             return Ok(out);
         }
@@ -125,12 +115,7 @@ fn explain_builtin_rule(query: &str) -> Result<String, crate::error::ModernizeEr
             if let Some(al) = alias {
                 let _ = writeln!(out, "note: `{al}` is an alias for `{}`\n", pt.id);
             }
-            let spec = TextRuleSpec::from_precomputed(pt).map_err(|e| {
-                crate::error::ModernizeError::Catalog(format!(
-                    "failed to load embedded text rule `{}`: {e}",
-                    pt.id
-                ))
-            })?;
+            let spec = TextRuleSpec::from_precomputed(pt);
             render_text_rule_explain(&mut out, EMBEDDED_FIXTURES, &spec);
             return Ok(out);
         }
@@ -524,14 +509,11 @@ fn strip_inline_fixture_marker(line: &str) -> &str {
 fn render_behavior_section(out: &mut String, behavior: &BehaviorSpec) {
     let _ = writeln!(out, "\nBehavioral differences:");
     match behavior {
-        BehaviorSpec::Keyword(s) if s.trim() == "none" => {
+        BehaviorSpec::None => {
             let _ = writeln!(
                 out,
                 "  none (identical across evaluation, drop-order, panic-overflow, evaluation-count, type-inference, and const-eval)"
             );
-        }
-        BehaviorSpec::Keyword(other) => {
-            let _ = writeln!(out, "  {other}");
         }
         BehaviorSpec::Classes(c) => {
             let _ = writeln!(out, "  evaluation:       {}", c.evaluation);
@@ -626,7 +608,7 @@ fn render_single_precomputed_entry(out: &mut String, entry: &PrecomputedInventor
         if !item.paths.is_empty() {
             let _ = writeln!(out, "    api:       {}", item.paths.join(", "));
         }
-        if entry.kind == "bound_relaxation" {
+        if entry.kind == PrecomputedEntryKind::BoundRelaxation {
             if let Some(bsig) = item.before_signature {
                 let _ = writeln!(out, "    before:    {bsig}");
             }

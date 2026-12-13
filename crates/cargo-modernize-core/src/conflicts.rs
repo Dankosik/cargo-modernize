@@ -368,7 +368,7 @@ mod tests {
             verified_by: None,
             check_condition: None,
             keep_when: None,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             clippy_lints: vec![],
             suggested_replacement: Some(format!("repl_{id}")),
             preserved_hole_ranges: vec![],

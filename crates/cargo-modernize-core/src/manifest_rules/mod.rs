@@ -40,16 +40,27 @@ pub(crate) enum ManifestDetector {
     DeprecatedUnderscoreKeys,
 }
 
-impl ManifestDetector {
-    pub(crate) fn parse_str(s: &str) -> Result<Self, String> {
-        match s {
-            "redundant_resolver_v2" => Ok(Self::RedundantResolverV2),
-            "redundant_resolver_v3" => Ok(Self::RedundantResolverV3),
-            "workspace_dependency_inheritance" => Ok(Self::WorkspaceDependencyInheritance),
-            "workspace_package_inheritance" => Ok(Self::WorkspacePackageInheritance),
-            "crate_lints_table" => Ok(Self::CrateLintsTable),
-            "deprecated_underscore_keys" => Ok(Self::DeprecatedUnderscoreKeys),
-            other => Err(format!("unknown manifest detector `{other}`")),
+impl From<cargo_modernize_catalog::PrecomputedManifestDetector> for ManifestDetector {
+    fn from(value: cargo_modernize_catalog::PrecomputedManifestDetector) -> Self {
+        match value {
+            cargo_modernize_catalog::PrecomputedManifestDetector::RedundantResolverV2 => {
+                Self::RedundantResolverV2
+            }
+            cargo_modernize_catalog::PrecomputedManifestDetector::RedundantResolverV3 => {
+                Self::RedundantResolverV3
+            }
+            cargo_modernize_catalog::PrecomputedManifestDetector::WorkspaceDependencyInheritance => {
+                Self::WorkspaceDependencyInheritance
+            }
+            cargo_modernize_catalog::PrecomputedManifestDetector::WorkspacePackageInheritance => {
+                Self::WorkspacePackageInheritance
+            }
+            cargo_modernize_catalog::PrecomputedManifestDetector::CrateLintsTable => {
+                Self::CrateLintsTable
+            }
+            cargo_modernize_catalog::PrecomputedManifestDetector::DeprecatedUnderscoreKeys => {
+                Self::DeprecatedUnderscoreKeys
+            }
         }
     }
 }
@@ -88,28 +99,27 @@ pub struct ManifestRuleSpec {
 }
 
 impl ManifestRuleSpec {
-    pub(crate) fn from_precomputed(
-        pm: &cargo_modernize_catalog::PrecomputedManifestRule,
-    ) -> Result<Self, String> {
-        Ok(Self {
+    #[must_use]
+    pub(crate) fn from_precomputed(pm: &cargo_modernize_catalog::PrecomputedManifestRule) -> Self {
+        Self {
             id: pm.id.to_string(),
             aliases: pm.aliases.iter().map(|s| (*s).to_string()).collect(),
             since: RustMinorVersion::new(pm.since.0, pm.since.1),
-            edition: pm.edition.map(str::parse).transpose()?,
-            confidence: pm.confidence.parse()?,
-            status: pm.status.parse()?,
-            default: pm.default.parse()?,
-            earned: pm.earned.map(str::parse).transpose()?,
+            edition: pm.edition.map(RustEdition::from),
+            confidence: pm.confidence.into(),
+            status: pm.status.into(),
+            default: pm.default.into(),
+            earned: pm.earned.map(Applicability::from),
             behavior: BehaviorSpec::from_precomputed(pm.behavior),
-            semver: pm.semver.parse()?,
-            detector: ManifestDetector::parse_str(pm.detector)?,
+            semver: pm.semver.into(),
+            detector: pm.detector.into(),
             summary: pm.summary.to_string(),
             explanation: pm.explanation.map(str::to_string),
             keep_when: pm.keep_when.map(str::to_string),
             check_message: pm.check_message.map(str::to_string),
-            verified_by: pm.verified_by.map(str::parse).transpose()?,
+            verified_by: pm.verified_by.map(VerifiedBy::from),
             requires: pm.requires.iter().map(|s| (*s).to_string()).collect(),
-        })
+        }
     }
 }
 

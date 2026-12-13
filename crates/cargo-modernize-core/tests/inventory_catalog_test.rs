@@ -1,6 +1,6 @@
 use cargo_modernize_core::{
     CrateTier, EditionInventoryFile, EntryKind, InventoryFile, ItemKind, ReleasesMdStatus,
-    RustMinorVersion, TriageHint,
+    RustEdition, RustMinorVersion, TriageHint,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -207,8 +207,8 @@ fn edition_inventory_files_deserialize() {
         toml::from_str(&fs::read_to_string(dir.join("edition-2021.toml")).unwrap()).unwrap();
     let ed24: EditionInventoryFile =
         toml::from_str(&fs::read_to_string(dir.join("edition-2024.toml")).unwrap()).unwrap();
-    assert_eq!(ed21.edition, "2021");
+    assert_eq!(ed21.edition, RustEdition::Edition2021);
     assert!(!ed21.entries.is_empty());
-    assert_eq!(ed24.edition, "2024");
+    assert_eq!(ed24.edition, RustEdition::Edition2024);
     assert!(!ed24.entries.is_empty());
 }

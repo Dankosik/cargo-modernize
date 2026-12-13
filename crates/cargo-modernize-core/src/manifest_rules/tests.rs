@@ -1,5 +1,14 @@
 use super::*;
 
+fn builtin_manifest_rules_file() -> ManifestRulesFile {
+    ManifestRulesFile {
+        rules: cargo_modernize_catalog::PRECOMPUTED_MANIFEST_RULES
+            .iter()
+            .map(ManifestRuleSpec::from_precomputed)
+            .collect(),
+    }
+}
+
 fn resolver_rule() -> ManifestRuleSpec {
     ManifestRuleSpec {
         id: "cargo-redundant-resolver-v2".to_string(),
@@ -10,7 +19,7 @@ fn resolver_rule() -> ManifestRuleSpec {
         status: RuleStatus::Stable,
         default: RuleDefault::On,
         earned: None,
-        behavior: BehaviorSpec::Keyword("none".to_string()),
+        behavior: BehaviorSpec::None,
         semver: SemverImpact::None,
         detector: ManifestDetector::RedundantResolverV2,
         summary: "`resolver = \"2\"` is the default in Edition 2021 packages.".to_string(),
@@ -111,7 +120,7 @@ fn supports_199_default_features_false_override_member_guard_and_underscore_keys
         status: RuleStatus::Stable,
         default: RuleDefault::On,
         earned: Some(Applicability::MachineApplicable),
-        behavior: BehaviorSpec::Keyword("none".to_string()),
+        behavior: BehaviorSpec::None,
         semver: SemverImpact::None,
         detector: ManifestDetector::WorkspaceDependencyInheritance,
         summary: "Inherit from workspace.dependencies.".to_string(),
@@ -130,7 +139,7 @@ fn supports_199_default_features_false_override_member_guard_and_underscore_keys
         status: RuleStatus::Stable,
         default: RuleDefault::On,
         earned: Some(Applicability::MachineApplicable),
-        behavior: BehaviorSpec::Keyword("none".to_string()),
+        behavior: BehaviorSpec::None,
         semver: SemverImpact::None,
         detector: ManifestDetector::DeprecatedUnderscoreKeys,
         summary: "Replace deprecated underscore Cargo keys.".to_string(),
@@ -213,8 +222,7 @@ serde = { version = "1.0", default_features = false }
 
 #[test]
 fn workspace_pkg_inherit_skips_deprecated_authors_and_lints_table_shows_provenance() {
-    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
-        .expect("embedded manifest rules");
+    let mf = builtin_manifest_rules_file();
     let pkg_rule = mf
         .rules
         .iter()
@@ -287,8 +295,7 @@ license = "MIT"
 
 #[test]
 fn workspace_dep_inherit_skips_custom_source_and_pkg_inherit_checks_resolved_paths() {
-    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
-        .expect("embedded manifest rules");
+    let mf = builtin_manifest_rules_file();
     let dep_rule = mf
         .rules
         .iter()
@@ -370,8 +377,7 @@ license-file = "../../LICENSE"
 #[test]
 fn workspace_dep_inherit_preserves_implicit_default_features_and_rejects_escaped_readme_none_eq_none()
  {
-    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
-        .expect("embedded manifest rules");
+    let mf = builtin_manifest_rules_file();
     let dep_rule = mf
         .rules
         .iter()
@@ -448,8 +454,7 @@ serde = { version = "1.0", features = ["derive"] }
 
 #[test]
 fn dotted_resolver_deletes_full_line_and_split_underscore_sections_stay_diagnostic_only() {
-    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
-        .expect("embedded manifest rules");
+    let mf = builtin_manifest_rules_file();
     let res_rule = mf
         .rules
         .iter()
@@ -536,8 +541,7 @@ version = "1"
 
 #[test]
 fn v035_manifest_audit_registry_index_readme_false_and_dotted_workspace_scope() {
-    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
-        .expect("embedded manifest rules");
+    let mf = builtin_manifest_rules_file();
     let dep_rule = mf
         .rules
         .iter()
@@ -624,8 +628,7 @@ bar = { version = "1.0", registry-index = "https://example.invalid/index" }
 
 #[test]
 fn crate_lints_structural_sketch_is_order_independent_and_load_is_bounded() {
-    let mf = ManifestRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_MANIFEST_RULES_TOML)
-        .expect("parse embedded manifest rules");
+    let mf = builtin_manifest_rules_file();
     let lints_rule = mf
         .rules
         .iter()

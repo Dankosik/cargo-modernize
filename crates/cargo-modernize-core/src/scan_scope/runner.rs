@@ -6,7 +6,7 @@ use super::{
     RuleTrack, WORKER_STACK_BYTES, WorkspaceFinding, WorkspaceScanStats,
     run_with_silent_catch_unwind,
 };
-use crate::config::EffectiveConfig;
+use crate::config::{EffectiveConfig, RuleEnablement};
 use crate::context::{SemverPosition, TargetKind};
 use crate::engine::{FileScanStats, FindingOrigin, ScanFileOptions, scan_file_dual};
 use crate::filters::{
@@ -290,33 +290,31 @@ pub(super) fn run_parallel_rust_scans(
                 let mut active_ast = Vec::with_capacity(all_ast_rules.len());
                 let mut off_ast = Vec::new();
                 for r in all_ast_rules {
-                    let (enabled, only_off_by_default) = config.is_rule_enabled(
+                    match config.is_rule_enabled(
                         &r.meta.id,
                         &r.meta.aliases,
                         r.meta.status,
                         r.meta.default,
                         Some(&planned.pkg_dir),
-                    );
-                    if enabled {
-                        active_ast.push(r);
-                    } else if only_off_by_default {
-                        off_ast.push(r);
+                    ) {
+                        RuleEnablement::Enabled => active_ast.push(r),
+                        RuleEnablement::SkippedDefaultOff => off_ast.push(r),
+                        RuleEnablement::Disabled => {}
                     }
                 }
                 let mut rs_text_active = Vec::with_capacity(rs_text_candidates.len());
                 let mut rs_text_off = Vec::new();
                 for &tr in &rs_text_candidates {
-                    let (enabled, only_off) = config.is_rule_enabled(
+                    match config.is_rule_enabled(
                         &tr.spec.id,
                         &tr.spec.aliases,
                         tr.spec.status,
                         tr.spec.default,
                         Some(&planned.pkg_dir),
-                    );
-                    if enabled {
-                        rs_text_active.push(tr);
-                    } else if only_off {
-                        rs_text_off.push(tr);
+                    ) {
+                        RuleEnablement::Enabled => rs_text_active.push(tr),
+                        RuleEnablement::SkippedDefaultOff => rs_text_off.push(tr),
+                        RuleEnablement::Disabled => {}
                     }
                 }
                 PkgRulePartition {
@@ -809,18 +807,18 @@ fn execute_manifest_scan_inner(
     let mut off_rules: Vec<&ManifestRuleSpec> = Vec::new();
     let mut scanned_rules = Vec::new();
     for r in all_manifest_rules {
-        let (en, only_off) =
-            config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&task.pkg_dir));
-        if en {
-            if task.effective_msrv >= r.since
-                && r.edition
-                    .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
-            {
-                scanned_rules.push(r.id.clone());
+        match config.is_rule_enabled(&r.id, &r.aliases, r.status, r.default, Some(&task.pkg_dir)) {
+            RuleEnablement::Enabled => {
+                if task.effective_msrv >= r.since
+                    && r.edition
+                        .is_none_or(|min_ed| task.effective_edition.is_none_or(|ed| ed >= min_ed))
+                {
+                    scanned_rules.push(r.id.clone());
+                }
+                active.push(r);
             }
-            active.push(r);
-        } else if only_off {
-            off_rules.push(r);
+            RuleEnablement::SkippedDefaultOff => off_rules.push(r),
+            RuleEnablement::Disabled => {}
         }
     }
 
@@ -1027,17 +1025,16 @@ fn execute_single_text_file_inner(
     let mut active_rules = Vec::with_capacity(matching_rules.len());
     let mut off_rules = Vec::new();
     for &r in matching_rules {
-        let (en, only_off) = config.is_rule_enabled(
+        match config.is_rule_enabled(
             &r.spec.id,
             &r.spec.aliases,
             r.spec.status,
             r.spec.default,
             task.pkg_dir.as_deref(),
-        );
-        if en {
-            active_rules.push(r);
-        } else if only_off {
-            off_rules.push(r);
+        ) {
+            RuleEnablement::Enabled => active_rules.push(r),
+            RuleEnablement::SkippedDefaultOff => off_rules.push(r),
+            RuleEnablement::Disabled => {}
         }
     }
 

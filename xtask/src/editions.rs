@@ -1,6 +1,6 @@
 use crate::normalize::collapse_ws_outside_strings;
 use cargo_modernize_core::{
-    EditionChangeEntry, EditionInventoryFile, RustMinorVersion, TriageHint,
+    EditionChangeEntry, EditionInventoryFile, RustEdition, RustMinorVersion, TriageHint,
 };
 use std::fs;
 use std::path::Path;
@@ -112,9 +112,10 @@ pub(crate) fn extract_edition_inventory(
         ));
     }
 
+    let parsed_edition: RustEdition = edition.parse()?;
     Ok(EditionInventoryFile {
         schema_version: 1,
-        edition: edition.to_string(),
+        edition: parsed_edition,
         rust_version,
         source_ref: source_ref.to_string(),
         entries,

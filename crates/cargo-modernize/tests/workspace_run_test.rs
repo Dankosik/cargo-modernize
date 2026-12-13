@@ -897,7 +897,7 @@ rust-version = "1.88"
             confidence: Confidence::Check,
             status: RuleStatus::Stable,
             default: RuleDefault::On,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             summary: "Replace `--old-cli-flag` with `--new-cli-flag`.".to_string(),
             explanation: None,
             keep_when: None,

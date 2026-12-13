@@ -54,29 +54,28 @@ pub struct TextRuleSpec {
 }
 
 impl TextRuleSpec {
-    pub(crate) fn from_precomputed(
-        pt: &cargo_modernize_catalog::PrecomputedTextRule,
-    ) -> Result<Self, String> {
-        Ok(Self {
+    #[must_use]
+    pub(crate) fn from_precomputed(pt: &cargo_modernize_catalog::PrecomputedTextRule) -> Self {
+        Self {
             id: pt.id.to_string(),
             aliases: pt.aliases.iter().map(|s| (*s).to_string()).collect(),
             requires: pt.requires.iter().map(|s| (*s).to_string()).collect(),
             since: RustMinorVersion::new(pt.since.0, pt.since.1),
-            edition: pt.edition.map(str::parse).transpose()?,
-            confidence: pt.confidence.parse()?,
-            status: pt.status.parse()?,
-            default: pt.default.parse()?,
+            edition: pt.edition.map(RustEdition::from),
+            confidence: pt.confidence.into(),
+            status: pt.status.into(),
+            default: pt.default.into(),
             behavior: BehaviorSpec::from_precomputed(pt.behavior),
             summary: pt.summary.to_string(),
             explanation: pt.explanation.map(str::to_string),
             keep_when: pt.keep_when.map(str::to_string),
             check_message: pt.check_message.map(str::to_string),
-            verified_by: pt.verified_by.map(str::parse).transpose()?,
+            verified_by: pt.verified_by.map(VerifiedBy::from),
             files: pt.files.iter().map(|s| (*s).to_string()).collect(),
             exclude_files: pt.exclude_files.iter().map(|s| (*s).to_string()).collect(),
             pattern: pt.pattern.to_string(),
             replacement: pt.replacement.map(str::to_string),
-        })
+        }
     }
 }
 
@@ -422,7 +421,7 @@ impl CompiledTextRule {
     pub(crate) fn from_precomputed_lazy(
         pt: &cargo_modernize_catalog::PrecomputedTextRule,
     ) -> Result<Self, String> {
-        let spec = TextRuleSpec::from_precomputed(pt)?;
+        let spec = TextRuleSpec::from_precomputed(pt);
         validate_text_rule_spec(&spec)?;
         Ok(Self::from_spec_parts(
             spec,
@@ -807,8 +806,12 @@ mod tests {
 
     #[test]
     fn cargo_build_warnings_ignores_comments_and_other_vars_and_matches_deny() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("parse embedded text-rules.toml");
+        let tf = TextRulesFile {
+            rules: cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+                .iter()
+                .map(TextRuleSpec::from_precomputed)
+                .collect(),
+        };
         let compiled = tf.compile_all().expect("compile text rules");
         let refs: Vec<&CompiledTextRule> = compiled
             .iter()
@@ -862,8 +865,9 @@ RUSTFLAGS += \"-D warnings\"
 
     #[test]
     fn precomputed_builtin_text_rules_compile_globs_and_regex_cleanly() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("parse embedded text-rules.toml");
+        let disk_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/text-rules.toml");
+        let tf = TextRulesFile::load_from_path(&disk_path).expect("parse disk text-rules.toml");
         assert_eq!(
             cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES.len(),
             tf.rules.len()
@@ -900,8 +904,12 @@ RUSTFLAGS += \"-D warnings\"
 
     #[test]
     fn fast_path_matcher_and_literal_prefilter_match_globset_and_regex_semantics() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("parse embedded text-rules.toml");
+        let tf = TextRulesFile {
+            rules: cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+                .iter()
+                .map(TextRuleSpec::from_precomputed)
+                .collect(),
+        };
         let samples = [
             "src/lib.rs",
             "Makefile",
@@ -974,8 +982,12 @@ RUSTFLAGS += \"-D warnings\"
 
     #[test]
     fn libtest_no_capture_skips_changelogs_and_cooccurring_replacement_lines() {
-        let tf = TextRulesFile::parse_toml(cargo_modernize_catalog::EMBEDDED_TEXT_RULES_TOML)
-            .expect("load embedded text rules");
+        let tf = TextRulesFile {
+            rules: cargo_modernize_catalog::PRECOMPUTED_TEXT_RULES
+                .iter()
+                .map(TextRuleSpec::from_precomputed)
+                .collect(),
+        };
         let raw = tf
             .rules
             .iter()
@@ -1022,7 +1034,7 @@ RUSTFLAGS += \"-D warnings\"
             confidence: Confidence::Check,
             status: RuleStatus::Stable,
             default: RuleDefault::On,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             summary: "summary".to_string(),
             explanation: None,
             keep_when: None,
@@ -1106,7 +1118,7 @@ RUSTFLAGS += \"-D warnings\"
             confidence: Confidence::Exact,
             status: RuleStatus::Stable,
             default: RuleDefault::On,
-            behavior: BehaviorSpec::Keyword("none".to_string()),
+            behavior: BehaviorSpec::None,
             summary: "multibyte tail".to_string(),
             explanation: None,
             keep_when: None,
