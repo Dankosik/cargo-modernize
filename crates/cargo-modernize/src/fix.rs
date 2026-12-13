@@ -1257,9 +1257,10 @@ mod tests {
         .expect("aliased findings must deduplicate and apply cleanly");
 
         let summary = String::from_utf8(out).expect("utf8");
-        assert!(
-            summary.contains("applied 1 fix across 1 file (1 rule)"),
-            "expected exactly 1 deduplicated fix, got: {summary}"
+        assert_eq!(
+            summary.trim(),
+            "applied 1 fix across 1 file (1 rule)",
+            "aliased findings must deduplicate in Pass 1 without deferred follow-up passes"
         );
         assert!(
             fs::symlink_metadata(&alias_path)

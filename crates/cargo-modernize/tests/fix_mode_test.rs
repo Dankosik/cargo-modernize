@@ -427,17 +427,24 @@ rust-version = "1.98"
     write_file_all(&makefile, "test:\n\tcargo test -- --nocapture\n");
     symlink(&makefile, &makefile_alias).expect("symlink justfile -> Makefile");
 
+    let dry = run_modernize(ws_dir, &["--fix", "--dry-run", "--allow-maybe-incorrect"]);
+    assert_eq!(dry.code, 0, "stderr: {}", dry.stderr);
+    assert_eq!(
+        dry.stdout,
+        "dry-run: would apply 2 fixes across 2 files (2 rules)\n  Makefile: 1 fix\n  src/real.rs: 1 fix\n",
+        "dry-run must deduplicate symlink aliases in Pass 1 with zero deferred edits"
+    );
+
     let res = run_modernize(ws_dir, &["--fix", "--allow-maybe-incorrect", "--verify"]);
     assert_eq!(
         res.code, 0,
         "in-workspace symlink aliases must fix cleanly; stdout: {}\nstderr: {}",
         res.stdout, res.stderr
     );
-    assert!(
-        res.stdout.contains("applied 2 fixes across 2 files")
-            && res.stdout.contains("verified: cargo check passed"),
-        "expected exactly 1 Rust fix + 1 text fix across 2 canonical files:\n{}",
-        res.stdout
+    assert_eq!(
+        res.stdout.trim(),
+        "applied 2 fixes across 2 files (2 rules); verified: cargo check passed",
+        "symlink aliases must apply in a single pass with zero deferred edits"
     );
     assert!(
         fs::symlink_metadata(&alias_rs)
