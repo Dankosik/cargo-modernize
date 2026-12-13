@@ -3,8 +3,7 @@
 
 use super::FindingOrigin;
 use crate::context::{
-    EnvTier, FileContext, NodeEffectiveContext, SemverPosition, TargetKind,
-    apply_lint_attr_to_allowed_clippy, check_in_const, compact_attr_tokens,
+    EnvTier, FileContext, NodeEffectiveContext, SemverPosition, TargetKind, check_in_const,
     compute_node_effective_context, compute_node_effective_context_with_extras,
     detect_crate_root_env_tier,
 };
@@ -31,7 +30,7 @@ pub(crate) enum CoordMapper<'a> {
         bom: Utf8BomText<'a>,
         doc_block: &'a ExtractedDocBlock,
         extra_tree_offset: usize,
-        frag_host_in_doc: Option<SyntaxNode>,
+        frag_host_in_doc: Option<&'a SyntaxNode>,
         intermediate_hosts: &'a [SyntaxNode],
         inherited_in_const: Option<bool>,
     },
@@ -102,6 +101,21 @@ impl CoordMapper<'_> {
             return None;
         }
         Some((disk_range, origin))
+    }
+
+    /// Maps `tree_range` into the coordinate space of its owning scope syntax tree
+    /// (`parsed.root` for `Main`/`Fragment`, `doc_block.root` for `Doc`).
+    pub(crate) fn scope_tree_range(&self, tree_range: TextRange) -> Option<TextRange> {
+        let offset = match self {
+            Self::Main { .. } => return Some(tree_range),
+            Self::Fragment { body_offset, .. } => *body_offset,
+            Self::Doc {
+                extra_tree_offset, ..
+            } => *extra_tree_offset,
+        };
+        let start = u32::try_from(offset.checked_add(usize::from(tree_range.start()))?).ok()?;
+        let end = u32::try_from(offset.checked_add(usize::from(tree_range.end()))?).ok()?;
+        Some(TextRange::new(start.into(), end.into()))
     }
 
     pub(crate) fn doc_continuation_prefix(&self, tree_range: TextRange) -> Option<&str> {
@@ -356,9 +370,6 @@ impl CoordMapper<'_> {
                 if *allowlisted_pure_macro {
                     return check_in_const(host_main_node);
                 }
-                // Even for custom macros, if the outer call site is inside a `const` context and
-                // the fragment did not enter a runtime `fn`/closure, preserve `Some(true)` so
-                // non-const rules never fire inside `const fn`.
                 check_in_const(host_main_node).filter(|&ic| ic)
             }
             Self::Fragment {
@@ -372,36 +383,10 @@ impl CoordMapper<'_> {
                 frag_host_in_doc,
                 inherited_in_const,
                 ..
-            } => check_in_const(node).or(*inherited_in_const).or_else(|| {
-                frag_host_in_doc
-                    .as_ref()
-                    .and_then(check_in_const)
-                    .filter(|&ic| ic)
-            }),
+            } => check_in_const(node)
+                .or(*inherited_in_const)
+                .or_else(|| frag_host_in_doc.and_then(check_in_const).filter(|&ic| ic)),
         }
-    }
-
-    pub(super) fn compute_allowed_clippy_lints(
-        &self,
-        node_in_tree: &SyntaxNode,
-        file_ctx: &FileContext,
-    ) -> BTreeSet<String> {
-        let mut allowed = (*file_ctx.crate_allowed_clippy_lints).clone();
-        apply_ancestor_clippy_attrs(self.main_node_for(node_in_tree), &mut allowed);
-        if let Self::Doc {
-            frag_host_in_doc: Some(host),
-            ..
-        } = self
-        {
-            apply_ancestor_clippy_attrs(host, &mut allowed);
-        }
-        for ih in self.intermediate_hosts() {
-            apply_ancestor_clippy_attrs(ih, &mut allowed);
-        }
-        if !matches!(self, Self::Main { .. }) {
-            apply_ancestor_clippy_attrs(node_in_tree, &mut allowed);
-        }
-        allowed
     }
 
     pub(super) fn compute_enclosing_anchor_lines(
@@ -433,15 +418,6 @@ impl CoordMapper<'_> {
             }
         }
         lines.into_iter().collect()
-    }
-}
-
-fn apply_ancestor_clippy_attrs(node: &SyntaxNode, allowed: &mut BTreeSet<String>) {
-    let ancs: Vec<SyntaxNode> = node.ancestors().collect();
-    for anc in ancs.into_iter().rev() {
-        for attr in anc.children().filter(|c| c.kind() == SyntaxKind::ATTR) {
-            apply_lint_attr_to_allowed_clippy(&compact_attr_tokens(&attr), allowed);
-        }
     }
 }
 

@@ -2,15 +2,18 @@
 //! token-prefiltered `SyntaxKind` dispatch table, `Applicability` classification, 2-step
 //! replacement validation, and conflict resolution.
 
+pub(crate) mod admission;
 mod coord;
 mod eval;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use coord::CoordMapper;
-pub(crate) use eval::{subtree_has_escaping_control_flow, trace_rule_rejects_on_line};
+pub(crate) use eval::{
+    LineTraceInput, subtree_has_escaping_control_flow, trace_rule_rejects_on_line,
+};
 
-use eval::{TreeScanEnv, scan_syntax_tree};
+use eval::{LineIndexSlot, TreeScanEnv, scan_syntax_tree};
 
 use crate::conflicts::resolve_file_conflicts;
 use crate::context::{FileContext, SemverPosition, TargetKind, check_in_const};
@@ -25,18 +28,19 @@ use crate::rule::{
     SemverImpact, VerifiedBy,
 };
 use crate::rules::{
-    CompiledDetectorFilter, KindGreenGate, LazyFileScope, compiled_detector_filter,
-    filter_ident_table,
+    CompiledDetectorFilter, GreenMethodInfo, LazyFileScope, MethodShape, compiled_detector_filter,
+    filter_ident_table, legacy_macro_tt_ident_for_rule, legacy_method_shape_for_rule,
 };
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader};
 use crate::syntax_adapter::{
     FragmentFilter, GreenDecision, GreenNodeView, GreenTokenSummaryData, LineCol, LineIndex,
-    MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, TextRange, Utf8BomText,
-    green_masks, parse_source_file_lazy, scan_green_tree_summary, walk_green_matching,
+    MAX_AST_DEPTH, ParsedSource, RustEdition, SkeletonFlags, SyntaxKind, SyntaxNode, TextRange,
+    Utf8BomText, green_masks, parse_source_file_lazy, scan_green_tree_summary, walk_green_matching,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -111,7 +115,7 @@ pub struct Finding {
     /// True when the finding sits under `#[expect(clippy::...)]`, requiring `cargo clippy` verification.
     pub needs_clippy: bool,
     /// Leading imported identifiers removed by this replacement (used for file-level collective
-    /// `unused_imports` downgrading across multiple findings and macro fragments).
+    /// `unused_imports` downgrading across multiple findings, macro fragments, and doc examples).
     pub(crate) removed_import_uses: Vec<crate::rules::RemovedImportUse>,
 }
 
@@ -186,6 +190,30 @@ pub(crate) struct DualScanFileOutput {
     pub string_literal_disk_ranges: Vec<Range<usize>>,
 }
 
+/// Reusable single-parse bundle (`ParsedSource` + `FileTokenSummary`) shared across multiple scans
+/// of the same file (used by `explain/why.rs` to eliminate redundant full parses).
+pub(crate) struct ParsedFileInput {
+    pub(crate) parsed: ParsedSource,
+    pub(crate) summary: FileTokenSummary,
+}
+
+/// Parses a Rust source file once and builds its green-tree `FileTokenSummary`.
+pub(crate) fn parse_file_once(
+    bom: Utf8BomText<'_>,
+    edition: RustEdition,
+    collect_string_ranges: bool,
+) -> ParsedFileInput {
+    let (lazy, green_summary) = parse_source_file_lazy(
+        bom.body,
+        edition,
+        collect_string_ranges,
+        filter_ident_table(),
+    );
+    let parsed = lazy.materialize_green();
+    let summary = FileTokenSummary::from_green_data(green_summary);
+    ParsedFileInput { parsed, summary }
+}
+
 /// Convenience entry point using `()` (`ParentScopeLoader`).
 pub fn scan_file_default(
     raw_text: &str,
@@ -227,6 +255,11 @@ pub fn scan_file_with_options(
     }
 }
 
+enum ParseState<L> {
+    Lazy(L),
+    Materialized(ParsedSource),
+}
+
 /// Single-pass dual-slice entry point evaluating `active_rules` and `off_by_default_rules`
 /// over one AST parse, one zero-red-node green `FileTokenSummary`, and one AST/fragment/doctest traversal.
 pub(crate) fn scan_file_dual(
@@ -239,7 +272,6 @@ pub(crate) fn scan_file_dual(
     collect_string_ranges: bool,
 ) -> DualScanFileOutput {
     let bom = Utf8BomText::new(raw_text);
-    let line_index: OnceCell<LineIndex> = OnceCell::new();
     let (lazy_parsed, green_summary) = parse_source_file_lazy(
         bom.body,
         file_ctx.edition,
@@ -251,57 +283,34 @@ pub(crate) fn scan_file_dual(
         parse_errors: lazy_parsed.error_count,
         ..FileScanStats::default()
     };
-
     let main_token_summary = FileTokenSummary::from_green_data(green_summary);
-    let body_has_msrv_attr_keyword = main_token_summary.has_token_kind(SyntaxKind::POUND)
-        && main_token_summary.has_msrv_attr_ident;
-    let has_msrv_attr_in_tree = body_has_msrv_attr_keyword
-        || file_ctx.inherited.rustversion_floor.is_some()
-        || file_ctx.inherited.rustversion_ceiling.is_some()
-        || file_ctx.inherited.clippy_msrv.is_some();
+    let body_may_have_msrv_attr = body_may_contain_msrv_attr(bom.body, &main_token_summary);
+    let has_msrv_attr_in_tree = file_has_msrv_attr(file_ctx, body_may_have_msrv_attr);
+    let base_max_msrv = file_ctx.base_max_msrv();
+    let any_rule_above_base_msrv = active_rules
+        .iter()
+        .chain(off_by_default_rules.iter())
+        .any(|r| r.meta.since > base_max_msrv);
 
-    let mut lazy_opt = Some(lazy_parsed);
-    let mut parsed_opt = None;
-    let max_tree_msrv = if body_has_msrv_attr_keyword {
-        let p = lazy_opt
-            .take()
-            .expect("lazy_parsed available")
-            .materialize_green();
-        stats.parse_errors = p.error_count;
+    let mut parse_state = ParseState::Lazy(lazy_parsed);
+    let max_tree_msrv = if body_may_have_msrv_attr && any_rule_above_base_msrv {
+        let p = match parse_state {
+            ParseState::Materialized(p) => p,
+            ParseState::Lazy(lazy) => {
+                let p = lazy.materialize_green();
+                stats.parse_errors = p.error_count;
+                p
+            }
+        };
         let msrv = file_ctx.max_possible_msrv_in_tree(&p.root);
-        parsed_opt = Some(p);
+        parse_state = ParseState::Materialized(p);
         msrv
     } else {
-        file_ctx
-            .msrv
-            .max(
-                file_ctx
-                    .inherited
-                    .rustversion_floor
-                    .unwrap_or(file_ctx.msrv),
-            )
-            .max(file_ctx.inherited.clippy_msrv.unwrap_or(file_ctx.msrv))
+        base_max_msrv
     };
 
-    let is_rule_target_eligible = |r: &CompiledRule| -> bool {
-        max_tree_msrv >= r.meta.since
-            && (r.meta.targets.is_empty() || r.meta.targets.contains(&file_ctx.target_kind))
-            && r.meta
-                .requires_dependency
-                .as_deref()
-                .is_none_or(|dep| file_ctx.has_dependency_anywhere(dep))
-    };
-
-    let eligible_active: Vec<&CompiledRule> = active_rules
-        .iter()
-        .copied()
-        .filter(|r| is_rule_target_eligible(r))
-        .collect();
-    let eligible_off: Vec<&CompiledRule> = off_by_default_rules
-        .iter()
-        .copied()
-        .filter(|r| is_rule_target_eligible(r))
-        .collect();
+    let (eligible_active, eligible_off) =
+        filter_eligible_rules(active_rules, off_by_default_rules, file_ctx, max_tree_msrv);
 
     let string_literal_disk_ranges = if collect_string_ranges {
         main_token_summary.string_literal_disk_ranges(bom)
@@ -320,37 +329,16 @@ pub(crate) fn scan_file_dual(
         };
     }
 
-    let main_dispatch = DispatchTable::build_dual(
+    let (main_dispatch, frag_dispatch_opt) = build_file_dispatches(
         &eligible_active,
         &eligible_off,
         file_ctx,
-        file_ctx.edition,
-        file_ctx.target_kind,
         &main_token_summary,
-        true,
     );
-    // Macro/attribute `TOKEN_TREE` bodies contain unparsed tokens, so fragment dispatch must NOT
-    // prune by main-tree `node_kinds` (only by token/ident/dependency filters).
-    let frag_dispatch_opt = if main_token_summary.has_macro_or_attr_tt {
-        Some(DispatchTable::build_dual(
-            &eligible_active,
-            &eligible_off,
-            file_ctx,
-            file_ctx.edition,
-            file_ctx.target_kind,
-            &main_token_summary,
-            false,
-        ))
-    } else {
-        None
-    };
     let frag_dispatch_ref = frag_dispatch_opt.as_ref().unwrap_or(&main_dispatch);
-
     let should_extract_docs = opts.eager_stats
         || (main_token_summary.has_fenced_doc_comment
             && (!eligible_active.is_empty() || !eligible_off.is_empty()));
-    let frag_filter = frag_dispatch_ref.fragment_filter();
-    let frag_opts = frag_dispatch_ref.fragment_extract_opts(&frag_filter);
     let should_extract_frags = opts.eager_stats
         || (!frag_dispatch_ref.is_empty() && main_token_summary.has_macro_or_attr_tt);
 
@@ -369,27 +357,228 @@ pub(crate) fn scan_file_dual(
         };
     }
 
-    let parsed = match parsed_opt {
-        Some(p) => p,
-        None => {
-            let p = lazy_opt
-                .take()
-                .expect("lazy_parsed available")
-                .materialize_green();
+    let parsed = match parse_state {
+        ParseState::Materialized(p) => p,
+        ParseState::Lazy(lazy) => {
+            let p = lazy.materialize_green();
             stats.parse_errors = p.error_count;
             p
         }
     };
 
-    if eligible_active.is_empty() && eligible_off.is_empty() {
-        if should_extract_docs {
+    scan_materialized_file_dual(
+        MaterializedScanInput {
+            raw_text,
+            bom,
+            parsed: &parsed,
+            main_token_summary: &main_token_summary,
+            file_ctx,
+            eligible_active: &eligible_active,
+            eligible_off: &eligible_off,
+            main_dispatch: &main_dispatch,
+            frag_dispatch_ref,
+            has_msrv_attr_in_tree,
+            should_extract_docs,
+            should_extract_frags,
+            parent_loader,
+            opts,
+        },
+        stats,
+        string_literal_disk_ranges,
+    )
+}
+
+/// Scans an already-parsed `ParsedFileInput` without re-lexing or re-parsing (used by `why`).
+pub(crate) fn scan_parsed_file_dual(
+    raw_text: &str,
+    parsed_input: &ParsedFileInput,
+    file_ctx: &FileContext,
+    active_rules: &[&CompiledRule],
+    off_by_default_rules: &[&CompiledRule],
+    parent_loader: &dyn ParentScopeLoader,
+    opts: ScanFileOptions,
+) -> DualScanFileOutput {
+    let bom = Utf8BomText::new(raw_text);
+    let stats = FileScanStats {
+        parse_errors: parsed_input.parsed.error_count,
+        ..FileScanStats::default()
+    };
+    let body_may_have_msrv_attr = body_may_contain_msrv_attr(bom.body, &parsed_input.summary);
+    let has_msrv_attr_in_tree = file_has_msrv_attr(file_ctx, body_may_have_msrv_attr);
+    let base_max_msrv = file_ctx.base_max_msrv();
+    let any_rule_above_base_msrv = active_rules
+        .iter()
+        .chain(off_by_default_rules.iter())
+        .any(|r| r.meta.since > base_max_msrv);
+    let max_tree_msrv = if body_may_have_msrv_attr && any_rule_above_base_msrv {
+        file_ctx.max_possible_msrv_in_tree(&parsed_input.parsed.root)
+    } else {
+        base_max_msrv
+    };
+
+    let (eligible_active, eligible_off) =
+        filter_eligible_rules(active_rules, off_by_default_rules, file_ctx, max_tree_msrv);
+    if eligible_active.is_empty() && eligible_off.is_empty() && !opts.eager_stats {
+        return DualScanFileOutput {
+            active_findings: Vec::new(),
+            off_by_default_hits: FxHashMap::default(),
+            stats,
+            line_index: None,
+            file_scope: None,
+            string_literal_disk_ranges: Vec::new(),
+        };
+    }
+
+    let (main_dispatch, frag_dispatch_opt) = build_file_dispatches(
+        &eligible_active,
+        &eligible_off,
+        file_ctx,
+        &parsed_input.summary,
+    );
+    let frag_dispatch_ref = frag_dispatch_opt.as_ref().unwrap_or(&main_dispatch);
+    let should_extract_docs = opts.eager_stats
+        || (parsed_input.summary.has_fenced_doc_comment
+            && (!eligible_active.is_empty() || !eligible_off.is_empty()));
+    let should_extract_frags = opts.eager_stats
+        || (!frag_dispatch_ref.is_empty() && parsed_input.summary.has_macro_or_attr_tt);
+
+    if !opts.eager_stats
+        && main_dispatch.is_empty()
+        && !should_extract_frags
+        && !should_extract_docs
+    {
+        return DualScanFileOutput {
+            active_findings: Vec::new(),
+            off_by_default_hits: FxHashMap::default(),
+            stats,
+            line_index: None,
+            file_scope: None,
+            string_literal_disk_ranges: Vec::new(),
+        };
+    }
+
+    scan_materialized_file_dual(
+        MaterializedScanInput {
+            raw_text,
+            bom,
+            parsed: &parsed_input.parsed,
+            main_token_summary: &parsed_input.summary,
+            file_ctx,
+            eligible_active: &eligible_active,
+            eligible_off: &eligible_off,
+            main_dispatch: &main_dispatch,
+            frag_dispatch_ref,
+            has_msrv_attr_in_tree,
+            should_extract_docs,
+            should_extract_frags,
+            parent_loader,
+            opts,
+        },
+        stats,
+        Vec::new(),
+    )
+}
+
+#[inline]
+pub(crate) fn body_may_contain_msrv_attr(body: &str, summary: &FileTokenSummary) -> bool {
+    summary.has_node_kind(SyntaxKind::ATTR)
+        && summary.has_msrv_attr_ident
+        && (body.contains("rustversion") || body.contains("clippy"))
+}
+
+#[inline]
+fn file_has_msrv_attr(file_ctx: &FileContext, body_may_have_msrv_attr: bool) -> bool {
+    body_may_have_msrv_attr
+        || file_ctx.inherited.rustversion_floor.is_some()
+        || file_ctx.inherited.rustversion_ceiling.is_some()
+        || file_ctx.inherited.clippy_msrv.is_some()
+}
+
+fn filter_eligible_rules<'a>(
+    active_rules: &[&'a CompiledRule],
+    off_by_default_rules: &[&'a CompiledRule],
+    file_ctx: &FileContext,
+    max_tree_msrv: RustMinorVersion,
+) -> (Vec<&'a CompiledRule>, Vec<&'a CompiledRule>) {
+    let eligible_active = active_rules
+        .iter()
+        .copied()
+        .filter(|r| admission::admit_ast_rule_for_file(&r.meta, file_ctx, max_tree_msrv).is_ok())
+        .collect();
+    let eligible_off = off_by_default_rules
+        .iter()
+        .copied()
+        .filter(|r| admission::admit_ast_rule_for_file(&r.meta, file_ctx, max_tree_msrv).is_ok())
+        .collect();
+    (eligible_active, eligible_off)
+}
+
+fn build_file_dispatches<'a>(
+    eligible_active: &[&'a CompiledRule],
+    eligible_off: &[&'a CompiledRule],
+    file_ctx: &FileContext,
+    summary: &FileTokenSummary,
+) -> (DispatchTable<'a>, Option<DispatchTable<'a>>) {
+    let main_dispatch = DispatchTable::build_dual(
+        eligible_active,
+        eligible_off,
+        file_ctx,
+        file_ctx.edition,
+        file_ctx.target_kind,
+        summary,
+        true,
+    );
+    let frag_dispatch_opt = if summary.has_macro_or_attr_tt {
+        Some(DispatchTable::build_dual(
+            eligible_active,
+            eligible_off,
+            file_ctx,
+            file_ctx.edition,
+            file_ctx.target_kind,
+            summary,
+            false,
+        ))
+    } else {
+        None
+    };
+    (main_dispatch, frag_dispatch_opt)
+}
+
+struct MaterializedScanInput<'a> {
+    raw_text: &'a str,
+    bom: Utf8BomText<'a>,
+    parsed: &'a ParsedSource,
+    main_token_summary: &'a FileTokenSummary,
+    file_ctx: &'a FileContext,
+    eligible_active: &'a [&'a CompiledRule],
+    eligible_off: &'a [&'a CompiledRule],
+    main_dispatch: &'a DispatchTable<'a>,
+    frag_dispatch_ref: &'a DispatchTable<'a>,
+    has_msrv_attr_in_tree: bool,
+    should_extract_docs: bool,
+    should_extract_frags: bool,
+    parent_loader: &'a dyn ParentScopeLoader,
+    opts: ScanFileOptions,
+}
+
+fn scan_materialized_file_dual(
+    input: MaterializedScanInput<'_>,
+    mut stats: FileScanStats,
+    string_literal_disk_ranges: Vec<Range<usize>>,
+) -> DualScanFileOutput {
+    let line_index: OnceCell<LineIndex> = OnceCell::new();
+    let frag_filter = input.frag_dispatch_ref.fragment_filter();
+    let frag_opts = input.frag_dispatch_ref.fragment_extract_opts(&frag_filter);
+
+    if input.eligible_active.is_empty() && input.eligible_off.is_empty() {
+        if input.should_extract_docs {
             let mut doc_stats = DocScanStats::default();
             for_each_doc_block_lazy(
-                &parsed.root,
-                &main_token_summary.fenced_doc_spans,
-                file_ctx.edition,
+                &input.parsed.root,
+                &input.main_token_summary.fenced_doc_spans,
+                input.file_ctx.edition,
                 filter_ident_table(),
-                opts.eager_stats,
+                input.opts.eager_stats,
                 &mut doc_stats,
                 |_, _| false,
                 |_, _| None::<()>,
@@ -397,15 +586,15 @@ pub(crate) fn scan_file_dual(
             );
             stats.apply_doc_stats(&doc_stats);
         }
-        if should_extract_frags {
+        if input.should_extract_frags {
             let mut seen_frag_spans: FxHashSet<(usize, usize)> = FxHashSet::default();
             let mut frag_stats = FragmentStats::default();
             for_each_nested_fragment_with_opts(
                 FragmentTreeInput {
-                    root: &parsed.root,
-                    src: bom.body,
+                    root: &input.parsed.root,
+                    src: input.bom.body,
                     body_base: 0,
-                    edition: file_ctx.edition,
+                    edition: input.file_ctx.edition,
                 },
                 &mut seen_frag_spans,
                 &mut frag_stats,
@@ -414,7 +603,7 @@ pub(crate) fn scan_file_dual(
             );
             stats.apply_fragment_stats(&frag_stats);
         }
-        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
+        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&input.parsed.root);
         return DualScanFileOutput {
             active_findings: Vec::new(),
             off_by_default_hits: FxHashMap::default(),
@@ -425,12 +614,16 @@ pub(crate) fn scan_file_dual(
         };
     }
 
-    let cached_scope = parent_loader.get_cached_file_scope(&file_ctx.display_path);
-    let has_ext_parent =
-        cached_scope.is_none() && parent_loader.has_external_parent(&file_ctx.display_path);
+    let cached_scope = input
+        .parent_loader
+        .get_cached_file_scope(&input.file_ctx.display_path);
+    let has_ext_parent = cached_scope.is_none()
+        && input
+            .parent_loader
+            .has_external_parent(&input.file_ctx.display_path);
     let file_scope = LazyFileScope::new(
-        &parsed.root,
-        &file_ctx.display_path,
+        &input.parsed.root,
+        &input.file_ctx.display_path,
         has_ext_parent,
         cached_scope,
     );
@@ -439,44 +632,41 @@ pub(crate) fn scan_file_dual(
     let mut raw_off_findings: Vec<Finding> = Vec::new();
     let hidden_by_env_tier = std::cell::Cell::new(0usize);
 
-    if !main_dispatch.is_empty() {
-        // Pass 1: Main file AST (before extracting fragments or doctests to minimize peak RAM)
-        let coord = CoordMapper::Main { bom };
+    if !input.main_dispatch.is_empty() {
+        let coord = CoordMapper::Main { bom: input.bom };
         let env = TreeScanEnv {
-            raw_text,
-            tree_text: bom.body,
-            line_index: &line_index,
-            file_ctx,
-            edition: file_ctx.edition,
-            has_msrv_attr_in_tree,
+            raw_text: input.raw_text,
+            tree_text: input.bom.body,
+            line_index: LineIndexSlot::Lazy(&line_index),
+            file_ctx: input.file_ctx,
+            edition: input.file_ctx.edition,
+            has_msrv_attr_in_tree: input.has_msrv_attr_in_tree,
             file_scope: &file_scope,
-            parent_loader,
+            parent_loader: input.parent_loader,
             coord: &coord,
             hidden_by_env_tier: &hidden_by_env_tier,
         };
         stats.skipped_deep_subtrees += scan_syntax_tree(
-            &parsed.root,
-            &main_dispatch,
+            &input.parsed.root,
+            input.main_dispatch,
             &env,
             &mut raw_active_findings,
             &mut raw_off_findings,
         );
-    } else if opts.eager_stats {
-        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&parsed.root);
+    } else if input.opts.eager_stats {
+        stats.skipped_deep_subtrees += count_skipped_deep_subtrees(&input.parsed.root);
     }
 
-    // Pass 2: Stream macro & attribute `TOKEN_TREE` fragments depth-first so each fragment
-    // is scanned and dropped immediately instead of retaining all fragments across the file.
-    if should_extract_frags {
+    if input.should_extract_frags {
         let mut seen_frag_spans: FxHashSet<(usize, usize)> = FxHashSet::default();
         let mut frag_stats = FragmentStats::default();
         let root_tree = FragmentTreeInput {
-            root: &parsed.root,
-            src: bom.body,
+            root: &input.parsed.root,
+            src: input.bom.body,
             body_base: 0,
-            edition: file_ctx.edition,
+            edition: input.file_ctx.edition,
         };
-        if !frag_dispatch_ref.is_empty() {
+        if !input.frag_dispatch_ref.is_empty() {
             for_each_nested_fragment_with_opts(
                 root_tree,
                 &mut seen_frag_spans,
@@ -484,29 +674,29 @@ pub(crate) fn scan_file_dual(
                 frag_opts,
                 &mut |frag| {
                     let coord = CoordMapper::Fragment {
-                        bom,
+                        bom: input.bom,
                         body_offset: frag.body_offset,
                         host_main_node: &frag.host_node,
                         intermediate_hosts: &frag.intermediate_hosts,
                         source_kind: &frag.source_kind,
                         inherited_in_const: frag.inherited_in_const,
                     };
-                    let frag_src = bom.body.get(frag.body_offset..).unwrap_or("");
+                    let frag_src = input.bom.body.get(frag.body_offset..).unwrap_or("");
                     let env = TreeScanEnv {
-                        raw_text,
+                        raw_text: input.raw_text,
                         tree_text: frag_src,
-                        line_index: &line_index,
-                        file_ctx,
-                        edition: file_ctx.edition,
-                        has_msrv_attr_in_tree,
+                        line_index: LineIndexSlot::Lazy(&line_index),
+                        file_ctx: input.file_ctx,
+                        edition: input.file_ctx.edition,
+                        has_msrv_attr_in_tree: input.has_msrv_attr_in_tree,
                         file_scope: &file_scope,
-                        parent_loader,
+                        parent_loader: input.parent_loader,
                         coord: &coord,
                         hidden_by_env_tier: &hidden_by_env_tier,
                     };
                     stats.skipped_deep_subtrees += scan_syntax_tree(
                         &frag.root,
-                        frag_dispatch_ref,
+                        input.frag_dispatch_ref,
                         &env,
                         &mut raw_active_findings,
                         &mut raw_off_findings,
@@ -525,36 +715,41 @@ pub(crate) fn scan_file_dual(
         stats.apply_fragment_stats(&frag_stats);
     }
 
-    // Pass 3: Fenced Rust doc-example blocks (streamed lazily after Pass 2 fragments are freed;
-    // skips `ra_ap_parser` via `lex_precheck` when `!opts.eager_stats` and skips `GreenNode`
-    // allocation for failed unwrapped parses and unmatched doc blocks).
-    if should_extract_docs {
+    let mut active_findings = resolve_file_conflicts(raw_active_findings);
+    downgrade_collective_unused_imports(&mut active_findings, &input.parsed.root);
+
+    let mut doc_active_findings: Vec<Finding> = Vec::new();
+    if input.should_extract_docs {
         let mut doc_stats = DocScanStats::default();
         for_each_doc_block_lazy(
-            &parsed.root,
-            &main_token_summary.fenced_doc_spans,
-            file_ctx.edition,
+            &input.parsed.root,
+            &input.main_token_summary.fenced_doc_spans,
+            input.file_ctx.edition,
             filter_ident_table(),
-            opts.eager_stats,
+            input.opts.eager_stats,
             &mut doc_stats,
             |effective_edition, lex_summary| {
-                eligible_active.iter().chain(eligible_off.iter()).any(|r| {
-                    r.meta
-                        .edition
-                        .is_none_or(|min_ed| effective_edition >= min_ed)
-                        && compiled_detector_filter(r.spec).passes_bits(
-                            &lex_summary.token_kinds,
-                            &lex_summary.ident_bits,
-                            TargetKind::Test,
-                        )
-                })
+                input
+                    .eligible_active
+                    .iter()
+                    .chain(input.eligible_off.iter())
+                    .any(|r| {
+                        r.meta
+                            .edition
+                            .is_none_or(|min_ed| effective_edition >= min_ed)
+                            && compiled_detector_filter(r.spec).passes_bits(
+                                &lex_summary.token_kinds,
+                                &lex_summary.ident_bits,
+                                TargetKind::Test,
+                            )
+                    })
             },
             |effective_edition, green_summary| {
                 let doc_summary = FileTokenSummary::from_green_data(green_summary);
                 let doc_dispatch = DispatchTable::build_dual(
-                    &eligible_active,
-                    &eligible_off,
-                    file_ctx,
+                    input.eligible_active,
+                    input.eligible_off,
+                    input.file_ctx,
                     effective_edition,
                     TargetKind::Test,
                     &doc_summary,
@@ -562,9 +757,9 @@ pub(crate) fn scan_file_dual(
                 );
                 let doc_frag_dispatch = if doc_summary.has_macro_or_attr_tt {
                     Some(DispatchTable::build_dual(
-                        &eligible_active,
-                        &eligible_off,
-                        file_ctx,
+                        input.eligible_active,
+                        input.eligible_off,
+                        input.file_ctx,
                         effective_edition,
                         TargetKind::Test,
                         &doc_summary,
@@ -584,15 +779,15 @@ pub(crate) fn scan_file_dual(
                 }
             },
             |doc_block, (doc_summary, doc_dispatch, doc_frag_dispatch)| {
-                let doc_has_msrv_attr = has_msrv_attr_in_tree
-                    || (doc_summary.has_token_kind(SyntaxKind::POUND)
-                        && doc_summary.has_msrv_attr_ident);
-                let doc_scope_key = format!("{}#doctest", file_ctx.display_path);
+                let doc_has_msrv_attr = input.has_msrv_attr_in_tree
+                    || body_may_contain_msrv_attr(&doc_block.parse_src, &doc_summary);
+                let doc_scope_key = format!("{}#doctest", input.file_ctx.display_path);
                 let doc_scope = LazyFileScope::new(&doc_block.root, &doc_scope_key, false, None);
+                let mut doc_raw_active = Vec::new();
 
                 if !doc_dispatch.is_empty() {
                     let coord = CoordMapper::Doc {
-                        bom,
+                        bom: input.bom,
                         doc_block: &doc_block,
                         extra_tree_offset: 0,
                         frag_host_in_doc: None,
@@ -600,14 +795,14 @@ pub(crate) fn scan_file_dual(
                         inherited_in_const: None,
                     };
                     let env = TreeScanEnv {
-                        raw_text,
+                        raw_text: input.raw_text,
                         tree_text: &doc_block.parse_src,
-                        line_index: &line_index,
-                        file_ctx,
+                        line_index: LineIndexSlot::Lazy(&line_index),
+                        file_ctx: input.file_ctx,
                         edition: doc_block.effective_edition,
                         has_msrv_attr_in_tree: doc_has_msrv_attr,
                         file_scope: &doc_scope,
-                        parent_loader,
+                        parent_loader: input.parent_loader,
                         coord: &coord,
                         hidden_by_env_tier: &hidden_by_env_tier,
                     };
@@ -615,7 +810,7 @@ pub(crate) fn scan_file_dual(
                         &doc_block.root,
                         &doc_dispatch,
                         &env,
-                        &mut raw_active_findings,
+                        &mut doc_raw_active,
                         &mut raw_off_findings,
                     );
                 }
@@ -639,24 +834,24 @@ pub(crate) fn scan_file_dual(
                         doc_frag_opts,
                         &mut |dfrag| {
                             let frag_coord = CoordMapper::Doc {
-                                bom,
+                                bom: input.bom,
                                 doc_block: &doc_block,
                                 extra_tree_offset: dfrag.body_offset,
-                                frag_host_in_doc: Some(dfrag.host_node.clone()),
+                                frag_host_in_doc: Some(&dfrag.host_node),
                                 intermediate_hosts: &dfrag.intermediate_hosts,
                                 inherited_in_const: dfrag.inherited_in_const,
                             };
                             let frag_src =
                                 doc_block.parse_src.get(dfrag.body_offset..).unwrap_or("");
                             let frag_env = TreeScanEnv {
-                                raw_text,
+                                raw_text: input.raw_text,
                                 tree_text: frag_src,
-                                line_index: &line_index,
-                                file_ctx,
+                                line_index: LineIndexSlot::Lazy(&line_index),
+                                file_ctx: input.file_ctx,
                                 edition: doc_block.effective_edition,
                                 has_msrv_attr_in_tree: doc_has_msrv_attr,
                                 file_scope: &doc_scope,
-                                parent_loader,
+                                parent_loader: input.parent_loader,
                                 coord: &frag_coord,
                                 hidden_by_env_tier: &hidden_by_env_tier,
                             };
@@ -664,20 +859,35 @@ pub(crate) fn scan_file_dual(
                                 &dfrag.root,
                                 dfd,
                                 &frag_env,
-                                &mut raw_active_findings,
+                                &mut doc_raw_active,
                                 &mut raw_off_findings,
                             );
                         },
                     );
+                }
+
+                if !doc_raw_active.is_empty() {
+                    let mut doc_resolved = resolve_file_conflicts(doc_raw_active);
+                    downgrade_collective_unused_imports(&mut doc_resolved, &doc_block.root);
+                    doc_active_findings.extend(doc_resolved);
                 }
             },
         );
         stats.apply_doc_stats(&doc_stats);
     }
 
+    if !doc_active_findings.is_empty() {
+        active_findings.extend(doc_active_findings);
+        active_findings.sort_by(|a, b| {
+            a.byte_range
+                .start
+                .cmp(&b.byte_range.start)
+                .then_with(|| Reverse(a.byte_range.end).cmp(&Reverse(b.byte_range.end)))
+                .then_with(|| a.rule_id.cmp(&b.rule_id))
+        });
+    }
+
     stats.hidden_by_env_tier = hidden_by_env_tier.get();
-    let mut active_findings = resolve_file_conflicts(raw_active_findings);
-    downgrade_collective_unused_imports(&mut active_findings, &parsed.root, bom);
     let mut off_by_default_hits: FxHashMap<String, usize> = FxHashMap::default();
     if !raw_off_findings.is_empty() {
         for f in resolve_file_conflicts(raw_off_findings) {
@@ -695,20 +905,32 @@ pub(crate) fn scan_file_dual(
     }
 }
 
-/// Checks whether the collective set of `MachineApplicable` replacement findings in a single file
-/// eliminates every remaining reference to a local `use` import (including across multiple matched
-/// sites and macro-argument fragments). Any `MachineApplicable` finding in such a group is
-/// downgraded to `MaybeIncorrect` so unattended `--fix` does not break `-D unused-imports`.
-fn downgrade_collective_unused_imports(
+/// Checks whether the collective set of replacement findings in `scope_tree_root` (`parsed.root`
+/// for main AST + macro fragments, or `doc_block.root` for a fenced rustdoc example) eliminates
+/// every remaining reference to a local `use` import.
+///
+/// Runs two passes:
+/// 1. `MachineApplicable`-only pass: downgrades `MachineApplicable` findings to `MaybeIncorrect`
+///    only when applying the `MachineApplicable` subset alone leaves an import unused (preserving
+///    `--fix` soundness when a sibling `MaybeIncorrect` finding still references the import).
+/// 2. All-replacements pass: appends the unused-import note to already-non-`MachineApplicable`
+///    findings (including `DocExample` blocks) without downgrading any `MachineApplicable` finding.
+fn downgrade_collective_unused_imports(findings: &mut [Finding], scope_tree_root: &SyntaxNode) {
+    apply_collective_unused_import_pass(findings, scope_tree_root, true);
+    apply_collective_unused_import_pass(findings, scope_tree_root, false);
+}
+
+fn apply_collective_unused_import_pass(
     findings: &mut [Finding],
-    file_root: &SyntaxNode,
-    bom: Utf8BomText<'_>,
+    scope_tree_root: &SyntaxNode,
+    machine_only: bool,
 ) {
     let any_candidates = findings.iter().any(|f| {
-        f.applicability == Some(Applicability::MachineApplicable)
-            && f.suggested_replacement.is_some()
-            && !matches!(f.origin, FindingOrigin::DocExample { .. })
-            && !f.removed_import_uses.is_empty()
+        f.suggested_replacement.is_some()
+            && (!machine_only || f.applicability == Some(Applicability::MachineApplicable))
+            && f.removed_import_uses
+                .iter()
+                .any(|r| r.scope_tree_range.is_some())
     });
     if !any_candidates {
         return;
@@ -719,36 +941,31 @@ fn downgrade_collective_unused_imports(
         entries: Vec<(usize, TextRange, bool)>,
     }
 
-    let bom_len = bom.bom_len;
-    let root_end = usize::from(file_root.text_range().end());
+    let root_end = scope_tree_root.text_range().end();
     let mut groups: std::collections::BTreeMap<(usize, usize, String), ImportRemovalGroup> =
         std::collections::BTreeMap::new();
 
     for (idx, f) in findings.iter().enumerate() {
-        if f.applicability != Some(Applicability::MachineApplicable)
-            || f.suggested_replacement.is_none()
-            || matches!(f.origin, FindingOrigin::DocExample { .. })
+        if f.suggested_replacement.is_none()
             || f.removed_import_uses.is_empty()
+            || (machine_only && f.applicability != Some(Applicability::MachineApplicable))
         {
             continue;
         }
-        let body_start = f.byte_range.start.saturating_sub(bom_len).min(root_end);
-        let body_end = f.byte_range.end.saturating_sub(bom_len).min(root_end);
-        if body_start >= body_end {
-            continue;
-        }
-        let (Ok(s32), Ok(e32)) = (u32::try_from(body_start), u32::try_from(body_end)) else {
-            continue;
-        };
-        let body_range = TextRange::new(s32.into(), e32.into());
-        let anchor = match file_root.covering_element(body_range) {
-            crate::syntax_adapter::NodeOrToken::Node(n) => n,
-            crate::syntax_adapter::NodeOrToken::Token(t) => match t.parent() {
-                Some(p) => p,
-                None => continue,
-            },
-        };
         for rem in &f.removed_import_uses {
+            let Some(tree_range) = rem.scope_tree_range else {
+                continue;
+            };
+            if tree_range.start() >= tree_range.end() || tree_range.end() > root_end {
+                continue;
+            }
+            let anchor = match scope_tree_root.covering_element(tree_range) {
+                crate::syntax_adapter::NodeOrToken::Node(n) => n,
+                crate::syntax_adapter::NodeOrToken::Token(t) => match t.parent() {
+                    Some(p) => p,
+                    None => continue,
+                },
+            };
             let Some(scope_root) = crate::rules::find_import_scope_root(&anchor, &rem.ident) else {
                 continue;
             };
@@ -765,7 +982,7 @@ fn downgrade_collective_unused_imports(
                     entries: Vec::new(),
                 })
                 .entries
-                .push((idx, body_range, rem.require_path_qualifier));
+                .push((idx, tree_range, rem.require_path_qualifier));
         }
     }
 
@@ -793,8 +1010,17 @@ fn downgrade_collective_unused_imports(
         );
         for (f_idx, _, _) in entries {
             let f = &mut findings[f_idx];
-            if f.applicability == Some(Applicability::MachineApplicable) {
-                f.applicability = Some(Applicability::MaybeIncorrect);
+            if machine_only {
+                if f.applicability == Some(Applicability::MachineApplicable) {
+                    f.applicability = Some(Applicability::MaybeIncorrect);
+                    f.confidence = Confidence::Check;
+                    if f.verified_by.is_none() {
+                        f.verified_by = Some(VerifiedBy::Build);
+                    }
+                }
+            } else if f.applicability == Some(Applicability::MachineApplicable) {
+                continue;
+            } else {
                 f.confidence = Confidence::Check;
                 if f.verified_by.is_none() {
                     f.verified_by = Some(VerifiedBy::Build);
@@ -912,9 +1138,6 @@ fn is_dbg_macro_name(name: &str) -> bool {
     name == "dbg" || name.ends_with("::dbg")
 }
 
-/// Conservatively merges an outer fragment's provenance into a nested fragment so `dbg!(...)`,
-/// non-allowlisted custom macros, and attribute arguments can never be upgraded to
-/// `allowlisted_pure_macro: true` by an inner standard macro (`dbg!(vec![...])`, `proptest! { assert_eq!(...) }`).
 fn propagate_nested_source_kind(
     parent: &FragmentSourceKind,
     inner: &FragmentSourceKind,
@@ -940,8 +1163,6 @@ fn propagate_nested_source_kind(
             macro_name,
             allowlisted_pure_macro: true,
         } => {
-            // An unqualified outer macro (e.g. `assert_eq!(std::vec![...])`) can be shadowed by a
-            // local `macro_rules!`, so never let a qualified inner macro upgrade its provenance.
             if !crate::fragments::is_qualified_machine_applicable_macro(macro_name)
                 && matches!(
                     inner,
@@ -962,10 +1183,6 @@ fn count_skipped_deep_subtrees(root: &SyntaxNode) -> usize {
     walk_green_matching(root, MAX_AST_DEPTH, |_| GreenDecision::Descend, |_| {})
 }
 
-// ============================================================================
-// Single-pass Green-Tree File Token Summary & Flat Direct-Indexed Dispatch Table
-// ============================================================================
-
 pub(crate) struct FileTokenSummary {
     ident_bits: [u64; 8],
     token_kinds: [u64; 8],
@@ -978,10 +1195,12 @@ pub(crate) struct FileTokenSummary {
 }
 
 impl FileTokenSummary {
+    #[allow(dead_code)] // Used in engine/rules tests and fallback helpers.
     pub(crate) fn from_root(root: &SyntaxNode) -> Self {
         Self::from_root_opts(root, true)
     }
 
+    #[allow(dead_code)] // Used by from_root helper.
     pub(crate) fn from_root_opts(root: &SyntaxNode, collect_string_ranges: bool) -> Self {
         Self::from_green_data(scan_green_tree_summary(
             root,
@@ -1023,7 +1242,6 @@ impl FileTokenSummary {
                 let b = bit as usize;
                 b >= 512 || (self.ident_bits[b / 64] & (1u64 << (b % 64))) != 0
             }
-            // Custom/synthetic test rules not registered in `all_rule_specs()` fall back conservatively.
             None => true,
         }
     }
@@ -1068,6 +1286,13 @@ pub(super) struct DispatchEntry<'a> {
     pub(super) is_off_probe: bool,
 }
 
+impl DispatchEntry<'_> {
+    #[inline]
+    fn identity(self) -> (usize, bool) {
+        (std::ptr::from_ref(self.rule) as usize, self.is_off_probe)
+    }
+}
+
 const DISPATCH_KIND_SLOTS: usize = 512;
 
 /// Compact name-indexed dispatch table (`name -> slice of DispatchEntry`) plus wildcard fallback,
@@ -1098,34 +1323,47 @@ impl<'a> NameDispatch<'a> {
                 wildcard,
             };
         }
-        let mut counts: Vec<(&'static str, u16)> = Vec::new();
-        for &(_, names) in items {
-            for &name in names {
-                if let Some(slot) = counts.iter_mut().find(|(k, _)| *k == name) {
-                    slot.1 += 1;
-                } else {
-                    counts.push((name, 1));
-                }
-            }
-        }
-        let mut total = 0usize;
-        let mut ranges = Vec::with_capacity(counts.len());
-        let mut offsets = Vec::with_capacity(counts.len());
-        for &(name, cnt) in &counts {
-            ranges.push((name, total as u16, cnt));
-            offsets.push(total);
-            total += cnt as usize;
-        }
-        let dummy = items[0].0;
-        let mut entries = vec![dummy; total];
+        let mut pairs: Vec<(DispatchEntry<'a>, &'static str)> = Vec::new();
         for &(entry, names) in items {
             for &name in names {
-                if let Some(idx) = ranges.iter().position(|(k, _, _)| *k == name) {
-                    let pos = offsets[idx];
-                    entries[pos] = entry;
-                    offsets[idx] = pos + 1;
-                }
+                pairs.push((entry, name));
             }
+        }
+        Self::build_from_pairs(&pairs, wildcard)
+    }
+
+    fn build_from_pairs(
+        pairs: &[(DispatchEntry<'a>, &'static str)],
+        wildcard: Vec<DispatchEntry<'a>>,
+    ) -> Self {
+        if pairs.is_empty() {
+            return Self {
+                ranges: Vec::new(),
+                entries: Vec::new(),
+                wildcard,
+            };
+        }
+        let mut names_order: Vec<&'static str> = Vec::new();
+        let mut grouped: Vec<Vec<DispatchEntry<'a>>> = Vec::new();
+        for &(entry, name) in pairs {
+            if let Some(idx) = names_order.iter().position(|&k| k == name) {
+                let bucket = &mut grouped[idx];
+                if !bucket.iter().any(|e| e.identity() == entry.identity()) {
+                    bucket.push(entry);
+                }
+            } else {
+                names_order.push(name);
+                grouped.push(vec![entry]);
+            }
+        }
+        let total: usize = grouped.iter().map(Vec::len).sum();
+        let mut ranges = Vec::with_capacity(names_order.len());
+        let mut entries = Vec::with_capacity(total);
+        for (name, bucket) in names_order.into_iter().zip(grouped) {
+            let start = entries.len() as u16;
+            let len = bucket.len() as u16;
+            entries.extend(bucket);
+            ranges.push((name, start, len));
         }
         Self {
             ranges,
@@ -1150,40 +1388,53 @@ impl<'a> NameDispatch<'a> {
     }
 
     #[inline]
-    fn entries_for(&self, name: &str) -> &[DispatchEntry<'a>] {
+    fn index_of(&self, name: &str) -> Option<usize> {
         let nlen = name.len();
-        for &(k, start, len) in &self.ranges {
+        for (idx, &(k, _, _)) in self.ranges.iter().enumerate() {
             if k.len() == nlen && k == name {
-                let s = start as usize;
-                return &self.entries[s..s + len as usize];
+                return Some(idx);
             }
         }
-        &[]
+        None
+    }
+
+    #[inline]
+    fn entries_for(&self, name: &str) -> &[DispatchEntry<'a>] {
+        let Some(idx) = self.index_of(name) else {
+            return &[];
+        };
+        let (_, start, len) = self.ranges[idx];
+        let s = start as usize;
+        &self.entries[s..s + len as usize]
     }
 }
 
+#[derive(Clone, Copy)]
+enum CompiledMethodGate {
+    Always,
+    One(MethodShape),
+    AnyOf(u16, u16),
+}
+
+#[derive(Clone, Copy)]
+enum CompiledMacroGate {
+    Always,
+    AnyTtIdent(u16, u16),
+}
+
 /// Contiguous direct-indexed dispatch table (`SyntaxKind as usize -> (start, len)` into `entries`)
-/// plus specialized `METHOD_CALL_EXPR`, `CALL_EXPR`, and `MACRO_CALL` name dispatch and bitmasked
-/// green-level structural prefilters so 90–99%+ of non-matching nodes skip red-tree materialization
-/// and rule callbacks completely.
+/// plus unified 512-byte `kind_masks` and compiled declarative per-method / per-macro green gates.
 pub(super) struct DispatchTable<'a> {
     entries: Vec<DispatchEntry<'a>>,
     ranges: [(u16, u16); DISPATCH_KIND_SLOTS],
+    kind_masks: [u8; DISPATCH_KIND_SLOTS],
     methods: NameDispatch<'a>,
+    method_gates: Vec<CompiledMethodGate>,
+    method_shapes: Vec<MethodShape>,
     calls: NameDispatch<'a>,
     macros: NameDispatch<'a>,
-    method_has_iter_repeat_n: bool,
-    method_has_inspect: bool,
-    attr_active_mask: u8,
-    bin_expr_active_mask: u8,
-    stmt_list_active_mask: u8,
-    if_expr_active_mask: u8,
-    let_stmt_only_let_else: bool,
-    cast_expr_only_ptr_from_ref: bool,
-    match_arm_only_if_let_guard: bool,
-    block_expr_only_c_str: bool,
-    try_expr_only_nonzero: bool,
-    path_only_core_ffi: bool,
+    macro_gates: Vec<CompiledMacroGate>,
+    macro_tt_idents: Vec<&'static str>,
 }
 
 impl<'a> DispatchTable<'a> {
@@ -1197,27 +1448,18 @@ impl<'a> DispatchTable<'a> {
         prune_by_node_kinds: bool,
     ) -> Self {
         let mut generic_passed: Vec<(DispatchEntry<'a>, SyntaxKind)> = Vec::new();
-        let mut method_named: Vec<(DispatchEntry<'a>, &'static [&'static str])> = Vec::new();
+        let mut kind_masks = [0u8; DISPATCH_KIND_SLOTS];
+
+        let mut method_pairs: Vec<(DispatchEntry<'a>, &'static str)> = Vec::new();
+        let mut method_raw_shapes: Vec<(&'static str, MethodShape)> = Vec::new();
         let mut method_wildcard: Vec<DispatchEntry<'a>> = Vec::new();
+
         let mut call_named: Vec<(DispatchEntry<'a>, &'static [&'static str])> = Vec::new();
         let mut call_wildcard: Vec<DispatchEntry<'a>> = Vec::new();
-        let mut macro_named: Vec<(DispatchEntry<'a>, &'static [&'static str])> = Vec::new();
+
+        let mut macro_pairs: Vec<(DispatchEntry<'a>, &'static str)> = Vec::new();
+        let mut macro_raw_tt: Vec<(&'static str, Option<&'static str>)> = Vec::new();
         let mut macro_wildcard: Vec<DispatchEntry<'a>> = Vec::new();
-
-        let mut method_has_iter_repeat_n = false;
-        let mut method_has_inspect = false;
-        let mut attr_active_mask = 0u8;
-        let mut bin_expr_active_mask = 0u8;
-        let mut stmt_list_active_mask = 0u8;
-        let mut if_expr_active_mask = 0u8;
-        let mut let_stmt_only_let_else = true;
-        let mut cast_expr_only_ptr_from_ref = true;
-        let mut match_arm_only_if_let_guard = true;
-        let mut block_expr_only_c_str = true;
-        let mut try_expr_only_nonzero = true;
-        let mut path_only_core_ffi = true;
-
-        let has_matches_ident = summary.has_filter_ident("matches");
 
         let mut inspect_rule = |rule: &'a CompiledRule, is_off_probe: bool| {
             if let Some(min_ed) = rule.meta.edition
@@ -1241,21 +1483,24 @@ impl<'a> DispatchTable<'a> {
                 {
                     continue;
                 }
-                if !hints.eligible_for_file(rk, file_ctx, has_matches_ident) {
+                if !hints.eligible_for_file_with(rk, file_ctx, |id| summary.has_filter_ident(id)) {
                     continue;
                 }
                 match rk {
                     SyntaxKind::METHOD_CALL_EXPR => {
-                        let names = hints.method_names;
-                        if names.is_empty() {
-                            method_wildcard.push(entry);
-                        } else {
-                            if hints.kind_gate == KindGreenGate::IterRepeatN {
-                                method_has_iter_repeat_n = true;
-                            } else if hints.kind_gate == KindGreenGate::Inspect {
-                                method_has_inspect = true;
+                        if !hints.methods.is_empty() {
+                            for &md in hints.methods {
+                                method_pairs.push((entry, md.name));
+                                method_raw_shapes.push((md.name, md.shape));
                             }
-                            method_named.push((entry, names));
+                        } else if !hints.method_names.is_empty() {
+                            for &name in hints.method_names {
+                                let shape = legacy_method_shape_for_rule(rule.spec.id, name);
+                                method_pairs.push((entry, name));
+                                method_raw_shapes.push((name, shape));
+                            }
+                        } else {
+                            method_wildcard.push(entry);
                         }
                         continue;
                     }
@@ -1269,47 +1514,30 @@ impl<'a> DispatchTable<'a> {
                         continue;
                     }
                     SyntaxKind::MACRO_CALL => {
-                        let names = hints.macro_names_for_file(file_ctx);
-                        if names.is_empty() {
-                            macro_wildcard.push(entry);
+                        if !hints.macros.is_empty() {
+                            for &md in hints.macros {
+                                macro_pairs.push((entry, md.name));
+                                macro_raw_tt.push((md.name, md.required_tt_ident));
+                            }
                         } else {
-                            macro_named.push((entry, names));
+                            let names = hints.macro_names_for_file(file_ctx);
+                            if names.is_empty() {
+                                macro_wildcard.push(entry);
+                            } else {
+                                for &name in names {
+                                    let req = legacy_macro_tt_ident_for_rule(rule.spec.id, name);
+                                    macro_pairs.push((entry, name));
+                                    macro_raw_tt.push((name, req));
+                                }
+                            }
                         }
                         continue;
                     }
-                    SyntaxKind::ATTR => {
-                        attr_active_mask |= hints.attr_mask;
-                    }
-                    SyntaxKind::BIN_EXPR => {
-                        bin_expr_active_mask |= hints.bin_expr_mask;
-                    }
-                    SyntaxKind::STMT_LIST => {
-                        stmt_list_active_mask |= hints.stmt_list_mask;
-                    }
-                    SyntaxKind::IF_EXPR => {
-                        if_expr_active_mask |= hints.if_expr_mask;
-                    }
-                    SyntaxKind::LET_STMT if hints.kind_gate != KindGreenGate::LetElse => {
-                        let_stmt_only_let_else = false;
-                    }
-                    SyntaxKind::CAST_EXPR if hints.kind_gate != KindGreenGate::PtrFromRef => {
-                        cast_expr_only_ptr_from_ref = false;
-                    }
-                    SyntaxKind::MATCH_ARM if hints.kind_gate != KindGreenGate::IfLetGuard => {
-                        match_arm_only_if_let_guard = false;
-                    }
-                    SyntaxKind::BLOCK_EXPR if hints.kind_gate != KindGreenGate::CStrBlock => {
-                        block_expr_only_c_str = false;
-                    }
-                    SyntaxKind::TRY_EXPR if hints.kind_gate != KindGreenGate::NonZeroTry => {
-                        try_expr_only_nonzero = false;
-                    }
-                    SyntaxKind::PATH if hints.kind_gate != KindGreenGate::CoreFfiPath => {
-                        path_only_core_ffi = false;
-                    }
                     _ => {}
                 }
-                if (rk as usize) < DISPATCH_KIND_SLOTS {
+                let idx = rk as usize;
+                if idx < DISPATCH_KIND_SLOTS {
+                    kind_masks[idx] |= hints.kind_mask_for(rk);
                     generic_passed.push((entry, rk));
                 }
             }
@@ -1322,9 +1550,81 @@ impl<'a> DispatchTable<'a> {
             inspect_rule(r, true);
         }
 
-        let methods = NameDispatch::build(&method_named, method_wildcard);
+        let methods = NameDispatch::build_from_pairs(&method_pairs, method_wildcard);
         let calls = NameDispatch::build(&call_named, call_wildcard);
-        let macros = NameDispatch::build(&macro_named, macro_wildcard);
+        let macros = NameDispatch::build_from_pairs(&macro_pairs, macro_wildcard);
+
+        if !methods.is_empty() {
+            kind_masks[SyntaxKind::METHOD_CALL_EXPR as usize] = green_masks::WILDCARD;
+        }
+        if !calls.is_empty() {
+            kind_masks[SyntaxKind::CALL_EXPR as usize] = green_masks::WILDCARD;
+        }
+        if !macros.is_empty() {
+            kind_masks[SyntaxKind::MACRO_CALL as usize] = green_masks::WILDCARD;
+        }
+
+        let mut method_gates = Vec::with_capacity(methods.ranges.len());
+        let mut method_shapes = Vec::new();
+        for &(name, _, _) in &methods.ranges {
+            let start = method_shapes.len();
+            let mut is_always = false;
+            for &(m_name, shape) in &method_raw_shapes {
+                if m_name != name {
+                    continue;
+                }
+                if shape.is_any() {
+                    is_always = true;
+                    break;
+                }
+                if !method_shapes[start..].contains(&shape) {
+                    method_shapes.push(shape);
+                }
+            }
+            let count = method_shapes.len() - start;
+            let gate = if is_always || count == 0 {
+                method_shapes.truncate(start);
+                CompiledMethodGate::Always
+            } else if count == 1 {
+                let only = method_shapes[start];
+                method_shapes.truncate(start);
+                CompiledMethodGate::One(only)
+            } else {
+                CompiledMethodGate::AnyOf(start as u16, count as u16)
+            };
+            method_gates.push(gate);
+        }
+
+        let mut macro_gates = Vec::with_capacity(macros.ranges.len());
+        let mut macro_tt_idents = Vec::new();
+        for &(name, _, _) in &macros.ranges {
+            let start = macro_tt_idents.len();
+            let mut is_always = false;
+            for &(m_name, req) in &macro_raw_tt {
+                if m_name != name {
+                    continue;
+                }
+                match req {
+                    None => {
+                        is_always = true;
+                        break;
+                    }
+                    Some(id) => {
+                        if !macro_tt_idents[start..].contains(&id) {
+                            macro_tt_idents.push(id);
+                        }
+                    }
+                }
+            }
+            let count = macro_tt_idents.len() - start;
+            let gate = if is_always || count == 0 {
+                macro_tt_idents.truncate(start);
+                CompiledMacroGate::Always
+            } else {
+                CompiledMacroGate::AnyTtIdent(start as u16, count as u16)
+            };
+            macro_gates.push(gate);
+        }
 
         let mut ranges = [(0u16, 0u16); DISPATCH_KIND_SLOTS];
         if generic_passed.is_empty() && methods.is_empty() && calls.is_empty() && macros.is_empty()
@@ -1332,21 +1632,14 @@ impl<'a> DispatchTable<'a> {
             return Self {
                 entries: Vec::new(),
                 ranges,
+                kind_masks,
                 methods: NameDispatch::empty(),
+                method_gates: Vec::new(),
+                method_shapes: Vec::new(),
                 calls: NameDispatch::empty(),
                 macros: NameDispatch::empty(),
-                method_has_iter_repeat_n: false,
-                method_has_inspect: false,
-                attr_active_mask: 0,
-                bin_expr_active_mask: 0,
-                stmt_list_active_mask: 0,
-                if_expr_active_mask: 0,
-                let_stmt_only_let_else: true,
-                cast_expr_only_ptr_from_ref: true,
-                match_arm_only_if_let_guard: true,
-                block_expr_only_c_str: true,
-                try_expr_only_nonzero: true,
-                path_only_core_ffi: true,
+                macro_gates: Vec::new(),
+                macro_tt_idents: Vec::new(),
             };
         }
 
@@ -1372,21 +1665,14 @@ impl<'a> DispatchTable<'a> {
         Self {
             entries,
             ranges,
+            kind_masks,
             methods,
+            method_gates,
+            method_shapes,
             calls,
             macros,
-            method_has_iter_repeat_n,
-            method_has_inspect,
-            attr_active_mask,
-            bin_expr_active_mask,
-            stmt_list_active_mask,
-            if_expr_active_mask,
-            let_stmt_only_let_else,
-            cast_expr_only_ptr_from_ref,
-            match_arm_only_if_let_guard,
-            block_expr_only_c_str,
-            try_expr_only_nonzero,
-            path_only_core_ffi,
+            macro_gates,
+            macro_tt_idents,
         }
     }
 
@@ -1435,103 +1721,64 @@ impl<'a> DispatchTable<'a> {
     }
 
     /// Zero-red-allocation green predicate deciding whether `view` could possibly match any
-    /// active rule in `self`. Every branch is a mathematically necessary condition of its rule(s).
+    /// active rule in `self`. Compiled purely from per-rule declarative dispatch hints.
     #[inline]
     pub(super) fn matches_green(&self, view: GreenNodeView<'_>) -> bool {
         let kind = view.kind();
+        let idx = kind as usize;
+        if idx >= DISPATCH_KIND_SLOTS {
+            return false;
+        }
+        let mask = self.kind_masks[idx];
+        if mask == 0 {
+            return false;
+        }
         match kind {
             SyntaxKind::METHOD_CALL_EXPR => {
-                if self.methods.is_empty() {
-                    return false;
-                }
                 if self.methods.has_wildcard() {
                     return true;
                 }
                 let Some(name) = view.method_call_name() else {
                     return false;
                 };
-                if self.methods.entries_for(name).is_empty() {
-                    return false;
-                }
-                let Some(info) = view.method_call_green_info_for_name(name) else {
+                let Some(gate_idx) = self.methods.index_of(name) else {
                     return false;
                 };
-                match info.name {
-                    "unwrap" | "expect" => info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
-                    "ok" => info.arg_count == 0 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
-                    "collect" => info.arg_count == 0 && info.recv_method_name == Some("map"),
-                    "take" => info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR,
-                    "is_empty" => info.arg_count == 0 && info.recv_method_name == Some("as_os_str"),
-                    "into_owned" | "to_string" => {
-                        info.arg_count == 0 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR
+                match self.method_gates[gate_idx] {
+                    CompiledMethodGate::Always => true,
+                    CompiledMethodGate::One(shape) => {
+                        let Some(raw) = view.method_call_green_info_for_name(name) else {
+                            return false;
+                        };
+                        debug_assert_eq!(raw.name, name);
+                        shape.matches(GreenMethodInfo {
+                            recv_peeled_kind: raw.recv_peeled_kind,
+                            recv_method_name: raw.recv_method_name,
+                            arg_count: raw.arg_count,
+                            arg0_peeled_kind: raw.arg0_peeled_kind,
+                            arg0_closure_body_is_block: raw.arg0_closure_body_is_block,
+                        })
                     }
-                    "with" => {
-                        info.arg_count == 1
-                            && info.arg0_peeled_kind == Some(SyntaxKind::CLOSURE_EXPR)
+                    CompiledMethodGate::AnyOf(start, len) => {
+                        let Some(raw) = view.method_call_green_info_for_name(name) else {
+                            return false;
+                        };
+                        debug_assert_eq!(raw.name, name);
+                        let info = GreenMethodInfo {
+                            recv_peeled_kind: raw.recv_peeled_kind,
+                            recv_method_name: raw.recv_method_name,
+                            arg_count: raw.arg_count,
+                            arg0_peeled_kind: raw.arg0_peeled_kind,
+                            arg0_closure_body_is_block: raw.arg0_closure_body_is_block,
+                        };
+                        let s = start as usize;
+                        self.method_shapes[s..s + len as usize]
+                            .iter()
+                            .any(|shape| shape.matches(info))
                     }
-                    "unwrap_or" | "unwrap_or_else" => {
-                        info.arg_count == 1
-                            && matches!(
-                                info.recv_peeled_kind,
-                                SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR
-                            )
-                    }
-                    "unwrap_or_default" => {
-                        info.arg_count == 0
-                            && matches!(
-                                info.recv_peeled_kind,
-                                SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR
-                            )
-                    }
-                    "map" => {
-                        info.arg_count == 1
-                            && ((self.method_has_iter_repeat_n
-                                && info.recv_peeled_kind == SyntaxKind::RANGE_EXPR)
-                                || (self.method_has_inspect && info.arg0_closure_body_is_block))
-                    }
-                    "into_string" => {
-                        info.arg_count == 0 && info.recv_method_name == Some("into_os_string")
-                    }
-                    "map_err" => {
-                        info.arg_count == 1
-                            && (info.arg0_closure_body_is_block
-                                || info.recv_method_name == Some("into_string"))
-                    }
-                    "then" => {
-                        info.arg_count == 1
-                            && info.recv_peeled_kind == SyntaxKind::BIN_EXPR
-                            && info.arg0_peeled_kind == Some(SyntaxKind::CLOSURE_EXPR)
-                    }
-                    "ok_or" | "ok_or_else" => {
-                        info.arg_count == 1 && info.recv_method_name == Some("then_some")
-                    }
-                    "strip_suffix" => {
-                        info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::TRY_EXPR
-                    }
-                    "try_exists" => {
-                        info.arg_count == 0 && info.recv_peeled_kind == SyntaxKind::CALL_EXPR
-                    }
-                    "open" => {
-                        info.arg_count == 1 && info.recv_peeled_kind == SyntaxKind::METHOD_CALL_EXPR
-                    }
-                    "get_or_insert_with" => {
-                        info.arg_count == 1
-                            && matches!(
-                                info.arg0_peeled_kind,
-                                Some(SyntaxKind::PATH_EXPR | SyntaxKind::CLOSURE_EXPR)
-                            )
-                    }
-                    "set" | "windows" | "and_then" | "encode_utf8" | "encode_utf16" => {
-                        info.arg_count == 1
-                    }
-                    "map_or" | "map_or_else" => info.arg_count == 2,
-                    _ => true,
                 }
             }
             SyntaxKind::CALL_EXPR => {
-                if self.calls.is_empty() {
-                    return false;
-                }
                 if self.calls.has_wildcard() {
                     return true;
                 }
@@ -1539,105 +1786,53 @@ impl<'a> DispatchTable<'a> {
                     .is_some_and(|name| !self.calls.entries_for(name).is_empty())
             }
             SyntaxKind::MACRO_CALL => {
-                if self.macros.is_empty() {
-                    return false;
-                }
                 if self.macros.has_wildcard() {
                     return true;
                 }
                 let Some(name) = view.macro_call_leaf_name() else {
                     return false;
                 };
-                if self.macros.entries_for(name).is_empty() {
+                let Some(gate_idx) = self.macros.index_of(name) else {
                     return false;
+                };
+                match self.macro_gates[gate_idx] {
+                    CompiledMacroGate::Always => true,
+                    CompiledMacroGate::AnyTtIdent(start, len) => {
+                        let s = start as usize;
+                        self.macro_tt_idents[s..s + len as usize]
+                            .iter()
+                            .any(|&ident| view.macro_call_tt_contains_ident(ident))
+                    }
                 }
-                if matches!(name, "assert" | "debug_assert") {
-                    return view.macro_call_tt_contains_ident("matches");
-                }
-                true
             }
-            SyntaxKind::LET_STMT => {
-                !self.slice_for(kind).is_empty()
-                    && (!self.let_stmt_only_let_else || view.let_stmt_is_match_without_else_or_ty())
-            }
-            SyntaxKind::CAST_EXPR => {
-                !self.slice_for(kind).is_empty()
-                    && (!self.cast_expr_only_ptr_from_ref || view.cast_expr_is_ref_to_ptr())
-            }
-            SyntaxKind::MATCH_ARM => {
-                !self.slice_for(kind).is_empty()
-                    && (!self.match_arm_only_if_let_guard
-                        || view.match_arm_is_unguarded_if_let_no_else())
-            }
-            SyntaxKind::ATTR => {
-                self.attr_active_mask != 0
-                    && ((self.attr_active_mask & green_masks::WILDCARD) != 0
-                        || (view.attr_green_mask() & self.attr_active_mask) != 0)
-            }
-            SyntaxKind::BIN_EXPR => {
-                self.bin_expr_active_mask != 0
-                    && ((self.bin_expr_active_mask & green_masks::WILDCARD) != 0
-                        || (view.bin_expr_green_mask() & self.bin_expr_active_mask) != 0)
-            }
-            SyntaxKind::STMT_LIST => {
-                self.stmt_list_active_mask != 0
-                    && ((self.stmt_list_active_mask & green_masks::WILDCARD) != 0
-                        || (view.stmt_list_green_mask() & self.stmt_list_active_mask) != 0)
-            }
-            SyntaxKind::IF_EXPR => {
-                self.if_expr_active_mask != 0
-                    && ((self.if_expr_active_mask & green_masks::WILDCARD) != 0
-                        || (view.if_expr_green_mask() & self.if_expr_active_mask) != 0)
-            }
-            SyntaxKind::BLOCK_EXPR => {
-                !self.slice_for(kind).is_empty()
-                    && (!self.block_expr_only_c_str
-                        || view.block_expr_is_plain_unsafe_single_call())
-            }
-            SyntaxKind::TRY_EXPR => {
-                !self.slice_for(kind).is_empty()
-                    && (!self.try_expr_only_nonzero || view.try_expr_wraps_ok_or_method())
-            }
-            SyntaxKind::PATH => {
-                !self.slice_for(kind).is_empty()
-                    && (!self.path_only_core_ffi || view.path_is_std_os_raw_c_type())
-            }
-            _ => !self.slice_for(kind).is_empty(),
+            _ if (mask & green_masks::WILDCARD) != 0 => true,
+            SyntaxKind::LET_STMT => view.let_stmt_is_match_without_else_or_ty(),
+            SyntaxKind::CAST_EXPR => view.cast_expr_is_ref_to_ptr(),
+            SyntaxKind::MATCH_ARM => view.match_arm_is_unguarded_if_let_no_else(),
+            SyntaxKind::ATTR => (view.attr_green_mask() & mask) != 0,
+            SyntaxKind::BIN_EXPR => (view.bin_expr_green_mask() & mask) != 0,
+            SyntaxKind::STMT_LIST => (view.stmt_list_green_mask() & mask) != 0,
+            SyntaxKind::IF_EXPR => (view.if_expr_green_mask() & mask) != 0,
+            SyntaxKind::BLOCK_EXPR => view.block_expr_is_plain_unsafe_single_call(),
+            SyntaxKind::TRY_EXPR => view.try_expr_wraps_ok_or_method(),
+            SyntaxKind::PATH => view.path_is_std_os_raw_c_type(),
+            _ => true,
         }
     }
 
     #[inline]
     fn has_kind(&self, kind: SyntaxKind) -> bool {
-        match kind {
-            SyntaxKind::METHOD_CALL_EXPR => !self.methods.is_empty(),
-            SyntaxKind::CALL_EXPR => !self.calls.is_empty(),
-            SyntaxKind::MACRO_CALL => !self.macros.is_empty(),
-            _ => {
-                let idx = kind as usize;
-                idx < DISPATCH_KIND_SLOTS && self.ranges[idx].1 > 0
-            }
-        }
+        let idx = kind as usize;
+        idx < DISPATCH_KIND_SLOTS && self.kind_masks[idx] != 0
     }
 
     #[inline]
     fn fragment_filter(&self) -> FragmentFilter<'_> {
         let mut active_kinds_mask = [0u64; 8];
-        for (idx, &(_, len)) in self.ranges.iter().enumerate() {
-            if len > 0 {
+        for (idx, &mask) in self.kind_masks.iter().enumerate() {
+            if mask != 0 {
                 active_kinds_mask[idx / 64] |= 1u64 << (idx % 64);
             }
-        }
-        if !self.methods.is_empty() {
-            let idx = SyntaxKind::METHOD_CALL_EXPR as usize;
-            active_kinds_mask[idx / 64] |= 1u64 << (idx % 64);
-        }
-        if !self.calls.is_empty() {
-            let idx = SyntaxKind::CALL_EXPR as usize;
-            active_kinds_mask[idx / 64] |= 1u64 << (idx % 64);
-        }
-        if !self.macros.is_empty() {
-            let idx = SyntaxKind::MACRO_CALL as usize;
-            active_kinds_mask[idx / 64] |= 1u64 << (idx % 64);
         }
         FragmentFilter {
             active_kinds_mask,

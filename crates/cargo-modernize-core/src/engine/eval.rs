@@ -8,6 +8,7 @@ use super::{
 use crate::context::{
     FileContext, NodeEffectiveContext, SemverPosition, normalize_clippy_lint_name,
 };
+use crate::docs::{DocScanStats, for_each_doc_block_lazy};
 use crate::fingerprint::{compute_scope_chain, compute_structural_sketch};
 use crate::fragments::{
     FragmentExtractOpts, FragmentStats, FragmentTreeInput, is_allowlisted_control_flow_macro,
@@ -16,7 +17,7 @@ use crate::rule::{
     Applicability, ClippyLintSpec, CompiledRule, Confidence, SemverImpact, UNPINNED_MSRV_NOTE,
     VerifiedBy,
 };
-use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject};
+use crate::rules::{LazyFileScope, RawEmission, RuleCtx, WhyReject, filter_ident_table};
 use crate::scope::{ModuleScopeSummary, ParentScopeLoader, summarize_source_file_scopes};
 use crate::sugg::validate_replacement;
 use crate::syntax_adapter::ast::HasLoopBody;
@@ -30,10 +31,17 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
+const MAX_CONTROL_FLOW_TT_TOKENS: usize = 4_096;
+
+pub(super) enum LineIndexSlot<'a> {
+    Lazy(&'a std::cell::OnceCell<LineIndex>),
+    Ready(&'a LineIndex),
+}
+
 pub(super) struct TreeScanEnv<'a> {
     pub(super) raw_text: &'a str,
     pub(super) tree_text: &'a str,
-    pub(super) line_index: &'a std::cell::OnceCell<LineIndex>,
+    pub(super) line_index: LineIndexSlot<'a>,
     pub(super) file_ctx: &'a FileContext,
     pub(super) edition: RustEdition,
     pub(super) has_msrv_attr_in_tree: bool,
@@ -46,8 +54,10 @@ pub(super) struct TreeScanEnv<'a> {
 impl TreeScanEnv<'_> {
     #[inline]
     fn get_line_index(&self) -> &LineIndex {
-        self.line_index
-            .get_or_init(|| LineIndex::new(self.raw_text))
+        match self.line_index {
+            LineIndexSlot::Lazy(cell) => cell.get_or_init(|| LineIndex::new(self.raw_text)),
+            LineIndexSlot::Ready(li) => li,
+        }
     }
 }
 
@@ -148,34 +158,46 @@ fn run_rule_on_node(
     }
 }
 
+/// Inputs for `trace_rule_rejects_on_line`.
+pub(crate) struct LineTraceInput<'a> {
+    pub(crate) root: &'a SyntaxNode,
+    pub(crate) bom: Utf8BomText<'a>,
+    pub(crate) raw_text: &'a str,
+    pub(crate) line_index: &'a LineIndex,
+    pub(crate) line_range: Option<&'a Range<usize>>,
+    pub(crate) fenced_doc_spans: &'a [(u32, u32)],
+    pub(crate) file_ctx: &'a FileContext,
+    pub(crate) rule: &'a CompiledRule,
+    pub(crate) parent_loader: &'a dyn ParentScopeLoader,
+}
+
 /// Result of tracing a single AST rule's candidates and rejection notes on one source line.
 pub(crate) struct AstLineTrace {
     pub candidate_count: usize,
     pub rejects: Vec<(Range<usize>, String)>,
+    pub doc_edition_mismatch: Option<RustEdition>,
 }
 
-/// Inspects candidate AST nodes intersecting `line_range` across the main syntax tree and
-/// extracted macro/attribute fragments, running `rule` to capture `WhyReject` notes.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn trace_rule_rejects_on_line(
-    root: &SyntaxNode,
-    bom: Utf8BomText<'_>,
-    raw_text: &str,
-    line_index: &LineIndex,
-    line_range: Option<&Range<usize>>,
-    file_ctx: &FileContext,
-    rule: &CompiledRule,
-    parent_loader: &dyn ParentScopeLoader,
-) -> AstLineTrace {
-    let ext_parent_key = parent_loader
-        .has_external_parent(&file_ctx.display_path)
-        .then(|| file_ctx.display_path.clone());
-    let file_scope = summarize_source_file_scopes(root, &file_ctx.display_path, ext_parent_key);
+/// Inspects candidate AST nodes intersecting `input.line_range` across the main syntax tree,
+/// extracted macro/attribute fragments, fenced doc-example blocks, and fragments inside doc blocks,
+/// running `input.rule` to capture `WhyReject` notes.
+pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineTrace {
+    let ext_parent_key = input
+        .parent_loader
+        .has_external_parent(&input.file_ctx.display_path)
+        .then(|| input.file_ctx.display_path.clone());
+    let file_scope =
+        summarize_source_file_scopes(input.root, &input.file_ctx.display_path, ext_parent_key);
 
     let mut candidate_count = 0usize;
     let mut rejects: Vec<(Range<usize>, String)> = Vec::new();
+    let mut doc_edition_mismatch: Option<RustEdition> = None;
 
-    let mut eval_tree = |tree_root: &SyntaxNode, tree_text: &str, mapper: &CoordMapper<'_>| {
+    let mut eval_tree = |tree_root: &SyntaxNode,
+                         tree_text: &str,
+                         mapper: &CoordMapper<'_>,
+                         edition: RustEdition,
+                         scope: &Arc<ModuleScopeSummary>| {
         let mut candidates = Vec::new();
         let mut depth = 0usize;
         let mut preorder = tree_root.preorder();
@@ -190,10 +212,10 @@ pub(crate) fn trace_rule_rejects_on_line(
                         depth -= 1;
                         continue;
                     }
-                    if rule.spec.root_kinds.contains(&node.kind())
+                    if input.rule.spec.root_kinds.contains(&node.kind())
                         && let Some((dr, _)) =
-                            mapper.map_tree_range_to_disk(node.text_range(), raw_text)
-                        && let Some(lr) = line_range
+                            mapper.map_tree_range_to_disk(node.text_range(), input.raw_text)
+                        && let Some(lr) = input.line_range
                         && dr.start < lr.end
                         && lr.start < dr.end
                     {
@@ -208,61 +230,151 @@ pub(crate) fn trace_rule_rejects_on_line(
         }
         candidate_count += candidates.len();
         let wctx = WhyEvalCtx {
-            raw_text,
+            raw_text: input.raw_text,
             tree_text,
-            line_index,
-            file_ctx,
-            edition: file_ctx.edition,
-            file_scope: &file_scope,
-            parent_loader,
+            line_index: input.line_index,
+            file_ctx: input.file_ctx,
+            edition,
+            file_scope: scope,
+            parent_loader: input.parent_loader,
             coord: mapper,
         };
         for cand in &candidates {
-            let (_hits, node_rejects) = run_rule_on_node_for_why(rule, cand, &wctx);
+            let (_hits, node_rejects) = run_rule_on_node_for_why(input.rule, cand, &wctx);
             for rej in node_rejects {
-                if let Some((dr, _)) = mapper.map_tree_range_to_disk(rej.tree_range, raw_text) {
+                if let Some((dr, _)) = mapper.map_tree_range_to_disk(rej.tree_range, input.raw_text)
+                {
                     rejects.push((dr, rej.reason));
                 }
             }
         }
     };
 
-    let main_coord = CoordMapper::Main { bom };
-    eval_tree(root, bom.body, &main_coord);
+    let main_coord = CoordMapper::Main { bom: input.bom };
+    eval_tree(
+        input.root,
+        input.bom.body,
+        &main_coord,
+        input.file_ctx.edition,
+        &file_scope,
+    );
 
     let mut seen_spans = rustc_hash::FxHashSet::default();
     let mut frag_stats = FragmentStats::default();
     for_each_nested_fragment_with_opts(
         FragmentTreeInput {
-            root,
-            src: bom.body,
+            root: input.root,
+            src: input.bom.body,
             body_base: 0,
-            edition: file_ctx.edition,
+            edition: input.file_ctx.edition,
         },
         &mut seen_spans,
         &mut frag_stats,
         FragmentExtractOpts::default(),
         &mut |frag| {
             let frag_coord = CoordMapper::Fragment {
-                bom,
+                bom: input.bom,
                 body_offset: frag.body_offset,
                 host_main_node: &frag.host_node,
                 intermediate_hosts: &frag.intermediate_hosts,
                 source_kind: &frag.source_kind,
                 inherited_in_const: frag.inherited_in_const,
             };
-            let frag_tree_text = bom.body.get(frag.body_offset..).unwrap_or("");
-            eval_tree(&frag.root, frag_tree_text, &frag_coord);
+            let frag_tree_text = input.bom.body.get(frag.body_offset..).unwrap_or("");
+            eval_tree(
+                &frag.root,
+                frag_tree_text,
+                &frag_coord,
+                input.file_ctx.edition,
+                &file_scope,
+            );
         },
     );
+
+    if let Some(lr) = input.line_range {
+        let mut doc_stats = DocScanStats::default();
+        for_each_doc_block_lazy(
+            input.root,
+            input.fenced_doc_spans,
+            input.file_ctx.edition,
+            filter_ident_table(),
+            true,
+            &mut doc_stats,
+            |_, _| true,
+            |_, _| Some(()),
+            |doc_block, ()| {
+                let block_overlaps_line = doc_block.lines.iter().any(|l| {
+                    let dr = input.bom.to_disk_range(l.body_code_range.clone());
+                    dr.start < lr.end && lr.start < dr.end
+                });
+                if !block_overlaps_line {
+                    return;
+                }
+                if let Some(min_ed) = input.rule.meta.edition
+                    && doc_block.effective_edition < min_ed
+                {
+                    doc_edition_mismatch = Some(doc_block.effective_edition);
+                }
+                let doc_scope_key = format!("{}#doctest", input.file_ctx.display_path);
+                let doc_scope = summarize_source_file_scopes(&doc_block.root, &doc_scope_key, None);
+                let doc_coord = CoordMapper::Doc {
+                    bom: input.bom,
+                    doc_block: &doc_block,
+                    extra_tree_offset: 0,
+                    frag_host_in_doc: None,
+                    intermediate_hosts: &[],
+                    inherited_in_const: None,
+                };
+                eval_tree(
+                    &doc_block.root,
+                    &doc_block.parse_src,
+                    &doc_coord,
+                    doc_block.effective_edition,
+                    &doc_scope,
+                );
+
+                let mut doc_seen_spans = rustc_hash::FxHashSet::default();
+                let mut doc_frag_stats = FragmentStats::default();
+                for_each_nested_fragment_with_opts(
+                    FragmentTreeInput {
+                        root: &doc_block.root,
+                        src: &doc_block.parse_src,
+                        body_base: 0,
+                        edition: doc_block.effective_edition,
+                    },
+                    &mut doc_seen_spans,
+                    &mut doc_frag_stats,
+                    FragmentExtractOpts::default(),
+                    &mut |dfrag| {
+                        let dfrag_coord = CoordMapper::Doc {
+                            bom: input.bom,
+                            doc_block: &doc_block,
+                            extra_tree_offset: dfrag.body_offset,
+                            frag_host_in_doc: Some(&dfrag.host_node),
+                            intermediate_hosts: &dfrag.intermediate_hosts,
+                            inherited_in_const: dfrag.inherited_in_const,
+                        };
+                        let dfrag_src = doc_block.parse_src.get(dfrag.body_offset..).unwrap_or("");
+                        eval_tree(
+                            &dfrag.root,
+                            dfrag_src,
+                            &dfrag_coord,
+                            doc_block.effective_edition,
+                            &doc_scope,
+                        );
+                    },
+                );
+            },
+        );
+    }
 
     AstLineTrace {
         candidate_count,
         rejects,
+        doc_edition_mismatch,
     }
 }
 
-/// Borrowed evaluation context for `run_rule_on_node_for_why`.
 struct WhyEvalCtx<'a> {
     raw_text: &'a str,
     tree_text: &'a str,
@@ -274,7 +386,6 @@ struct WhyEvalCtx<'a> {
     coord: &'a CoordMapper<'a>,
 }
 
-/// Evaluates a single rule on a candidate node while capturing `WhyReject` notes (`cargo modernize why`).
 fn run_rule_on_node_for_why(
     rule: &CompiledRule,
     node: &SyntaxNode,
@@ -299,12 +410,10 @@ fn run_rule_on_node_for_why(
     (rule.spec.check)(node, &mut rctx);
 
     let hidden = std::cell::Cell::new(0usize);
-    let li_cell = std::cell::OnceCell::new();
-    let _ = li_cell.set(wctx.line_index.clone());
     let env = TreeScanEnv {
         raw_text: wctx.raw_text,
         tree_text: wctx.tree_text,
-        line_index: &li_cell,
+        line_index: LineIndexSlot::Ready(wctx.line_index),
         file_ctx: wctx.file_ctx,
         edition: wctx.edition,
         has_msrv_attr_in_tree: true,
@@ -336,7 +445,6 @@ fn evaluate_emission(
 ) -> Option<Finding> {
     let meta = &rule.meta;
 
-    // 1. Edition gate
     if let Some(min_ed) = meta.edition
         && env.edition < min_ed
     {
@@ -355,7 +463,6 @@ fn evaluate_emission(
 
     let nctx = env.coord.compute_effective_context(node, env.file_ctx);
 
-    // 2. Effective MSRV gate (`#[rustversion::since]` / `#[clippy::msrv]`)
     if nctx.effective_msrv < meta.since {
         if let Some(rej) = why_rejects {
             rej.push(WhyReject {
@@ -369,7 +476,6 @@ fn evaluate_emission(
         return None;
     }
 
-    // 3. Crate tier (`core` / `alloc` / `std`) gate
     if !nctx
         .effective_env_tier
         .supports(meta.crate_tier, env.file_ctx.target_kind)
@@ -389,7 +495,6 @@ fn evaluate_emission(
         return None;
     }
 
-    // 3b. External dependency gate (unlocks `[dev-dependencies]` inside `#[cfg(test)]`)
     if let Some(ref dep) = meta.requires_dependency
         && !env
             .file_ctx
@@ -411,7 +516,6 @@ fn evaluate_emission(
         return None;
     }
 
-    // 4. `const` context gate
     let in_const = env.coord.compute_in_const(node);
     let const_allowed = em.const_allowed_override.unwrap_or(meta.const_allowed);
     if in_const == Some(true) {
@@ -440,7 +544,6 @@ fn evaluate_emission(
         }
     }
 
-    // 5. Map tree range -> disk range
     let (disk_range, origin) = env
         .coord
         .map_tree_range_to_disk(em.tree_range, env.raw_text)?;
@@ -448,7 +551,6 @@ fn evaluate_emission(
     let start = line_index.line_col(env.raw_text, disk_range.start);
     let end = line_index.line_col(env.raw_text, disk_range.end);
 
-    // 6. Map preserved hole ranges -> disk byte ranges
     let preserved_hole_ranges: Vec<Range<usize>> = em
         .preserved_hole_ranges
         .iter()
@@ -459,10 +561,8 @@ fn evaluate_emission(
         })
         .collect();
 
-    // 7. Scan skeleton flags (inner `#[cfg]`, `#[expect]`, comments, `&expr`)
     let skeleton_flags = scan_skeleton_flags(node, em.tree_range, &em.preserved_hole_ranges);
 
-    // 8. 2-step syntax post-validation for rendered replacement
     let enclosing_macro_range = env.coord.enclosing_macro_disk_range(env.raw_text);
     let mut validation_reject: Option<String> = None;
     let suggested_replacement = em.replacement.and_then(|repl| {
@@ -519,7 +619,6 @@ fn evaluate_emission(
         });
     }
 
-    // 9. Check notes, `dbg!` cap, proc-macro `introduces_new_syntax` cap, and `Applicability`
     let mut notes = Vec::new();
     if let Some(ref cm) = meta.check_message {
         notes.push(cm.clone());
@@ -535,8 +634,7 @@ fn evaluate_emission(
     if in_dbg_macro {
         notes.push("inside `dbg!(...)`: rewriting changes printed expression text".to_string());
     }
-    let proc_macro_syn_risk = meta.introduces_new_syntax
-        && (nctx.under_proc_macro_attr || nctx.under_cfg_proc_macro_attr);
+    let proc_macro_syn_risk = meta.introduces_new_syntax && nctx.under_proc_macro_attr;
     if proc_macro_syn_risk {
         notes.push(
             "under proc-macro attribute: verify the macro parser supports the new syntax"
@@ -550,8 +648,6 @@ fn evaluate_emission(
         matching_enclosing_clippy_expects(&nctx.enclosing_clippy_expects, &meta.clippy_lints);
     let has_related_clippy_expect = !matched_clippy_expects.is_empty();
 
-    // Always surface lint-expectation and HasPlaceholders hazards on replacement suggestions
-    // (both C1 and C3 rules) so `text`/`why`/`json` reports never hide an unfulfilled `#[expect]`.
     if suggested_replacement.is_some() {
         if skeleton_flags.has_inner_cfg {
             notes.push("span contains inner #[cfg(...)] attribute (HasPlaceholders)".to_string());
@@ -588,24 +684,9 @@ fn evaluate_emission(
         }
     }
 
-    let is_crate_root_file = env.file_ctx.crate_root_keys.is_empty()
-        || env
-            .file_ctx
-            .crate_root_keys
-            .iter()
-            .any(|k| k == &env.file_ctx.display_path);
-    let macro_origin_allows_machine = macro_chain_allows_machine(
-        env.coord,
-        node,
-        &origin,
-        env.file_scope.get(),
-        env.file_ctx.edition,
-        nctx.no_implicit_prelude,
-        is_crate_root_file,
-    );
+    let macro_origin_allows_machine =
+        macro_chain_allows_machine(env, node, &origin, nctx.no_implicit_prelude);
 
-    // Explain remaining downgrade reasons when a `C1` (`MachineApplicable`-earned, zero-behavior-diff)
-    // rule with a replacement is downgraded by macro/attr/doc origins or `&`/UFCS.
     if suggested_replacement.is_some()
         && meta.earned == Some(Applicability::MachineApplicable)
         && meta.behavior.is_none()
@@ -646,19 +727,19 @@ fn evaluate_emission(
     };
 
     let applicability = suggested_replacement.as_ref().map(|_| {
-        compute_applicability(
+        compute_applicability(&ApplicabilityInput {
             rule,
             effective_confidence,
-            &check_condition,
+            check_condition: check_condition.as_deref(),
             effective_verified_by,
-            &nctx,
-            env.file_ctx,
-            &origin,
+            node_ctx: &nctx,
+            file_ctx: env.file_ctx,
+            origin: &origin,
             macro_origin_allows_machine,
-            em.via_ufcs,
-            &skeleton_flags,
-            proc_macro_syn_risk || in_dbg_macro || has_related_clippy_expect,
-        )
+            via_ufcs: em.via_ufcs,
+            flags: &skeleton_flags,
+            force_maybe_incorrect: proc_macro_syn_risk || in_dbg_macro || has_related_clippy_expect,
+        })
     });
 
     let scope_chain = compute_scope_chain(
@@ -666,7 +747,16 @@ fn evaluate_emission(
         matches!(origin, FindingOrigin::DocExample { .. }),
     );
     let structural_sketch = compute_structural_sketch(node, em.tree_range);
-    let allowed_clippy_lints = env.coord.compute_allowed_clippy_lints(node, env.file_ctx);
+    let mut removed_import_uses = em.removed_import_uses;
+    if !removed_import_uses.is_empty() {
+        let scope_tree_range = env.coord.scope_tree_range(em.tree_range);
+        for rem in &mut removed_import_uses {
+            rem.scope_tree_range = scope_tree_range;
+        }
+    }
+    let allowed_clippy_lints = nctx
+        .allowed_clippy_lints
+        .unwrap_or_else(|| (*env.file_ctx.crate_allowed_clippy_lints).clone());
     let enclosing_anchor_lines =
         env.coord
             .compute_enclosing_anchor_lines(node, start.line, line_index, env.raw_text);
@@ -708,76 +798,76 @@ fn evaluate_emission(
         allowed_clippy_lints,
         enclosing_anchor_lines,
         needs_clippy: has_related_clippy_expect,
-        removed_import_uses: em.removed_import_uses,
+        removed_import_uses,
     })
 }
 
 /// Checks if `node` contains control-flow constructs (`?`, `.await`, `return`, `break`, `continue`,
 /// `yield`, `yeet`, `become`, or non-pure macro calls) outside nested closures or loops.
+/// Fails closed (`true`) when nesting depth exceeds `MAX_AST_DEPTH`.
 pub(crate) fn subtree_has_escaping_control_flow(node: &SyntaxNode) -> bool {
-    check_control_flow_rec(node, false)
-}
-
-fn check_control_flow_rec(node: &SyntaxNode, inside_loop: bool) -> bool {
-    match node.kind() {
-        SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => return false,
-        SyntaxKind::BLOCK_EXPR
-            if node
-                .children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::ASYNC_KW) =>
-        {
-            return false;
-        }
-        SyntaxKind::TRY_EXPR
-        | SyntaxKind::AWAIT_EXPR
-        | SyntaxKind::RETURN_EXPR
-        | SyntaxKind::YIELD_EXPR
-        | SyntaxKind::YEET_EXPR
-        | SyntaxKind::BECOME_EXPR => return true,
-        SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR => {
-            let has_label = node
-                .children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::LIFETIME_IDENT);
-            if !inside_loop || has_label {
-                return true;
-            }
-        }
-        SyntaxKind::MACRO_CALL => {
-            let mac_name = macro_call_path_string(node).unwrap_or_default();
-            if !is_allowlisted_control_flow_macro(&mac_name) {
-                return true;
-            }
-            if let Some(tt) = node.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
-                && token_tree_has_control_flow_tokens(&tt)
-            {
-                return true;
-            }
-            return false;
-        }
-        _ => {}
-    }
-
-    if matches!(node.kind(), SyntaxKind::FOR_EXPR | SyntaxKind::WHILE_EXPR) {
-        let body = match node.kind() {
-            SyntaxKind::FOR_EXPR => crate::syntax_adapter::ast::ForExpr::cast(node.clone())
-                .and_then(|fe| fe.loop_body()),
-            SyntaxKind::WHILE_EXPR => crate::syntax_adapter::ast::WhileExpr::cast(node.clone())
-                .and_then(|we| we.loop_body()),
-            _ => None,
-        };
-        for child in node.children() {
-            let child_in_loop = inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
-            if check_control_flow_rec(&child, child_in_loop) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    let next_in_loop = inside_loop || node.kind() == SyntaxKind::LOOP_EXPR;
-    for child in node.children() {
-        if check_control_flow_rec(&child, next_in_loop) {
+    let mut stack: Vec<(SyntaxNode, bool, usize)> = vec![(node.clone(), false, 0)];
+    while let Some((cur, inside_loop, depth)) = stack.pop() {
+        if depth >= MAX_AST_DEPTH {
             return true;
+        }
+        match cur.kind() {
+            SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => continue,
+            SyntaxKind::BLOCK_EXPR
+                if cur
+                    .children_with_tokens()
+                    .any(|e| e.kind() == SyntaxKind::ASYNC_KW) =>
+            {
+                continue;
+            }
+            SyntaxKind::TRY_EXPR
+            | SyntaxKind::AWAIT_EXPR
+            | SyntaxKind::RETURN_EXPR
+            | SyntaxKind::YIELD_EXPR
+            | SyntaxKind::YEET_EXPR
+            | SyntaxKind::BECOME_EXPR => return true,
+            SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR => {
+                let has_label = cur
+                    .children_with_tokens()
+                    .any(|e| e.kind() == SyntaxKind::LIFETIME_IDENT);
+                if !inside_loop || has_label {
+                    return true;
+                }
+            }
+            SyntaxKind::MACRO_CALL => {
+                let mac_name = macro_call_path_string(&cur).unwrap_or_default();
+                if !is_allowlisted_control_flow_macro(&mac_name) {
+                    return true;
+                }
+                if let Some(tt) = cur.children().find(|c| c.kind() == SyntaxKind::TOKEN_TREE)
+                    && token_tree_has_control_flow_tokens(&tt)
+                {
+                    return true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+
+        if matches!(cur.kind(), SyntaxKind::FOR_EXPR | SyntaxKind::WHILE_EXPR) {
+            let body = match cur.kind() {
+                SyntaxKind::FOR_EXPR => crate::syntax_adapter::ast::ForExpr::cast(cur.clone())
+                    .and_then(|fe| fe.loop_body()),
+                SyntaxKind::WHILE_EXPR => crate::syntax_adapter::ast::WhileExpr::cast(cur.clone())
+                    .and_then(|we| we.loop_body()),
+                _ => None,
+            };
+            for child in cur.children() {
+                let child_in_loop =
+                    inside_loop || body.as_ref().is_some_and(|b| b.syntax() == &child);
+                stack.push((child, child_in_loop, depth + 1));
+            }
+            continue;
+        }
+
+        let next_in_loop = inside_loop || cur.kind() == SyntaxKind::LOOP_EXPR;
+        for child in cur.children() {
+            stack.push((child, next_in_loop, depth + 1));
         }
     }
     false
@@ -793,13 +883,10 @@ fn macro_call_path_string(mc: &SyntaxNode) -> Option<String> {
 }
 
 fn macro_chain_allows_machine(
-    coord: &CoordMapper<'_>,
+    env: &TreeScanEnv<'_>,
     node: &SyntaxNode,
     origin: &FindingOrigin,
-    file_scope: &std::sync::Arc<crate::scope::ModuleScopeSummary>,
-    edition: crate::syntax_adapter::RustEdition,
     no_implicit_prelude: bool,
-    is_crate_root_file: bool,
 ) -> bool {
     let FindingOrigin::MacroArg {
         macro_name,
@@ -808,9 +895,17 @@ fn macro_chain_allows_machine(
     else {
         return false;
     };
-    let anchor = coord.scope_anchor_for(node);
-    let frag_node = coord.fragment_node_for(node);
-    let inter_hosts = coord.intermediate_hosts();
+    let is_crate_root_file = env.file_ctx.crate_root_keys.is_empty()
+        || env
+            .file_ctx
+            .crate_root_keys
+            .iter()
+            .any(|k| k == &env.file_ctx.display_path);
+    let file_scope = env.file_scope.get();
+    let edition = env.file_ctx.edition;
+    let anchor = env.coord.scope_anchor_for(node);
+    let frag_node = env.coord.fragment_node_for(node);
+    let inter_hosts = env.coord.intermediate_hosts();
     if !crate::fragments::is_qualified_machine_applicable_macro(macro_name)
         || !crate::sugg::is_macro_root_unshadowed_with_prefix(
             macro_name,
@@ -825,10 +920,7 @@ fn macro_chain_allows_machine(
     {
         return false;
     }
-    // Verify the outermost host `MACRO_CALL` and every intermediate enclosing `MACRO_CALL` so a
-    // shadowed outer macro (e.g. `use shadow as core; core::assert_eq!(std::vec![...])`) can
-    // never be upgraded to `MachineApplicable` by a qualified inner macro.
-    let outer_host = coord.main_node_for(node);
+    let outer_host = env.coord.main_node_for(node);
     if outer_host.kind() == SyntaxKind::MACRO_CALL {
         let Some(outer_name) = macro_call_path_string(outer_host) else {
             return false;
@@ -871,8 +963,8 @@ fn macro_chain_allows_machine(
 }
 
 fn token_tree_has_control_flow_tokens(tt: &SyntaxNode) -> bool {
-    let toks: Vec<_> = non_noise_tokens(tt).collect();
-    for (i, tok) in toks.iter().enumerate() {
+    let mut toks = Vec::new();
+    for tok in non_noise_tokens(tt) {
         match tok.kind() {
             SyntaxKind::QUESTION
             | SyntaxKind::AWAIT_KW
@@ -884,49 +976,53 @@ fn token_tree_has_control_flow_tokens(tt: &SyntaxNode) -> bool {
             SyntaxKind::IDENT if matches!(strip_raw_ident(tok.text()), "yeet" | "asm") => {
                 return true;
             }
-            SyntaxKind::BANG
-                if i > 0
-                    && toks[i - 1].kind() == SyntaxKind::IDENT
-                    && toks.get(i + 1).is_some_and(|next| {
-                        matches!(
-                            next.kind(),
-                            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
-                        )
-                    }) =>
-            {
-                let mut start = i - 1;
-                while start >= 2
-                    && toks[start - 1].kind() == SyntaxKind::COLON2
-                    && matches!(
-                        toks[start - 2].kind(),
-                        SyntaxKind::IDENT
-                            | SyntaxKind::CRATE_KW
-                            | SyntaxKind::SELF_KW
-                            | SyntaxKind::SUPER_KW
-                    )
-                {
-                    start -= 2;
-                }
-                if start >= 1 && toks[start - 1].kind() == SyntaxKind::COLON2 {
-                    start -= 1;
-                }
-                let nested_name: String = toks[start..i]
-                    .iter()
-                    .map(|t| strip_raw_ident(t.text()))
-                    .collect();
-                if !is_allowlisted_control_flow_macro(&nested_name) {
-                    return true;
-                }
-            }
             _ => {}
+        }
+        if toks.len() >= MAX_CONTROL_FLOW_TT_TOKENS {
+            return true;
+        }
+        toks.push(tok);
+    }
+
+    for (i, tok) in toks.iter().enumerate() {
+        if tok.kind() == SyntaxKind::BANG
+            && i > 0
+            && toks[i - 1].kind() == SyntaxKind::IDENT
+            && toks.get(i + 1).is_some_and(|next| {
+                matches!(
+                    next.kind(),
+                    SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+                )
+            })
+        {
+            let mut start = i - 1;
+            while start >= 2
+                && toks[start - 1].kind() == SyntaxKind::COLON2
+                && matches!(
+                    toks[start - 2].kind(),
+                    SyntaxKind::IDENT
+                        | SyntaxKind::CRATE_KW
+                        | SyntaxKind::SELF_KW
+                        | SyntaxKind::SUPER_KW
+                )
+            {
+                start -= 2;
+            }
+            if start >= 1 && toks[start - 1].kind() == SyntaxKind::COLON2 {
+                start -= 1;
+            }
+            let nested_name: String = toks[start..i]
+                .iter()
+                .map(|t| strip_raw_ident(t.text()))
+                .collect();
+            if !is_allowlisted_control_flow_macro(&nested_name) {
+                return true;
+            }
         }
     }
     false
 }
 
-/// Returns enclosing `#[expect(clippy::...)]` lints that could become unfulfilled when applying
-/// a rule: broad Clippy lint groups (`clippy::all`, `clippy::pedantic`, etc.) or lints explicitly
-/// associated with the rule in `meta.clippy_lints` (`same-fix` or `risk`).
 fn matching_enclosing_clippy_expects<'a>(
     expected: &'a BTreeSet<String>,
     rule_lints: &[ClippyLintSpec],
@@ -959,63 +1055,64 @@ fn matching_enclosing_clippy_expects<'a>(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_applicability(
-    rule: &CompiledRule,
+struct ApplicabilityInput<'a> {
+    rule: &'a CompiledRule,
     effective_confidence: Confidence,
-    check_condition: &Option<String>,
+    check_condition: Option<&'a str>,
     effective_verified_by: Option<VerifiedBy>,
-    node_ctx: &NodeEffectiveContext,
-    file_ctx: &FileContext,
-    origin: &FindingOrigin,
+    node_ctx: &'a NodeEffectiveContext,
+    file_ctx: &'a FileContext,
+    origin: &'a FindingOrigin,
     macro_origin_allows_machine: bool,
     via_ufcs: bool,
-    flags: &SkeletonFlags,
+    flags: &'a SkeletonFlags,
     force_maybe_incorrect: bool,
-) -> Applicability {
-    let meta = &rule.meta;
+}
+
+fn compute_applicability(input: &ApplicabilityInput<'_>) -> Applicability {
+    let meta = &input.rule.meta;
     let crosses_hidden_doc = matches!(
-        origin,
+        input.origin,
         FindingOrigin::DocExample {
             crosses_hidden_line: true,
             ..
         }
     );
-    if flags.has_inner_cfg || crosses_hidden_doc {
+    if input.flags.has_inner_cfg || crosses_hidden_doc {
         return Applicability::HasPlaceholders;
     }
 
     let semver_safe = meta.semver == SemverImpact::None
-        || node_ctx.semver_position == SemverPosition::Body
-        || (node_ctx.semver_position == SemverPosition::InternalItem
-            && !node_ctx.in_opaque_pub_body);
+        || input.node_ctx.semver_position == SemverPosition::Body
+        || (input.node_ctx.semver_position == SemverPosition::InternalItem
+            && !input.node_ctx.in_opaque_pub_body);
 
-    let origin_allows_machine = match origin {
+    let origin_allows_machine = match input.origin {
         FindingOrigin::Ast => true,
-        FindingOrigin::MacroArg { .. } => macro_origin_allows_machine,
+        FindingOrigin::MacroArg { .. } => input.macro_origin_allows_machine,
         FindingOrigin::AttrArg { .. }
         | FindingOrigin::DocExample { .. }
         | FindingOrigin::Manifest
         | FindingOrigin::Text => false,
     };
 
-    let skeleton_clean = !flags.has_inner_expect
-        && !flags.has_inner_other_attr
-        && !flags.has_non_hole_comments
-        && !flags.under_ref_expr
-        && !node_ctx.enclosing_rustdoc_expect
-        && !force_maybe_incorrect;
+    let skeleton_clean = !input.flags.has_inner_expect
+        && !input.flags.has_inner_other_attr
+        && !input.flags.has_non_hole_comments
+        && !input.flags.under_ref_expr
+        && !input.node_ctx.enclosing_rustdoc_expect
+        && !input.force_maybe_incorrect;
 
-    if effective_confidence == Confidence::Exact
-        && check_condition.is_none()
+    if input.effective_confidence == Confidence::Exact
+        && input.check_condition.is_none()
         && meta.behavior.is_none()
         && semver_safe
         && meta.earned == Some(Applicability::MachineApplicable)
-        && file_ctx.is_msrv_reliable
+        && input.file_ctx.is_msrv_reliable
         && origin_allows_machine
         && skeleton_clean
-        && !via_ufcs
-        && effective_verified_by.is_none()
+        && !input.via_ufcs
+        && input.effective_verified_by.is_none()
     {
         Applicability::MachineApplicable
     } else {
