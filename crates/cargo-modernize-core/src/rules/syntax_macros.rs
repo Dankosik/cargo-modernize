@@ -1,18 +1,20 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
-use super::{DispatchHints, MacroNames};
+use super::{
+    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, MacroNames, RuleCtx, RuleSpec,
+    pat_introduces_ident,
+};
 use crate::context::TargetKind;
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasName, HasVisibility};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
-    AstNode, FragmentEntryPoint, LexedBuffer, NodeOrToken, RustEdition, SyntaxKind, SyntaxNode,
-    SyntaxToken, TextRange, ast, ast_utils, is_noise_kind, non_noise_tokens, parse_snippet,
-    parse_string_token_value, strip_raw_ident,
+    AstNode, FragmentEntryPoint, LexedBuffer, MAX_AST_DEPTH, NodeOrToken, RustEdition, SyntaxKind,
+    SyntaxNode, SyntaxToken, TextRange, ast, ast_utils, is_noise_kind, non_noise_tokens,
+    parse_snippet, parse_string_token_value, strip_raw_ident,
 };
 
 pub(crate) const RULES: &[RuleSpec] = &[
@@ -25,11 +27,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     CFG_SELECT,
 ];
 
-// ============================================================================
-// 4. `assert-matches` (1.96::lib::assert_matches, C3)
-// ============================================================================
-
-pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
+const ASSERT_MATCHES: RuleSpec = RuleSpec {
     id: "assert-matches",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&[
@@ -40,15 +38,152 @@ pub(crate) const ASSERT_MATCHES: RuleSpec = RuleSpec {
     ]),
     dispatch: DispatchHints {
         macro_names: MacroNames::AssertMatches,
-        dep_gate: Some(|rk, fc, has_matches| {
-            rk != SyntaxKind::MACRO_CALL
-                || fc.has_dependency_anywhere("assert_matches")
-                || has_matches
-        }),
+        deps: DepGate::MacroDepOrIdent {
+            dep: "assert_matches",
+            fallback_ident: "matches",
+        },
         ..DispatchHints::DEFAULT
     },
     check: check_assert_matches,
 };
+
+fn classify_assert_macro_target(path: &ast::Path) -> Option<(&'static str, &'static str)> {
+    let syntax = path.syntax();
+    if ast_utils::path_eq_segments(syntax, &["assert"])
+        || ast_utils::path_eq_segments(syntax, &["core", "assert"])
+        || ast_utils::path_eq_segments(syntax, &["std", "assert"])
+    {
+        Some(("core::assert_matches", "std::assert_matches"))
+    } else if ast_utils::path_eq_segments(syntax, &["debug_assert"])
+        || ast_utils::path_eq_segments(syntax, &["core", "debug_assert"])
+        || ast_utils::path_eq_segments(syntax, &["std", "debug_assert"])
+    {
+        Some(("core::debug_assert_matches", "std::debug_assert_matches"))
+    } else {
+        None
+    }
+}
+
+fn extract_matches_args(expr: &SyntaxNode, edition: RustEdition) -> Option<String> {
+    let mac = ast::MacroExpr::cast(expr.clone()).and_then(|me| me.macro_call())?;
+    let mp = mac.path()?;
+    let is_m = ast_utils::path_eq_segments(mp.syntax(), &["matches"])
+        || ast_utils::path_eq_segments(mp.syntax(), &["core", "matches"])
+        || ast_utils::path_eq_segments(mp.syntax(), &["std", "matches"]);
+    if !is_m {
+        return None;
+    }
+    let inner_raw = ast_utils::macro_tt_interior(&mac)?;
+    Some(strip_trailing_comma_before_comments(&inner_raw, edition))
+}
+
+fn format_assert_matches_multiline(
+    qual: &str,
+    m_args_raw: &str,
+    msg_raw: Option<&str>,
+    indent: &str,
+    step: &str,
+    edition: RustEdition,
+) -> String {
+    let arg_indent = format!("{indent}{step}");
+    let args_block = sugg::reindent_multiline_block(m_args_raw, &arg_indent, edition);
+    match msg_raw {
+        Some(m) => {
+            let msg_block = sugg::reindent_multiline_block(m, &arg_indent, edition);
+            if sugg::ends_with_line_comment(&args_block) {
+                format!(
+                    "{qual}!(\n{args_block}\n{arg_indent}, {}\n{indent})",
+                    msg_block.trim_start()
+                )
+            } else {
+                format!("{qual}!(\n{args_block},\n{msg_block}\n{indent})")
+            }
+        }
+        None => format!("{qual}!(\n{args_block}\n{indent})"),
+    }
+}
+
+fn format_assert_matches_single_line(
+    qual: &str,
+    m_args_raw: &str,
+    msg_raw: Option<&str>,
+    indent: &str,
+    step: &str,
+) -> String {
+    let m_args = m_args_raw.trim();
+    match msg_raw.map(str::trim) {
+        Some(m) => {
+            let tail = if sugg::ends_with_line_comment(m) {
+                format!("\n{indent})")
+            } else {
+                ")".to_string()
+            };
+            if sugg::ends_with_line_comment(m_args) {
+                format!("{qual}!({m_args}\n{indent}{step}, {m}{tail}")
+            } else {
+                format!("{qual}!({m_args}, {m}{tail}")
+            }
+        }
+        None => {
+            if sugg::ends_with_line_comment(m_args) {
+                format!("{qual}!({m_args}\n{indent})")
+            } else {
+                format!("{qual}!({m_args})")
+            }
+        }
+    }
+}
+
+fn emit_assert_matches_rewrite(
+    n: &SyntaxNode,
+    core_m: &str,
+    std_m: &str,
+    m_args_raw: &str,
+    rest_msg: Option<&str>,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let edition = ctx.edition();
+    if let Some(enum_name) = extract_matches_enum_name(m_args_raw, edition)
+        && same_file_private_enum_lacks_debug(n, &enum_name)
+    {
+        ctx.reject(
+            n,
+            format!(
+                "private enum `{enum_name}` does not implement `Debug`, which `assert_matches!` requires"
+            ),
+        );
+        return;
+    }
+    let leaf_name = core_m.rsplit("::").next().unwrap_or(core_m);
+    let qual = if ctx.is_imported_item(leaf_name, n, &[core_m, std_m]) {
+        leaf_name.to_string()
+    } else {
+        let Some(q) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
+            return;
+        };
+        q
+    };
+    let indent = ctx.line_indent(n);
+    let step = sugg::indent_step(indent);
+    let msg_raw = rest_msg.filter(|m| !m.trim().is_empty());
+    let single_line_len = indent.len()
+        + qual.len()
+        + 3
+        + m_args_raw.trim().len()
+        + msg_raw.map_or(0, |m| 2 + m.trim().len());
+    let is_multiline = m_args_raw.contains('\n')
+        || msg_raw.is_some_and(|m| m.contains('\n'))
+        || (single_line_len > 100
+            && (m_args_raw.contains(" if ")
+                || matches!(ctx.coord, crate::engine::CoordMapper::Fragment { .. })));
+    let repl = if is_multiline {
+        format_assert_matches_multiline(&qual, m_args_raw, msg_raw, indent, step, edition)
+    } else {
+        format_assert_matches_single_line(&qual, m_args_raw, msg_raw, indent, step)
+    };
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .verified_by(VerifiedBy::Build);
+}
 
 fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
@@ -64,15 +199,9 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             ],
         );
         if res != Tri::No {
-            let mut em = ctx
-                .emit(ast_utils::non_attr_range(n), None)
-                .verified_by(VerifiedBy::Reading);
-            if res == Tri::Unknown {
-                em = em.downgrade_to_check(
-                    "opaque glob import in scope; verify `assert_matches!` resolves to external crate",
-                );
-            }
-            let _ = em;
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading)
+                .downgrade_on_unknown(res, "assert_matches!");
             return;
         }
     }
@@ -80,131 +209,27 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         ctx.reject(n, "`assert_matches!` is not usable in `const` context");
         return;
     }
-    let (core_m, std_m) = if ast_utils::path_eq_segments(path.syntax(), &["assert"])
-        || ast_utils::path_eq_segments(path.syntax(), &["core", "assert"])
-        || ast_utils::path_eq_segments(path.syntax(), &["std", "assert"])
-    {
-        ("core::assert_matches", "std::assert_matches")
-    } else if ast_utils::path_eq_segments(path.syntax(), &["debug_assert"])
-        || ast_utils::path_eq_segments(path.syntax(), &["core", "debug_assert"])
-        || ast_utils::path_eq_segments(path.syntax(), &["std", "debug_assert"])
-    {
-        ("core::debug_assert_matches", "std::debug_assert_matches")
-    } else {
+    let Some((core_m, std_m)) = classify_assert_macro_target(&path) else {
         return;
     };
-
-    let Some(tt) = mc.token_tree() else { return };
-    let tt_text = tt.syntax().text().to_string();
-    let Some(inner) = tt_text.get(1..tt_text.len().saturating_sub(1)) else {
+    let Some(inner) = ast_utils::macro_tt_interior(&mc) else {
         return;
     };
-    let (cond_src, rest_msg) = ast_utils::split_first_top_comma(inner, ctx.edition());
-    let Ok(cond_expr) = parse_snippet(cond_src, FragmentEntryPoint::Expr, ctx.edition()) else {
+    let edition = ctx.edition();
+    let (cond_src, rest_msg) = ast_utils::split_first_top_comma(&inner, edition);
+    let Ok(cond_expr) = parse_snippet(cond_src, FragmentEntryPoint::Expr, edition) else {
         return;
     };
     let cond_expr = ast_utils::peel_parens(&cond_expr);
 
-    let edition = ctx.edition();
-    let extract_matches_args = |e: &SyntaxNode| -> Option<String> {
-        let mac = ast::MacroExpr::cast(e.clone()).and_then(|me| me.macro_call())?;
-        let mp = mac.path()?;
-        let is_m = ast_utils::path_eq_segments(mp.syntax(), &["matches"])
-            || ast_utils::path_eq_segments(mp.syntax(), &["core", "matches"])
-            || ast_utils::path_eq_segments(mp.syntax(), &["std", "matches"]);
-        if !is_m {
-            return None;
-        }
-        let mtt = mac.token_tree()?.syntax().text().to_string();
-        let inner_raw = mtt.get(1..mtt.len().saturating_sub(1))?;
-        Some(strip_trailing_comma_before_comments(inner_raw, edition))
-    };
-
-    if let Some(m_args_raw) = extract_matches_args(&cond_expr) {
-        if let Some(enum_name) = extract_matches_enum_name(&m_args_raw, edition)
-            && same_file_private_enum_lacks_debug(n, &enum_name)
-        {
-            ctx.reject(
-                n,
-                format!(
-                    "private enum `{enum_name}` does not implement `Debug`, which `assert_matches!` requires"
-                ),
-            );
-            return;
-        }
-        let leaf_name = core_m.rsplit("::").next().unwrap_or(core_m);
-        let qual = if ctx.is_imported_item(leaf_name, n, &[core_m, std_m]) {
-            leaf_name.to_string()
-        } else {
-            let Some(q) = sugg::qualify_root_mod(ctx, n, core_m, std_m) else {
-                return;
-            };
-            q
-        };
-        let indent = ctx.line_indent(n);
-        let step = sugg::indent_step(indent);
-        let msg_raw = rest_msg.filter(|m| !m.trim().is_empty());
-        let single_line_len = indent.len()
-            + qual.len()
-            + 3
-            + m_args_raw.trim().len()
-            + msg_raw.map_or(0, |m| 2 + m.trim().len());
-        let is_multiline = m_args_raw.contains('\n')
-            || msg_raw.is_some_and(|m| m.contains('\n'))
-            || (single_line_len > 100
-                && (m_args_raw.contains(" if ")
-                    || matches!(ctx.coord, crate::engine::CoordMapper::Fragment { .. })));
-        let repl = if is_multiline {
-            let arg_indent = format!("{indent}{step}");
-            let args_block = sugg::reindent_multiline_block(&m_args_raw, &arg_indent, edition);
-            match msg_raw {
-                Some(m) => {
-                    let msg_block = sugg::reindent_multiline_block(m, &arg_indent, edition);
-                    if sugg::ends_with_line_comment(&args_block) {
-                        format!(
-                            "{qual}!(\n{args_block}\n{arg_indent}, {}\n{indent})",
-                            msg_block.trim_start()
-                        )
-                    } else {
-                        format!("{qual}!(\n{args_block},\n{msg_block}\n{indent})")
-                    }
-                }
-                None => format!("{qual}!(\n{args_block}\n{indent})"),
-            }
-        } else {
-            let m_args = m_args_raw.trim();
-            match msg_raw.map(str::trim) {
-                Some(m) => {
-                    let tail = if sugg::ends_with_line_comment(m) {
-                        format!("\n{indent})")
-                    } else {
-                        ")".to_string()
-                    };
-                    if sugg::ends_with_line_comment(m_args) {
-                        format!("{qual}!({m_args}\n{indent}{step}, {m}{tail}")
-                    } else {
-                        format!("{qual}!({m_args}, {m}{tail}")
-                    }
-                }
-                None => {
-                    if sugg::ends_with_line_comment(m_args) {
-                        format!("{qual}!({m_args}\n{indent})")
-                    } else {
-                        format!("{qual}!({m_args})")
-                    }
-                }
-            }
-        };
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .verified_by(VerifiedBy::Build);
-    } else if count_all_matches_tree(&cond_expr, &extract_matches_args).is_some_and(|c| c >= 2) {
+    if let Some(m_args_raw) = extract_matches_args(&cond_expr, edition) {
+        emit_assert_matches_rewrite(n, core_m, std_m, &m_args_raw, rest_msg, ctx);
+    } else if count_all_matches_tree(&cond_expr, edition).is_some_and(|c| c >= 2) {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading);
     }
 }
 
-/// Removes a trailing comma before any trailing whitespace/comments inside macro arguments,
-/// preventing double commas when appending a format message to `assert_matches!`.
 fn strip_trailing_comma_before_comments(raw: &str, edition: RustEdition) -> String {
     let lexed = LexedBuffer::new(raw, edition);
     for idx in (0..lexed.len()).rev() {
@@ -214,38 +239,41 @@ fn strip_trailing_comma_before_comments(raw: &str, edition: RustEdition) -> Stri
         }
         if kind == SyntaxKind::COMMA {
             let range = lexed.text_range(idx);
-            let mut out = String::with_capacity(raw.len().saturating_sub(range.len()));
-            out.push_str(&raw[..range.start]);
-            out.push_str(&raw[range.end..]);
-            return out;
+            if let (Some(prefix), Some(suffix)) = (raw.get(..range.start), raw.get(range.end..)) {
+                let mut out = String::with_capacity(prefix.len() + suffix.len());
+                out.push_str(prefix);
+                out.push_str(suffix);
+                return out;
+            }
         }
         break;
     }
     raw.to_string()
 }
 
-fn count_all_matches_tree(
-    expr: &SyntaxNode,
-    extract_matches_args: &impl Fn(&SyntaxNode) -> Option<String>,
-) -> Option<usize> {
-    let e = ast_utils::peel_parens(expr);
-    if extract_matches_args(&e).is_some() {
-        return Some(1);
+fn count_all_matches_tree(expr: &SyntaxNode, edition: RustEdition) -> Option<usize> {
+    let mut stack = vec![(expr.clone(), 0usize)];
+    let mut total = 0usize;
+    while let Some((cur, depth)) = stack.pop() {
+        if depth >= MAX_AST_DEPTH {
+            return None;
+        }
+        let e = ast_utils::peel_parens(&cur);
+        if extract_matches_args(&e, edition).is_some() {
+            total = total.checked_add(1)?;
+            continue;
+        }
+        let (lhs, rhs) = ast_utils::match_bin_op(&e, SyntaxKind::AMP2)
+            .or_else(|| ast_utils::match_bin_op(&e, SyntaxKind::PIPE2))?;
+        stack.push((rhs, depth + 1));
+        stack.push((lhs, depth + 1));
     }
-    if let Some((lhs, rhs)) = ast_utils::match_bin_op(&e, SyntaxKind::AMP2)
-        .or_else(|| ast_utils::match_bin_op(&e, SyntaxKind::PIPE2))
-    {
-        let a = count_all_matches_tree(&lhs, extract_matches_args)?;
-        let b = count_all_matches_tree(&rhs, extract_matches_args)?;
-        return Some(a + b);
-    }
-    None
+    Some(total)
 }
 
 fn extract_matches_enum_name(m_args_raw: &str, edition: RustEdition) -> Option<String> {
     let (_scrut, pat_and_guard) = ast_utils::split_first_top_comma(m_args_raw, edition);
     let pat_src = pat_and_guard?.trim();
-    // Strip trailing `if <guard>` at top level before parsing pattern.
     let pat_only = strip_top_level_if_guard(pat_src, edition);
     let pat_node = parse_snippet(pat_only.trim(), FragmentEntryPoint::Pattern, edition).ok()?;
     extract_uniform_enum_from_pat(&pat_node)
@@ -256,10 +284,14 @@ fn strip_top_level_if_guard(src: &str, edition: RustEdition) -> &str {
     let mut depth = 0i32;
     for idx in 0..lexed.len() {
         match lexed.kind(idx) {
-            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => depth += 1,
-            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => depth -= 1,
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY => {
+                depth = depth.saturating_add(1);
+            }
+            SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY => {
+                depth = depth.saturating_sub(1);
+            }
             SyntaxKind::IF_KW if depth == 0 => {
-                return &src[..lexed.text_range(idx).start];
+                return src.get(..lexed.text_range(idx).start).unwrap_or(src);
             }
             _ => {}
         }
@@ -268,48 +300,56 @@ fn strip_top_level_if_guard(src: &str, edition: RustEdition) -> &str {
 }
 
 fn extract_uniform_enum_from_pat(pat: &SyntaxNode) -> Option<String> {
-    let p = ast_utils::peel_parens(pat);
-    if let Some(or_pat) = ast::OrPat::cast(p.clone()) {
-        let mut common: Option<String> = None;
-        for sub in or_pat.pats() {
-            let name = extract_uniform_enum_from_pat(sub.syntax())?;
-            if let Some(ref prev) = common {
-                if prev != &name {
-                    return None;
-                }
-            } else {
-                common = Some(name);
-            }
+    let mut stack = vec![(pat.clone(), 0usize)];
+    let mut common: Option<String> = None;
+    while let Some((cur, depth)) = stack.pop() {
+        if depth >= MAX_AST_DEPTH {
+            return None;
         }
-        return common;
+        let p = ast_utils::peel_parens(&cur);
+        if let Some(or_pat) = ast::OrPat::cast(p.clone()) {
+            let mut saw_sub = false;
+            for sub in or_pat.pats() {
+                saw_sub = true;
+                stack.push((sub.syntax().clone(), depth + 1));
+            }
+            if !saw_sub {
+                return None;
+            }
+            continue;
+        }
+        let path = ast::TupleStructPat::cast(p.clone())
+            .and_then(|tp| tp.path())
+            .or_else(|| ast::RecordPat::cast(p.clone()).and_then(|rp| rp.path()))
+            .or_else(|| ast::PathPat::cast(p).and_then(|pp| pp.path()))?;
+        let (lc, segs) = extract_path_segments(path.syntax())?;
+        let [enum_name, _variant] = segs.as_slice() else {
+            return None;
+        };
+        if lc {
+            return None;
+        }
+        if let Some(ref prev) = common {
+            if prev != enum_name {
+                return None;
+            }
+        } else {
+            common = Some(enum_name.clone());
+        }
     }
-    let path = ast::TupleStructPat::cast(p.clone())
-        .and_then(|tp| tp.path())
-        .or_else(|| ast::RecordPat::cast(p.clone()).and_then(|rp| rp.path()))
-        .or_else(|| ast::PathPat::cast(p).and_then(|pp| pp.path()))?;
-    let (lc, segs) = extract_path_segments(path.syntax())?;
-    if !lc && segs.len() == 2 {
-        Some(segs[0].clone())
-    } else {
-        None
-    }
+    common
 }
 
-fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> bool {
-    let Some(root) = site.ancestors().last() else {
-        return false;
-    };
-    if root.kind() != SyntaxKind::SOURCE_FILE {
-        return false;
-    }
-    // Single pass over `root.descendants()`: bail immediately on out-of-line `mod foo;`,
-    // multiple matching enums, `impl ... Debug for EnumName`, or item-level macro mentioning `enum_name`.
+fn find_unique_local_enum_without_debug_impl(
+    root: &SyntaxNode,
+    enum_name: &str,
+) -> Option<ast::Enum> {
     let mut matched_enum: Option<ast::Enum> = None;
     for desc in root.descendants() {
         match desc.kind() {
             SyntaxKind::MODULE => {
                 if ast::Module::cast(desc).is_some_and(|m| m.item_list().is_none()) {
-                    return false;
+                    return None;
                 }
             }
             SyntaxKind::ENUM => {
@@ -320,7 +360,7 @@ fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> boo
                         .is_some_and(|t| strip_raw_ident(t.text()) == enum_name)
                 {
                     if matched_enum.is_some() {
-                        return false;
+                        return None;
                     }
                     matched_enum = Some(en);
                 }
@@ -333,25 +373,22 @@ fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> boo
                         .self_ty()
                         .is_some_and(|st| ast_utils::mentions_ident(st.syntax(), enum_name))
                 {
-                    return false;
+                    return None;
                 }
             }
             SyntaxKind::MACRO_CALL
                 if !desc.ancestors().any(|a| a.kind() == SyntaxKind::FN)
                     && ast_utils::mentions_ident(&desc, enum_name) =>
             {
-                return false;
+                return None;
             }
             _ => {}
         }
     }
-    let Some(en) = matched_enum else {
-        return false;
-    };
-    // Only suppress for strictly private enums (no `pub`, `pub(crate)`, or `pub(super)`).
-    if en.visibility().is_some() {
-        return false;
-    }
+    matched_enum
+}
+
+fn enum_attrs_exclude_debug(en: &ast::Enum) -> bool {
     const SAFE_NON_DEBUG_DERIVES: &[&str] = &[
         "Clone",
         "Copy",
@@ -416,11 +453,23 @@ fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> boo
     true
 }
 
-// ============================================================================
-// 2. `build-script-cargo-directives` (1.77::note::cargo::pr12201, C1)
-// ============================================================================
+fn same_file_private_enum_lacks_debug(site: &SyntaxNode, enum_name: &str) -> bool {
+    let Some(root) = site.ancestors().last() else {
+        return false;
+    };
+    if root.kind() != SyntaxKind::SOURCE_FILE {
+        return false;
+    }
+    let Some(en) = find_unique_local_enum_without_debug_impl(&root, enum_name) else {
+        return false;
+    };
+    if en.visibility().is_some() {
+        return false;
+    }
+    enum_attrs_exclude_debug(&en)
+}
 
-pub(crate) const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
+const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "rerun-if-changed",
     "rerun-if-env-changed",
     "rustc-link-arg",
@@ -440,12 +489,12 @@ pub(crate) const CARGO_177_BUILD_INSTRUCTIONS: &[&str] = &[
     "warning",
 ];
 
-pub(crate) const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
+const BUILD_SCRIPT_CARGO_DIRECTIVES: RuleSpec = RuleSpec {
     id: "build-script-cargo-directives",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::custom_build(&["println", "writeln"]),
     dispatch: DispatchHints {
-        macro_names: MacroNames::Static(&["println", "writeln"]),
+        macros: &[MacroDispatch::any("println"), MacroDispatch::any("writeln")],
         ..DispatchHints::DEFAULT
     },
     check: check_cargo_directives,
@@ -465,9 +514,6 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !is_println && !is_writeln {
         return;
     }
-    // Reject locally shadowed `macro_rules! println` / `macro_rules! writeln` or `mod std {}`,
-    // and downgrade to `MaybeIncorrect` when `#[macro_use]`, globs, or opaque macros prevent
-    // proving the macro resolves to stdlib `println!` / `writeln!`.
     let mut downgrade_reason: Option<&'static str> = None;
     if ast_utils::path_eq_segments(&path, &["std", "println"])
         || ast_utils::path_eq_segments(&path, &["std", "writeln"])
@@ -522,13 +568,12 @@ fn check_cargo_directives(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     if let Some(rewritten) = rewrite_cargo_literal_token_text(fmt_tok.text(), is_links_metadata) {
-        let mut eb = ctx
+        let eb = ctx
             .emit(fmt_tok.text_range(), Some(rewritten))
             .replacement_kind(ReplacementKind::Expr);
         if let Some(reason) = downgrade_reason {
-            eb = eb.downgrade_to_check(reason).verified_by(VerifiedBy::Build);
+            eb.downgrade_to_check(reason).verified_by(VerifiedBy::Build);
         }
-        let _ = eb;
     }
 }
 
@@ -539,13 +584,10 @@ fn find_format_string_token_in_tt(
     ctx: &RuleCtx<'_>,
 ) -> Option<SyntaxToken> {
     let all: Vec<_> = tt.children_with_tokens().collect();
-    if all.len() < 2 {
+    let [_open, middle @ .., _close] = all.as_slice() else {
         return None;
-    }
-    let interior: Vec<_> = all[1..all.len() - 1]
-        .iter()
-        .filter(|e| !is_noise_kind(e.kind()))
-        .collect();
+    };
+    let interior: Vec<_> = middle.iter().filter(|e| !is_noise_kind(e.kind())).collect();
     if interior.is_empty() {
         return None;
     }
@@ -558,7 +600,8 @@ fn find_format_string_token_in_tt(
     let comma_pos = interior
         .iter()
         .position(|e| e.kind() == SyntaxKind::COMMA)?;
-    let writer_src: String = interior[..comma_pos]
+    let writer_tokens = interior.get(..comma_pos)?;
+    let writer_src: String = writer_tokens
         .iter()
         .map(|el| match el {
             NodeOrToken::Token(t) => t.text().to_string(),
@@ -570,7 +613,7 @@ fn find_format_string_token_in_tt(
     if !writer_expr_is_std_io_stdout(&writer_expr, site, ctx) {
         return None;
     }
-    match interior.get(comma_pos + 1)? {
+    match interior.get(comma_pos.checked_add(1)?)? {
         NodeOrToken::Token(t) if t.kind() == SyntaxKind::STRING => Some(t.clone()),
         _ => None,
     }
@@ -616,7 +659,12 @@ fn attr_is_macro_use(attr: &SyntaxNode) -> bool {
     false
 }
 
-fn inline_macro_use_mod_defines(module: &SyntaxNode, ident: &str) -> bool {
+const MAX_MACRO_USE_MOD_DEPTH: usize = 64;
+
+fn inline_macro_use_mod_defines(module: &SyntaxNode, ident: &str, depth: usize) -> bool {
+    if depth >= MAX_MACRO_USE_MOD_DEPTH {
+        return false;
+    }
     let Some(item_list) = module
         .children()
         .find(|c| c.kind() == SyntaxKind::ITEM_LIST)
@@ -631,16 +679,113 @@ fn inline_macro_use_mod_defines(module: &SyntaxNode, ident: &str) -> bool {
     {
         return true;
     }
-    // Recurse into nested `#[macro_use] mod` inside this inline module.
     for child in item_list.children() {
         if child.kind() == SyntaxKind::MODULE
             && child
                 .children()
                 .filter(|c| c.kind() == SyntaxKind::ATTR)
                 .any(|a| attr_is_macro_use(&a))
-            && inline_macro_use_mod_defines(&child, ident)
+            && inline_macro_use_mod_defines(&child, ident, depth + 1)
         {
             return true;
+        }
+    }
+    false
+}
+
+enum EnclosingScopeScan {
+    Shadowed,
+    Clear {
+        explicitly_imported_std: bool,
+        ambiguous: Option<&'static str>,
+    },
+}
+
+fn scan_enclosing_macro_scopes(
+    site: &SyntaxNode,
+    anchor: &SyntaxNode,
+    ident: &str,
+    ctx: &RuleCtx<'_>,
+) -> EnclosingScopeScan {
+    let file_scope = ctx.file_scope();
+    let mut explicitly_imported_std = false;
+    let mut ambiguous: Option<&'static str> = None;
+    let nodes = ctx
+        .coord
+        .fragment_node_for(site)
+        .into_iter()
+        .chain(ctx.coord.intermediate_hosts().iter().rev())
+        .chain(std::iter::once(anchor));
+
+    for start in nodes {
+        let self_range = start.text_range();
+        for anc in start.ancestors() {
+            if !matches!(anc.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST) {
+                continue;
+            }
+            let has_shadow_decls = anc.children().any(|c| {
+                matches!(
+                    c.kind(),
+                    SyntaxKind::USE
+                        | SyntaxKind::EXTERN_CRATE
+                        | SyntaxKind::MACRO_RULES
+                        | SyntaxKind::MACRO_DEF
+                        | SyntaxKind::MACRO_CALL
+                        | SyntaxKind::EXPR_STMT
+                )
+            });
+            if !has_shadow_decls {
+                continue;
+            }
+            let scope = crate::scope::summarize_source_file_scopes(&anc, "__macro_blk", None);
+            if let Some(b) = scope.bindings.get(ident) {
+                if scope_binding_shadows_std_macro(b, ident) {
+                    return EnclosingScopeScan::Shadowed;
+                }
+                if !scope.cfg_guarded_bindings.contains(ident) {
+                    explicitly_imported_std = true;
+                }
+            }
+            if scope.has_any_glob()
+                || (anc.kind() == SyntaxKind::STMT_LIST
+                    && crate::scope::stmt_list_has_opaque_sibling_macro(
+                        &anc, self_range, &scope, file_scope,
+                    ))
+                || (anc.kind() == SyntaxKind::ITEM_LIST && scope.has_opaque_item_macro)
+            {
+                ambiguous.get_or_insert(
+                    "glob import or opaque macro in scope; verify `println!` / `writeln!` is not shadowed",
+                );
+            }
+        }
+    }
+
+    EnclosingScopeScan::Clear {
+        explicitly_imported_std,
+        ambiguous,
+    }
+}
+
+fn scan_file_macro_use_items(
+    anchor: &SyntaxNode,
+    ident: &str,
+    ambiguous: &mut Option<&'static str>,
+) -> bool {
+    let Some(source_root) = anchor.ancestors().last() else {
+        return false;
+    };
+    for item in source_root.descendants() {
+        if matches!(item.kind(), SyntaxKind::MODULE | SyntaxKind::EXTERN_CRATE)
+            && item
+                .children()
+                .filter(|c| c.kind() == SyntaxKind::ATTR)
+                .any(|a| attr_is_macro_use(&a))
+        {
+            if item.kind() == SyntaxKind::MODULE && inline_macro_use_mod_defines(&item, ident, 0) {
+                return true;
+            }
+            ambiguous
+                .get_or_insert("`#[macro_use]` in build script may shadow `println!` / `writeln!`");
         }
     }
     false
@@ -667,75 +812,20 @@ fn bare_std_macro_shadow_state(
     }
 
     let anchor = ctx.scope_anchor_for(site);
-    let nodes = ctx
-        .coord
-        .fragment_node_for(site)
-        .into_iter()
-        .chain(ctx.coord.intermediate_hosts().iter().rev())
-        .chain(std::iter::once(anchor));
-    let mut ambiguous: Option<&'static str> = None;
-
-    for start in nodes {
-        let self_range = start.text_range();
-        for anc in start.ancestors() {
-            if matches!(anc.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST) {
-                let has_shadow_decls = anc.children().any(|c| {
-                    matches!(
-                        c.kind(),
-                        SyntaxKind::USE
-                            | SyntaxKind::EXTERN_CRATE
-                            | SyntaxKind::MACRO_RULES
-                            | SyntaxKind::MACRO_DEF
-                            | SyntaxKind::MACRO_CALL
-                            | SyntaxKind::EXPR_STMT
-                    )
-                });
-                if has_shadow_decls {
-                    let scope =
-                        crate::scope::summarize_source_file_scopes(&anc, "__macro_blk", None);
-                    if let Some(b) = scope.bindings.get(ident) {
-                        if scope_binding_shadows_std_macro(b, ident) {
-                            return BareMacroState::Shadowed;
-                        }
-                        if !scope.cfg_guarded_bindings.contains(ident) {
-                            explicitly_imported_std = true;
-                        }
-                    }
-                    if scope.has_any_glob()
-                        || (anc.kind() == SyntaxKind::STMT_LIST
-                            && crate::scope::stmt_list_has_opaque_sibling_macro(
-                                &anc, self_range, &scope, file_scope,
-                            ))
-                        || (anc.kind() == SyntaxKind::ITEM_LIST && scope.has_opaque_item_macro)
-                    {
-                        ambiguous.get_or_insert(
-                            "glob import or opaque macro in scope; verify `println!` / `writeln!` is not shadowed",
-                        );
-                    }
-                }
-            }
+    let mut ambiguous = match scan_enclosing_macro_scopes(site, anchor, ident, ctx) {
+        EnclosingScopeScan::Shadowed => return BareMacroState::Shadowed,
+        EnclosingScopeScan::Clear {
+            explicitly_imported_std: local_std,
+            ambiguous,
+        } => {
+            explicitly_imported_std |= local_std;
+            ambiguous
         }
-    }
+    };
 
-    // Inspect the enclosing source file for `#[macro_use]` on any `mod` or `extern crate`.
-    if let Some(source_root) = anchor.ancestors().last() {
-        for item in source_root.descendants() {
-            if matches!(item.kind(), SyntaxKind::MODULE | SyntaxKind::EXTERN_CRATE)
-                && item
-                    .children()
-                    .filter(|c| c.kind() == SyntaxKind::ATTR)
-                    .any(|a| attr_is_macro_use(&a))
-            {
-                if item.kind() == SyntaxKind::MODULE && inline_macro_use_mod_defines(&item, ident) {
-                    return BareMacroState::Shadowed;
-                }
-                ambiguous.get_or_insert(
-                    "`#[macro_use]` in build script may shadow `println!` / `writeln!`",
-                );
-            }
-        }
+    if scan_file_macro_use_items(anchor, ident, &mut ambiguous) {
+        return BareMacroState::Shadowed;
     }
-
     if let Some(reason) = ambiguous {
         return BareMacroState::Ambiguous(reason);
     }
@@ -763,9 +853,20 @@ fn bare_std_macro_shadow_state(
     BareMacroState::Unshadowed
 }
 
-/// Returns `true` only when `writer` refers to `std::io::stdout()` (optionally `&mut`, `.lock()`,
-/// or a local variable initialized directly from `std::io::stdout()`/`.lock()`), rejecting arbitrary
-/// local buffers named `stdout` like `let mut stdout = Vec::new(); writeln!(stdout, ...)`.
+fn expr_is_std_io_stdout_call(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let mut cur = ast_utils::peel_parens(expr);
+    if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
+        && strip_raw_ident(m.text()) == "lock"
+        && args.is_empty()
+    {
+        cur = ast_utils::peel_parens(&recv);
+    }
+    ast_utils::match_call(&cur).is_some_and(|(callee, args)| {
+        args.is_empty()
+            && ctx.resolves_to(&ast_utils::peel_parens(&callee), &["std::io::stdout"]) == Tri::Yes
+    })
+}
+
 fn writer_expr_is_std_io_stdout(writer: &SyntaxNode, site: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
     let mut cur = ast_utils::peel_parens(writer);
     if cur.kind() == SyntaxKind::REF_EXPR
@@ -773,87 +874,69 @@ fn writer_expr_is_std_io_stdout(writer: &SyntaxNode, site: &SyntaxNode, ctx: &Ru
     {
         cur = ast_utils::peel_parens(&inner);
     }
+    if expr_is_std_io_stdout_call(&cur, ctx) {
+        return true;
+    }
     if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
         && strip_raw_ident(m.text()) == "lock"
         && args.is_empty()
     {
         cur = ast_utils::peel_parens(&recv);
     }
-    if let Some((callee, args)) = ast_utils::match_call(&cur)
-        && args.is_empty()
-    {
-        return ctx.resolves_to(&ast_utils::peel_parens(&callee), &["std::io::stdout"]) == Tri::Yes;
-    }
-    // Allow a local variable (`stdout` / `out`) ONLY if its preceding `let` initializer is `std::io::stdout()` / `.lock()`.
-    if let Some(ident) = crate::preds::extract_binding_ident_str(&cur) {
-        let site_start = site.text_range().start();
-        for anc in site.ancestors() {
-            if anc.kind() == SyntaxKind::STMT_LIST {
-                let mut found = None;
-                for stmt in anc.children() {
-                    if stmt.text_range().start() >= site_start {
-                        break;
-                    }
-                    if let Some(ls) = ast::LetStmt::cast(stmt)
-                        && ls
-                            .pat()
-                            .is_some_and(|p| crate::rules::pat_introduces_ident(p.syntax(), &ident))
-                    {
-                        found = Some(ls);
-                    }
-                }
-                if let Some(ls) = found {
-                    return ls.initializer().is_some_and(|init| {
-                        let mut ic = ast_utils::peel_parens(init.syntax());
-                        if let Some((recv, m, args)) = ast_utils::match_method_call(&ic)
-                            && strip_raw_ident(m.text()) == "lock"
-                            && args.is_empty()
-                        {
-                            ic = ast_utils::peel_parens(&recv);
-                        }
-                        if let Some((callee, args)) = ast_utils::match_call(&ic)
-                            && args.is_empty()
-                        {
-                            return ctx.resolves_to(
-                                &ast_utils::peel_parens(&callee),
-                                &["std::io::stdout"],
-                            ) == Tri::Yes;
-                        }
-                        false
-                    });
-                }
+    let Some(ident) = crate::preds::extract_binding_ident_str(&cur) else {
+        return false;
+    };
+    let site_start = site.text_range().start();
+    for anc in site.ancestors() {
+        if anc.kind() != SyntaxKind::STMT_LIST {
+            continue;
+        }
+        let mut found = None;
+        for stmt in anc.children() {
+            if stmt.text_range().start() >= site_start {
+                break;
             }
+            if let Some(ls) = ast::LetStmt::cast(stmt)
+                && ls
+                    .pat()
+                    .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
+            {
+                found = Some(ls);
+            }
+        }
+        if let Some(ls) = found {
+            return ls
+                .initializer()
+                .is_some_and(|init| expr_is_std_io_stdout_call(init.syntax(), ctx));
         }
     }
     false
 }
 
 fn rewrite_cargo_literal_token_text(raw_lit: &str, is_links_metadata: bool) -> Option<String> {
-    let open_quote = raw_lit.find('"')?;
-    let after_quote = &raw_lit[open_quote + 1..];
+    let (prefix, after_quote) = raw_lit.split_once('"')?;
     let after_cargo_colon = after_quote.strip_prefix("cargo:")?;
     let replacement_prefix = if is_links_metadata {
         "cargo::metadata="
     } else {
         "cargo::"
     };
-    let mut out = String::with_capacity(raw_lit.len() + 10);
-    out.push_str(&raw_lit[..=open_quote]);
+    let mut out = String::with_capacity(
+        prefix.len() + 1 + replacement_prefix.len() + after_cargo_colon.len(),
+    );
+    out.push_str(prefix);
+    out.push('"');
     out.push_str(replacement_prefix);
     out.push_str(after_cargo_colon);
     Some(out)
 }
 
-// ============================================================================
-// 13. `cfg-boolean-literals` (1.88::lang::cfg_boolean_literals, C1)
-// ============================================================================
-
-pub(crate) const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
+const CFG_BOOLEAN_LITERALS: RuleSpec = RuleSpec {
     id: "cfg-boolean-literals",
     root_kinds: &[SyntaxKind::ATTR],
     filter: DetectorFilter::any_ident(&["cfg", "cfg_attr"]),
     dispatch: DispatchHints {
-        attr_mask: green_masks::ATTR_CFG_BOOLEAN_LITERALS,
+        kind_gates: &[KindGate::Attr(green_masks::ATTR_CFG_BOOLEAN_LITERALS)],
         ..DispatchHints::DEFAULT
     },
     check: check_cfg_boolean_literals,
@@ -890,11 +973,7 @@ fn check_cfg_boolean_literals(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         .replacement_kind(ReplacementKind::Attr);
 }
 
-// ============================================================================
-// 20. `pin-macro` (1.68::lib::pin_macro, C1)
-// ============================================================================
-
-pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
+const PIN_MACRO: RuleSpec = RuleSpec {
     id: "pin-macro",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::any_ident(&["pin_mut", "pin"]),
@@ -902,21 +981,21 @@ pub(crate) const PIN_MACRO: RuleSpec = RuleSpec {
     check: check_pin_macro,
 };
 
-fn parse_pin_macro_bindings(
-    inner: &str,
-    edition: crate::syntax_adapter::RustEdition,
-) -> Option<Vec<(String, String)>> {
+fn parse_pin_macro_bindings(inner: &str, edition: RustEdition) -> Option<Vec<(String, String)>> {
     let trimmed = inner.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    // Form A: `tokio::pin!(a)` / `tokio::pin!(a, b)` / `pin_mut!(x)` — comma-separated identifiers.
     let spans = ast_utils::split_top_level_comma_spans(trimmed, edition);
     let mut ident_bindings = Vec::with_capacity(spans.len());
     let mut all_idents = true;
     for (s, e) in spans {
-        let part = trimmed[s..e].trim();
+        let Some(raw_part) = trimmed.get(s..e) else {
+            all_idents = false;
+            break;
+        };
+        let part = raw_part.trim();
         if part.is_empty() || !is_valid_rust_ident(part) {
             all_idents = false;
             break;
@@ -927,7 +1006,6 @@ fn parse_pin_macro_bindings(
         return Some(ident_bindings);
     }
 
-    // Form B: `tokio::pin! { let x = expr; let y = expr2; }` / `tokio::pin!(let x = expr;)`
     let stmts_src = if trimmed.ends_with(';') {
         trimmed.to_string()
     } else {
@@ -966,10 +1044,6 @@ fn is_valid_rust_ident(s: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Returns `true` when `ident` may be used mutably in subsequent statements of the enclosing block
-/// (e.g., `&mut ident`, `ident.as_mut()`, method calls on `Pin<&mut T>`, or inside macro invocations
-/// such as `tokio::select!`). Only provably move/drop-only uses (`ident.await`, `let _ = ident;`,
-/// or bare value arguments) omit `mut` so we avoid `unused_mut` warnings under `-D warnings`.
 fn pin_binding_needs_mut(ident: &str, expr_stmt: &SyntaxNode) -> bool {
     let Some(stmt_list) = expr_stmt
         .parent()
@@ -986,7 +1060,6 @@ fn pin_binding_needs_mut(ident: &str, expr_stmt: &SyntaxNode) -> bool {
         if !ast_utils::mentions_ident(&sibling, bare) {
             continue;
         }
-        // Any macro call mentioning `ident` (e.g. `tokio::select!`) may take `&mut ident`.
         for desc in sibling.descendants() {
             match desc.kind() {
                 SyntaxKind::MACRO_CALL => {
@@ -1031,6 +1104,44 @@ fn pin_binding_needs_mut(ident: &str, expr_stmt: &SyntaxNode) -> bool {
     false
 }
 
+fn build_pin_stmt_replacement(
+    n: &SyntaxNode,
+    mc: &ast::MacroCall,
+    ctx: &RuleCtx<'_>,
+) -> Option<(TextRange, String)> {
+    let macro_expr = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)?;
+    let expr_stmt = macro_expr
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::EXPR_STMT)?;
+    if macro_expr.children().any(|c| c.kind() == SyntaxKind::ATTR)
+        || expr_stmt.children().any(|c| c.kind() == SyntaxKind::ATTR)
+    {
+        return None;
+    }
+    let interior = ast_utils::macro_tt_interior(mc)?;
+    let bindings = parse_pin_macro_bindings(&interior, ctx.edition())?;
+    let pin_macro = if ctx.is_imported_item("pin", n, &["core::pin::pin", "std::pin::pin"]) {
+        "pin".to_string()
+    } else {
+        let pin_mod = sugg::qualify_root_mod(ctx, n, "core::pin", "std::pin")?;
+        format!("{pin_mod}::pin")
+    };
+    let indent = ctx.line_indent(&expr_stmt);
+    let mut lines = Vec::with_capacity(bindings.len());
+    for (idx, (ident, init)) in bindings.iter().enumerate() {
+        let mut_kw = if pin_binding_needs_mut(ident, &expr_stmt) {
+            "mut "
+        } else {
+            ""
+        };
+        let prefix = if idx == 0 { "" } else { indent };
+        lines.push(format!(
+            "{prefix}let {mut_kw}{ident} = {pin_macro}!({init});"
+        ));
+    }
+    Some((ast_utils::non_attr_range(&expr_stmt), lines.join("\n")))
+}
+
 fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
         return;
@@ -1049,64 +1160,22 @@ fn check_pin_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
-    // Emit an autofix when invoked directly as a statement (`EXPR_STMT { MACRO_EXPR { MACRO_CALL }, [;] }`),
-    // replacing the entire `EXPR_STMT` so neither `;`-terminated calls nor brace-delimited calls emit `;;`.
-    let stmt_replacement = (|| -> Option<(TextRange, String)> {
-        let macro_expr = n.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)?;
-        let expr_stmt = macro_expr
-            .parent()
-            .filter(|p| p.kind() == SyntaxKind::EXPR_STMT)?;
-        if macro_expr.children().any(|c| c.kind() == SyntaxKind::ATTR)
-            || expr_stmt.children().any(|c| c.kind() == SyntaxKind::ATTR)
-        {
-            return None;
+    match build_pin_stmt_replacement(n, &mc, ctx) {
+        Some((span, repl)) => {
+            ctx.emit(span, Some(repl))
+                .replacement_kind(ReplacementKind::Stmts)
+                .verified_by(VerifiedBy::Build)
+                .downgrade_on_unknown(res, "pin_mut! / tokio::pin!");
         }
-        let interior = ast_utils::macro_tt_interior(&mc)?;
-        let bindings = parse_pin_macro_bindings(&interior, ctx.edition())?;
-        let pin_macro = if ctx.is_imported_item("pin", n, &["core::pin::pin", "std::pin::pin"]) {
-            "pin".to_string()
-        } else {
-            let pin_mod = sugg::qualify_root_mod(ctx, n, "core::pin", "std::pin")?;
-            format!("{pin_mod}::pin")
-        };
-        let indent = ctx.line_indent(&expr_stmt);
-        let mut lines = Vec::with_capacity(bindings.len());
-        for (idx, (ident, init)) in bindings.iter().enumerate() {
-            let mut_kw = if pin_binding_needs_mut(ident, &expr_stmt) {
-                "mut "
-            } else {
-                ""
-            };
-            let prefix = if idx == 0 { "" } else { indent };
-            lines.push(format!(
-                "{prefix}let {mut_kw}{ident} = {pin_macro}!({init});"
-            ));
+        None => {
+            ctx.emit(ast_utils::non_attr_range(n), None)
+                .verified_by(VerifiedBy::Reading)
+                .downgrade_on_unknown(res, "pin_mut! / tokio::pin!");
         }
-        Some((ast_utils::non_attr_range(&expr_stmt), lines.join("\n")))
-    })();
-
-    let mut em = match stmt_replacement {
-        Some((span, repl)) => ctx
-            .emit(span, Some(repl))
-            .replacement_kind(ReplacementKind::Stmts)
-            .verified_by(VerifiedBy::Build),
-        None => ctx
-            .emit(ast_utils::non_attr_range(n), None)
-            .verified_by(VerifiedBy::Reading),
-    };
-    if res == Tri::Unknown {
-        em = em.downgrade_to_check(
-            "opaque glob import in scope; verify pin macro resolves to external crate",
-        );
     }
-    let _ = em;
 }
 
-// ============================================================================
-// 5. `unsafe-extern` (1.82::lang::unsafe_extern_blocks, C1)
-// ============================================================================
-
-pub(crate) const UNSAFE_EXTERN: RuleSpec = RuleSpec {
+const UNSAFE_EXTERN: RuleSpec = RuleSpec {
     id: "unsafe-extern",
     root_kinds: &[SyntaxKind::EXTERN_BLOCK],
     filter: DetectorFilter::tokens(&[SyntaxKind::EXTERN_KW]),
@@ -1128,39 +1197,29 @@ fn check_unsafe_extern(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let forbids_unsafe =
         ctx.edition() < RustEdition::Edition2024 && nctx.forbids_or_denies_unsafe_code;
     let expect_extern = nctx.enclosing_unsafe_extern_expect;
-    let mut eb = ctx
+    let em = ctx
         .emit(extern_tok.text_range(), Some("unsafe extern".to_string()))
-        .replacement_kind(ReplacementKind::RawTokens);
+        .replacement_kind(ReplacementKind::RawTokens)
+        .downgrade_if(
+            forbids_unsafe,
+            "adding `unsafe` to `extern` block triggers `unsafe_code` lint (forbidden/denied in this crate)",
+        )
+        .downgrade_if(
+            expect_extern,
+            "under enclosing `#[expect(missing_unsafe_on_extern)]` / `#[expect(rust_2024_compatibility)]`: verify rewriting does not leave an unfulfilled lint expectation",
+        );
     if forbids_unsafe || expect_extern {
-        let mut notes = Vec::new();
-        if forbids_unsafe {
-            notes.push(
-                "adding `unsafe` to `extern` block triggers `unsafe_code` lint (forbidden/denied in this crate)",
-            );
-        }
-        if expect_extern {
-            notes.push(
-                "under enclosing `#[expect(missing_unsafe_on_extern)]` / `#[expect(rust_2024_compatibility)]`: verify rewriting does not leave an unfulfilled lint expectation",
-            );
-        }
-        eb = eb
-            .downgrade_to_check(notes.join("; "))
-            .verified_by(VerifiedBy::Build);
+        em.verified_by(VerifiedBy::Build);
     }
-    let _ = eb;
 }
 
-// ============================================================================
-// 21. `cfg-select` (1.95::lang::cfg_select, C1)
-// ============================================================================
-
-pub(crate) const CFG_SELECT: RuleSpec = RuleSpec {
+const CFG_SELECT: RuleSpec = RuleSpec {
     id: "cfg-select",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["cfg_if"]),
     dispatch: DispatchHints {
-        macro_names: MacroNames::Static(&["cfg_if"]),
-        dep_gate: Some(|_, fc, _| fc.has_dependency_anywhere("cfg-if")),
+        macros: &[MacroDispatch::any("cfg_if")],
+        deps: DepGate::Any(&["cfg-if"]),
         ..DispatchHints::DEFAULT
     },
     check: check_cfg_select,
@@ -1188,22 +1247,27 @@ fn check_cfg_select(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 }
 
-// ============================================================================
-// 23. `unsafe-attributes` (1.82::lang::unsafe_attributes, C1)
-// ============================================================================
-
-pub(crate) const UNSAFE_ATTRIBUTES: RuleSpec = RuleSpec {
+const UNSAFE_ATTRIBUTES: RuleSpec = RuleSpec {
     id: "unsafe-attributes",
     root_kinds: &[SyntaxKind::ATTR],
     filter: DetectorFilter::any_ident(&["no_mangle", "export_name", "link_section"]),
     dispatch: DispatchHints {
-        attr_mask: green_masks::ATTR_UNSAFE_ATTRIBUTES,
+        kind_gates: &[KindGate::Attr(green_masks::ATTR_UNSAFE_ATTRIBUTES)],
         ..DispatchHints::DEFAULT
     },
     check: check_unsafe_attributes,
 };
 
+const MAX_CFG_ATTR_DEPTH: usize = 32;
+
 fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
+    rewrite_unsafe_attr_item_depth(raw, edition, 0)
+}
+
+fn rewrite_unsafe_attr_item_depth(raw: &str, edition: RustEdition, depth: usize) -> Option<String> {
+    if depth >= MAX_CFG_ATTR_DEPTH {
+        return None;
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -1212,12 +1276,10 @@ fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
     let non_noise: Vec<usize> = (0..lexed.len())
         .filter(|&i| !is_noise_kind(lexed.kind(i)))
         .collect();
-    if non_noise.is_empty() {
-        return None;
-    }
+    let &first_idx = non_noise.first()?;
+    let first_kind = lexed.kind(first_idx);
+    let first_text = lexed.text(first_idx);
 
-    let first_kind = lexed.kind(non_noise[0]);
-    let first_text = lexed.text(non_noise[0]);
     if first_kind == SyntaxKind::IDENT && first_text == "no_mangle" && non_noise.len() == 1 {
         return Some("unsafe(no_mangle)".to_string());
     }
@@ -1234,74 +1296,81 @@ fn rewrite_unsafe_attr_item(raw: &str, edition: RustEdition) -> Option<String> {
             format!("unsafe({trimmed})")
         });
     }
+    if first_kind == SyntaxKind::IDENT && first_text == "cfg_attr" {
+        return rewrite_cfg_attr_item(trimmed, &lexed, &non_noise, edition, depth);
+    }
+    None
+}
 
-    if first_kind == SyntaxKind::IDENT
-        && first_text == "cfg_attr"
-        && non_noise
-            .get(1)
-            .is_some_and(|&i| lexed.kind(i) == SyntaxKind::L_PAREN)
-        && non_noise
-            .last()
-            .is_some_and(|&i| lexed.kind(i) == SyntaxKind::R_PAREN)
-        && non_noise.len() >= 5
+fn rewrite_cfg_attr_item(
+    trimmed: &str,
+    lexed: &LexedBuffer<'_>,
+    non_noise: &[usize],
+    edition: RustEdition,
+    depth: usize,
+) -> Option<String> {
+    let &open_idx = non_noise.get(1)?;
+    let &close_idx = non_noise.last()?;
+    if lexed.kind(open_idx) != SyntaxKind::L_PAREN
+        || lexed.kind(close_idx) != SyntaxKind::R_PAREN
+        || non_noise.len() < 5
     {
-        // Verify the opening `(` at `non_noise[1]` closes at the final `)`.
-        let mut depth: i32 = 0;
-        for (pos, &tok_idx) in non_noise.iter().enumerate().skip(1) {
-            match lexed.kind(tok_idx) {
-                SyntaxKind::L_PAREN => depth += 1,
-                SyntaxKind::R_PAREN => {
-                    depth -= 1;
-                    if depth == 0 && pos + 1 != non_noise.len() {
-                        return None;
-                    }
+        return None;
+    }
+    let mut paren_depth: usize = 0;
+    for (pos, &tok_idx) in non_noise.iter().enumerate().skip(1) {
+        match lexed.kind(tok_idx) {
+            SyntaxKind::L_PAREN => paren_depth = paren_depth.checked_add(1)?,
+            SyntaxKind::R_PAREN => {
+                paren_depth = paren_depth.checked_sub(1)?;
+                if paren_depth == 0 && pos + 1 != non_noise.len() {
+                    return None;
                 }
-                _ => {}
             }
+            _ => {}
         }
-        if depth != 0 {
-            return None;
-        }
-
-        let open_end = lexed.text_range(non_noise[1]).end;
-        let close_start = lexed.text_range(*non_noise.last()?).start;
-        let inside = &trimmed[open_end..close_start];
-
-        // First segment is the cfg predicate; only subsequent sub-attribute items are rewritten.
-        let seg_spans = ast_utils::split_top_level_comma_spans(inside, edition);
-        if seg_spans.len() < 2 {
-            return None;
-        }
-        let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        for &(seg_start, seg_end) in &seg_spans[1..] {
-            let seg = &inside[seg_start..seg_end];
-            let ws_lead = seg.len() - seg.trim_start().len();
-            let core = seg.trim();
-            if let Some(rewritten_core) = rewrite_unsafe_attr_item(core, edition) {
-                let start = seg_start + ws_lead;
-                edits.push((start, start + core.len(), rewritten_core));
-            }
-        }
-        if edits.is_empty() {
-            return None;
-        }
-        let mut new_inside = String::with_capacity(inside.len() + edits.len() * 8);
-        let mut cursor = 0;
-        for (start, end, repl) in edits {
-            new_inside.push_str(&inside[cursor..start]);
-            new_inside.push_str(&repl);
-            cursor = end;
-        }
-        new_inside.push_str(&inside[cursor..]);
-        return Some(format!(
-            "{}{}{}",
-            &trimmed[..open_end],
-            new_inside,
-            &trimmed[close_start..]
-        ));
+    }
+    if paren_depth != 0 {
+        return None;
     }
 
-    None
+    let open_end = lexed.text_range(open_idx).end;
+    let close_start = lexed.text_range(close_idx).start;
+    let inside = trimmed.get(open_end..close_start)?;
+
+    let seg_spans = ast_utils::split_top_level_comma_spans(inside, edition);
+    let (_, attr_spans) = seg_spans.split_first()?;
+    if attr_spans.is_empty() {
+        return None;
+    }
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for &(seg_start, seg_end) in attr_spans {
+        let seg = inside.get(seg_start..seg_end)?;
+        let ws_lead = seg.len().saturating_sub(seg.trim_start().len());
+        let core = seg.trim();
+        if let Some(rewritten_core) = rewrite_unsafe_attr_item_depth(core, edition, depth + 1) {
+            let start = seg_start.checked_add(ws_lead)?;
+            let end = start.checked_add(core.len())?;
+            edits.push((start, end, rewritten_core));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut new_inside = String::with_capacity(inside.len() + edits.len() * 8);
+    let mut cursor = 0;
+    for (start, end, repl) in edits {
+        new_inside.push_str(inside.get(cursor..start)?);
+        new_inside.push_str(&repl);
+        cursor = end;
+    }
+    new_inside.push_str(inside.get(cursor..)?);
+    Some(format!(
+        "{}{}{}",
+        trimmed.get(..open_end)?,
+        new_inside,
+        trimmed.get(close_start..)?
+    ))
 }
 
 fn check_unsafe_attributes(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -1331,27 +1400,209 @@ fn check_unsafe_attributes(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let span_start = t0.text_range().start();
     let span_end = last.text_range().end();
     let n_start = usize::from(n.text_range().start());
-    let inner_start = usize::from(t1.text_range().end()) - n_start;
-    let inner_end = usize::from(last.text_range().start()) - n_start;
+    let (Some(inner_start), Some(inner_end)) = (
+        usize::from(t1.text_range().end()).checked_sub(n_start),
+        usize::from(last.text_range().start()).checked_sub(n_start),
+    ) else {
+        return;
+    };
     let full = n.text().to_string();
     let Some(inner) = full.get(inner_start..inner_end) else {
         return;
     };
     if let Some(rewritten) = rewrite_unsafe_attr_item(inner, ctx.edition()) {
         let expect_attr = ctx.node_ctx(n).enclosing_unsafe_attr_expect;
-        let mut eb = ctx
+        let eb = ctx
             .emit(
                 TextRange::new(span_start, span_end),
                 Some(format!("#[{rewritten}]")),
             )
-            .replacement_kind(ReplacementKind::Attr);
+            .replacement_kind(ReplacementKind::Attr)
+            .downgrade_if(
+                expect_attr,
+                "under enclosing `#[expect(unsafe_attr_outside_unsafe)]` / `#[expect(rust_2024_compatibility)]`: verify rewriting does not leave an unfulfilled lint expectation",
+            );
         if expect_attr {
-            eb = eb
-                .downgrade_to_check(
-                    "under enclosing `#[expect(unsafe_attr_outside_unsafe)]` / `#[expect(rust_2024_compatibility)]`: verify rewriting does not leave an unfulfilled lint expectation",
-                )
-                .verified_by(VerifiedBy::Build);
+            eb.verified_by(VerifiedBy::Build);
         }
-        let _ = eb;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CatalogBundle;
+    use crate::context::FileContext;
+    use crate::engine::scan_file_default;
+    use crate::inventory::RustMinorVersion;
+    use crate::rule::{Applicability, Confidence};
+    use crate::rules::{KindGreenGate, legacy_macro_tt_ident_for_rule};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn rules_declare_wave1_dispatch_hints_matching_legacy_shims() {
+        for spec in RULES {
+            let d = spec.dispatch;
+            assert!(d.method_names.is_empty());
+            assert!(d.methods.is_empty());
+            assert_eq!(d.kind_gate, KindGreenGate::None);
+            assert!(d.dep_gate.is_none());
+            assert_eq!(d.attr_mask, green_masks::WILDCARD);
+            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
+            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
+            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
+            if spec.id == "assert-matches" {
+                assert_eq!(d.macro_names, MacroNames::AssertMatches);
+                assert_eq!(
+                    d.deps,
+                    DepGate::MacroDepOrIdent {
+                        dep: "assert_matches",
+                        fallback_ident: "matches",
+                    }
+                );
+            } else {
+                assert_eq!(d.macro_names, MacroNames::Wildcard);
+            }
+            for md in d.macros {
+                assert_eq!(
+                    md.required_tt_ident,
+                    legacy_macro_tt_ident_for_rule(spec.id, md.name),
+                    "macro tt ident drift for `{}`.`{}`",
+                    spec.id,
+                    md.name
+                );
+            }
+        }
+
+        assert_eq!(
+            CFG_BOOLEAN_LITERALS
+                .dispatch
+                .kind_mask_for(SyntaxKind::ATTR),
+            green_masks::ATTR_CFG_BOOLEAN_LITERALS
+        );
+        assert_eq!(
+            UNSAFE_ATTRIBUTES.dispatch.kind_mask_for(SyntaxKind::ATTR),
+            green_masks::ATTR_UNSAFE_ATTRIBUTES
+        );
+        assert_eq!(CFG_SELECT.dispatch.deps, DepGate::Any(&["cfg-if"]));
+    }
+
+    #[test]
+    fn malformed_multibyte_utf8_and_deep_nesting_fail_closed_without_panicking() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+        for src in [
+            "fn f() { assert!(\"€",
+            "fn f() { assert!(matches!(x, \"€",
+            "#[cfg_attr(unix, no_mangle\nfn f() {}",
+        ] {
+            let out = scan_file_default(src, &fc, &cat.ast_rules);
+            assert!(
+                !out.findings
+                    .iter()
+                    .any(|f| matches!(f.rule_id.as_str(), "assert-matches" | "unsafe-attributes")),
+                "malformed UTF-8 input must fail closed: {:?}",
+                out.findings
+            );
+        }
+        let pin_out = scan_file_default("fn f() { tokio::pin!(\"€", &fc, &cat.ast_rules);
+        assert!(
+            pin_out
+                .findings
+                .iter()
+                .all(|f| f.suggested_replacement.is_none()),
+            "malformed UTF-8 tokio::pin! must never emit a replacement: {:?}",
+            pin_out.findings
+        );
+
+        assert_eq!(
+            strip_trailing_comma_before_comments("€ , // keep €", RustEdition::Edition2024),
+            "€  // keep €"
+        );
+        assert_eq!(
+            strip_top_level_if_guard("Some(\"€\") if € > 0", RustEdition::Edition2024),
+            "Some(\"€\") "
+        );
+        assert_eq!(
+            rewrite_cargo_literal_token_text("r#\"cargo:warning=€\"#", false).as_deref(),
+            Some("r#\"cargo::warning=€\"#")
+        );
+
+        assert_eq!(
+            rewrite_unsafe_attr_item("cfg_attr(unix, no_mangle)", RustEdition::Edition2024)
+                .as_deref(),
+            Some("cfg_attr(unix, unsafe(no_mangle))")
+        );
+
+        let depth = MAX_CFG_ATTR_DEPTH + 8;
+        let deep_cfg_attr = format!(
+            "{}no_mangle{}",
+            "cfg_attr(unix, ".repeat(depth),
+            ")".repeat(depth)
+        );
+        assert_eq!(
+            rewrite_unsafe_attr_item(&deep_cfg_attr, RustEdition::Edition2024),
+            None
+        );
+    }
+
+    #[test]
+    fn assert_matches_and_pin_macro_handle_glob_downgrades_and_aliases() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        fc.known_deps = Some(Arc::new(BTreeSet::from([
+            "assert_matches".to_string(),
+            "tokio".to_string(),
+        ])));
+
+        let src = r#"
+use ext::*;
+use assert_matches::assert_matches as am;
+
+pub fn demo(res: Result<u8, u8>, x: u8) {
+    assert_matches::assert_matches!(res, Ok(_));
+    am!(res, Ok(_));
+    tokio::pin!(x);
+    let _ = x;
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let am_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "assert-matches")
+            .collect();
+        assert_eq!(
+            am_hits.len(),
+            2,
+            "expected qualified + aliased hits: {am_hits:?}"
+        );
+        assert_eq!(am_hits[0].confidence, Confidence::Check);
+        assert!(
+            am_hits[0]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("opaque glob import in scope")),
+            "expected downgrade_on_unknown note: {:?}",
+            am_hits[0]
+        );
+
+        let pin_hit = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "pin-macro")
+            .expect("expected pin-macro hit");
+        assert_eq!(pin_hit.applicability, Some(Applicability::MaybeIncorrect));
+        assert!(
+            pin_hit
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("opaque glob import in scope")),
+            "expected downgrade_on_unknown note: {pin_hit:?}"
+        );
     }
 }

@@ -1,17 +1,19 @@
-//! Numeric (`NonZero*`) and time (`Duration`) modernization rules.
+//! Numeric (`NonZero*`, integer bit ops) and time (`Duration`) modernization rules.
 
-use super::{DispatchHints, KindGreenGate};
+use super::{
+    Arg0Shape, DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, RecvShape,
+    RuleCtx, RuleSpec, is_else_if_branch,
+};
 use crate::inventory::RustMinorVersion;
 use crate::preds::{ConstIntTy, ConstIntVal, Tri, eval_const_int_typed, same_pure_expr};
 use crate::rule::VerifiedBy;
-use crate::rules::{DetectorFilter, RuleCtx, RuleSpec};
 use crate::scope::extract_path_segments;
 use crate::sugg;
 use crate::syntax_adapter::ast::{HasGenericArgs, HasGenericParams, HasLoopBody, HasName};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, ast, ast_utils, is_noise_kind, parse_int_literal_node,
-    parse_string_literal_value, strip_raw_ident,
+    AstNode, MAX_AST_DEPTH, SyntaxKind, SyntaxNode, ast, ast_utils, is_noise_kind,
+    parse_int_literal_node, parse_string_literal_value, strip_raw_ident,
 };
 use rustc_hash::FxHashSet;
 
@@ -22,11 +24,6 @@ pub(crate) const RULES: &[RuleSpec] = &[
     INT_LOWEST_HIGHEST_ONE,
     UINT_BIT_WIDTH,
 ];
-
-// ============================================================================
-// 14a. `nonzero-min-max` (1.70::lib::nonzero_min_max, C1)
-// 14b. `nonzero-const-block` (1.79::lang::inline_const + 1.83::const::const_option, C1)
-// ============================================================================
 
 const NONZERO_IDENTS: &[&str] = &[
     "NonZeroU8",
@@ -44,25 +41,43 @@ const NONZERO_IDENTS: &[&str] = &[
     "NonZero",
 ];
 
-pub(crate) const NONZERO_MIN_MAX: RuleSpec = RuleSpec {
+const NONZERO_MIN_MAX: RuleSpec = RuleSpec {
     id: "nonzero-min-max",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::TRY_EXPR],
     filter: DetectorFilter::any_ident(NONZERO_IDENTS),
     dispatch: DispatchHints {
-        method_names: &["unwrap", "expect"],
-        kind_gate: KindGreenGate::NonZeroTry,
+        methods: &[
+            MethodDispatch {
+                name: "unwrap",
+                shape: MethodShape::ANY.with_recv(RecvShape::CallExpr),
+            },
+            MethodDispatch {
+                name: "expect",
+                shape: MethodShape::ANY.with_recv(RecvShape::CallExpr),
+            },
+        ],
+        kind_gates: &[KindGate::NonZeroTry],
         ..DispatchHints::DEFAULT
     },
     check: check_nonzero_min_max,
 };
 
-pub(crate) const NONZERO_CONST_BLOCK: RuleSpec = RuleSpec {
+const NONZERO_CONST_BLOCK: RuleSpec = RuleSpec {
     id: "nonzero-const-block",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::TRY_EXPR],
     filter: DetectorFilter::any_ident(NONZERO_IDENTS),
     dispatch: DispatchHints {
-        method_names: &["unwrap", "expect"],
-        kind_gate: KindGreenGate::NonZeroTry,
+        methods: &[
+            MethodDispatch {
+                name: "unwrap",
+                shape: MethodShape::ANY.with_recv(RecvShape::CallExpr),
+            },
+            MethodDispatch {
+                name: "expect",
+                shape: MethodShape::ANY.with_recv(RecvShape::CallExpr),
+            },
+        ],
+        kind_gates: &[KindGate::NonZeroTry],
         ..DispatchHints::DEFAULT
     },
     check: check_nonzero_const_block,
@@ -204,8 +219,6 @@ struct NonZeroNewMatch {
     generic_prim: Option<NonZeroPrimRef>,
 }
 
-/// Extracts `NonZero*::new(arg)` wrapped in either `.ok_or("<lit>")?` (`is_try == true`) or
-/// `.unwrap()` / `.expect("<lit>")` (`is_try == false`).
 fn extract_nonzero_site(n: &SyntaxNode) -> Option<(NonZeroNewMatch, bool)> {
     if n.kind() == SyntaxKind::TRY_EXPR {
         return match_nonzero_ok_or_try(n).map(|nz| (nz, true));
@@ -217,7 +230,6 @@ fn extract_nonzero_site(n: &SyntaxNode) -> Option<(NonZeroNewMatch, bool)> {
     match_nonzero_new_call(&recv).map(|nz| (nz, false))
 }
 
-/// Extracts `NonZero*::new(arg)` or `NonZero::<T>::new(arg)`.
 fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<NonZeroNewMatch> {
     let (callee, c_args) = ast_utils::match_call(expr)?;
     if c_args.len() != 1 {
@@ -274,14 +286,15 @@ fn match_nonzero_new_call(expr: &SyntaxNode) -> Option<NonZeroNewMatch> {
     })
 }
 
-/// Extracts `NonZero*::new(arg).ok_or("<lit>")?`.
 fn match_nonzero_ok_or_try(n: &SyntaxNode) -> Option<NonZeroNewMatch> {
     let try_expr = ast::TryExpr::cast(n.clone())?;
     let inner = try_expr.expr()?;
     let (recv, m, args) = ast_utils::match_method_call(&ast_utils::peel_parens(inner.syntax()))?;
+    let [arg] = args.as_slice() else {
+        return None;
+    };
     if strip_raw_ident(m.text()) != "ok_or"
-        || args.len() != 1
-        || parse_string_literal_value(&ast_utils::peel_parens(&args[0])).is_none()
+        || parse_string_literal_value(&ast_utils::peel_parens(arg)).is_none()
     {
         return None;
     }
@@ -289,20 +302,13 @@ fn match_nonzero_ok_or_try(n: &SyntaxNode) -> Option<NonZeroNewMatch> {
 }
 
 fn is_unwrap_or_literal_expect(method_name: &str, args: &[SyntaxNode]) -> bool {
-    match method_name {
-        "unwrap" => args.is_empty(),
-        "expect" => {
-            args.len() == 1
-                && parse_string_literal_value(&ast_utils::peel_parens(&args[0])).is_some()
-        }
+    match (method_name, args) {
+        ("unwrap", []) => true,
+        ("expect", [arg]) => parse_string_literal_value(&ast_utils::peel_parens(arg)).is_some(),
         _ => false,
     }
 }
 
-/// Returns `(assoc_name, prim_ref)` when `arg` is a constant boundary matching `spec`
-/// (`1` for unsigned `::MIN`, `<prim>::MAX` for `::MAX`, `<signed_prim>::MIN` for signed `::MIN`).
-/// `prim_ref` must be verified against local shadowing (both bare `u8::MAX` and qualified
-/// `core::primitive::u8::MAX`, which could resolve to a local `mod core`).
 fn nonzero_min_max_assoc(
     spec: &NonZeroSpec,
     arg: &SyntaxNode,
@@ -331,10 +337,10 @@ fn nonzero_min_max_assoc(
         if let Some((prim, assoc, is_bare)) = prim_and_assoc
             && prim == spec.int_ty.prim_name()
         {
+            let qual_node = path.qualifier()?.syntax().clone();
             let prim_ref = if is_bare {
-                Some(NonZeroPrimRef::Bare(spec.int_ty.prim_name(), arg.clone()))
+                Some(NonZeroPrimRef::Bare(spec.int_ty.prim_name(), qual_node))
             } else {
-                let qual_node = path.qualifier()?.syntax().clone();
                 Some(NonZeroPrimRef::Qualified(qual_node))
             };
             if assoc == "MAX" {
@@ -402,32 +408,34 @@ fn check_nonzero_min_max(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
             .verified_by(VerifiedBy::Build);
         return;
     }
-    let mut eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
-    let mut notes = Vec::new();
+    let removed_prim_path = (!is_generic)
+        .then_some(arg_prim.as_ref())
+        .flatten()
+        .and_then(|prim_ref| match prim_ref {
+            NonZeroPrimRef::Bare(_, prim_path) => Some(prim_path),
+            NonZeroPrimRef::Qualified(_) => None,
+        });
+    let eb = ctx.emit(emit_range, Some(repl)).const_ok(true);
+    let eb = if let Some(prim_path) = removed_prim_path {
+        eb.track_removed_import(prim_path)
+    } else {
+        eb
+    };
     if res != Tri::Yes || gen_prim_res != Tri::Yes || arg_prim_res != Tri::Yes {
-        notes.push(
-            "verify `NonZero*` and primitive integer type resolve to exact standard library items"
-                .to_string(),
-        );
+        eb.downgrade_to_check(
+            "verify `NonZero*` and primitive integer type resolve to exact standard library items",
+        )
+        .verified_by(VerifiedBy::Build);
     }
-    if !is_generic && let Some(NonZeroPrimRef::Bare(prim, _)) = arg_prim.as_ref() {
-        eb = eb.removes_import(*prim, false);
-        if super::import_may_become_unused(n, prim, emit_range, false, |_| false) {
-            notes.push(format!(
-                "removing `{prim}::{assoc}` may leave imported `{prim}` unused under `-D warnings`"
-            ));
-        }
-    }
-    let _ = eb.downgrade_with_notes(&notes, VerifiedBy::Build);
 }
 
 fn is_screaming_const_ident(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    bytes.len() >= 2
-        && bytes[0].is_ascii_uppercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+    let [first, _, ..] = s.as_bytes() else {
+        return false;
+    };
+    first.is_ascii_uppercase()
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn collect_generic_param_names(
@@ -458,6 +466,14 @@ fn collect_pat_name_tokens(pat_root: &SyntaxNode, disallowed: &mut FxHashSet<Str
         .filter(|d| d.kind() == SyntaxKind::NAME)
     {
         disallowed.insert(strip_raw_ident(&name.text().to_string()).to_string());
+    }
+}
+
+fn collect_cond_let_pat_names(cond: &SyntaxNode, disallowed: &mut FxHashSet<String>) {
+    for le in cond.descendants().filter_map(ast::LetExpr::cast) {
+        if let Some(pat) = le.pat() {
+            collect_pat_name_tokens(pat.syntax(), disallowed);
+        }
     }
 }
 
@@ -499,19 +515,11 @@ fn collect_non_const_path_idents_from_tree(
                     ast::ElseBranch::IfExpr(i) => i.syntax() == p,
                 });
             if !in_else && let Some(cond) = ie.condition() {
-                for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
-                    if let Some(pat) = le.pat() {
-                        collect_pat_name_tokens(pat.syntax(), disallowed);
-                    }
-                }
+                collect_cond_let_pat_names(cond.syntax(), disallowed);
             }
         } else if let Some(we) = ast::WhileExpr::cast(anc.clone()) {
             if let Some(cond) = we.condition() {
-                for le in cond.syntax().descendants().filter_map(ast::LetExpr::cast) {
-                    if let Some(pat) = le.pat() {
-                        collect_pat_name_tokens(pat.syntax(), disallowed);
-                    }
-                }
+                collect_cond_let_pat_names(cond.syntax(), disallowed);
             }
         } else if let Some(fe) = ast::ForExpr::cast(anc.clone()) {
             if prev
@@ -544,7 +552,6 @@ fn collect_non_const_path_idents_from_tree(
         prev = Some(anc);
     }
 
-    // Reject any `static` item declared in the same file/fragment (`static` cannot be read in `const`).
     for st in root.descendants().filter_map(ast::Static::cast) {
         if let Some(name) = st.name() {
             disallowed.insert(strip_raw_ident(name.text()).to_string());
@@ -565,10 +572,6 @@ fn collect_non_const_path_idents(node: &SyntaxNode, ctx: &RuleCtx<'_>) -> FxHash
     disallowed
 }
 
-/// Returns `true` when replacing `n` with a block expression `const { ... }` requires surrounding
-/// parentheses `(const { ... })` because `n` stands at the leftmost position of an infix expression
-/// (`BIN_EXPR`, `RANGE_EXPR`, `CAST_EXPR`) directly inside a statement (`STMT_LIST` / `EXPR_STMT`)
-/// or `MATCH_ARM` body, where Rust's parser terminates an `ExpressionWithBlock` before infix ops.
 fn const_block_needs_parens(n: &SyntaxNode) -> bool {
     let mut cur = n.clone();
     let mut crossed_infix = false;
@@ -604,109 +607,114 @@ fn format_const_block(inner: &str, needs_parens: bool) -> String {
     }
 }
 
-/// Returns `(all_valid, has_const_path)` for an expression composed strictly of integer literals,
-/// concrete SCREAMING_SNAKE_CASE constant paths, parentheses, unary `-`, and arithmetic/bitwise ops.
+fn is_valid_const_path_ident(e: SyntaxNode, disallowed: &FxHashSet<String>) -> bool {
+    if e.descendants()
+        .any(|d| d.kind() == SyntaxKind::GENERIC_ARG_LIST)
+    {
+        return false;
+    }
+    let Some(pe) = ast::PathExpr::cast(e) else {
+        return false;
+    };
+    let Some(path) = pe.path() else {
+        return false;
+    };
+    let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
+        return false;
+    };
+    let Some(first) = segs.first().map(String::as_str) else {
+        return false;
+    };
+    let Some(last) = segs.last().map(String::as_str) else {
+        return false;
+    };
+    if first == "Self" || (segs.len() == 1 && first == "self") {
+        return false;
+    }
+    if segs.iter().any(|s| disallowed.contains(s)) {
+        return false;
+    }
+    if let [.., prev, last_seg] = segs.as_slice()
+        && last_seg == "MIN"
+        && UNSIGNED_INT_TYS.contains(&prev.as_str())
+    {
+        return false;
+    }
+    is_screaming_const_ident(last)
+}
+
 fn inspect_const_path_expr(node: &SyntaxNode, disallowed: &FxHashSet<String>) -> (bool, bool) {
-    let e = ast_utils::peel_parens(node);
-    if parse_int_literal_node(&e).is_some() {
-        return (true, false);
+    let mut stack = vec![(node.clone(), 0usize)];
+    let mut has_const_path = false;
+    while let Some((cur, depth)) = stack.pop() {
+        if depth >= MAX_AST_DEPTH {
+            return (false, false);
+        }
+        let e = ast_utils::peel_parens(&cur);
+        if parse_int_literal_node(&e).is_some() {
+            continue;
+        }
+        match e.kind() {
+            SyntaxKind::PATH_EXPR => {
+                if !is_valid_const_path_ident(e, disallowed) {
+                    return (false, false);
+                }
+                has_const_path = true;
+            }
+            SyntaxKind::PREFIX_EXPR => {
+                let Some(op) = e
+                    .children_with_tokens()
+                    .filter_map(|el| el.into_token())
+                    .find(|t| !is_noise_kind(t.kind()))
+                else {
+                    return (false, false);
+                };
+                if op.kind() != SyntaxKind::MINUS {
+                    return (false, false);
+                }
+                let Some(inner) = e.last_child() else {
+                    return (false, false);
+                };
+                stack.push((inner, depth + 1));
+            }
+            SyntaxKind::BIN_EXPR => {
+                let Some(op) = e
+                    .children_with_tokens()
+                    .filter_map(|el| el.into_token())
+                    .find(|t| !is_noise_kind(t.kind()))
+                else {
+                    return (false, false);
+                };
+                let valid_op = matches!(
+                    op.kind(),
+                    SyntaxKind::PLUS
+                        | SyntaxKind::MINUS
+                        | SyntaxKind::STAR
+                        | SyntaxKind::SLASH
+                        | SyntaxKind::PERCENT
+                        | SyntaxKind::SHL
+                        | SyntaxKind::SHR
+                        | SyntaxKind::AMP
+                        | SyntaxKind::PIPE
+                        | SyntaxKind::CARET
+                );
+                if !valid_op {
+                    return (false, false);
+                }
+                let mut kids = e.children().filter(|c| ast::Expr::can_cast(c.kind()));
+                let (Some(lhs), Some(rhs)) = (kids.next(), kids.next()) else {
+                    return (false, false);
+                };
+                if kids.next().is_some() {
+                    return (false, false);
+                }
+                stack.push((rhs, depth + 1));
+                stack.push((lhs, depth + 1));
+            }
+            _ => return (false, false),
+        }
     }
-    match e.kind() {
-        SyntaxKind::PATH_EXPR => {
-            if e.descendants()
-                .any(|d| d.kind() == SyntaxKind::GENERIC_ARG_LIST)
-            {
-                return (false, false);
-            }
-            let Some(pe) = ast::PathExpr::cast(e) else {
-                return (false, false);
-            };
-            let Some(path) = pe.path() else {
-                return (false, false);
-            };
-            let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
-                return (false, false);
-            };
-            let Some(first) = segs.first().map(String::as_str) else {
-                return (false, false);
-            };
-            let Some(last) = segs.last().map(String::as_str) else {
-                return (false, false);
-            };
-            if first == "Self" || (segs.len() == 1 && first == "self") {
-                return (false, false);
-            }
-            if segs.iter().any(|s| disallowed.contains(s)) {
-                return (false, false);
-            }
-            // Reject `u8::MIN`..`usize::MIN` (always 0, so `NonZero*::new(u*::MIN)` always panics).
-            if last == "MIN"
-                && segs.len() >= 2
-                && matches!(
-                    segs[segs.len() - 2].as_str(),
-                    "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-                )
-            {
-                return (false, false);
-            }
-            if !is_screaming_const_ident(last) {
-                return (false, false);
-            }
-            (true, true)
-        }
-        SyntaxKind::PREFIX_EXPR => {
-            let Some(op) = e
-                .children_with_tokens()
-                .filter_map(|el| el.into_token())
-                .find(|t| !is_noise_kind(t.kind()))
-            else {
-                return (false, false);
-            };
-            if op.kind() != SyntaxKind::MINUS {
-                return (false, false);
-            }
-            let Some(inner) = e.last_child() else {
-                return (false, false);
-            };
-            inspect_const_path_expr(&inner, disallowed)
-        }
-        SyntaxKind::BIN_EXPR => {
-            let Some(op) = e
-                .children_with_tokens()
-                .filter_map(|el| el.into_token())
-                .find(|t| !is_noise_kind(t.kind()))
-            else {
-                return (false, false);
-            };
-            let valid_op = matches!(
-                op.kind(),
-                SyntaxKind::PLUS
-                    | SyntaxKind::MINUS
-                    | SyntaxKind::STAR
-                    | SyntaxKind::SLASH
-                    | SyntaxKind::PERCENT
-                    | SyntaxKind::SHL
-                    | SyntaxKind::SHR
-                    | SyntaxKind::AMP
-                    | SyntaxKind::PIPE
-                    | SyntaxKind::CARET
-            );
-            if !valid_op {
-                return (false, false);
-            }
-            let mut kids = e.children().filter(|c| ast::Expr::can_cast(c.kind()));
-            let (Some(lhs), Some(rhs)) = (kids.next(), kids.next()) else {
-                return (false, false);
-            };
-            if kids.next().is_some() {
-                return (false, false);
-            }
-            let (l_ok, l_path) = inspect_const_path_expr(&lhs, disallowed);
-            let (r_ok, r_path) = inspect_const_path_expr(&rhs, disallowed);
-            (l_ok && r_ok, l_path || r_path)
-        }
-        _ => (false, false),
-    }
+    (true, has_const_path)
 }
 
 fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -717,7 +725,6 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         }
         return;
     }
-    // Defense in depth: avoid double-wrapping if already inside an inline `const { ... }`.
     let inside_const_block = n.ancestors().any(|a| {
         a.kind() == SyntaxKind::BLOCK_EXPR
             && a.children_with_tokens()
@@ -735,7 +742,6 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((nz, is_try)) = extract_nonzero_site(n) else {
         return;
     };
-    let is_generic = nz.generic_prim.is_some();
     let gen_prim_res = nz
         .generic_prim
         .as_ref()
@@ -747,8 +753,6 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    // Defer boundary forms (`1` -> `::MIN`, `<prim>::MAX` -> `::MAX`, `<signed>::MIN` -> `::MIN`)
-    // to `nonzero-min-max` (Rust 1.70), even when `nonzero-const-block` is queried on its own.
     if nonzero_min_max_assoc(nz.spec, &nz.arg).is_some() {
         ctx.reject(
             n,
@@ -758,70 +762,92 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 
     if is_try {
-        // Form C: `NonZero*::new(<proven_nonzero_lit>).ok_or("<lit>")?` -> `const { NonZero*::new(<arg>).unwrap() }`
-        let Some(eval) = eval_const_int_typed(&nz.arg, nz.spec.int_ty) else {
-            return;
-        };
-        if eval.value.is_zero() {
-            return;
-        }
-        let res = ctx.resolves_to(
-            nz.qual.syntax(),
-            nonzero_resolve_targets(nz.spec, is_generic),
-        );
-        if res == Tri::No {
-            return;
-        }
-        let inner = format!(
-            "{}::new({}).unwrap()",
-            nz.qual.syntax().text(),
-            nz.arg.text()
-        );
-        let repl = format_const_block(&inner, needs_parens);
-        let note = if res == Tri::Yes {
-            "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
-        } else {
-            "verify `NonZero*` resolves to the exact standard library `core::num` type and removing `.ok_or(...)?` still compiles"
-        };
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .downgrade_to_check(note)
-            .verified_by(VerifiedBy::Build);
+        emit_nonzero_const_block_try(n, &nz, needs_parens, ctx);
+    } else {
+        emit_nonzero_const_block_unwrap(n, &nz, gen_prim_res, needs_parens, ctx);
+    }
+}
+
+fn emit_nonzero_const_block_try(
+    n: &SyntaxNode,
+    nz: &NonZeroNewMatch,
+    needs_parens: bool,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let Some(eval) = eval_const_int_typed(&nz.arg, nz.spec.int_ty) else {
+        return;
+    };
+    if eval.value.is_zero() {
         return;
     }
-
-    // Forms A & B: `NonZero*::new(<const_nonzero>).unwrap()` / `.expect("<lit>")`
     let res = ctx.resolves_to(
         nz.qual.syntax(),
-        nonzero_resolve_targets(nz.spec, is_generic),
+        nonzero_resolve_targets(nz.spec, nz.generic_prim.is_some()),
     );
     if res == Tri::No {
         return;
     }
+    let inner = format!(
+        "{}::new({}).unwrap()",
+        nz.qual.syntax().text(),
+        nz.arg.text()
+    );
+    let repl = format_const_block(&inner, needs_parens);
+    let note = if res == Tri::Yes {
+        "removes fallible `.ok_or(...)?` error path; verify surrounding return type and error inference still compile"
+    } else {
+        "verify `NonZero*` resolves to the exact standard library `core::num` type and removing `.ok_or(...)?` still compiles"
+    };
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .downgrade_to_check(note)
+        .verified_by(VerifiedBy::Build);
+}
 
+fn emit_nonzero_const_block_unwrap(
+    n: &SyntaxNode,
+    nz: &NonZeroNewMatch,
+    gen_prim_res: Tri,
+    needs_parens: bool,
+    ctx: &mut RuleCtx<'_>,
+) {
+    let res = ctx.resolves_to(
+        nz.qual.syntax(),
+        nonzero_resolve_targets(nz.spec, nz.generic_prim.is_some()),
+    );
+    if res == Tri::No {
+        return;
+    }
     let range = ast_utils::non_attr_range(n);
-    let expr_text = &ctx.tree_text[usize::from(range.start())..usize::from(range.end())];
+    let Some(expr_text) = ctx
+        .tree_text
+        .get(usize::from(range.start())..usize::from(range.end()))
+    else {
+        return;
+    };
 
-    // Form A: proven non-zero integer literal / exact target-width literal arithmetic -> MachineApplicable.
     if let Some(eval) = eval_const_int_typed(&nz.arg, nz.spec.int_ty) {
         if eval.value.is_zero() {
             return;
         }
         let repl = format_const_block(expr_text, needs_parens);
-        let mut eb = ctx.emit(range, Some(repl));
-        if res != Tri::Yes || gen_prim_res != Tri::Yes {
-            eb = eb
-                .downgrade_to_check("verify `NonZero*` resolves to `core::num::NonZero*`")
-                .verified_by(VerifiedBy::Build);
-        } else if !eval.portable_ptr_width {
-            eb = eb
-                .downgrade_to_check("verify constant fits target pointer width")
-                .verified_by(VerifiedBy::Build);
+        let needs_resolve_verify = res != Tri::Yes || gen_prim_res != Tri::Yes;
+        let needs_ptr_width_verify = !needs_resolve_verify && !eval.portable_ptr_width;
+        let eb = ctx
+            .emit(range, Some(repl))
+            .downgrade_if(
+                needs_resolve_verify,
+                "verify `NonZero*` resolves to `core::num::NonZero*`",
+            )
+            .downgrade_if(
+                needs_ptr_width_verify,
+                "verify constant fits target pointer width",
+            );
+        if needs_resolve_verify || needs_ptr_width_verify {
+            eb.verified_by(VerifiedBy::Build);
         }
-        let _ = eb;
         return;
     }
 
-    // Form B: pure const-path expression (e.g. `Semaphore::MAX_PERMITS + 1`) -> MaybeIncorrect (build-verified).
     let disallowed = collect_non_const_path_idents(n, ctx);
     let (all_valid, has_const_path) = inspect_const_path_expr(&nz.arg, &disallowed);
     if all_valid && has_const_path {
@@ -831,18 +857,13 @@ fn check_nonzero_const_block(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         } else {
             "verify `NonZero*` resolves to `core::num::NonZero*` and constant expression is non-zero in a `const` block"
         };
-        let _ = ctx
-            .emit(range, Some(repl))
+        ctx.emit(range, Some(repl))
             .downgrade_to_check(note)
             .verified_by(VerifiedBy::Build);
     }
 }
 
-// ============================================================================
-// 1. `duration-units` (1.91::lib::duration_constructors_lite, C1)
-// ============================================================================
-
-pub(crate) const DURATION_UNITS: RuleSpec = RuleSpec {
+const DURATION_UNITS: RuleSpec = RuleSpec {
     id: "duration-units",
     root_kinds: &[SyntaxKind::CALL_EXPR],
     filter: DetectorFilter::all_idents(&["from_secs"]),
@@ -857,9 +878,9 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if args.len() != 1 {
+    let [raw_arg] = args.as_slice() else {
         return;
-    }
+    };
     let Some(pe) = ast::PathExpr::cast(ast_utils::peel_parens(&callee)) else {
         return;
     };
@@ -888,7 +909,7 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     }
-    let arg = ast_utils::peel_parens(&args[0]);
+    let arg = ast_utils::peel_parens(raw_arg);
     if expr_has_additive_op(&arg) {
         ctx.reject(
             n,
@@ -931,15 +952,16 @@ fn check_duration_units(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let repl = format!("{}::{method}({rendered_arg})", qual.syntax().text());
-    let mut eb = ctx
+    let eb = ctx
         .emit(ast_utils::non_attr_range(n), Some(repl))
-        .specificity(30);
+        .specificity(30)
+        .downgrade_if(
+            res == Tri::Unknown,
+            "verify `Duration` resolves to `core::time::Duration`",
+        );
     if res == Tri::Unknown {
-        eb = eb
-            .downgrade_to_check("verify `Duration` resolves to `core::time::Duration`")
-            .verified_by(VerifiedBy::Build);
+        eb.verified_by(VerifiedBy::Build);
     }
-    let _ = eb;
 }
 
 fn expr_has_additive_op(expr: &SyntaxNode) -> bool {
@@ -955,10 +977,6 @@ fn expr_has_additive_op(expr: &SyntaxNode) -> bool {
     })
 }
 
-/// For self-documenting multi-day/year products ending in `* 60 * 60` or `* 3600` (e.g.
-/// `10 * 365 * 24 * 60 * 60` or `14 * 24 * 60 * 60`), strips only the seconds-per-hour tail so
-/// `Duration::from_hours(10 * 365 * 24)` / `Duration::from_hours(14 * 24)` preserves the author's
-/// day/year factors instead of erasing them into `87600` / `336`.
 fn preserve_multiday_hour_factors(arg: &SyntaxNode, secs: u128) -> Option<String> {
     if secs < 86_400 {
         return None;
@@ -989,7 +1007,6 @@ fn preserve_multiday_hour_factors(arg: &SyntaxNode, secs: u128) -> Option<String
     } else {
         return None;
     };
-    // Only preserve when the remaining prefix itself has multiple factors (e.g. `14 * 24`, `10 * 365 * 24`).
     let prefix_bin = ast::BinExpr::cast(prefix.clone())?;
     if prefix_bin.op_kind() != Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul)) {
         return None;
@@ -1014,8 +1031,6 @@ fn is_opaque_multiday_product(arg: &SyntaxNode, secs: u128) -> bool {
     if mul_count >= 3 {
         return true;
     }
-    // Preserve multi-day products written with `86_400` (seconds/day) or reordered day/year
-    // chains like `3600 * 24 * 7` instead of folding them into opaque hour totals (`168`).
     if mul_count >= 1 && expr_has_const_factor(arg, &[86_400]) {
         return true;
     }
@@ -1031,29 +1046,29 @@ fn expr_has_const_factor(arg: &SyntaxNode, targets: &[u128]) -> bool {
     })
 }
 
-// ============================================================================
-// 28. `int-lowest-highest-one` (1.97::lib::int_lowest_highest_one, C3)
-// 29. `uint-bit-width` (1.97::lib::uint_bit_width, C3)
-// ============================================================================
-
-pub(crate) const INT_LOWEST_HIGHEST_ONE: RuleSpec = RuleSpec {
+const INT_LOWEST_HIGHEST_ONE: RuleSpec = RuleSpec {
     id: "int-lowest-highest-one",
     root_kinds: &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::IF_EXPR],
     filter: DetectorFilter::any_ident(&["trailing_zeros", "leading_zeros"]),
     dispatch: DispatchHints {
-        method_names: &["then"],
-        if_expr_mask: green_masks::IF_INT_LOWEST_HIGHEST_ONE,
+        methods: &[MethodDispatch {
+            name: "then",
+            shape: MethodShape::args(1)
+                .with_recv(RecvShape::BinExpr)
+                .with_arg0(Arg0Shape::ClosureExpr),
+        }],
+        kind_gates: &[KindGate::IfExpr(green_masks::IF_INT_LOWEST_HIGHEST_ONE)],
         ..DispatchHints::DEFAULT
     },
     check: check_int_lowest_highest_one,
 };
 
-pub(crate) const UINT_BIT_WIDTH: RuleSpec = RuleSpec {
+const UINT_BIT_WIDTH: RuleSpec = RuleSpec {
     id: "uint-bit-width",
     root_kinds: &[SyntaxKind::BIN_EXPR],
     filter: DetectorFilter::all_idents(&["BITS", "leading_zeros"]),
     dispatch: DispatchHints {
-        bin_expr_mask: green_masks::BIN_UINT_BIT_WIDTH,
+        kind_gates: &[KindGate::BinExpr(green_masks::BIN_UINT_BIT_WIDTH)],
         ..DispatchHints::DEFAULT
     },
     check: check_uint_bit_width,
@@ -1126,7 +1141,6 @@ fn match_one_pos_expr(expr: &SyntaxNode) -> Option<(&'static str, SyntaxNode)> {
         return Some(("lowest_one", recv));
     }
     if let Some((lhs, rhs)) = ast_utils::match_bin_op(&e, SyntaxKind::MINUS) {
-        // Form 1: `(T::BITS - 1) - x.leading_zeros()`
         if let Some(recv) = match_leading_zeros_0(&rhs)
             && let Some((bits_expr, one_expr)) = ast_utils::match_bin_op(&lhs, SyntaxKind::MINUS)
             && parse_int_bits_path(&bits_expr, false)
@@ -1134,7 +1148,6 @@ fn match_one_pos_expr(expr: &SyntaxNode) -> Option<(&'static str, SyntaxNode)> {
         {
             return Some(("highest_one", recv));
         }
-        // Form 2: `(T::BITS - x.leading_zeros()) - 1`
         if match_int_lit_val(&rhs, 1)
             && let Some((bits_expr, lz_expr)) = ast_utils::match_bin_op(&lhs, SyntaxKind::MINUS)
             && parse_int_bits_path(&bits_expr, false)
@@ -1148,45 +1161,55 @@ fn match_one_pos_expr(expr: &SyntaxNode) -> Option<(&'static str, SyntaxNode)> {
 
 fn check_int_lowest_highest_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if n.kind() == SyntaxKind::METHOD_CALL_EXPR {
-        let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
-            return;
-        };
-        if strip_raw_ident(m.text()) != "then" || args.len() != 1 {
-            return;
-        }
-        let Some(target_x) = match_nonzero_cond(&recv, false) else {
-            return;
-        };
-        let Some(closure) = ast::ClosureExpr::cast(ast_utils::peel_parens(&args[0])) else {
-            return;
-        };
-        if closure.async_token().is_some()
-            || closure.const_token().is_some()
-            || closure
-                .param_list()
-                .is_none_or(|pl| pl.params().next().is_some())
-        {
-            return;
-        }
-        let Some(body) = closure.body() else { return };
-        let Some((method, bit_recv)) = match_one_pos_expr(body.syntax()) else {
-            return;
-        };
-        if !same_pure_expr(&target_x, &bit_recv) {
-            return;
-        }
-        let repl = format!("{}.{method}()", sugg::recv(&target_x));
-        ctx.emit(ast_utils::non_attr_range(n), Some(repl))
-            .specificity(30)
-            .verified_by(VerifiedBy::Reading)
-            .preserved_holes(vec![target_x.text_range()]);
+        check_int_lowest_highest_one_then(n, ctx);
+    } else {
+        check_int_lowest_highest_one_if(n, ctx);
+    }
+}
+
+fn check_int_lowest_highest_one_then(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    let Some((recv, m, args)) = ast_utils::match_method_call(n) else {
+        return;
+    };
+    let [arg] = args.as_slice() else {
+        return;
+    };
+    if strip_raw_ident(m.text()) != "then" {
         return;
     }
+    let Some(target_x) = match_nonzero_cond(&recv, false) else {
+        return;
+    };
+    let Some(closure) = ast::ClosureExpr::cast(ast_utils::peel_parens(arg)) else {
+        return;
+    };
+    if closure.async_token().is_some()
+        || closure.const_token().is_some()
+        || closure
+            .param_list()
+            .is_none_or(|pl| pl.params().next().is_some())
+    {
+        return;
+    }
+    let Some(body) = closure.body() else { return };
+    let Some((method, bit_recv)) = match_one_pos_expr(body.syntax()) else {
+        return;
+    };
+    if !same_pure_expr(&target_x, &bit_recv) {
+        return;
+    }
+    let repl = format!("{}.{method}()", sugg::recv(&target_x));
+    ctx.emit(ast_utils::non_attr_range(n), Some(repl))
+        .specificity(30)
+        .verified_by(VerifiedBy::Reading)
+        .preserved_holes(vec![target_x.text_range()]);
+}
 
+fn check_int_lowest_highest_one_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
-    if super::is_else_if_branch(n) {
+    if is_else_if_branch(n) {
         ctx.reject(
             n,
             "cannot replace an `else if` branch with a bare expression",
@@ -1231,15 +1254,17 @@ fn check_int_lowest_highest_one(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((callee, some_args)) = ast_utils::match_call(&some_peeled) else {
         return;
     };
-    if some_args.len() != 1
-        || ctx.resolves_to(
-            &ast_utils::peel_parens(&callee),
-            &["core::option::Option::Some", "std::option::Option::Some"],
-        ) == Tri::No
+    let [some_arg] = some_args.as_slice() else {
+        return;
+    };
+    if ctx.resolves_to(
+        &ast_utils::peel_parens(&callee),
+        &["core::option::Option::Some", "std::option::Option::Some"],
+    ) == Tri::No
     {
         return;
     }
-    let Some((method, bit_recv)) = match_one_pos_expr(&some_args[0]) else {
+    let Some((method, bit_recv)) = match_one_pos_expr(some_arg) else {
         return;
     };
     if !same_pure_expr(&target_x, &bit_recv) {
@@ -1266,4 +1291,159 @@ fn check_uint_bit_width(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
         .verified_by(VerifiedBy::Reading)
         .preserved_holes(vec![recv.text_range()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CatalogBundle;
+    use crate::context::FileContext;
+    use crate::engine::scan_file_default;
+    use crate::rule::{Applicability, Confidence};
+    use crate::rules::{KindGreenGate, MacroNames, legacy_method_shape_for_rule};
+    use crate::syntax_adapter::{RustEdition, parse_source_file};
+
+    #[test]
+    fn rules_declare_wave1_dispatch_hints_matching_legacy_shims() {
+        for spec in RULES {
+            let d = spec.dispatch;
+            assert!(
+                d.method_names.is_empty(),
+                "`{}` must use declarative `methods` instead of legacy `method_names`",
+                spec.id
+            );
+            assert_eq!(d.macro_names, MacroNames::Wildcard);
+            assert_eq!(d.kind_gate, KindGreenGate::None);
+            assert!(d.dep_gate.is_none());
+            assert_eq!(d.attr_mask, green_masks::WILDCARD);
+            assert_eq!(d.bin_expr_mask, green_masks::WILDCARD);
+            assert_eq!(d.stmt_list_mask, green_masks::WILDCARD);
+            assert_eq!(d.if_expr_mask, green_masks::WILDCARD);
+            for md in d.methods {
+                assert_eq!(
+                    md.shape,
+                    legacy_method_shape_for_rule(spec.id, md.name),
+                    "method shape drift for `{}`.`{}`",
+                    spec.id,
+                    md.name
+                );
+            }
+        }
+
+        for spec in [&NONZERO_MIN_MAX, &NONZERO_CONST_BLOCK] {
+            assert_eq!(spec.dispatch.kind_mask_for(SyntaxKind::TRY_EXPR), 1);
+            assert_eq!(
+                spec.dispatch
+                    .extra_required_node_kinds(SyntaxKind::TRY_EXPR),
+                &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::CALL_EXPR]
+            );
+        }
+        assert_eq!(
+            INT_LOWEST_HIGHEST_ONE
+                .dispatch
+                .kind_mask_for(SyntaxKind::IF_EXPR),
+            green_masks::IF_INT_LOWEST_HIGHEST_ONE
+        );
+        assert_eq!(
+            INT_LOWEST_HIGHEST_ONE
+                .dispatch
+                .extra_required_node_kinds(SyntaxKind::IF_EXPR),
+            &[SyntaxKind::BIN_EXPR]
+        );
+        assert_eq!(
+            UINT_BIT_WIDTH.dispatch.kind_mask_for(SyntaxKind::BIN_EXPR),
+            green_masks::BIN_UINT_BIT_WIDTH
+        );
+        assert_eq!(
+            UINT_BIT_WIDTH
+                .dispatch
+                .extra_required_node_kinds(SyntaxKind::BIN_EXPR),
+            &[SyntaxKind::PATH_EXPR, SyntaxKind::METHOD_CALL_EXPR]
+        );
+    }
+
+    #[test]
+    fn nonzero_min_max_tracks_collective_unused_prim_imports_and_preserves_type_uses() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 98), RustEdition::Edition2024);
+
+        let collective_src = r#"
+use core::num::NonZeroU32;
+use core::primitive::u32;
+
+pub fn both() -> (NonZeroU32, NonZeroU32) {
+    (
+        NonZeroU32::new(u32::MAX).unwrap(),
+        NonZeroU32::new(u32::MAX).expect("nz"),
+    )
+}
+"#;
+        let collective_out = scan_file_default(collective_src, &fc, &cat.ast_rules);
+        let hits: Vec<_> = collective_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "nonzero-min-max")
+            .collect();
+        assert_eq!(hits.len(), 2, "expected 2 nonzero-min-max hits: {hits:?}");
+        for hit in &hits {
+            assert_eq!(hit.applicability, Some(Applicability::MaybeIncorrect));
+            assert_eq!(hit.confidence, Confidence::Check);
+            assert_eq!(hit.verified_by, Some(VerifiedBy::Build));
+            assert!(
+                hit.check_condition
+                    .as_deref()
+                    .is_some_and(|c| c.contains("imported `u32` unused")),
+                "expected collective unused-import note: {hit:?}"
+            );
+        }
+
+        let retained_type_src = r#"
+use core::num::NonZeroU32;
+use core::primitive::u32;
+
+pub fn keep_type(_x: u32) -> NonZeroU32 {
+    NonZeroU32::new(u32::MAX).unwrap()
+}
+"#;
+        let retained_out = scan_file_default(retained_type_src, &fc, &cat.ast_rules);
+        let retained_hit = retained_out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "nonzero-min-max")
+            .expect("expected nonzero-min-max hit");
+        assert_eq!(
+            retained_hit.applicability,
+            Some(Applicability::MachineApplicable),
+            "remaining type-position `u32` use must keep MachineApplicable: {retained_hit:?}"
+        );
+    }
+
+    #[test]
+    fn inspect_const_path_expr_fails_closed_on_deep_nesting() {
+        let shallow =
+            parse_source_file("fn f() -> i32 { CONST_VAL + 1 }", RustEdition::Edition2024);
+        let shallow_expr = shallow
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::BIN_EXPR)
+            .expect("shallow bin expr");
+        assert_eq!(
+            inspect_const_path_expr(&shallow_expr, &FxHashSet::default()),
+            (true, true)
+        );
+
+        let depth = MAX_AST_DEPTH + 16;
+        let nested = format!("fn f() -> i32 {{ CONST_VAL{} }}", " + 1".repeat(depth));
+        let parsed = parse_source_file(&nested, RustEdition::Edition2024);
+        let expr = parsed
+            .root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::BIN_EXPR)
+            .expect("deep bin expr");
+        assert_eq!(
+            inspect_const_path_expr(&expr, &FxHashSet::default()),
+            (false, false)
+        );
+    }
 }
