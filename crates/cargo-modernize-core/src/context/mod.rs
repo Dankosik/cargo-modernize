@@ -1132,4 +1132,54 @@ mod denied_mod {
             "nodes without overriding lint attrs must not clone crate_allowed_clippy_lints"
         );
     }
+
+    #[test]
+    fn multi_item_cfg_attr_with_clippy_msrv_preserves_sibling_lint_and_unsafe_attrs() {
+        let src = r#"
+#[cfg_attr(clippy, clippy::msrv = "1.80", allow(clippy::unnecessary_map_or))]
+fn clippy_multi() {}
+
+#[cfg_attr(all(), clippy::msrv = "1.82", forbid(unsafe_code), allow(clippy::manual_let_else))]
+fn all_multi() {}
+"#;
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let fctx =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 70), RustEdition::Edition2024);
+        assert_eq!(
+            fctx.max_possible_msrv_in_tree(&parsed.root),
+            RustMinorVersion::new(1, 82)
+        );
+        let fns: Vec<SyntaxNode> = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::FN)
+            .collect();
+        assert_eq!(fns.len(), 2);
+
+        let clippy_ctx = compute_node_effective_context(&fns[0], &fctx);
+        assert_eq!(clippy_ctx.effective_msrv, RustMinorVersion::new(1, 80));
+        assert!(
+            clippy_ctx
+                .allowed_clippy_lints
+                .as_ref()
+                .is_some_and(|s| s.contains("clippy::unnecessary_map_or")),
+            "sibling allow(clippy::unnecessary_map_or) must not be dropped: {:?}",
+            clippy_ctx.allowed_clippy_lints
+        );
+
+        let all_ctx = compute_node_effective_context(&fns[1], &fctx);
+        assert_eq!(all_ctx.effective_msrv, RustMinorVersion::new(1, 82));
+        assert!(
+            all_ctx.forbids_or_denies_unsafe_code,
+            "sibling forbid(unsafe_code) inside cfg_attr(all(), clippy::msrv, ...) must not be dropped"
+        );
+        assert!(
+            all_ctx
+                .allowed_clippy_lints
+                .as_ref()
+                .is_some_and(|s| s.contains("clippy::manual_let_else")),
+            "sibling allow(clippy::manual_let_else) inside cfg_attr(all(), clippy::msrv, ...) must not be dropped: {:?}",
+            all_ctx.allowed_clippy_lints
+        );
+    }
 }

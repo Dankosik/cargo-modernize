@@ -2,11 +2,9 @@
 
 use crate::config::{EffectiveConfig, ResolvedKeepRule};
 use crate::context::{FileContext, TargetKind, normalize_clippy_lint_name};
-use crate::filters::{FileInlineKeeps, InlineKeepEntry, LineTriviaKind};
 use crate::fingerprint::{FingerprintV1, scope_chain_matches_selector};
 use crate::inventory::RustMinorVersion;
 use crate::rule::{ClippyLintSpec, ClippyRelation, RuleDefault, RuleMeta, RuleStatus};
-use crate::scan_scope::{SingleFileAttachment, has_generated_marker_in_first_30_lines};
 use crate::text_rules::is_hard_excluded_from_text_rules;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -17,6 +15,14 @@ pub(crate) enum AdmissionTrack {
     Ast,
     Manifest,
     Text,
+}
+
+/// Module-tree attachment status for Stage 1 file-path admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileModuleStatus {
+    Attached,
+    OutsideModuleTree,
+    IncludedViaInclude,
 }
 
 /// Deterministic Stage 1 file-path admission decision.
@@ -36,23 +42,19 @@ pub(crate) fn admit_file_path(
     config: &EffectiveConfig,
     canon_file: &Path,
     pkg_dir: Option<&Path>,
-    attachment: Option<&SingleFileAttachment>,
-    raw_text: &str,
+    module_status: FileModuleStatus,
+    is_generated: bool,
     track: AdmissionTrack,
 ) -> FileAdmission {
     if config.is_path_excluded(canon_file, pkg_dir) {
         return FileAdmission::ExcludedByConfig;
     }
-    match attachment {
-        Some(SingleFileAttachment::RustOutsideModuleTree { .. }) => {
-            return FileAdmission::OutsideModuleTree;
-        }
-        Some(SingleFileAttachment::RustIncludedViaInclude { .. }) => {
-            return FileAdmission::IncludedViaInclude;
-        }
-        _ => {}
+    match module_status {
+        FileModuleStatus::Attached => {}
+        FileModuleStatus::OutsideModuleTree => return FileAdmission::OutsideModuleTree,
+        FileModuleStatus::IncludedViaInclude => return FileAdmission::IncludedViaInclude,
     }
-    if track != AdmissionTrack::Manifest && has_generated_marker_in_first_30_lines(raw_text) {
+    if track != AdmissionTrack::Manifest && is_generated {
         return FileAdmission::Generated;
     }
     if track == AdmissionTrack::Text {
@@ -150,9 +152,6 @@ pub(crate) struct FindingAdmissionView<'a> {
     pub(crate) matched_text: &'a str,
     pub(crate) context_lines: &'a [&'a str],
     pub(crate) fingerprint: &'a FingerprintV1,
-    pub(crate) start_line: usize,
-    pub(crate) end_line: usize,
-    pub(crate) enclosing_anchor_lines: &'a [usize],
     pub(crate) clippy_lints: &'a [ClippyLintSpec],
     pub(crate) allowed_clippy_lints: &'a BTreeSet<String>,
 }
@@ -172,7 +171,7 @@ pub(crate) enum FindingSuppression<'a> {
 pub(crate) fn admit_finding_post_scan<'a>(
     view: &FindingAdmissionView<'a>,
     keep_rules: &[&'a ResolvedKeepRule],
-    inline_keeps: &FileInlineKeeps,
+    find_inline_keep_line: impl FnOnce() -> Option<usize>,
 ) -> FindingSuppression<'a> {
     for cl in view.clippy_lints {
         if cl.relation == ClippyRelation::SameFix
@@ -188,24 +187,13 @@ pub(crate) fn admit_finding_post_scan<'a>(
             return FindingSuppression::ConfigKeep(keep_rule);
         }
     }
-    if inline_keeps.suppresses_finding(
-        view.rule_id,
-        view.rule_aliases,
-        view.start_line,
-        view.end_line,
-        view.enclosing_anchor_lines,
-    ) {
-        let line_no = inline_keeps
-            .entries
-            .iter()
-            .find(|entry| inline_keep_entry_matches_view(entry, &inline_keeps.line_kinds, view))
-            .map_or(view.start_line, |entry| entry.line_no);
+    if let Some(line_no) = find_inline_keep_line() {
         return FindingSuppression::InlineKeep(line_no);
     }
     FindingSuppression::Admitted
 }
 
-fn rule_name_matches(selector: &str, rule_id: &str, aliases: &[String]) -> bool {
+pub(crate) fn rule_name_matches(selector: &str, rule_id: &str, aliases: &[String]) -> bool {
     let s = selector.trim();
     s == rule_id || aliases.iter().any(|a| a == s)
 }
@@ -231,47 +219,6 @@ fn config_keep_matches_view(k: &ResolvedKeepRule, view: &FindingAdmissionView<'_
     }
     if let Some(ref fp) = k.fingerprint {
         return view.fingerprint.matches_prefix(fp);
-    }
-    true
-}
-
-fn inline_keep_entry_matches_view(
-    entry: &InlineKeepEntry,
-    line_kinds: &[LineTriviaKind],
-    view: &FindingAdmissionView<'_>,
-) -> bool {
-    let rule_ok = entry
-        .rule_selectors
-        .iter()
-        .any(|sel| rule_name_matches(sel, view.rule_id, view.rule_aliases));
-    if !rule_ok {
-        return false;
-    }
-    if entry.line_no >= view.start_line && entry.line_no <= view.end_line {
-        return true;
-    }
-    has_only_comments_or_attrs_between(line_kinds, entry.line_no, view.start_line)
-        || view
-            .enclosing_anchor_lines
-            .iter()
-            .any(|&anchor| has_only_comments_or_attrs_between(line_kinds, entry.line_no, anchor))
-}
-
-fn has_only_comments_or_attrs_between(
-    line_kinds: &[LineTriviaKind],
-    comment_line: usize,
-    anchor_line: usize,
-) -> bool {
-    if comment_line == 0 || anchor_line <= comment_line {
-        return false;
-    }
-    for line_no in (comment_line + 1)..anchor_line {
-        let Some(&kind) = line_kinds.get(line_no - 1) else {
-            return false;
-        };
-        if kind != LineTriviaKind::CommentOrAttr {
-            return false;
-        }
     }
     true
 }

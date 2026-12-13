@@ -6,16 +6,16 @@ use crate::context::{
     EnvTier, FileContext, TargetKind, compute_node_effective_context, detect_crate_root_env_tier,
 };
 use crate::engine::admission::{
-    AdmissionTrack, AstFileReject, FileAdmission, FindingAdmissionView, FindingSuppression,
-    RuleAdmission, admit_ast_rule_for_file, admit_file_path, admit_finding_post_scan,
-    admit_rule_config,
+    AdmissionTrack, AstFileReject, FileAdmission, FileModuleStatus, FindingAdmissionView,
+    FindingSuppression, RuleAdmission, admit_ast_rule_for_file, admit_file_path,
+    admit_finding_post_scan, admit_rule_config, rule_name_matches,
 };
 use crate::engine::{
     LineTraceInput, ScanFileOptions, parse_file_once, range_in_sorted_spans, scan_parsed_file_dual,
     trace_rule_rejects_on_line,
 };
 use crate::filters::{
-    FileInlineKeeps, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
+    FileInlineKeeps, LineTriviaKind, extract_file_inline_keeps, extract_file_inline_keeps_excluding,
 };
 use crate::fingerprint::FingerprintV1;
 use crate::fs_util::{BoundedReadError, MAX_FILE_BYTES, read_bounded_utf8};
@@ -25,7 +25,10 @@ use crate::manifest_rules::{
 };
 use crate::path_util::normalize_rel_path_unix;
 use crate::rule::{Applicability, CompiledRule};
-use crate::scan_scope::{RuleTrack, SingleFileAttachment, attach_single_file_in_workspace};
+use crate::scan_scope::{
+    RuleTrack, SingleFileAttachment, attach_single_file_in_workspace,
+    has_generated_marker_in_first_30_lines,
+};
 use crate::scope::ParentScopeLoader;
 use crate::syntax_adapter::{
     LineIndex, NodeOrToken, RustEdition, SyntaxNode, TextRange, Utf8BomText,
@@ -494,6 +497,64 @@ fn node_covering_line(
     }
 }
 
+fn file_module_status(attachment: Option<&SingleFileAttachment>) -> FileModuleStatus {
+    match attachment {
+        Some(SingleFileAttachment::RustOutsideModuleTree { .. }) => {
+            FileModuleStatus::OutsideModuleTree
+        }
+        Some(SingleFileAttachment::RustIncludedViaInclude { .. }) => {
+            FileModuleStatus::IncludedViaInclude
+        }
+        _ => FileModuleStatus::Attached,
+    }
+}
+
+fn find_matching_inline_keep_line(
+    inline_keeps: &FileInlineKeeps,
+    rule_id: &str,
+    rule_aliases: &[String],
+    span_lines: std::ops::RangeInclusive<usize>,
+    enclosing_anchor_lines: &[usize],
+) -> Option<usize> {
+    let start_line = *span_lines.start();
+    let end_line = *span_lines.end();
+    if !inline_keeps.suppresses_finding(
+        rule_id,
+        rule_aliases,
+        start_line,
+        end_line,
+        enclosing_anchor_lines,
+    ) {
+        return None;
+    }
+    let only_trivia_between = |comment_line: usize, anchor_line: usize| {
+        comment_line > 0
+            && anchor_line > comment_line
+            && ((comment_line + 1)..anchor_line).all(|ln| {
+                inline_keeps
+                    .line_kinds
+                    .get(ln - 1)
+                    .is_some_and(|&k| k == LineTriviaKind::CommentOrAttr)
+            })
+    };
+    let line_no = inline_keeps
+        .entries
+        .iter()
+        .find(|entry| {
+            entry
+                .rule_selectors
+                .iter()
+                .any(|sel| rule_name_matches(sel, rule_id, rule_aliases))
+                && ((entry.line_no >= start_line && entry.line_no <= end_line)
+                    || only_trivia_between(entry.line_no, start_line)
+                    || enclosing_anchor_lines
+                        .iter()
+                        .any(|&anchor| only_trivia_between(entry.line_no, anchor)))
+        })
+        .map_or(start_line, |entry| entry.line_no);
+    Some(line_no)
+}
+
 fn trace_manifest_rule_why(
     out: &mut String,
     rule: &ManifestRuleSpec,
@@ -529,8 +590,8 @@ fn trace_manifest_rule_why(
         tctx.config,
         tctx.canon_file,
         pkg_dir,
-        attachment_opt,
-        tctx.raw_text,
+        file_module_status(attachment_opt),
+        false,
         AdmissionTrack::Manifest,
     );
     if file_adm != FileAdmission::Admitted {
@@ -671,19 +732,24 @@ fn trace_manifest_rule_why(
             matched_text,
             context_lines: &context_lines,
             fingerprint: &fp,
-            start_line: hit.start.line,
-            end_line: hit.end.line,
-            enclosing_anchor_lines: &anchor_lines,
             clippy_lints: &[],
             allowed_clippy_lints: &empty_lints,
         };
         let keep_rules = tctx.config.all_keep_rules();
-        let inline_keeps = if tctx.raw_text.contains("cargo-modernize:") {
-            extract_file_inline_keeps(tctx.raw_text, rel_path, RuleTrack::Manifest)
-        } else {
-            FileInlineKeeps::default()
-        };
-        let suppression = admit_finding_post_scan(&view, &keep_rules, &inline_keeps);
+        let suppression = admit_finding_post_scan(&view, &keep_rules, || {
+            let inline_keeps = if tctx.raw_text.contains("cargo-modernize:") {
+                extract_file_inline_keeps(tctx.raw_text, rel_path, RuleTrack::Manifest)
+            } else {
+                FileInlineKeeps::default()
+            };
+            find_matching_inline_keep_line(
+                &inline_keeps,
+                &hit.rule_id,
+                &hit.rule_aliases,
+                hit.start.line..=hit.end.line,
+                &anchor_lines,
+            )
+        });
         if !matches!(suppression, FindingSuppression::Admitted) {
             write_finding_suppression(out, &rule.id, hit.start.line, suppression);
             return;
@@ -855,8 +921,8 @@ fn trace_text_rule_why(
         tctx.config,
         tctx.canon_file,
         pkg_dir,
-        attachment_opt,
-        tctx.raw_text,
+        file_module_status(attachment_opt),
+        has_generated_marker_in_first_30_lines(tctx.raw_text),
         AdmissionTrack::Text,
     );
     if file_adm != FileAdmission::Admitted {
@@ -979,28 +1045,33 @@ fn trace_text_rule_why(
             matched_text,
             context_lines: &context_lines,
             fingerprint: &fp,
-            start_line: hit.start.line,
-            end_line: hit.end.line,
-            enclosing_anchor_lines: &anchor_lines,
             clippy_lints: &[],
             allowed_clippy_lints: &empty_lints,
         };
         let keep_rules = tctx.config.all_keep_rules();
-        let inline_keeps = if tctx.raw_text.contains("cargo-modernize:") {
-            if is_rs {
-                extract_file_inline_keeps_excluding(
-                    tctx.raw_text,
-                    &rel_path,
-                    RuleTrack::Ast,
-                    &lit_ranges,
-                )
+        let suppression = admit_finding_post_scan(&view, &keep_rules, || {
+            let inline_keeps = if tctx.raw_text.contains("cargo-modernize:") {
+                if is_rs {
+                    extract_file_inline_keeps_excluding(
+                        tctx.raw_text,
+                        &rel_path,
+                        RuleTrack::Ast,
+                        &lit_ranges,
+                    )
+                } else {
+                    extract_file_inline_keeps(tctx.raw_text, &rel_path, RuleTrack::Text)
+                }
             } else {
-                extract_file_inline_keeps(tctx.raw_text, &rel_path, RuleTrack::Text)
-            }
-        } else {
-            FileInlineKeeps::default()
-        };
-        let suppression = admit_finding_post_scan(&view, &keep_rules, &inline_keeps);
+                FileInlineKeeps::default()
+            };
+            find_matching_inline_keep_line(
+                &inline_keeps,
+                &hit.rule_id,
+                &hit.rule_aliases,
+                hit.start.line..=hit.end.line,
+                &anchor_lines,
+            )
+        });
         if !matches!(suppression, FindingSuppression::Admitted) {
             write_finding_suppression(out, &rule.spec.id, hit.start.line, suppression);
             return;
@@ -1065,8 +1136,8 @@ fn trace_ast_rule_why(
         tctx.config,
         tctx.canon_file,
         early_pkg_dir,
-        attachment_opt.as_ref(),
-        tctx.raw_text,
+        file_module_status(attachment_opt.as_ref()),
+        has_generated_marker_in_first_30_lines(tctx.raw_text),
         AdmissionTrack::Ast,
     );
     if file_adm != FileAdmission::Admitted {
@@ -1303,13 +1374,6 @@ fn trace_ast_rule_why(
             effective_hit.start.line,
             effective_hit.end.line,
         );
-        let string_literal_disk_ranges = parsed_input.summary.string_literal_disk_ranges(bom);
-        let inline_keeps = extract_file_inline_keeps_excluding(
-            tctx.raw_text,
-            &rel_path,
-            RuleTrack::Ast,
-            &string_literal_disk_ranges,
-        );
         let keep_rules = tctx.config.all_keep_rules();
         let view = FindingAdmissionView {
             rule_id: &meta.id,
@@ -1319,13 +1383,28 @@ fn trace_ast_rule_why(
             matched_text,
             context_lines: &context_lines,
             fingerprint: &fp,
-            start_line: effective_hit.start.line,
-            end_line: effective_hit.end.line,
-            enclosing_anchor_lines: &effective_hit.enclosing_anchor_lines,
             clippy_lints: &effective_hit.clippy_lints,
             allowed_clippy_lints: &effective_hit.allowed_clippy_lints,
         };
-        let suppression = admit_finding_post_scan(&view, &keep_rules, &inline_keeps);
+        let suppression = admit_finding_post_scan(&view, &keep_rules, || {
+            if !tctx.raw_text.contains("cargo-modernize:") {
+                return None;
+            }
+            let string_literal_disk_ranges = parsed_input.summary.string_literal_disk_ranges(bom);
+            let inline_keeps = extract_file_inline_keeps_excluding(
+                tctx.raw_text,
+                &rel_path,
+                RuleTrack::Ast,
+                &string_literal_disk_ranges,
+            );
+            find_matching_inline_keep_line(
+                &inline_keeps,
+                &meta.id,
+                &meta.aliases,
+                effective_hit.start.line..=effective_hit.end.line,
+                &effective_hit.enclosing_anchor_lines,
+            )
+        });
         if !matches!(suppression, FindingSuppression::Admitted) {
             write_finding_suppression(out, &meta.id, effective_hit.start.line, suppression);
             return;

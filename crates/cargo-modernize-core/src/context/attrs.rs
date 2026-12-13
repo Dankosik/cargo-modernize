@@ -373,7 +373,7 @@ pub(super) fn apply_compact_attr_fields_bounded(
         if let Some(fl) = parse_rustversion_since(compact) {
             *fields.rustversion_floor = Some(fields.rustversion_floor.map_or(fl, |p| p.max(fl)));
         }
-    } else if let Some(ver) = parse_clippy_msrv_attr(compact) {
+    } else if let Some(ver) = parse_direct_clippy_msrv_attr(compact) {
         *fields.clippy_msrv = Some(ver);
     } else if let Some(inner) = compact
         .strip_prefix("#[cfg_attr(")
@@ -443,7 +443,7 @@ pub(super) fn collect_max_msrv(compact: &str, hi: &mut RustMinorVersion, depth: 
     if let Some(v) = parse_rustversion_since(compact) {
         *hi = (*hi).max(v);
     }
-    if let Some(v) = parse_clippy_msrv_attr(compact) {
+    if let Some(v) = parse_direct_clippy_msrv_attr(compact) {
         *hi = (*hi).max(v);
     }
     if let Some(inner) = compact
@@ -663,6 +663,14 @@ fn parse_rustversion_since(compact_attr: &str) -> Option<RustMinorVersion> {
         .strip_suffix(']')?;
     let ver_str = inner.strip_prefix("since(")?.strip_suffix(')')?;
     RustMinorVersion::parse_relaxed(ver_str)
+}
+
+fn parse_direct_clippy_msrv_attr(compact_attr: &str) -> Option<RustMinorVersion> {
+    let body = compact_attr
+        .strip_prefix("#![")
+        .or_else(|| compact_attr.strip_prefix("#["))?
+        .strip_suffix(']')?;
+    parse_clippy_msrv_meta_item(body)
 }
 
 /// Parses `#[clippy::msrv = "1.NN"]`, `#![clippy::msrv = "1.NN"]`, or `#[cfg_attr(clippy, clippy::msrv = "1.NN")]`.
