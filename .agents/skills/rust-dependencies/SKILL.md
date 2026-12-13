@@ -1,16 +1,20 @@
 ---
 name: rust-dependencies
-description: "Resolution. Use before adding or upgrading a crate or feature, changing toolchain or edition, or writing a non-domain parser, encoder, wrapper, or coordination helper instead of a library."
+description: >-
+  cargo-modernize dependencies. Choosing or upgrading a crate, Cargo.toml and Cargo.lock,
+  features, pinned ra_ap_* parser updates, xtask boundaries, MSRV, and edition changes.
 ---
 
 # Rust Dependencies
 
-**Resolution.** Weigh the behavior and maintenance the application would own against a crate's compatibility, operating, and supply-chain costs, preferring a maintained crate for non-trivial general mechanisms when it fits the requirement.
+Check `std`, `Cargo.toml`, and [workspace crates](references/workspace-crates.md) before adding or replacing a crate or writing a non-domain helper. Identify what is actually missing from the pinned version and its resolved features in `Cargo.lock`; enabling one feature on an existing consumer crate often closes the gap. Prefer a maintained crate for nontrivial generic mechanics while keeping domain policy local.
 
-**Library versus custom code.** Check the current owner, `std`, and installed workspace crates (including sibling modules and optional features already in `Cargo.lock`) first, delegating generic mechanics to the library while keeping domain or protocol policy in the caller. When a gap remains, evaluate candidate crates from official docs and resolved source for the exact version, defaults, features, accepted inputs, cancellation, and failure precedence. Choose custom code when a tiny fixed grammar or a concrete boundary/operating divergence favors it, documenting that concrete reason at the site.
+Declare every shared crate version once in `[workspace.dependencies]` and enable only required features per member crate. Update coupled families together (`ra_ap_*` + `rowan`, `toml` + `toml_edit`, `serde` + `serde_json`). Enforce the hard workspace boundaries in [AGENTS.md](../../../AGENTS.md#toolchain--dependency-constraints):
 
-**Proportional evaluation.** Match evaluation depth to the decision: record behavior, toolchain, license, and trust fit concisely in the change evidence for routine crates, and compare alternatives in depth when guarantees, maintenance, or trust boundaries materially diverge (recording new capability choices under `specs/`). Apply the same bar to custom general machinery.
+- `catalog` (`cargo-modernize-catalog`) keeps zero runtime dependencies, `#![no_std]`, and `rust-version = "1.85"`.
+- `ra_ap_syntax`, `ra_ap_parser`, and `rowan` remain exact `=` pins accessed exclusively through `crates/cargo-modernize-core/src/syntax_adapter/`; update them once per Rust release alongside full catalog fixture verification.
+- `ra_ap_mbe`, `ra_ap_span`, `ra_ap_syntax-bridge`, `ra_ap_tt`, and `salsa` stay strictly inside `xtask` and never enter `catalog`, `cargo-modernize-core`, or `cargo-modernize`.
 
-**Workspace manifest and lockfile.** Declare shared versions once in `[workspace.dependencies]`, enable only required features per member crate, and check resolved features, duplicate versions, and coupled families (such as `ra_ap_*`, `toml`/`toml_edit`). Keep `ra_ap_syntax` and `ra_ap_parser` on exact `=` pins reached only through the core syntax adapter, and keep `ra_ap_mbe`, `ra_ap_syntax-bridge`, `ra_ap_tt`, and `salsa` confined to `xtask`. Update `Cargo.lock` deliberately through Cargo during dependency changes, inspect and include its diff, and run validation with `--locked` while keeping Cargo's integrity checks intact.
+When moving the workspace `rust-version` or `edition`, update `Cargo.toml`, `AGENTS.md`, `README.md`, and `.github/workflows/ci.yml` together in one reviewed change, verifying behavior beyond Cargo metadata. Review advisories, licenses (`MIT OR Apache-2.0` compatibility), build scripts, and proc-macros in proportion to trust impact.
 
-**Toolchain and scope.** Move the workspace `edition`/`rust-version` together with any toolchain pin and the build MSRV stated in `AGENTS.md` and `README.md` in one reviewed change, verifying compatibility beyond the declared minimum version rather than assuming Cargo metadata proves runtime fit. Review advisories, licenses, build scripts, and proc-macros in proportion to trust impact, and verify default-feature and runtime behavior directly where claimed.
+Update `Cargo.lock` deliberately through Cargo, inspect its diff, and validate with `--locked` (`cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo xtask check-catalog`, and `cargo check -p cargo-modernize-catalog` on Rust `1.85.0` or report it `pending CI`).

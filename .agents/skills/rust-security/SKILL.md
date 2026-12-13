@@ -1,18 +1,18 @@
 ---
 name: rust-security
-description: "Attacker paths. Use when untrusted workspace input, file writes, subprocess invocation, path handling, or resource amplification affect security."
+description: >-
+  cargo-modernize security. Untrusted workspace inputs, --fix path containment and symlink
+  escapes, cargo/git/jj/rustc subprocess invocation, panic/resource bounds, and diagnostic hygiene.
 ---
 
 # Rust Security
 
-**Attacker paths.** Trace caller-controlled input across every trust boundary to its enforcement point and observable effect, naming the protected invariant, the capability an attacker gains on bypass, and the negative test that proves enforcement.
+Trace untrusted input across every trust boundary to its enforcement point and observable effect. Name the protected invariant, what an attacker gains on bypass, and the negative test proving enforcement. Ambiguous paths, roots, or config options fail closed.
 
-**Untrusted inputs.** Treat every scanned workspace as untrusted: Rust sources, `Cargo.toml`, `build.rs`, `clippy.toml`, `rust-toolchain.toml`, `cargo metadata` output, and VCS state may be malformed, adversarial, or enormous.
+**Untrusted workspace inputs.** Treat every scanned workspace as untrusted: `.rs` files, `Cargo.toml`, `build.rs`, `clippy.toml`, `rust-toolchain.toml`, `cargo metadata` output, and VCS refs/diffs may be malformed, adversarial, or enormous.
 
-**Filesystem and process boundaries.** Default to read-only; write only under `--fix`, only to files inside the resolved workspace root, after resolving symlinks and rejecting paths that escape it. Invoke `cargo` and `git` with argument vectors (never shell strings), keep user-controlled values out of option positions, and do not execute build scripts or proc-macros except through the explicit `--verify`/`--fix` `cargo check` path.
+**Filesystem and subprocess boundaries.** Default to read-only. Write only under explicit `--fix` or `--write-keep`, atomically (`write_file_atomically`), and strictly inside the resolved workspace root after canonicalizing symlinks and rejecting escapes. Invoke `cargo`, `git`, `jj`, and `rustc` via argument vectors (`Command::new` + `.arg`), never shell strings, keeping user-controlled values out of option positions (`--`). Never execute `build.rs` or proc-macros except through the explicit `--verify`/`--fix` `cargo check` path.
 
-**Control semantics.** Verify the exact guarantee each mechanism provides: `catch_unwind` isolates panics but not stack overflow, aborts, or infinite loops; `.gitignore` filtering is not a security boundary; and path containment, rejection, and size bounds each require their own negative assertion beyond happy-path tests.
+**Control semantics and network.** Know each mechanism's exact limit: `catch_unwind` isolates panics, not stack overflow, aborts, or infinite loops; `.gitignore` filtering is not a security boundary. The CLI performs no network access; upstream fetching belongs strictly to `xtask` against pinned `rust-lang/rust` sources. Never leak environment variables or file contents beyond reported spans into `Display`, `Debug`, `Error::source()`, or JSON reports.
 
-**Network and secrets.** The CLI performs no network access; any upstream fetching belongs to `xtask` against pinned `rust-lang/rust` sources. Never echo environment values or file contents beyond the reported span into reports or errors.
-
-**Amplification and proof.** Bound file size, syntax-tree depth, pattern-matching backtracking, regex cost, worker count, and child-process output before spending resources, preserving admission and redaction across refactors and reporting any unexercised security proof explicitly.
+**Amplification and proof.** Bound file size (`MAX_FILE_BYTES`), CST traversal depth, regex/pattern cost, worker count, and child-process output before spending resources. Every boundary (path containment, symlink escape, option injection, size cap, rollback) requires its own negative test — verify executed test counts explicitly and report any unexercised check.
