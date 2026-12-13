@@ -1085,13 +1085,13 @@ mod tests {
         assert!(!after_cfg_attr_use.may_alias_use_ident("is"));
 
         let after_cfg_attr_extern = scan_leaf_file_aliases(
-            "#[cfg_attr(any(), attr(extern crate))]\npub type SharedCell<T> = once_cell::sync::OnceCell<T>;\n",
+            "#[cfg_attr(any(), attr(extern crate))]\npub type SharedCell<T> = once_cell::sync::OnceCell<T>;\nconst _: usize = 1 as usize;\n",
             tbl,
         );
         assert!(after_cfg_attr_extern.may_alias_type_ident("OnceCell"));
 
         let path_and_extern = scan_leaf_file_aliases(
-            "#[path = \"other.rs\"]\n#[attr(use)]\npub extern crate assert_matches as am;\n",
+            "#[path = \"other.rs\"]\n#[attr(type)]\npub extern crate assert_matches as am;\n",
             tbl,
         );
         assert!(path_and_extern.may_alias_use_ident("assert_matches"));
@@ -1127,9 +1127,50 @@ mod tests {
         assert!(!attr_only_noise.has_any_type_or_use_alias());
 
         let with_shebang = scan_leaf_file_aliases(
-            "#!/usr/bin/env -S cargo +nightly -Zscript --use\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n",
+            "#!/usr/bin/env -S cargo +nightly -Zscript --use\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\nconst _: usize = 1 as usize;\n",
             tbl,
         );
         assert!(with_shebang.may_alias_type_ident("Lazy"));
+
+        let multiline_leading_inner_attr = scan_leaf_file_aliases(
+            "#![attr(\nuse)]\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\nconst _: usize = 1 as usize;\n",
+            tbl,
+        );
+        assert!(multiline_leading_inner_attr.may_alias_type_ident("Lazy"));
+
+        let multiline_commented_inner_attr = scan_leaf_file_aliases(
+            "#! /* comment */ [attr(\nuse)]\npub type SharedLazy<T> = once_cell::sync::Lazy<T>;\nconst _: usize = 1 as usize;\n",
+            tbl,
+        );
+        assert!(multiline_commented_inner_attr.may_alias_type_ident("Lazy"));
+
+        for unclosed in [
+            "#[",
+            "#![",
+            "#[ \"unclosed",
+            "#[ /* unclosed",
+            "#[ type A = once_cell::sync::Lazy<u32>;",
+            "#![ type A = once_cell::sync::Lazy<u32>;",
+            "#[ \"unclosed ] type A = once_cell::sync::Lazy<u32>;",
+            "#[ /* unclosed ] type A = once_cell::sync::Lazy<u32>;",
+            "#[ r#\"unclosed ] type A = once_cell::sync::Lazy<u32>;",
+        ] {
+            assert!(
+                !scan_leaf_file_aliases(unclosed, tbl).has_any_type_or_use_alias(),
+                "unclosed attribute input should terminate without alias: {unclosed:?}"
+            );
+        }
+
+        for trailing_unclosed in [
+            "pub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n#[",
+            "pub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n#![",
+            "pub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n#[ \"unclosed",
+            "pub type SharedLazy<T> = once_cell::sync::Lazy<T>;\n#[ /* unclosed",
+        ] {
+            assert!(
+                scan_leaf_file_aliases(trailing_unclosed, tbl).may_alias_type_ident("Lazy"),
+                "trailing unclosed attribute should preserve prior alias: {trailing_unclosed:?}"
+            );
+        }
     }
 }
