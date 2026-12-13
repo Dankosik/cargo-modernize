@@ -147,7 +147,6 @@ fn is_any_section_header<'a>(line: &'a str, next_line: Option<&str>) -> Option<&
 }
 
 fn parse_single_release_block(lines: &[&str], is_patch: bool) -> ReleaseNotesSectionData {
-    // Collect reference-style links `[label]: url` across the block first.
     let mut ref_links: BTreeMap<String, String> = BTreeMap::new();
     for raw in lines {
         let t = raw.trim();
@@ -167,8 +166,6 @@ fn parse_single_release_block(lines: &[&str], is_patch: bool) -> ReleaseNotesSec
         stabilized_api_bullets: Vec::new(),
     };
 
-    // Patch releases (`Version 1.NN.P`, P > 0) typically list bullets directly without
-    // `Compiler` / `Libraries` subheadings; default to a `Patch` section until a subheading appears.
     let mut current_sec: Option<(&'static str, &'static str, bool)> = if is_patch {
         Some(("Patch", "patch", false))
     } else {
@@ -212,7 +209,7 @@ fn parse_single_release_block(lines: &[&str], is_patch: bool) -> ReleaseNotesSec
         1
     } else {
         2
-    }; // skip Version header (+ === underline when Setext-style)
+    };
     while idx < lines.len() {
         let raw = lines[idx];
         let trimmed = raw.trim();
@@ -281,8 +278,6 @@ fn parse_single_release_block(lines: &[&str], is_patch: bool) -> ReleaseNotesSec
         idx += 1;
     }
     flush_bullet(&mut active_bullet, current_sec, &mut data);
-
-    // Deduplicate bullets within each section if any identical IDs appear.
     data
 }
 
@@ -316,7 +311,6 @@ fn extract_pr_link(
         }
     };
 
-    // 1. Inline `(https://github.com/rust-lang/.../(pull|issues)/12345)`
     let mut rest = text;
     while let Some(pos) = rest.find("https://github.com/rust-lang/") {
         let sub = &rest[pos..];
@@ -327,7 +321,6 @@ fn extract_pr_link(
         }
         rest = &sub[end..];
     }
-    // 2. Reference style `[text][label]`
     let mut scan = text;
     while let Some(idx) = scan.find("][") {
         let after = &scan[idx + 2..];
@@ -355,30 +348,27 @@ fn parse_gh_number(url: &str, marker: &str) -> Option<u32> {
 
 fn strip_markdown_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
+    while let Some(ch) = text[i..].chars().next() {
+        if ch == '`' {
             out.push('`');
             i += 1;
-            while i < bytes.len() && bytes[i] != b'`' {
-                out.push(text[i..].chars().next().unwrap());
-                i += text[i..].chars().next().unwrap().len_utf8();
-            }
-            if i < bytes.len() {
-                out.push('`');
-                i += 1;
+            while let Some(c) = text[i..].chars().next() {
+                out.push(c);
+                i += c.len_utf8();
+                if c == '`' {
+                    break;
+                }
             }
             continue;
         }
-        if bytes[i] == b'['
+        if ch == '['
             && let Some((link_txt, consumed)) = try_consume_md_link(&text[i..])
         {
             out.push_str(link_txt);
             i += consumed;
             continue;
         }
-        let ch = text[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }

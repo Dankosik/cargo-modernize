@@ -6,32 +6,43 @@ use ra_ap_syntax::{
 
 pub(crate) const UINT_PRIMS: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
 pub(crate) const INT_PRIMS: [&str; 6] = ["i8", "i16", "i32", "i64", "i128", "isize"];
-pub(crate) const FLOAT_PRIMS: [&str; 2] = ["f32", "f64"];
+pub(crate) const FLOAT_PRIMS: [&str; 4] = ["f16", "f32", "f64", "f128"];
+pub(crate) const STABLE_FLOAT_PRIMS: [&str; 2] = ["f32", "f64"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NumericPrimitiveFamily {
+    UnsignedInt,
+    SignedInt,
+    Float,
+}
+
+pub(crate) fn numeric_primitive_family(name: &str) -> Option<NumericPrimitiveFamily> {
+    let trimmed = name.trim();
+    if UINT_PRIMS.contains(&trimmed) {
+        Some(NumericPrimitiveFamily::UnsignedInt)
+    } else if INT_PRIMS.contains(&trimmed) {
+        Some(NumericPrimitiveFamily::SignedInt)
+    } else if FLOAT_PRIMS.contains(&trimmed) {
+        Some(NumericPrimitiveFamily::Float)
+    } else {
+        None
+    }
+}
 
 pub(crate) fn is_primitive_name(ty: &str) -> Option<&'static str> {
     let t = ty.trim();
+    if let Some(&prim) = UINT_PRIMS
+        .iter()
+        .chain(INT_PRIMS.iter())
+        .chain(FLOAT_PRIMS.iter())
+        .find(|&&p| p == t)
+    {
+        return Some(prim);
+    }
     match t {
-        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128"
-        | "isize" | "f32" | "f64" | "bool" | "char" | "str" => Some(match t {
-            "u8" => "u8",
-            "u16" => "u16",
-            "u32" => "u32",
-            "u64" => "u64",
-            "u128" => "u128",
-            "usize" => "usize",
-            "i8" => "i8",
-            "i16" => "i16",
-            "i32" => "i32",
-            "i64" => "i64",
-            "i128" => "i128",
-            "isize" => "isize",
-            "f32" => "f32",
-            "f64" => "f64",
-            "bool" => "bool",
-            "char" => "char",
-            "str" => "str",
-            _ => unreachable!(),
-        }),
+        "bool" => Some("bool"),
+        "char" => Some("char"),
+        "str" => Some("str"),
         "!" => Some("never"),
         "()" => Some("unit"),
         _ if t.starts_with("*const ") || t.starts_with("*mut ") => Some("pointer"),
@@ -64,7 +75,6 @@ pub(crate) fn normalize_type_or_bounds(raw: &str, crate_tier: CrateTier) -> Stri
         .replace("~const ", "")
         .replace("~const", "");
 
-    // Clean `Destruct` bounds inside `<...>` and `where ...`.
     s = strip_destruct_bounds(&s);
     tidy_rust_spacing(&s)
 }
@@ -74,7 +84,6 @@ fn strip_destruct_bounds(input: &str) -> String {
         .replace("core::marker::Destruct", "Destruct")
         .replace("marker::Destruct", "Destruct");
 
-    // Remove `+ Destruct` or `Destruct +`
     loop {
         let next = s.replace("+ Destruct", "").replace("Destruct +", "");
         if next == s {
@@ -83,7 +92,6 @@ fn strip_destruct_bounds(input: &str) -> String {
         s = next;
     }
 
-    // Remove bare `: Destruct` when followed by `,`, `>`, `{`, or end-of-string.
     for suffix in [",", ">", "{"] {
         let pat = format!(": Destruct{suffix}");
         while s.contains(&pat) {
@@ -110,7 +118,6 @@ pub(crate) fn normalize_generic_param_list(
     let mut kept = Vec::new();
     for param in gp_list.generic_params() {
         let raw_txt = param.syntax().text().to_string();
-        // Drop internal `#[unstable(...)]` generic parameters such as `A: Allocator = Global` prior to stabilization.
         if raw_txt.contains("#[unstable(") {
             continue;
         }
@@ -138,7 +145,6 @@ pub(crate) fn normalize_where_clause(
         let stripped = strip_outer_attrs_from_node(pred.syntax());
         let cleaned = normalize_type_or_bounds(&stripped, crate_tier);
         let cleaned = cleaned.trim().trim_end_matches(',').trim();
-        // If `T: [const] Destruct` collapsed to bare `T` without `:`, drop the empty predicate.
         if !cleaned.is_empty() && cleaned.contains(':') {
             preds.push(cleaned.to_string());
         }
@@ -264,7 +270,6 @@ pub(crate) fn extract_concise_fn_body(func: &ast::Fn) -> Option<(String, bool)> 
         return None;
     }
 
-    // Build token text without comments and without outer `{` `}`.
     let syn = body.syntax();
     let first = syn.first_token();
     let last = syn.last_token();
@@ -296,7 +301,7 @@ pub(crate) fn extract_concise_fn_body(func: &ast::Fn) -> Option<(String, bool)> 
     Some((cleaned, is_trivial))
 }
 
-fn is_ident_or_lifetime_byte(b: u8) -> bool {
+pub(crate) fn is_ident_or_lifetime_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'\''
 }
 
@@ -341,7 +346,6 @@ pub(crate) fn strip_outer_attrs_from_node(node: &ra_ap_syntax::SyntaxNode) -> St
 pub(crate) fn collapse_ws_outside_strings(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_str = false;
-    let mut in_char = false;
     let mut escape = false;
     let mut prev_ws = false;
     for ch in s.chars() {
@@ -350,20 +354,16 @@ pub(crate) fn collapse_ws_outside_strings(s: &str) -> String {
             escape = false;
             continue;
         }
-        if (in_str || in_char) && ch == '\\' {
+        if in_str && ch == '\\' {
             out.push(ch);
             escape = true;
             continue;
         }
-        if !in_char && ch == '"' {
+        if ch == '"' {
             in_str = !in_str;
             out.push(ch);
             prev_ws = false;
             continue;
-        }
-        if !in_str && ch == '\'' {
-            // Note: lifetime `'a` vs char `'x'` — collapsing whitespace inside char `' '` only matters for literal `' '`.
-            in_char = false;
         }
         if !in_str && ch.is_whitespace() {
             if !prev_ws && !out.is_empty() {
@@ -383,7 +383,6 @@ pub(crate) fn tidy_rust_spacing(s: &str) -> String {
     for (bad, good) in [
         (" <", "<"),
         ("< ", "<"),
-        (" >", ">"),
         (" ,", ","),
         (" ;", ";"),
         ("( ", "("),
@@ -397,11 +396,6 @@ pub(crate) fn tidy_rust_spacing(s: &str) -> String {
         ("* mut", "*mut"),
         ("  ", " "),
     ] {
-        // Preserve ` -> ` and ` => ` and ` > ` comparisons!
-        if bad == " >" {
-            // Only tighten ` >` when not part of `->` or `=>` (neither has leading space anyway).
-            continue;
-        }
         while out.contains(bad) {
             out = out.replace(bad, good);
         }
@@ -455,7 +449,6 @@ pub(crate) fn build_docs_url(
         return None;
     }
 
-    // Inherent method or associated constant on primitive or nominal type.
     if matches!(item_kind, ItemKind::AssocFn | ItemKind::AssocConst) {
         let (owner, member) = canonical_path.rsplit_once("::")?;
         let frag_kind = if item_kind == ItemKind::AssocConst {
@@ -521,7 +514,6 @@ fn split_nominal_type_for_url<'a>(
         let kind_prefix = guess_nominal_kind(type_name);
         return Some((mod_part.replace("::", "/"), kind_prefix, type_name));
     }
-    // Well-known prelude types
     let (mod_url, kind_prefix) = match base {
         "Option" => (format!("{default_crate}/option"), "enum"),
         "Result" => (format!("{default_crate}/result"), "enum"),
@@ -626,10 +618,31 @@ pub const unsafe fn transmute_copy<Src: PointeeSized, Dst>(src: &Src) -> Dst {
             .syntax()
             .descendants()
             .find_map(ast::Fn::cast)
-            .unwrap();
+            .expect("parsed function");
         assert_eq!(
             format_fn_signature(&func, true, true, CrateTier::Core),
             "pub const unsafe fn transmute_copy<Src: ?Sized, Dst>(src: &Src) -> Dst"
         );
+    }
+
+    #[test]
+    fn recognizes_f16_and_f128_in_unified_primitive_tables() {
+        for prim in ["f16", "f32", "f64", "f128"] {
+            assert_eq!(is_primitive_name(prim), Some(prim));
+            assert_eq!(
+                numeric_primitive_family(prim),
+                Some(NumericPrimitiveFamily::Float)
+            );
+        }
+        assert_eq!(
+            numeric_primitive_family("u64"),
+            Some(NumericPrimitiveFamily::UnsignedInt)
+        );
+        assert_eq!(
+            numeric_primitive_family("isize"),
+            Some(NumericPrimitiveFamily::SignedInt)
+        );
+        assert_eq!(numeric_primitive_family("bool"), None);
+        assert_eq!(is_primitive_name("bool"), Some("bool"));
     }
 }

@@ -1,7 +1,8 @@
+use crate::cli_args::ArgCursor;
 use crate::git_repo;
 use cargo_modernize_core::{
-    CatalogBundle, CompiledRule, EnvTier, FileContext, InheritedModContext, RustEdition,
-    RustMinorVersion, ScanFileOptions, TargetKind, scan_file_with_options,
+    CatalogBundle, CompiledRule, EnvTier, FileContext, InheritedModContext, MAX_FILE_BYTES,
+    RustEdition, RustMinorVersion, ScanFileOptions, TargetKind, scan_file_with_options,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,17 +11,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB per-file scan cap
-const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024; // 16 MiB stack for deeply nested stress inputs
+const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut rust_repo: Option<PathBuf> = None;
     let mut git_ref = String::from("1.100.0");
     let mut max_ms: f64 = 200.0;
 
-    let mut i = 0;
-    while i < raw_args.len() {
-        match raw_args[i].as_str() {
+    let mut args = ArgCursor::new(raw_args);
+    while let Some(arg) = args.next_arg() {
+        match arg {
             "-h" | "--help" => {
                 println!(
                     "\
@@ -37,24 +37,13 @@ OPTIONS:
                 return Ok(());
             }
             "--rust-repo" => {
-                i += 1;
-                let p = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--rust-repo requires a <PATH>".to_string())?;
-                rust_repo = Some(PathBuf::from(p));
+                rust_repo = Some(args.next_path("--rust-repo")?);
             }
             "--ref" => {
-                i += 1;
-                let r = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--ref requires a <GIT_REF>".to_string())?;
-                git_ref = r.clone();
+                git_ref = args.next_value("--ref", "a <GIT_REF>")?.to_string();
             }
             "--max-ms" => {
-                i += 1;
-                let m = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--max-ms requires a number".to_string())?;
+                let m = args.next_value("--max-ms", "a number")?;
                 max_ms = m
                     .parse::<f64>()
                     .map_err(|e| format!("invalid --max-ms `{m}`: {e}"))?;
@@ -65,7 +54,6 @@ OPTIONS:
                 ));
             }
         }
-        i += 1;
     }
 
     let repo_dir = rust_repo.unwrap_or_else(|| workspace_root.join("target/rust-inventory-repo"));
@@ -79,7 +67,6 @@ OPTIONS:
     let rules = Arc::new(build_stress_ruleset()?);
     eprintln!("Compiled {} executable Rust CST rules", rules.len());
 
-    // Collect `.rs` files under `tests/ui`, `tests/rustdoc-ui`, and `tests/crashes`.
     let mut candidate_paths = Vec::new();
     let mut skipped_over_2mib = 0usize;
     for subdir in ["tests/ui", "tests/rustdoc-ui", "tests/crashes"] {
@@ -97,7 +84,6 @@ OPTIONS:
         ));
     }
 
-    // Build synthetic pathological cases (1000-deep nesting, huge macro, wide arg list, BOM+CRLF).
     let synthetic_cases = build_synthetic_pathological_cases();
     let synthetic_count = synthetic_cases.len();
 
@@ -109,7 +95,6 @@ OPTIONS:
 
     let wall_start = Instant::now();
 
-    // 1. Run synthetic pathological inputs first on a 16 MiB worker thread (no catch_unwind!).
     let synth_rules = Arc::clone(&rules);
     let synth_outcomes = thread::Builder::new()
         .name("stress-synthetic".to_string())
@@ -131,7 +116,6 @@ OPTIONS:
         .join()
         .map_err(|_| "PANIC detected on synthetic pathological stress case!".to_string())??;
 
-    // 2. Run all rustc UI / crash files in parallel across 16 MiB worker threads (ZERO catch_unwind!).
     let num_threads = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -200,7 +184,6 @@ OPTIONS:
     let total_wall_secs = wall_start.elapsed().as_secs_f64();
     let non_utf8_count = skipped_non_utf8.load(Ordering::Relaxed);
 
-    // Aggregate metrics & latency distribution.
     let mut elapsed_ms_list: Vec<f64> = all_outcomes.iter().map(|o| o.elapsed_ms).collect();
     elapsed_ms_list.sort_by(|a, b| a.total_cmp(b));
 
@@ -311,7 +294,6 @@ fn run_one_buffer(
     let out = scan_file_with_options(src, &ctx, rules, &(), ScanFileOptions { eager_stats: true });
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Validate UTF-8 char boundaries and ordering on every finding!
     for f in &out.findings {
         if f.byte_range.start > f.byte_range.end || f.byte_range.end > src.len() {
             return Err(format!(
@@ -365,7 +347,7 @@ fn collect_rs_files(
         } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("rs") {
             let meta = fs::metadata(&path)
                 .map_err(|e| format!("metadata error on {}: {e}", path.display()))?;
-            if meta.len() > MAX_FILE_BYTES {
+            if meta.len() > MAX_FILE_BYTES as u64 {
                 *skipped_over_2mib += 1;
             } else {
                 out.push(path);
@@ -414,7 +396,6 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition, String)> {
     let mut cases = Vec::new();
 
-    // 1. 1,000-deep nested parentheses (`MAX_AST_DEPTH = 500` guard).
     let deep_parens = format!(
         "fn deep_p() -> i32 {{ {}1{} }}\n",
         "(".repeat(1000),
@@ -427,7 +408,6 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
         deep_parens,
     ));
 
-    // 2. 1,000-deep nested blocks (`MAX_AST_DEPTH = 500` guard).
     let deep_blocks = format!(
         "fn deep_b() -> i32 {{ {}42{} }}\n",
         "{ ".repeat(1000),
@@ -440,7 +420,6 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
         deep_blocks,
     ));
 
-    // 3. 1,000-deep nested macros (`MAX_FRAGMENT_DEPTH = 16` + `MAX_AST_DEPTH = 500` guard).
     let deep_macros = format!(
         "fn deep_m() {{ {}Duration::from_secs(60){} }}\n",
         "wrap!(".repeat(1000),
@@ -453,7 +432,6 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
         deep_macros,
     ));
 
-    // 4. Huge custom DSL macro with 4,000 tokens (exercises linear `8 * tokens + 256` budget).
     let mut dsl = String::from("fn huge_dsl() {\n    html! {\n");
     for i in 0..800 {
         dsl.push_str(&format!(
@@ -468,7 +446,6 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
         dsl,
     ));
 
-    // 5. Wide argument list (`200` args) to guard against quadratic CST rule traversal.
     let args_200 = std::iter::repeat_n("1", 200).collect::<Vec<_>>().join(", ");
     let wide_args = format!("fn wide_args() {{ stress_seq({args_200}); }}\n");
     cases.push((
@@ -478,7 +455,6 @@ fn build_synthetic_pathological_cases() -> Vec<(String, TargetKind, RustEdition,
         wide_args,
     ));
 
-    // 6. BOM + CRLF + multi-byte UTF-8 + build.rs `cargo:` directives + doctest.
     let build_script = "\u{FEFF}// Привет 🦀\r\n/// ```\r\n/// use std::time::Duration;\r\n/// let _ = Duration::from_secs(120);\r\n/// ```\r\nfn main() {\r\n    println!(\"cargo:rerun-if-changed=build.rs\");\r\n    println!(\"cargo:custom-meta=1\");\r\n}\r\n".to_string();
     cases.push((
         "synthetic://bom_crlf_build.rs".to_string(),

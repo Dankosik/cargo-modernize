@@ -1,3 +1,4 @@
+use crate::normalize::{NumericPrimitiveFamily, numeric_primitive_family};
 use cargo_modernize_core::RustMinorVersion;
 use std::collections::BTreeMap;
 
@@ -34,7 +35,6 @@ pub(crate) fn parse_clippy_msrvs(src: &str) -> BTreeMap<RustMinorVersion, Vec<St
     let mut cursor = body;
     while let Some(inner_open) = cursor.find('{') {
         let header = cursor[..inner_open].trim();
-        // Take the last line of `header` in case comments preceded it.
         let ver_line = header
             .lines()
             .rev()
@@ -122,20 +122,20 @@ fn owner_prefixes_for_path(path: &str) -> Vec<String> {
         }
         let lower = seg.to_ascii_lowercase();
         let snake = camel_to_snake(seg);
-        match lower.as_str() {
-            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => {
+        match numeric_primitive_family(&lower) {
+            Some(NumericPrimitiveFamily::UnsignedInt) => {
                 out.push("uint".to_string());
                 out.push("unsigned".to_string());
                 out.push("int".to_string());
             }
-            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => {
+            Some(NumericPrimitiveFamily::SignedInt) => {
                 out.push("int".to_string());
                 out.push("signed".to_string());
             }
-            "f16" | "f32" | "f64" | "f128" => {
+            Some(NumericPrimitiveFamily::Float) => {
                 out.push("float".to_string());
             }
-            _ => {}
+            None => {}
         }
         out.push(lower);
         if snake != out.last().map(String::as_str).unwrap_or("") {
@@ -183,7 +183,6 @@ fn gate_matches_path(g_stripped: &str, path: &str) -> bool {
         if owners.iter().any(|o| o == prefix) {
             return true;
         }
-        // Composite family prefixes like `UINT_FLOAT_MIDPOINT` or `OPTION_RESULT_INSPECT`.
         let parts: Vec<&str> = prefix.split('_').collect();
         if parts.len() >= 2
             && parts.iter().all(|p| is_type_family_token(p))
@@ -192,7 +191,6 @@ fn gate_matches_path(g_stripped: &str, path: &str) -> bool {
             return true;
         }
     }
-    // Abbreviated plural method stems under matching owner prefix (e.g. `DURATION_FROM_MINUTES_HOURS` -> `Duration::from_mins`).
     if let Some(stem) = t.strip_suffix('s')
         && stem.len() >= 6
         && owners.iter().any(|o| {
@@ -265,7 +263,6 @@ msrv_aliases! {
         );
         assert_eq!(hits, vec!["INTEGER_SIGN_CAST"]);
 
-        // Regression: `ISOLATE_LOWEST_ONE` must NOT match `u32::lowest_one`, only `u32::isolate_lowest_one`.
         let gates_97 = vec!["ISOLATE_LOWEST_ONE".to_string(), "BIT_WIDTH".to_string()];
         assert!(
             match_msrvs_for_entry(
@@ -287,7 +284,6 @@ msrv_aliases! {
             vec!["ISOLATE_LOWEST_ONE"]
         );
 
-        // Positive: `DURATION_FROM_MINUTES_HOURS` matches `Duration::from_mins` / `from_hours`.
         assert_eq!(
             match_msrvs_for_entry(
                 &map[&RustMinorVersion::new(1, 91)],

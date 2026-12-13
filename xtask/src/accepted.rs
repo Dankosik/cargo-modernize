@@ -88,17 +88,18 @@ pub(crate) fn parse_accepted_rs(src: &str) -> BTreeMap<RustMinorVersion, Vec<Lan
             continue;
         }
 
-        if let Some((buf, depth)) = pending_entry.as_mut() {
+        if let Some((mut buf, mut depth)) = pending_entry.take() {
             let code = strip_line_comment(line);
             if !code.is_empty() {
                 buf.push(' ');
                 buf.push_str(code);
-                update_paren_depth(depth, code);
-                if *depth == 0 {
-                    let (completed, _) = pending_entry.take().expect("just checked");
-                    parse_accepted_entry_line(&completed, &mut doc_lines, &mut by_version);
+                update_paren_depth(&mut depth, code);
+                if depth == 0 {
+                    parse_accepted_entry_line(&buf, &mut doc_lines, &mut by_version);
+                    continue;
                 }
             }
+            pending_entry = Some((buf, depth));
             continue;
         }
 

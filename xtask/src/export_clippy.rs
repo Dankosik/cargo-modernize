@@ -2,6 +2,7 @@
 //! (`cargo xtask export-clippy-candidates [--out <PATH>]`).
 
 use crate::check_catalog::load_disk_rule_metas;
+use crate::cli_args::ArgCursor;
 use cargo_modernize_core::{
     ClippyRelation, InventoryIndex, RuleClass, RuleMeta, TriageFile, TriageOutcome,
 };
@@ -14,10 +15,9 @@ pub(crate) fn cmd_export_clippy_candidates(
     workspace_root: &Path,
 ) -> Result<(), String> {
     let mut out_path: Option<PathBuf> = None;
-
-    let mut i = 0;
-    while i < raw_args.len() {
-        match raw_args[i].as_str() {
+    let mut args = ArgCursor::new(raw_args);
+    while let Some(arg) = args.next_arg() {
+        match arg {
             "-h" | "--help" => {
                 println!(
                     "\
@@ -32,11 +32,7 @@ OPTIONS:
                 return Ok(());
             }
             "--out" => {
-                i += 1;
-                let p = raw_args
-                    .get(i)
-                    .ok_or_else(|| "--out requires a <PATH>".to_string())?;
-                out_path = Some(PathBuf::from(p));
+                out_path = Some(args.next_path("--out")?);
             }
             other => {
                 return Err(format!(
@@ -44,7 +40,6 @@ OPTIONS:
                 ));
             }
         }
-        i += 1;
     }
 
     let catalog_dir = workspace_root.join("catalog");
@@ -113,8 +108,11 @@ OPTIONS:
     }
 
     if let Some(path) = out_path {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
         fs::write(&path, &md).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         eprintln!(
