@@ -4,7 +4,7 @@ Use this brief only when the public or wire contract changes. Work from the task
 
 ## Design for the caller
 
-Before writing files, contrast two materially different designs for the one or two hardest public choices. Try a concrete boundary case. Make direction, inclusivity, replay, partial progress and the moment work begins unambiguous. Match wire and domain shapes where possible. Keep wire-only helpers private. Export only what an external caller constructs, passes or inspects.
+Before writing files, contrast two materially different designs for the one or two hardest public choices. Try a concrete boundary case in caller syntax. What would a client reasonably do next on the strength of the name and return type? If that action is unsafe, expose the missing distinction in the contract. Make direction, inclusivity, replay, partial progress and the moment work begins unambiguous. Match wire and domain shapes where possible. Keep wire-only helpers private. Export only what an external caller constructs, passes or inspects.
 
 - Put two or more adjacent scalars or strings of the same type, and groups of four or more coupled settings, in named fields. Keep one or two heterogeneous inputs simple. Avoid mode flags, swappable tuples and ambiguous absence. Keep mutually exclusive data on its variant.
 - Convert passive input once into an opaque validated type with private fields and `const fn` getters. Preserve mandated input signatures. Protect invariant-bearing outputs from invalid construction. Wrap secrets privately with redacted `Debug` and constant-time matching.

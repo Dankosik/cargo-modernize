@@ -1,6 +1,6 @@
 # Coordination and visible effects
 
-Let the coordinator show the order of decisions and actions. Put each transition with the state it changes. Keep payload, charge and retry information together. Use variants for exclusive phases such as `Running(handle)` and `Finished(outcome)`. Share lifecycle logic across sibling paths.
+Let the coordinator show the order of decisions and actions. Put each transition with the state it changes. Keep payload, charge and retry information together. Use variants for exclusive phases such as `Running(handle)` and `Finished(outcome)`. Share transitions that must stay in sync. Two paths may accept the same input but owe different cleanup after a failed handoff. Keep that difference visible.
 
 Check eligibility, deadlines and shutdown under the lock that claims work. Give overlapping barriers fixed monotonic targets so later arrivals cannot starve them. Keep critical sections small. On forced teardown join active workers and retain their actual outcomes before cancelling queued work. Dropping the coordinator seals admission with an immediate deadline. Pass time directly to a pure decision when it needs independent testing.
 
