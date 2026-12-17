@@ -1,16 +1,16 @@
 ---
 name: rust-coder
 description: >-
-  MANDATORY when writing, designing, or refactoring Rust crates, public APIs, types, errors, or
-  modules in cargo-modernize: honest type representation, ownership, deep seams, Deletion Test,
-  and Edition 2024 craft.
+  Use for every Rust code change in cargo-modernize: writing, designing, or refactoring crates,
+  public APIs, types (parse-don't-validate, typestate), ownership, Error::source() chains,
+  deep seams, Deletion Test, and Edition 2024 craft.
 ---
 
 # Rust Coder
 
 Write Edition 2024 Rust that a maintainer can read forward. After a call they should know what changed, what they still own and what a failure leaves behind. Fail closed on invalid input and bound the work before refining the expression. Use the simplest form that makes those guarantees clear.
 
-Only the coordinator reads [routing and completion](references/pipeline.md) and, when triggered, the [full workflow](references/implementation.md). Work only on your assigned phase. Invoke `engineering-craft` before designing a nontrivial mechanism or public boundary. Check `std`, `Cargo.toml` and the relevant section of [workspace crates](../rust-dependencies/references/workspace-crates.md) before building a utility.
+Only the coordinator reads [routing and completion](references/pipeline.md) (which links [multi-branch delivery](references/implementation.md) and phase briefs when triggered). Work only on your assigned phase. Invoke `engineering-craft` before designing a nontrivial mechanism or public boundary. Check `std`, `Cargo.toml` and the relevant section of [workspace crates](../rust-dependencies/references/workspace-crates.md) before building a utility.
 
 ## Before editing
 
@@ -37,8 +37,4 @@ Put the public contract before private mechanics. Keep `lib.rs` an index of priv
 
 See `crates/cargo-modernize-core/src/lib.rs` for crate-root exports and compile-time `Send + Sync` assertions, `crates/cargo-modernize-core/src/syntax_adapter/` for the exclusive parser adapter boundary, `crates/cargo-modernize-core/src/conflicts.rs` for deterministic resolution, `crates/cargo-modernize-core/src/error.rs` for typed errors, `crates/cargo-modernize-core/src/scan_scope/runner.rs` for `rayon` per-file `catch_unwind` isolation, and `crates/cargo-modernize/src/fix.rs` for atomic writes and rollback.
 
-## Phase briefs
-
-[API design](references/api-architect.md) · [API critique](references/api-critic.md) · [Tests](references/whitebox-test-author.md) · [Mechanism critique](references/mech-critic.md) · [Audit](references/post-green-audit.md) · [Selection](references/design-synthesizer.md) · [Mutation triage](references/mutation-triage.md) · [Revision](references/revision-pass.md)
-
-Meet the assigned verification contract. Standalone crates require formatting, tests and strict library Clippy with pedantic and no-panic lints. The coordinator records edge fixes, reading improvements, independent review and outstanding evidence.
+Meet the assigned verification contract ([routing and completion](references/pipeline.md)). Standalone crates require formatting, tests and strict library Clippy with pedantic and no-panic lints. The coordinator records edge fixes, reading improvements, independent review and outstanding evidence.

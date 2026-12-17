@@ -1,9 +1,9 @@
 ---
 name: engineering-craft
 description: >-
-  MANDATORY for non-trivial modules, refactors, scripts, CI/workflow glue, and xtask tooling:
-  Native-First lightweight leverage, Deletion Test, zero scripts-on-scripts, zero unit tests on
-  scripts/CI/tests, and deep-module design.
+  Design deep modules, clean seams, and minimal tooling before writing code, abstractions,
+  non-trivial refactors, scripts, CI/workflow glue, or xtask tooling: Native-First leverage,
+  Deletion Test, Design It Twice, and native validators over wrapper scripts or harness unit tests.
 ---
 
 # Engineering Craft & Deep-Module Design
@@ -14,25 +14,23 @@ Design deep modules and clean seams before writing code. Workspace boundaries, t
 
 Use these terms consistently across design, [Delivery Workflow](../../workflow/delivery.md), and review:
 
-- **Deep module**: Substantial behavior and invariants hidden behind a narrow, stable interface.
-- **Interface**: Everything a caller must know — types, invariants, step order, failures, rollback, and cleanup guarantees.
-- **Seam**: Where a module's interface lives and where tests verify it. Extend the highest existing seam until a new one is justified by the Deletion Test, an independent reason to change, or a dependency wall.
-- **Adapter**: A concrete implementation behind a seam (a role, not a size). A single production adapter is legitimate on a real dependency wall (such as `crates/cargo-modernize-core/src/syntax_adapter/` isolating `ra_ap_syntax`/`ra_ap_parser`), never for a test mock.
-- **Leverage & Locality**: Depth is measured not by implementation-to-interface line ratio, but by capability per unit of interface complexity (`leverage`) and concentration of edits under one owner (`locality`).
-- **Deletion Test & Human Reading**: If removing a module, type, trait, config key, or wrapper does not scatter complexity across callers or break a dependency wall, delete it. Every new public item, method, wrapper or mechanism needs a live consumer, an enforced invariant or a dependency boundary. A maintainer may start at the failure. Can they decide whether to retry without reconstructing the sequence inside the module? Keep mode, ownership and effects visible. Prefer fewer concepts and states over terse names, mutations hidden in chains or pass-through wrappers.
+- **Deep module:** substantial behavior and proven invariants hidden behind a narrow, stable interface (what a caller must know: types, step order, failures, rollback, and cleanup).
+- **Seam:** where a module's interface lives and where tests verify it. Extend the highest existing seam until a new one is justified by the Deletion Test, an independent reason to change, or a dependency wall.
+- **Adapter:** a concrete implementation behind a seam (a role, not a size) — legitimate on a real dependency wall (such as `crates/cargo-modernize-core/src/syntax_adapter/` isolating `ra_ap_syntax`/`ra_ap_parser`), never for a test mock.
+- **Leverage & Locality:** capability per unit of interface complexity (`leverage`) and concentration of edits under one owner (`locality`), not lines-of-code ratios.
+- **Deletion Test & Human Reading:** delete any module, type, trait, config key, or pass-through wrapper whose removal neither scatters complexity across callers nor breaks a dependency wall. Every new public item needs a live consumer, enforced invariant, or dependency boundary. Keep mode, ownership, effects, and safe retry decisions visible from the call site.
 
 ## Utility Scripts and Verification
 
-- **Direct native stack tools over scripts-on-scripts**: Invoke native commands directly (`cargo`, `git`, `hyperfine`, `rg`, `jq`, `cargo xtask`). A custom script or extra CLI wrapper is justified only when the native command cannot cover a live maintainer or CI scenario — instead of wrapping a wrapper or building a multi-mode script framework, remove the layer and keep the minimal linear invocation.
-- **Prove behavior with what actually runs it**: Verify scripts, CI workflows, and maintainer utilities with native validators (`actionlint`, `shellcheck`, `cargo fmt`, `cargo clippy`, `cargo xtask --help`), real product tests, and real end-to-end runs (`cargo xtask check-catalog`, `cargo modernize`).
-- **Zero unit tests on scripts, CI, or test utilities**: Do not write or keep unit, grep, or mock tests for shell scripts, CI workflows, benchmark glue, or test helpers; do not introduce command mocks, fake clocks, or DI hooks solely to test harness code. Instead, verify with native validators and live runs on real inputs; when removing glue, delete all its fixtures, flags, and callers in the same change.
+- **Native commands over scripts-on-scripts:** invoke `cargo`, `git`, `hyperfine`, `rg`, `jq`, and `cargo xtask` directly. Add a script only when native commands cannot cover a live maintainer or CI scenario; remove wrapper layers instead of stacking them.
+- **Native validators & live runs — zero harness unit tests:** verify scripts, CI workflows, and maintainer utilities with native validators (`actionlint`, `shellcheck`, `cargo fmt`, `cargo clippy`, `cargo xtask --help`), real product tests, and live runs (`cargo xtask check-catalog`, `cargo modernize`). Never write unit, grep, or mock tests on scripts, CI, or test helpers, and never add DI hooks or fake clocks solely to test harness code; delete orphaned fixtures/flags together with the glue.
 
 ## Design Order Before Code
 
-1. **Native-First and Existing Owner (Brownfield & Greenfield)**: Check `std`, `Cargo.toml`, and existing workspace owners first (`syntax_adapter`, `sugg`, `conflicts`, `scope`, `workspace`, `config::write_file_atomically`, `catalog`). In existing code, extend or converge consumers onto one owner of the rule (tracing the invariant across every caller, decoder, and sibling path) instead of creating a parallel copy. For new work, study mature prior art and adapt it to workspace boundaries ([rust-dependencies](../rust-dependencies/SKILL.md)).
-2. **Narrow Seam, Positive Admission, and Linear Flow**: At an admission or state-transition boundary, one exhaustive positive rule (allowlist) decides validity, and downstream operations consume the proven type of that decision. Ensure callers on success, error, or panic/rollback do not coordinate hidden step orders or resource lifetimes; prove invariants at the narrowest real layer ([rust-testing](../rust-testing/SKILL.md)).
-3. **Design It Twice on Irreversible Seams**: For a public library API, catalog schema, CLI report/exit contract, or cross-module seam, compare materially different designs (using contrasting read-only `architect` passes on larger tasks) on `leverage`, `locality`, and failure/rollback resilience.
-4. **Locality, Zero Residue, and Ratchet**: Split files by independent reasons to change (Rule of Two at the second consumer of the same invariant), delete superseded code and stale references in the same change, and promote recurring deterministic defects into Clippy lints, `xtask check-catalog`, or regression tests.
+1. **Native-First & Existing Owner:** check `std`, `Cargo.toml`, and existing workspace owners first (`syntax_adapter`, `sugg`, `conflicts`, `scope`, `workspace`, `config::write_file_atomically`, `catalog`). Converge consumers onto one owner of each invariant across every caller and decoder; for greenfield work, adapt mature prior art to workspace boundaries ([rust-dependencies](../rust-dependencies/SKILL.md)).
+2. **Narrow Seam & Positive Admission:** one exhaustive positive rule (allowlist) decides validity at the boundary, and downstream code consumes the proven type. Callers on success, error, or rollback must not coordinate hidden step orders; prove invariants at the narrowest real layer ([rust-testing](../rust-testing/SKILL.md)).
+3. **Design It Twice on Irreversible Seams:** for public library APIs, catalog schemas, CLI report/exit contracts, or cross-module seams, compare materially different designs on `leverage`, `locality`, and failure/rollback resilience.
+4. **Locality, Zero Residue & Ratchet:** split files only by independent reasons to change (Rule of Two at the second consumer of one invariant), delete superseded paths in the same change, and ratchet recurring deterministic defects into Clippy lints, `xtask check-catalog`, or regression tests.
 
 ## Done When
 

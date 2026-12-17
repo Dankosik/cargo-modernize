@@ -7,7 +7,7 @@ Focus on decisions expensive to reverse once clients depend on them.
 - Trace direction, equality at boundaries, replay, rollback, and when work starts. A call-time effect or independently releasable guard can require `fn -> impl Future + Send + use<…>`.
 - Flag adjacent same-type scalar, `&str` or `Duration` parameters, boolean modes, swappable fields, tuple keys, dual-purpose absence, and invalid combinations of states. Protect validated settings and returned records from forgery. Check that fixed input configurations are parsed once, preserving redaction and constant-time secret comparisons.
 - Check wire and domain alignment, shared identifiers, borrowed previews and ordinary traits for public values. A missing `Display`, borrowed lookup or a leaking `Debug` can become a caller problem.
-- Require distinct remedies for each failure phase with safe values, limits, both sides of broken references, source context and recoverable payloads. Keep causes out of outer `Display` and evolving public errors non-exhaustive. Prefer one change per key in a single map and per-metric diffs.
+- Require distinct remedies for each failure phase with safe values, limits, both sides of broken references, source context and recoverable payloads. Keep causes out of outer `Display` and evolving public errors `#[non_exhaustive]`. Keep mutually exclusive per-key states in one map rather than split buckets that can contradict each other.
 - Delete or privatize exports without external clients. Reject speculative variants and remedies that need new dependencies or panic workarounds. Follow [AGENTS.md — Comment Policy](../../../../AGENTS.md#comment-policy).
 
 ## Output Format

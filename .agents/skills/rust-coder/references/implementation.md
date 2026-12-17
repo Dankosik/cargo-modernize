@@ -8,12 +8,12 @@ If the public Rust API or wire contract changes, run [Session 0](api-architect.m
 
 ## Independent implementations
 
-Start A and B concurrently in separate share-nothing clones of the same contract commit. Give each a short, opposing position on the most consequential genuine internal design choice. Leave both unforced if only one natural approach exists. Both use idiomatic Rust, existing dependencies and standard primitives. No unapproved dependencies, custom replacements or speculative layers.
+When only one natural internal design exists for a high-stakes change, run single-branch **B** (production implementer + parallel independent test author and mechanism critic, followed by mutation triage, revision, and review) rather than manufacturing a second clone; skip cross-tests and selection.
+
+When two materially different internal designs warrant head-to-head comparison, start A and B concurrently in separate share-nothing clones of the same contract commit. Give each a short, opposing position on the most consequential genuine internal design choice. Both use idiomatic Rust, existing dependencies and standard primitives. No unapproved dependencies, custom replacements or speculative layers.
 
 - **A.** A fresh implementer writes production code and tests, gets green and runs [audit Step 1](post-green-audit.md). On that snapshot run one fresh read-only [mechanism critic](mech-critic.md). Repair confirmed issues with regressions.
 - **B.** A fresh implementer writes only production code and commits the compiling `impl_sha`. On that commit start a fresh [white-box test author](whitebox-test-author.md) and one fresh read-only [mechanism critic](mech-critic.md) **in parallel**, giving the critic a separate clean view. Verify production freeze on the test author's changes before repair (`git status --porcelain -uall`, `git diff --name-only <impl_sha>`, and `git diff <impl_sha> -- '*.rs'`). Retain real red tests. Combine test failures and critic findings into one repair pass, get green and run audit Step 1. This completes B's critique.
-
-For an explicitly requested offline experiment on a deterministic private change with a fixed contract and one clear design, B may also be scored separately. Keep its independent tests, critique, audit, mutations, revision and review. Mark cross-tests and selection absent from that comparison. It cannot replace either branch of full delivery.
 
 ## Synthesis and mutation
 
