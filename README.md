@@ -5,7 +5,7 @@
 <h1 align="center">cargo-modernize</h1>
 
 <p align="center">
-  <strong>Modernize Rust workspaces with version-accurate idioms across Rust <code>1.64</code>–<code>1.100</code> and Edition <code>2021</code> / <code>2024</code>.</strong>
+  <strong>Modernize Rust workspaces with version-accurate idioms across Rust <code>1.64</code>–<code>1.101</code> and Edition <code>2021</code> / <code>2024</code>.</strong>
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@
 
 `cargo-modernize` combines three tools in one fast, read-only Cargo subcommand:
 
-1. An **embedded Open Knowledge Catalog** (`145` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.100`, `1,837` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with paired positive and negative fixtures for every executable AST rule: `127` compiled in CI via `rustc --emit=metadata` plus `20` `//@ no-compile` files covering external crates or special syntax).
+1. An **embedded Open Knowledge Catalog** (`158` curated entries derived from primary upstream `rust-lang/rust` release inventories `1.56`–`1.101`, `1,905` triage records, `RELEASES.md`, Rust Edition Guides, and `library/` dogfooding diffs — with paired positive and negative fixtures for every executable AST rule: `135` compiled in CI via `rustc --emit=metadata` plus `21` `//@ no-compile` files covering external crates or special syntax).
 2. A **progressive-disclosure AI coding-agent skill & plugin** (`guidelines list` → `explain` → `--diff`) for Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI, and Antigravity — so agents write modern Rust without bloating context windows.
 3. A **sub-second, read-only-by-default workspace scanner** (47 ms on this workspace; 143 ms on 458 scanned module-tree `.rs` files / ~203k non-vendor LOC in a 477k-LOC repo with `vendor/` skipped, no compilation) that detects outdated Rust syntax, stdlib patterns, `Cargo.toml` settings, and CI flags while respecting each crate's MSRV, edition, `#![no_std]` tier, `const` context, and SemVer boundaries — with optional transactional `--fix --verify` autofix when you are ready to apply changes.
 
@@ -132,7 +132,7 @@ pub fn normalized_label(raw: Option<&str>) -> &str {
 }
 ```
 
-More examples across Rust `1.64`–`1.100`:
+More examples across Rust `1.64`–`1.101`:
 
 | Legacy pattern | Modern Rust idiom | Stabilized |
 |---|---|---|
@@ -147,7 +147,7 @@ More examples across Rust `1.64`–`1.100`:
 | `Duration::from_secs(300)` | `Duration::from_mins(5)` | Rust `1.91` |
 | `RUSTFLAGS="-D warnings"` in CI | `CARGO_BUILD_WARNINGS=deny` / `[build] warnings = "deny"` | Rust `1.97` |
 
-Beyond syntax-detectable rules, `cargo-modernize` also ships **`59` `C4` type-wall guidelines** for high-leverage features that require type information (`!` `never-type`, `core::alloc::Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, `div_ceil`, `midpoint`, strict provenance, `async fn` in traits, `core::error::Error`, `RwLockWriteGuard::downgrade`, `Box::new_uninit` / `Box::write`, and more).
+Beyond syntax-detectable rules, `cargo-modernize` also ships **`67` `C4` type-wall guidelines** for high-leverage features that require type information (`!` `never-type`, `core::alloc::Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, `div_ceil`, `midpoint`, strict provenance, `async fn` in traits, `core::error::Error`, `RwLockWriteGuard::downgrade`, `Box::new_uninit` / `Box::write`, and more).
 
 ---
 
@@ -278,14 +278,14 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 
 - **Style guides & style skills** cover timeless Rust architecture (API design, encapsulation, error types, testing).
 - **`cargo clippy`** runs compiler-backed, type-checked lints during builds.
-- **`cargo-modernize`** focuses specifically on **version-accurate Rust `1.64`–`1.100` & Edition `2024` modernization** — keeping both humans and agents current across every Rust release without breaking MSRV, `#![no_std]`, `const`, or SemVer.
+- **`cargo-modernize`** focuses specifically on **version-accurate Rust `1.64`–`1.101` & Edition `2024` modernization** — keeping both humans and agents current across every Rust release without breaking MSRV, `#![no_std]`, `const`, or SemVer.
 
 | Capability | `cargo clippy` | `cargo-modernize` |
 |---|---|---|
 | Requires compiling the workspace (`rustc` / `TyCtxt`) | Yes | **No** (pure lossless CST scan: ~47 ms on this repo, ~143 ms on 458 scanned files / ~203k non-vendor LOC) |
 | MSRV-aware (`rust-version`, `clippy.toml`, `rust-toolchain.toml`, `#[rustversion::since]`) | Partial (opt-in `msrv`) | **Always on**, per package & per `#[rustversion]` item |
 | `#![no_std]` (`core` / `alloc` / `std`) & `const` context gating | Type-checked | **Built-in** crate-tier & `const_since` gating |
-| Type-dependent modernization handbook for AI agents (`C4` guidelines) | No | **Yes** (`59` curated `C4` entries via `guidelines list` + `explain`) |
+| Type-dependent modernization handbook for AI agents (`C4` guidelines) | No | **Yes** (`67` curated `C4` entries via `guidelines list` + `explain`) |
 | `Cargo.toml` & CI/text modernization rules (`--no-capture`, `build.warnings`, `resolver`) | No | **Yes** (`6` manifest + `2` text rules) |
 | Works alongside Clippy without duplicate warnings | — | **Yes** (`--clippy-messages -` deduplication + respects `#[allow]`/`#[expect]`) |
 
@@ -293,9 +293,9 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 
 ## What's Inside the Catalog
 
-1. **Open Knowledge Catalog (`cargo-modernize-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.100`), 100% triage coverage (`1.64`–`1.100`, `1,837` records), and **`145` modernization entries**:
-   - **`C1` / `C3` executable rules (`86` total)**: `78` Rust CST rules (`38` `C1` + `40` `C3` across `1.64`–`1.100`), `6` structural `Cargo.toml` manifest rules (complementary to Cargo 1.100's native `[lints.cargo]`), and `2` non-Rust text rules (`libtest-no-capture`, `cargo-build-warnings`).
-   - **`C4` type-wall guidelines (`59` total)**: rich before/after examples, behavioral edge cases, `const`/edition/`#![no_std]` metadata, upstream rustdoc links, and `rust-clippy` candidate notes (`cargo xtask export-clippy-candidates`).
+1. **Open Knowledge Catalog (`cargo-modernize-catalog`)** — Zero-runtime-dependency `#![no_std]` data crate (`MSRV 1.85`) packaging build-time pre-digested upstream Rust release inventories (`1.56`–`1.101`), 100% triage coverage (`1.64`–`1.101`, `1,905` records), and **`158` modernization entries**:
+   - **`C1` / `C3` executable rules (`91` total)**: `83` Rust CST rules (`39` `C1` + `44` `C3` across `1.64`–`1.101`), `6` structural `Cargo.toml` manifest rules (complementary to Cargo 1.101's native `[lints.cargo]`), and `2` non-Rust text rules (`libtest-no-capture`, `cargo-build-warnings`).
+   - **`C4` type-wall guidelines (`67` total)**: rich before/after examples, behavioral edge cases, `const`/edition/`#![no_std]` metadata, upstream rustdoc links, and `rust-clippy` candidate notes (`cargo xtask export-clippy-candidates`).
 2. **Progressive-Disclosure AI Agent Workflow** — Compact index (`guidelines list`) + on-demand multi-ID deep dive (`explain`) + diff verification (`--diff`), keeping context lean while covering 100% of `C1 + C3 + C4` idioms.
 3. **Fast Read-Only-by-Default Workspace Scanner & Transactional `--fix`** — Respects per-package `rust-version`, `clippy.toml` `msrv`, `rust-toolchain.toml`, `#![no_std]` (`core` / `alloc` / `std`), `const` contexts, `#[rustversion::since]`, `#[allow]` / `#[expect]` / `[lints.clippy]`, and public SemVer boundaries.
    - Zero working-tree or `.git/index` mutation by default (`--write-keep` and `--fix` are strictly opt-in).
@@ -311,7 +311,7 @@ Copy [`skills/rust-modern-guidelines/`](skills/rust-modern-guidelines/SKILL.md) 
 # Browse guidelines for the current workspace's MSRV & edition
 cargo modernize guidelines list
 
-# Focus on recent releases (e.g. Rust 1.88–1.100) or high-impact C4 idioms
+# Focus on recent releases (e.g. Rust 1.88–1.101) or high-impact C4 idioms
 cargo modernize guidelines list --since 1.88
 cargo modernize guidelines list --class c4 --impact high
 
@@ -374,7 +374,7 @@ cargo clippy --workspace --all-targets --message-format=json \
 |---|---|---|
 | [`cargo-modernize`](https://crates.io/crates/cargo-modernize) | Standalone `cargo modernize` CLI subcommand (`guidelines`, `explain`, `why`, scanner, reporters) | `1.98` (analyzes `1.56+`) |
 | [`cargo-modernize-core`](https://crates.io/crates/cargo-modernize-core) | Lossless CST rules, scope resolver, suggestion validator, and parallel workspace engine | `1.98` |
-| [`cargo-modernize-catalog`](https://crates.io/crates/cargo-modernize-catalog) | Zero-runtime-dependency `#![no_std]` catalog of Rust `1.56`–`1.100` inventories, triage, and `145` passports | `1.85` |
+| [`cargo-modernize-catalog`](https://crates.io/crates/cargo-modernize-catalog) | Zero-runtime-dependency `#![no_std]` catalog of Rust `1.56`–`1.101` inventories, triage, and `158` passports | `1.85` |
 
 ---
 
@@ -393,7 +393,7 @@ cargo xtask export-clippy-candidates
 Regenerate release inventories from upstream `rust-lang/rust`:
 
 ```sh
-cargo xtask inventory 1.56..=1.100 --editions
+cargo xtask inventory 1.56..=1.101 --editions
 ```
 
 ## License

@@ -168,10 +168,11 @@ pub(crate) mod green_masks {
 
     pub(crate) const IF_LET_CHAINS: u8 = 1 << 0;
     pub(crate) const IF_BOOL_OK_OR: u8 = 1 << 1;
-    pub(crate) const IF_TRIM_AFFIX: u8 = 1 << 2;
+    pub(crate) const IF_LET_WITH_ELSE_BLOCK: u8 = 1 << 2;
     pub(crate) const IF_CONDITIONAL_POP_OR_TAKE: u8 = 1 << 3;
     pub(crate) const IF_INT_LOWEST_HIGHEST_ONE: u8 = 1 << 4;
     pub(crate) const IF_SLICE_SPLIT_OFF: u8 = 1 << 5;
+    pub(crate) const IF_VEC_TRY_REMOVE: u8 = 1 << 6;
 
     pub(crate) const PATH_CORE_FFI_C_TYPE: u8 = 1 << 0;
     pub(crate) const PATH_FUTURE_PRELUDE: u8 = 1 << 1;
@@ -179,6 +180,7 @@ pub(crate) mod green_masks {
 
     pub(crate) const PATH_TYPE_ONCE_CELL_LAZY: u8 = 1 << 0;
     pub(crate) const PATH_TYPE_ONCE_CELL: u8 = 1 << 1;
+    pub(crate) const PATH_TYPE_SYNC_WRAPPER: u8 = 1 << 2;
 
     pub(crate) const MATCH_RESULT_FLATTEN: u8 = 1 << 0;
     pub(crate) const MATCH_OPTION_AS_SLICE: u8 = 1 << 1;

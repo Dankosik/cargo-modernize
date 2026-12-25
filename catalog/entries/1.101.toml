@@ -1,0 +1,480 @@
+# Open Knowledge Catalog: Rust 1.101
+# Contains executable C1/C3 CST rule passports (bound 1-to-1 to `crates/cargo-modernize-core/src/rules/`)
+# and C4 (type-wall) guideline-only passports for `guidelines list`, `explain`,
+# and `xtask export-clippy-candidates`.
+
+# ============================================================================
+# Executable Rust CST Rules (Rust 1.101)
+# ============================================================================
+
+[[entry]]
+id = "sync-view"
+class = "c1"
+impact = "high"
+track = "rust-ast"
+summary = "Use `core::sync::SyncView<T>` instead of `sync_wrapper::SyncWrapper<T>` (or unnecessary `Mutex<T>` around `&mut`-only `!Sync` fields)"
+message = "replace external `sync_wrapper::SyncWrapper<T>` with standard `core::sync::SyncView<T>` (re-exported as `std::sync::SyncView<T>`); also consider `SyncView<T>` in place of a `Mutex<T>` used solely to make a `&mut`-only `!Sync` field `Sync`"
+requires = ["1.101::lib::exclusive_wrapper"]
+requires-dependency = "sync_wrapper"
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "migrate `get_mut()` to `AsMut::as_mut()` (trait method — `SyncView` has no inherent `get_mut`), `get_pin_mut()` to `as_pin_mut()`, and keep `new`/`into_inner`/`from_mut`/`from_pin_mut` plus built-in `Future`/`Fn*`/`AsyncFn*` impls; replacing `SyncWrapper<T>` in public API signatures is SemVer-breaking; for unnecessary `Mutex<T>` wrappers around `!Sync` fields, verify all accesses require `&mut self` (never `&self` shared locking)"
+verified-by = "reading"
+behavior = "none"
+semver = "breaking"
+keep-when = "supporting MSRV < 1.101, preserving SemVer compatibility where `sync_wrapper::SyncWrapper<T>` appears in public API signatures, relying on `sync_wrapper`'s `futures-core` `Stream` impl, or sharing a `Mutex<T>` via `&self`"
+before-example = """
+use sync_wrapper::SyncWrapper;
+
+struct State<F> {
+    fut: SyncWrapper<F>,
+}
+
+impl<F> State<F> {
+    const fn new(fut: F) -> Self {
+        Self { fut: SyncWrapper::new(fut) }
+    }
+
+    fn inner_mut(&mut self) -> &mut F {
+        self.fut.get_mut()
+    }
+}
+"""
+after-example = """
+use core::sync::SyncView;
+
+struct State<F> {
+    fut: SyncView<F>,
+}
+
+impl<F> State<F> {
+    const fn new(fut: F) -> Self {
+        Self { fut: SyncView::new(fut) }
+    }
+
+    fn inner_mut(&mut self) -> &mut F {
+        self.fut.as_mut()
+    }
+}
+"""
+
+[[entry]]
+id = "cstr-display"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `CStr::display()` (1.101) instead of `.to_string_lossy()` in `Display` format arguments"
+message = "use `CStr::display()` (Rust 1.101, `core`) instead of `.to_string_lossy()` in `Display` format arguments to avoid heap allocation on non-UTF-8"
+requires = ["1.101::lib::cstr_display"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `CStr`/`CString` (available in `core::ffi::CStr::display` since Rust 1.101) and not a custom type without `.display()`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "formatting uses `{:?}` (`c_str::Display`'s `Debug` delegates to `CStr::Debug`, not `Cow<str>::Debug`) or width/alignment/precision specifiers like `{:10}` / `{:.2}`, the `Cow<'_, str>` value is passed to another helper rather than formatted directly, or supporting MSRV < 1.101"
+before-example = """
+use core::ffi::CStr;
+
+fn log_cstr(name: &CStr) -> alloc::string::String {
+    alloc::format!("name: {}", name.to_string_lossy())
+}
+"""
+after-example = """
+use core::ffi::CStr;
+
+fn log_cstr(name: &CStr) -> alloc::string::String {
+    alloc::format!("name: {}", name.display())
+}
+"""
+
+[[entry]]
+id = "debug-builder-with"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Debug*::field_with` / `entry_with` / `key_with` / `value_with` (1.101) instead of `&fmt::from_fn(...)` or ad-hoc `Debug` wrapper structs"
+message = "use `DebugStruct::field_with`, `DebugTuple::field_with`, `DebugList::entry_with`, `DebugSet::entry_with`, `DebugMap::key_with`, or `DebugMap::value_with` (Rust 1.101) instead of `&fmt::from_fn(...)` or ad-hoc `struct Wrapper` + `impl fmt::Debug` boilerplate"
+requires = ["1.101::lib::debug_closure_helpers"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify the receiver is a `core::fmt::Debug*` builder (`DebugStruct`, `DebugTuple`, `DebugList`, `DebugSet`, or `DebugMap`); `*_with` accepts `FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result` (strictly more permissive than `fmt::from_fn`'s `Fn`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the receiver is not a standard `core::fmt::Debug*` builder, calling 2-argument `DebugMap::entry(&k, &v)` (split into `.key_with(...).value_with(...)` if custom formatting is needed), reusing a named `Debug` wrapper type across APIs, or supporting MSRV < 1.101"
+before-example = """
+use core::fmt;
+
+impl fmt::Debug for Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hex")
+            .field("val", &fmt::from_fn(|f| write!(f, "{:#x}", self.0)))
+            .finish()
+    }
+}
+"""
+after-example = """
+use core::fmt;
+
+impl fmt::Debug for Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hex")
+            .field_with("val", |f| write!(f, "{:#x}", self.0))
+            .finish()
+    }
+}
+"""
+
+[[entry]]
+id = "vec-try-remove"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `Vec::try_remove(i)` (1.101) instead of bounds-checking `i < v.len()` before `v.remove(i)`"
+message = "use `Vec::try_remove(i)` (Rust 1.101, `alloc`) instead of bounds-checking `i < v.len()` before calling `v.remove(i)`"
+requires = ["1.101::lib::vec_try_remove"]
+crate-tier = "alloc"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver is `alloc::vec::Vec<T>` (available since Rust 1.101); `String::remove(idx) -> char` lacks `try_remove`, and custom `Vec`-like wrappers such as `SmallVec` may not define it"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is `String` (`String::remove(idx) -> char` lacks `try_remove`), a custom `Vec`-like wrapper such as `SmallVec` without `try_remove`, or supporting MSRV < 1.101"
+before-example = """
+fn take_at<T>(items: &mut Vec<T>, idx: usize) -> Option<T> {
+    if idx < items.len() {
+        Some(items.remove(idx))
+    } else {
+        None
+    }
+}
+"""
+after-example = """
+fn take_at<T>(items: &mut Vec<T>, idx: usize) -> Option<T> {
+    items.try_remove(idx)
+}
+"""
+
+[[entry]]
+id = "slice-split-once"
+class = "c3"
+impact = "medium"
+track = "rust-ast"
+summary = "Use `slice::split_once(pred)` / `rsplit_once(pred)` (1.101) instead of `s.iter().position(pred)` followed by `(&s[..i], &s[i + 1..])`"
+message = "use `slice::split_once` / `slice::rsplit_once` (Rust 1.101, `core`) instead of finding the delimiter index with `iter().position()` / `rposition()` and manually slicing `(&s[..i], &s[i + 1..])`"
+requires = ["1.101::lib::slice_split_once"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify receiver derefs to `[T]` (available in `core` since Rust 1.101) and is not a custom collection lacking `split_once` / `rsplit_once`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "receiver is a custom type without `split_once` / `rsplit_once`, the delimiter element must be kept (`&s[..=i]` or `&s[i..]`), mutable subslices (`&mut s[..i]`) are needed, or supporting MSRV < 1.101"
+before-example = """
+fn split_header(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    bytes.iter().position(|&b| b == b':').map(|i| (&bytes[..i], &bytes[i + 1..]))
+}
+"""
+after-example = """
+fn split_header(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    bytes.split_once(|&b| b == b':')
+}
+"""
+
+# ============================================================================
+# C4 Guideline-Only Passports for Rust 1.101 (8 entries — type-wall)
+# ============================================================================
+
+[[entry]]
+id = "cargo-trim-paths"
+class = "c4"
+impact = "high"
+track = "guideline-only"
+summary = "Configure `[profile.release] trim-paths = \"object\"` / `\"all\"` (1.101) instead of manual `RUSTFLAGS=\"--remap-path-prefix=...\"`"
+message = "configure `[profile.<name>] trim-paths = \"object\"` or `\"all\"` in `Cargo.toml` (Cargo 1.101, RFC 3127) to sanitize absolute paths embedded in panic messages, diagnostics, and debuginfo instead of manual `RUSTFLAGS=\"--remap-path-prefix=...\"`"
+requires = ["1.101::note::cargo::pr17488"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "choose the trimming scope (`\"none\"`, `\"macro\"`, `\"diagnostics\"`, `\"object\"`, or `\"all\"`) and verify debugger/tooling compatibility: exact remapped path prefixes remain unspecified across Cargo releases, and with debuginfo enabled Cargo emits a `<artifact>.trim-paths.json` mapping file alongside the build artifact"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "supporting Cargo < 1.101, relying on exact custom `--remap-path-prefix` string formats parsed by downstream tools, or keeping host paths for local interactive debugging"
+before-example = """
+# Relied on ad-hoc RUSTFLAGS in CI scripts:
+# RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$PWD=."
+[profile.release]
+"""
+after-example = """
+[profile.release]
+trim-paths = "object" # or "all" to also trim diagnostics and macro expansions
+"""
+
+[[entry]]
+id = "optimize-attribute"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `#[optimize(size)]` / `#[optimize(speed)]` / `#[optimize(none)]` (1.101) for per-function optimization hints"
+message = "use `#[optimize(size)]`, `#[optimize(speed)]`, or `#[optimize(none)]` (Rust 1.101) to hint per-function optimization priorities instead of crate-wide profile trade-offs or `#![feature(optimize_attribute)]`"
+requires = ["1.101::lang::optimize_attribute"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "measure binary size or runtime performance before keeping `#[optimize(...)]`: it is a compiler hint (not a guarantee), is a no-op under `-C opt-level=0`, and also applies to nested closures defined inside the annotated function"
+verified-by = "reading"
+behavior = "none"
+semver = "none"
+keep-when = "supporting MSRV < 1.101, compiling under `-C opt-level=0` (where the attribute is a no-op), or crate-level profile `opt-level` settings already meet size and performance targets"
+before-example = """
+// Relied on `#![feature(optimize_attribute)]` or crate-wide `opt-level = "s"`
+// even when only cold error-formatting paths needed size optimization:
+#[cold]
+fn format_diagnostics(code: u32) -> alloc::string::String {
+    alloc::format!("error code: {code:#010x}")
+}
+"""
+after-example = """
+#[cold]
+#[optimize(size)]
+fn format_diagnostics(code: u32) -> alloc::string::String {
+    alloc::format!("error code: {code:#010x}")
+}
+"""
+
+[[entry]]
+id = "string-into-chars"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `s.into_chars()` (1.101) instead of `s.chars().collect::<Vec<char>>().into_iter()` for an owned `char` iterator"
+message = "use `String::into_chars()` (Rust 1.101, `alloc::string::IntoChars`, also providing `.as_str()` and `.into_string()`) instead of collecting `chars()` into a `Vec<char>` just to obtain an owned iterator"
+requires = ["1.101::lib::string_into_chars"]
+crate-tier = "alloc"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is an owned `String` (not `&str`) and callers do not require `ExactSizeIterator`, `Clone`, or random-access `Vec<char>` indexing (`IntoChars` implements `Iterator`, `DoubleEndedIterator`, and `FusedIterator`, plus `.as_str()` / `.into_string()`)"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "the receiver is a borrowed `&str` that cannot transfer ownership, callers need `ExactSizeIterator` / `Clone` / `Vec<char>` indexing, or supporting MSRV < 1.101"
+clippy-candidate-note = "Detect `s.chars().collect::<Vec<char>>().into_iter()` when `TyCtxt` proves `s: alloc::string::String` and downstream uses only require `Iterator<Item = char>` / `DoubleEndedIterator` / `FusedIterator` (not `ExactSizeIterator` or `Clone`)."
+before-example = """
+fn owned_chars(s: String) -> impl Iterator<Item = char> + 'static {
+    s.chars().collect::<Vec<char>>().into_iter()
+}
+"""
+after-example = """
+fn owned_chars(s: String) -> impl Iterator<Item = char> + 'static {
+    s.into_chars()
+}
+"""
+
+[[entry]]
+id = "ptr-try-cast-aligned"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use `ptr.try_cast_aligned::<U>()` (1.101) instead of `is_aligned_to(align_of::<U>())` + `.cast()`, `cast().is_aligned()`, or `addr() % align_of == 0`"
+message = "use `(*const T | *mut T | NonNull<T>)::try_cast_aligned::<U>()` (Rust 1.101, `core`) instead of manually checking alignment before casting to `*const U` / `*mut U` / `NonNull<U>`"
+requires = ["1.101::lib::pointer_try_cast_aligned"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm receiver is `*const T`, `*mut T`, or `NonNull<T>` (with `T: ?Sized`, `U: Sized`) and that the alignment check targets `align_of::<U>()` for the same cast type `U`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "checking alignment against a value different from `align_of::<U>()`, working in a `const fn` (`try_cast_aligned` is not `const`), or supporting MSRV < 1.101"
+clippy-candidate-note = "Detect `if p.is_aligned_to(align_of::<U>()) { Some(p.cast::<U>()) } else { None }`, `let q = p.cast::<U>(); q.is_aligned().then_some(q)`, and `(p.addr() % align_of::<U>() == 0).then(|| p.cast::<U>())` when `TyCtxt` confirms `p` is `*const T`, `*mut T`, or `NonNull<T>`."
+before-example = """
+fn cast_u32(p: *const u8) -> Option<*const u32> {
+    if p.is_aligned_to(core::mem::align_of::<u32>()) {
+        Some(p.cast::<u32>())
+    } else {
+        None
+    }
+}
+"""
+after-example = """
+fn cast_u32(p: *const u8) -> Option<*const u32> {
+    p.try_cast_aligned::<u32>()
+}
+"""
+
+[[entry]]
+id = "nonzero-ref-array-conversions"
+class = "c4"
+impact = "medium"
+track = "guideline-only"
+summary = "Use safe `From`/`TryFrom` impls for `&NonZero<T>`, `&[NonZero<T>]`, and `[NonZero<T>; N]` (1.101) instead of `unsafe { transmute }` or manual array loops"
+message = "use stabilized `From<&NonZero<T>> for &T`, `From<[NonZero<T>; N]> for [T; N]`, `TryFrom<&T> for &NonZero<T>`, `TryFrom<&[T]> for &[NonZero<T>]`, and `TryFrom<[T; N]> for [NonZero<T>; N]` (Rust 1.101, `core`) instead of `unsafe { transmute }` or manual array loops"
+requires = ["1.101::lib::more_from_nonzero"]
+crate-tier = "core"
+const = false
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm element types are `NonZero<T>` / zeroable primitives (`u8`..`u128`, `usize`, `i8`..`i128`, `isize`, `char`) and that callers accept `Result<_, TryFromIntError>` (or `.ok()`) for fallible conversions"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "working inside a `const fn` (`From`/`TryFrom` are not const trait impls), converting mutable `&mut [T]` slices, or supporting MSRV < 1.101"
+clippy-candidate-note = "Detect `unsafe { core::mem::transmute::<&NonZero<T>, &T>(nz) }`, `unsafe { transmute::<&[T], &[NonZero<T>]>(s) }` guarded by a non-zero check, `arr.map(NonZero::get)`, and manual array loops converting `[T; N]` <-> `[NonZero<T>; N]` when `TyCtxt` confirms `NonZero` primitive types."
+before-example = """
+use core::num::NonZero;
+
+fn nonzero_slice(bytes: &[u8]) -> Option<&[NonZero<u8>]> {
+    bytes.iter().all(|&b| b != 0).then(|| {
+        // SAFETY: NonZero<u8> is repr(transparent) and all bytes were verified non-zero.
+        unsafe { &*(bytes as *const [u8] as *const [NonZero<u8>]) }
+    })
+}
+
+fn to_raw_array<const N: usize>(vals: [NonZero<u32>; N]) -> [u32; N] {
+    vals.map(NonZero::get)
+}
+"""
+after-example = """
+use core::num::NonZero;
+
+fn nonzero_slice(bytes: &[u8]) -> Option<&[NonZero<u8>]> {
+    <&[NonZero<u8>]>::try_from(bytes).ok()
+}
+
+fn to_raw_array<const N: usize>(vals: [NonZero<u32>; N]) -> [u32; N] {
+    <[u32; N]>::from(vals)
+}
+"""
+
+[[entry]]
+id = "ptr-cast-slice"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `ptr.cast_slice(len)` / `NonNull::cast_slice(len)` (1.101) instead of `ptr::slice_from_raw_parts{,_mut}(ptr, len)`"
+message = "use `(*const T | *mut T | NonNull<T>)::cast_slice(len)` (Rust 1.101, `core`, `const fn`) instead of `ptr::slice_from_raw_parts` / `slice_from_raw_parts_mut` / `NonNull::slice_from_raw_parts`"
+requires = ["1.101::lib::ptr_cast_slice"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm the pointer expression already has exact type `*const T`, `*mut T`, or `NonNull<T>` — not `&T`/`&mut T` relying on implicit ref-to-ptr coercion, and not `*mut T` passed to `ptr::slice_from_raw_parts` specifically to coerce to `*const [T]`"
+verified-by = "build"
+semver = "none"
+keep-when = "the first argument relies on implicit `&T -> *const T` / `&mut T -> *mut T` coercion (which does not compile under `.cast_slice(len)`), passes `*mut T` to `ptr::slice_from_raw_parts` specifically to obtain `*const [T]` (`mut_ptr.cast_slice(len)` returns `*mut [T]`), or supporting MSRV < 1.101"
+clippy-candidate-note = "Detect `core::ptr::slice_from_raw_parts(p, len)` when `TyCtxt` proves `p: *const T` (rejecting `&T` and `*mut T` coercions), `slice_from_raw_parts_mut(p, len)` when `p: *mut T` (rejecting `&mut T`), and `NonNull::slice_from_raw_parts(p, len)` when `p: NonNull<T>`."
+before-example = """
+const fn as_raw_slice(ptr: *const u8, len: usize) -> *const [u8] {
+    core::ptr::slice_from_raw_parts(ptr, len)
+}
+
+const fn as_raw_slice_mut(ptr: *mut u8, len: usize) -> *mut [u8] {
+    core::ptr::slice_from_raw_parts_mut(ptr, len)
+}
+"""
+after-example = """
+const fn as_raw_slice(ptr: *const u8, len: usize) -> *const [u8] {
+    ptr.cast_slice(len)
+}
+
+const fn as_raw_slice_mut(ptr: *mut u8, len: usize) -> *mut [u8] {
+    ptr.cast_slice(len)
+}
+"""
+[entry.behavior]
+evaluation = "same when the pointer expression already has exact `*const T`, `*mut T`, or `NonNull<T>` type matching the desired result mutability"
+drop-order = "same"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "method receiver syntax does not perform implicit `&T -> *const T` or `&mut T -> *mut T` coercions (compile error if applied to a reference), and calling `mut_ptr.cast_slice(len)` on `*mut T` returns `*mut [T]` instead of `*const [T]`, altering return mutability compared to `ptr::slice_from_raw_parts(mut_ptr, len)`"
+const-eval = "same (`const fn` since Rust 1.101)"
+
+[[entry]]
+id = "uint-funnel-shift"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Use `<uN>::funnel_shl` / `funnel_shr` / `unchecked_funnel_shl` / `unchecked_funnel_shr` (1.101) instead of manual `(a << n) | (b >> (BITS - n))` with `n == 0` guard"
+message = "use `<uN>::funnel_shl` / `funnel_shr` (or `unsafe` `unchecked_funnel_shl` / `unchecked_funnel_shr` when `n < BITS` is proven) (Rust 1.101, `core`, `const fn`) instead of manual two-word shift-and-OR expressions with `n == 0` guards"
+requires = ["1.101::lib::funnel_shifts"]
+crate-tier = "core"
+const = true
+confidence = "check"
+status = "stable"
+default = "on"
+check = "requires `TyCtxt` to confirm both operands have the same unsigned primitive integer type `uN`, verify shift direction and `(high, low)` operand order, and verify `n >= uN::BITS` overflow expectations (`funnel_shl`/`funnel_shr` panic with overflow checks enabled and mask `n & (BITS - 1)` otherwise; `unchecked_funnel_*` is immediate UB for `n >= BITS`)"
+verified-by = "reading"
+semver = "none"
+keep-when = "shift counts `n >= uN::BITS` must saturate or return `0` rather than panic-in-debug/mask-in-release, operands are signed integers or mismatched widths, or supporting MSRV < 1.101"
+clippy-candidate-note = "Detect `if n == 0 { a } else { (a << n) | (b >> (uN::BITS - n)) }` (and the `funnel_shr` mirror `if n == 0 { b } else { (a << (uN::BITS - n)) | (b >> n) }`) when `TyCtxt` proves `a` and `b` have the same unsigned primitive integer type `uN`."
+before-example = """
+const fn shl_pair(hi: u32, lo: u32, n: u32) -> u32 {
+    if n == 0 { hi } else { (hi << n) | (lo >> (u32::BITS - n)) }
+}
+"""
+after-example = """
+const fn shl_pair(hi: u32, lo: u32, n: u32) -> u32 {
+    hi.funnel_shl(lo, n)
+}
+"""
+[entry.behavior]
+evaluation = "same for `0 <= n < Self::BITS` (`a.funnel_shl(b, 0) == a`, `a.funnel_shr(b, 0) == b`); differs for `n >= Self::BITS` if legacy code handled out-of-range counts explicitly"
+drop-order = "same"
+panic-overflow = "matches Rust integer shift semantics: `funnel_shl`/`funnel_shr` panic when `n >= Self::BITS` with overflow checks enabled and mask `n & (Self::BITS - 1)` in release builds without overflow checks; `unchecked_funnel_shl`/`unchecked_funnel_shr` are immediate UB for `n >= Self::BITS`"
+evaluation-count = "same"
+type-inference = "shift amount `n` has type `u32` (matching `rotate_left`/`rotate_right`)"
+const-eval = "same (`const fn` since Rust 1.101; `n >= Self::BITS` fails const-eval)"
+
+[[entry]]
+id = "cargo-default-profile"
+class = "c4"
+impact = "low"
+track = "guideline-only"
+summary = "Configure `build.profile` / `install.profile` in `.cargo/config.toml` (1.101) instead of wrapper aliases repeating `--profile`"
+message = "configure `build.profile` (e.g. `\"debug\"`) and `install.profile` in `.cargo/config.toml` (Cargo 1.101) to override Cargo's default build or install profile instead of maintaining wrapper scripts or shell aliases"
+requires = ["1.101::note::cargo::pr17215"]
+confidence = "check"
+status = "stable"
+default = "on"
+check = "verify workflow impact before setting `build.profile`: it overrides the default profile for both `cargo build` and `cargo test`, whereas `install.profile` scopes only `cargo install`"
+verified-by = "build"
+behavior = "none"
+semver = "none"
+keep-when = "supporting Cargo < 1.101, or when `cargo build` and `cargo test` must keep distinct default profiles without passing explicit `--profile` flags"
+before-example = """
+# Relied on Cargo aliases or wrapper scripts to pass `--profile` on every invocation:
+[alias]
+b = "build --profile fast-dev"
+"""
+after-example = """
+[build]
+profile = "debug" # or a custom profile name; applies to `cargo build` and `cargo test`
+
+[install]
+profile = "release" # scopes `cargo install`
+"""

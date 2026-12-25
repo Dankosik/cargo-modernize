@@ -1,8 +1,9 @@
 use crate::cli_args::ArgCursor;
 use crate::git_repo;
 use cargo_modernize_core::{
-    CatalogBundle, CompiledRule, EnvTier, FileContext, InheritedModContext, MAX_FILE_BYTES,
-    RustEdition, RustMinorVersion, ScanFileOptions, TargetKind, scan_file_with_options,
+    CatalogBundle, CompiledRule, EnvTier, FileContext, InheritedModContext, InventoryIndex,
+    MAX_FILE_BYTES, RustEdition, RustMinorVersion, ScanFileOptions, TargetKind,
+    scan_file_with_options,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut rust_repo: Option<PathBuf> = None;
-    let mut git_ref = String::from("1.100.0");
+    let mut git_ref = String::from("1.101.0");
     let mut max_ms: f64 = 200.0;
 
     let mut args = ArgCursor::new(raw_args);
@@ -31,7 +32,7 @@ USAGE:
 
 OPTIONS:
     --rust-repo <PATH>   Path to cached rust-lang/rust repo (default: target/rust-inventory-repo)
-    --ref <GIT_REF>      Tag or commit to check out (default: 1.100.0)
+    --ref <GIT_REF>      Tag or commit to check out (default: 1.101.0)
     --max-ms <MS>        Maximum allowed wall-clock milliseconds per file <= 2 MiB (default: 200)"
                 );
                 return Ok(());
@@ -64,6 +65,9 @@ OPTIONS:
     let sha = git_repo::ensure_sparse_ui_suite(&repo_dir, &git_ref)?;
     eprintln!("Checked out rust-lang/rust@{sha}");
 
+    let inventory = InventoryIndex::from_dir(&workspace_root.join("catalog/inventory"))
+        .map_err(|e| e.to_string())?;
+    let msrv = inventory.max_rust_version;
     let rules = Arc::new(build_stress_ruleset()?);
     eprintln!("Compiled {} executable Rust CST rules", rules.len());
 
@@ -106,6 +110,7 @@ OPTIONS:
                     &name,
                     &src,
                     edition,
+                    msrv,
                     target_kind,
                     &synth_rules,
                 )?);
@@ -164,7 +169,8 @@ OPTIONS:
                     } else {
                         TargetKind::Lib
                     };
-                    let outcome = run_one_buffer(&rel, src, edition, target_kind, &rules_ref)?;
+                    let outcome =
+                        run_one_buffer(&rel, src, edition, msrv, target_kind, &rules_ref)?;
                     local_outcomes.push(outcome);
                 }
                 Ok::<Vec<FileOutcome>, String>(local_outcomes)
@@ -265,6 +271,7 @@ fn run_one_buffer(
     display_name: &str,
     src: &str,
     edition: RustEdition,
+    msrv: RustMinorVersion,
     target_kind: TargetKind,
     rules: &[CompiledRule],
 ) -> Result<FileOutcome, String> {
@@ -272,7 +279,7 @@ fn run_one_buffer(
         package_name: "stress-ui".to_string(),
         display_path: display_name.to_string(),
         edition,
-        msrv: RustMinorVersion::new(1, 100),
+        msrv,
         is_msrv_reliable: true,
         env_tier: EnvTier::Std,
         has_cfg_test_extern_std: true,
@@ -477,6 +484,13 @@ mod tests {
 
     #[test]
     fn synthetic_pathological_cases_complete_without_panic_across_all_rules() {
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+            .to_path_buf();
+        let msrv = InventoryIndex::from_dir(&workspace_root.join("catalog/inventory"))
+            .expect("load inventory")
+            .max_rust_version;
         let rules = Arc::new(build_stress_ruleset().expect("builtin catalog loads"));
         assert!(
             rules.len() >= 40,
@@ -490,7 +504,14 @@ mod tests {
             .spawn(move || {
                 let mut out = Vec::with_capacity(cases.len());
                 for (name, target_kind, edition, src) in cases {
-                    out.push(run_one_buffer(&name, &src, edition, target_kind, &rules)?);
+                    out.push(run_one_buffer(
+                        &name,
+                        &src,
+                        edition,
+                        msrv,
+                        target_kind,
+                        &rules,
+                    )?);
                 }
                 Ok::<Vec<FileOutcome>, String>(out)
             })

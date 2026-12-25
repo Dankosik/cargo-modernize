@@ -2164,3 +2164,176 @@ rust-version = "1.85"
         res.stderr
     );
 }
+
+#[test]
+fn rust_1_101_workspace_scan_msrv_gating_and_fix() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    let manifest = |msrv: &str| {
+        format!(
+            r#"[package]
+name = "rust-101-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "{msrv}"
+"#
+        )
+    };
+    write_file_all(&ws.join("Cargo.toml"), manifest("1.101"));
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"use std::ffi::CStr;
+use std::fmt;
+
+pub struct Hex(u32);
+
+impl fmt::Debug for Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hex")
+            .field("v", &fmt::from_fn(|f| write!(f, "{:#x}", self.0)))
+            .finish()
+    }
+}
+
+pub fn format_c(c: &CStr) -> String {
+    format!("{}", c.to_string_lossy())
+}
+
+pub fn take_item(items: &mut Vec<i32>, idx: usize) -> Option<i32> {
+    if idx < items.len() {
+        Some(items.remove(idx))
+    } else {
+        None
+    }
+}
+
+pub fn split_kv(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    bytes
+        .iter()
+        .position(|&b| b == b':')
+        .map(|i| (&bytes[..i], &bytes[i + 1..]))
+}
+"#,
+    );
+
+    let res = run_modernize(ws, &["--format", "json"]);
+    assert!(res.success(), "stderr: {}", res.stderr);
+    let mut hits: Vec<(String, String, Option<String>)> = parse_json_lines(&res.stdout)
+        .into_iter()
+        .filter(|v| v["reason"] == "compiler-message")
+        .map(|v| {
+            let rule = v["modernize"]["rule_id"].as_str().unwrap().to_string();
+            let app = v["modernize"]["applicability"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let repl = v["message"]["children"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|c| c["spans"].as_array())
+                .and_then(|s| s.first())
+                .and_then(|s| s["suggested_replacement"].as_str())
+                .map(str::to_string);
+            (rule, app, repl)
+        })
+        .collect();
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+
+    assert_eq!(
+        hits,
+        vec![
+            (
+                "cstr-display".to_string(),
+                "MaybeIncorrect".to_string(),
+                Some("c.display()".to_string()),
+            ),
+            (
+                "debug-builder-with".to_string(),
+                "MaybeIncorrect".to_string(),
+                Some("field_with(\"v\", |f| write!(f, \"{:#x}\", self.0))".to_string()),
+            ),
+            (
+                "slice-split-once".to_string(),
+                "MaybeIncorrect".to_string(),
+                Some("bytes.split_once(|&b| b == b':')".to_string()),
+            ),
+            (
+                "vec-try-remove".to_string(),
+                "MaybeIncorrect".to_string(),
+                Some("items.try_remove(idx)".to_string()),
+            ),
+        ],
+        "unexpected Rust 1.101 workspace findings:\n{}",
+        res.stdout
+    );
+
+    let assumed_100 = run_modernize(ws, &["--assume-rust-version", "1.100", "--format", "json"]);
+    assert!(assumed_100.success(), "stderr: {}", assumed_100.stderr);
+    let hits_assumed_100 = parse_json_lines(&assumed_100.stdout)
+        .into_iter()
+        .filter(|v| v["reason"] == "compiler-message")
+        .count();
+    assert_eq!(
+        hits_assumed_100, 0,
+        "expected 0 findings under --assume-rust-version 1.100:\n{}",
+        assumed_100.stdout
+    );
+
+    write_file_all(&ws.join("Cargo.toml"), manifest("1.100"));
+    let manifest_100 = run_modernize(ws, &["--check", "--format", "json"]);
+    assert_eq!(
+        manifest_100.code, 0,
+        "expected exit 0 at manifest MSRV 1.100; stdout={}\nstderr={}",
+        manifest_100.stdout, manifest_100.stderr
+    );
+    let hits_manifest_100 = parse_json_lines(&manifest_100.stdout)
+        .into_iter()
+        .filter(|v| v["reason"] == "compiler-message")
+        .count();
+    assert_eq!(
+        hits_manifest_100, 0,
+        "expected 0 findings at manifest MSRV 1.100:\n{}",
+        manifest_100.stdout
+    );
+
+    write_file_all(&ws.join("Cargo.toml"), manifest("1.101"));
+    let fixed = run_modernize(ws, &["--fix", "--allow-maybe-incorrect"]);
+    assert_eq!(
+        fixed.code, 0,
+        "expected --fix to apply all 4 Rust 1.101 findings; stdout={}\nstderr={}",
+        fixed.stdout, fixed.stderr
+    );
+    assert!(
+        fixed
+            .stdout
+            .contains("applied 4 fixes across 1 file (4 rules)"),
+        "unexpected --fix summary:\n{}",
+        fixed.stdout
+    );
+
+    let after = fs::read_to_string(ws.join("src/lib.rs")).unwrap();
+    for expected in [
+        "format!(\"{}\", c.display())",
+        "items.try_remove(idx)",
+        "bytes.split_once(|&b| b == b':')",
+        ".field_with(\"v\", |f| write!(f, \"{:#x}\", self.0))",
+    ] {
+        assert!(
+            after.contains(expected),
+            "expected `{expected}` after --fix:\n{after}"
+        );
+    }
+
+    let clean = run_modernize(ws, &["--check"]);
+    assert_eq!(
+        clean.code, 0,
+        "expected clean re-scan after --fix; stdout={}\nstderr={}",
+        clean.stdout, clean.stderr
+    );
+    assert!(
+        clean.stdout.contains("summary: 0 sites in 0 rules"),
+        "expected 0 findings after --fix:\n{}",
+        clean.stdout
+    );
+}

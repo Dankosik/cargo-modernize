@@ -17,7 +17,7 @@ Run `cargo modernize guidelines list` inside the target workspace so `cargo-mode
 cargo modernize guidelines list --impact high --format compact
 ```
 
-- When migrating from an older MSRV or auditing recent releases, filter by release window (e.g., `--since 1.80` or `--since 1.88`) instead of loading all 1.64–1.100 entries.
+- When migrating from an older MSRV or auditing recent releases, filter by release window (e.g., `--since 1.80` or `--since 1.88`) instead of loading all 1.64–1.101 entries.
 - For high-leverage architectural / type-wall idioms (`!` (`never-type`), `Allocator`, `core::range`, `#[expect]`, trait upcasting, `extract_if`, `as_chunks`, strict provenance, `async fn` in traits, `core::error::Error`), inspect `--class c4 --impact high --format compact`.
 - Machine-readable output is available via `--format json`.
 

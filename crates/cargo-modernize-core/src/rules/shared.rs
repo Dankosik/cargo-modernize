@@ -25,6 +25,59 @@ pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
     })
 }
 
+/// Returns `true` when `n` stands directly as the body expression of a comma-less non-final
+/// `match` arm. Replacing a block-like expression (`if` / `match`) in that slot with a bare
+/// expression produces syntactically invalid Rust without a separating comma before the next arm.
+pub(crate) fn is_commaless_non_final_match_arm(n: &SyntaxNode) -> bool {
+    n.parent().and_then(ast::MatchArm::cast).is_some_and(|arm| {
+        arm.expr().is_some_and(|e| e.syntax() == n)
+            && arm.comma_token().is_none()
+            && arm
+                .syntax()
+                .next_sibling()
+                .is_some_and(|s| s.kind() == SyntaxKind::MATCH_ARM)
+    })
+}
+
+/// Returns `true` when `expr_node` (peeling outer parentheses) is the initializer or body of a
+/// `static`, `const`, or `let` binding whose explicit type annotation mentions a `PathType`
+/// resolving to one of `targets` (so the `PATH_TYPE` pass already emits a finding).
+pub(crate) fn parent_binding_ty_mentions_external_dep(
+    expr_node: &SyntaxNode,
+    targets: &[&str],
+    ctx: &RuleCtx<'_>,
+) -> bool {
+    let mut cur = expr_node.clone();
+    while let Some(parent) = cur.parent() {
+        if parent.kind() == SyntaxKind::PAREN_EXPR {
+            cur = parent;
+            continue;
+        }
+        let ty = if let Some(st) = ast::Static::cast(parent.clone()) {
+            st.body()
+                .filter(|b| b.syntax() == &cur)
+                .and_then(|_| st.ty())
+        } else if let Some(c) = ast::Const::cast(parent.clone()) {
+            c.body().filter(|b| b.syntax() == &cur).and_then(|_| c.ty())
+        } else if let Some(ls) = ast::LetStmt::cast(parent) {
+            ls.initializer()
+                .filter(|init| init.syntax() == &cur)
+                .and_then(|_| ls.ty())
+        } else {
+            return false;
+        };
+        let Some(ty) = ty else {
+            return false;
+        };
+        return ty.syntax().descendants().any(|desc| {
+            ast::PathType::cast(desc)
+                .and_then(|pt| pt.path())
+                .is_some_and(|p| ctx.resolves_to_external_dep(p.syntax(), targets) != Tri::No)
+        });
+    }
+    false
+}
+
 /// Returns `true` when `pat` binds `ident` as an identifier pattern anywhere within it.
 #[inline]
 pub(crate) fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {

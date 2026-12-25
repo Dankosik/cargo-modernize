@@ -1,6 +1,10 @@
+use cargo_modernize_catalog::{
+    PRECOMPUTED_MAX_RUST_VERSION, PRECOMPUTED_REEXPORTS, PrecomputedPathRewrite,
+};
 use cargo_modernize_core::{
-    CatalogBundle, CrateTier, EditionInventoryFile, EntryKind, InventoryFile, ItemKind,
-    ReleasesMdStatus, RuleDefault, RustEdition, RustMinorVersion, TriageHint, VerifiedBy,
+    CatalogBundle, CrateTier, EditionInventoryFile, EntryKind, InventoryFile, InventoryIndex,
+    ItemKind, ReexportsTable, ReleasesMdStatus, RuleDefault, RustEdition, RustMinorVersion,
+    TriageHint, VerifiedBy,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -21,7 +25,7 @@ fn all_release_inventories_deserialize_and_satisfy_invariants() {
     let mut seen_kinds = BTreeSet::new();
     let mut global_ids = BTreeSet::new();
 
-    for minor in 56..=100 {
+    for minor in 56..=101 {
         let ver = RustMinorVersion::new(1, minor);
         let path = dir.join(format!("{ver}.toml"));
         let raw = fs::read_to_string(&path)
@@ -72,7 +76,55 @@ fn all_release_inventories_deserialize_and_satisfy_invariants() {
     ] {
         assert!(
             seen_kinds.contains(&expected),
-            "missing EntryKind::{expected:?} across 1.56..=1.100"
+            "missing EntryKind::{expected:?} across 1.56..=1.101"
+        );
+    }
+
+    let disk_index = InventoryIndex::from_dir(&dir).expect("load inventory directory");
+    assert_eq!(
+        disk_index.max_rust_version,
+        RustMinorVersion::new(1, 101),
+        "InventoryIndex::from_dir max_rust_version must reach 1.101"
+    );
+    assert_eq!(
+        PRECOMPUTED_MAX_RUST_VERSION,
+        (1, 101),
+        "precomputed builtin max_rust_version must reach 1.101"
+    );
+}
+
+#[test]
+fn builtin_reexports_include_rust_1_101_std_to_core_mappings() {
+    let reexports_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("catalog/reexports.toml");
+    let raw = fs::read_to_string(&reexports_path).expect("read catalog/reexports.toml");
+    let disk_reexports = ReexportsTable::from_toml_str(&raw).expect("parse catalog/reexports.toml");
+    assert_eq!(ReexportsTable::builtin(), &disk_reexports);
+
+    for expected in [
+        PrecomputedPathRewrite {
+            from: "std::sync::SyncView",
+            to: "core::sync::SyncView",
+        },
+        PrecomputedPathRewrite {
+            from: "std::ffi::c_str::Display",
+            to: "core::ffi::c_str::Display",
+        },
+    ] {
+        assert!(
+            PRECOMPUTED_REEXPORTS.prefix_map.contains(&expected),
+            "missing precomputed reexport {} -> {}",
+            expected.from,
+            expected.to
+        );
+        assert!(
+            !PRECOMPUTED_REEXPORTS.exceptions.contains(&expected.from),
+            "exception must not block reexport {}",
+            expected.from
         );
     }
 }
@@ -189,6 +241,68 @@ fn representative_entries_match_primary_sources() {
     assert_eq!(
         tc.items[0].after_signature.as_deref(),
         Some("pub const unsafe fn transmute_copy<Src: ?Sized, Dst>(src: &Src) -> Dst")
+    );
+
+    let inv_101 = load("1.101.toml");
+    assert_eq!(inv_101.source_ref, "1.101.0");
+    assert_eq!(inv_101.prev_ref, "1.100.0");
+
+    let opt_attr = inv_101
+        .entries
+        .iter()
+        .find(|e| e.id == "1.101::lang::optimize_attribute")
+        .expect("missing 1.101::lang::optimize_attribute");
+    assert_eq!(opt_attr.kind, EntryKind::Lang);
+    assert_eq!(opt_attr.feature.as_deref(), Some("optimize_attribute"));
+
+    let excl = inv_101
+        .entries
+        .iter()
+        .find(|e| e.id == "1.101::lib::exclusive_wrapper")
+        .expect("missing 1.101::lib::exclusive_wrapper");
+    assert_eq!(excl.available_in, Some(CrateTier::Core));
+    assert_eq!(excl.const_since, Some(RustMinorVersion::new(1, 101)));
+    assert!(
+        excl.items
+            .iter()
+            .any(|i| i.item_kind == ItemKind::Struct && i.paths == vec!["core::sync::SyncView"])
+    );
+    assert!(excl.items.iter().any(|i| {
+        i.item_kind == ItemKind::AssocFn && i.paths == vec!["core::sync::SyncView::new"]
+    }));
+
+    let vec_try_rm = inv_101
+        .entries
+        .iter()
+        .find(|e| e.id == "1.101::lib::vec_try_remove")
+        .expect("missing 1.101::lib::vec_try_remove");
+    assert_eq!(vec_try_rm.available_in, Some(CrateTier::Alloc));
+    assert_eq!(vec_try_rm.const_since, None);
+    assert!(
+        vec_try_rm
+            .items
+            .iter()
+            .any(|i| i.paths == vec!["alloc::vec::Vec::try_remove"])
+    );
+
+    let split_once = inv_101
+        .entries
+        .iter()
+        .find(|e| e.id == "1.101::lib::slice_split_once")
+        .expect("missing 1.101::lib::slice_split_once");
+    assert_eq!(split_once.available_in, Some(CrateTier::Core));
+    assert_eq!(split_once.const_since, None);
+    assert!(
+        split_once
+            .items
+            .iter()
+            .any(|i| i.paths == vec!["[T]::split_once"])
+    );
+    assert!(
+        split_once
+            .items
+            .iter()
+            .any(|i| i.paths == vec!["[T]::rsplit_once"])
     );
 }
 

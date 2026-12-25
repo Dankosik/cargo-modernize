@@ -100,7 +100,7 @@ pub(crate) fn filter_ident_table() -> &'static CompiledIdentTable {
                     .copied()
                     .chain(alias_macros.iter().map(|m| m.name))
             })
-            .chain(["matches", "Lazy", "OnceCell", "OnceLock"]);
+            .chain(["matches", "Lazy", "OnceCell", "OnceLock", "SyncWrapper"]);
         CompiledIdentTable::build(filter_idents, &["rustversion", "msrv"])
     })
 }
@@ -430,11 +430,16 @@ impl KindGate {
             Self::IfLetGuard => &[SyntaxKind::LET_EXPR, SyntaxKind::IF_EXPR],
             Self::IfExpr(m) => match m {
                 green_masks::IF_LET_CHAINS => &[SyntaxKind::LET_EXPR],
-                green_masks::IF_TRIM_AFFIX => &[SyntaxKind::LET_EXPR, SyntaxKind::METHOD_CALL_EXPR],
+                green_masks::IF_LET_WITH_ELSE_BLOCK => {
+                    &[SyntaxKind::LET_EXPR, SyntaxKind::METHOD_CALL_EXPR]
+                }
                 green_masks::IF_CONDITIONAL_POP_OR_TAKE => &[SyntaxKind::METHOD_CALL_EXPR],
                 green_masks::IF_INT_LOWEST_HIGHEST_ONE => &[SyntaxKind::BIN_EXPR],
                 green_masks::IF_SLICE_SPLIT_OFF => {
                     &[SyntaxKind::LET_EXPR, SyntaxKind::METHOD_CALL_EXPR]
+                }
+                green_masks::IF_VEC_TRY_REMOVE => {
+                    &[SyntaxKind::BIN_EXPR, SyntaxKind::METHOD_CALL_EXPR]
                 }
                 _ => &[],
             },
@@ -658,12 +663,15 @@ impl DispatchHints {
         if mask == 0 {
             return false;
         }
-        let known = green_masks::PATH_TYPE_ONCE_CELL_LAZY | green_masks::PATH_TYPE_ONCE_CELL;
+        let known = green_masks::PATH_TYPE_ONCE_CELL_LAZY
+            | green_masks::PATH_TYPE_ONCE_CELL
+            | green_masks::PATH_TYPE_SYNC_WRAPPER;
         if (mask & !known) != 0 {
             return has_any_alias;
         }
         ((mask & green_masks::PATH_TYPE_ONCE_CELL_LAZY) != 0 && has_ident_alias("Lazy"))
             || ((mask & green_masks::PATH_TYPE_ONCE_CELL) != 0 && has_ident_alias("OnceCell"))
+            || ((mask & green_masks::PATH_TYPE_SYNC_WRAPPER) != 0 && has_ident_alias("SyncWrapper"))
     }
 }
 
@@ -736,5 +744,16 @@ mod tests {
         assert!(!macro_or_ident.is_eligible(SyntaxKind::MACRO_CALL, &fc, |_| false));
         assert!(macro_or_ident.is_eligible(SyntaxKind::MACRO_CALL, &fc, |id| id == "matches"));
         assert!(macro_or_ident.is_eligible(SyntaxKind::IF_EXPR, &fc, |_| false));
+    }
+
+    #[test]
+    fn path_type_matches_alias_covers_sync_wrapper_bit() {
+        let hints = DispatchHints {
+            kind_gates: &[KindGate::PathType(green_masks::PATH_TYPE_SYNC_WRAPPER)],
+            ..DispatchHints::DEFAULT
+        };
+        assert!(hints.path_type_matches_alias(|id| id == "SyncWrapper", false));
+        assert!(!hints.path_type_matches_alias(|id| id == "OnceCell", false));
+        assert!(!hints.path_type_matches_alias(|_| false, true));
     }
 }

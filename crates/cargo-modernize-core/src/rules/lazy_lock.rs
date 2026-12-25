@@ -1,6 +1,7 @@
 //! Lazy and one-time initialization modernization rules (`std-lazy-lock`, `std-once-lock`)
 //! with static capture and shadowing analysis.
 
+use super::shared::parent_binding_ty_mentions_external_dep;
 use super::{
     DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, RuleCtx,
     RuleSpec, pat_introduces_ident,
@@ -70,19 +71,22 @@ const STD_ONCE_LOCK: RuleSpec = RuleSpec {
     check: check_std_once_lock,
 };
 
-fn emit_once_cell_advisory(
+const ONCE_CELL_LAZY_TARGETS: [&str; 2] = ["once_cell::unsync::Lazy", "once_cell::sync::Lazy"];
+const ONCE_CELL_TARGETS: [&str; 2] = ["once_cell::unsync::OnceCell", "once_cell::sync::OnceCell"];
+
+fn active_once_cell_targets<'a>(
     n: &SyntaxNode,
-    path_node: &SyntaxNode,
-    unsync_target: &str,
-    sync_target: &str,
-    ctx: &mut RuleCtx<'_>,
-) -> bool {
-    let targets: &[&str] = if ctx.supports_std(n) {
-        &[unsync_target, sync_target]
+    targets: &'a [&'a str; 2],
+    ctx: &RuleCtx<'_>,
+) -> &'a [&'a str] {
+    if ctx.supports_std(n) {
+        targets.as_slice()
     } else {
-        &[unsync_target]
-    };
-    let res = ctx.resolves_to_external_dep(path_node, targets);
+        &targets[..1]
+    }
+}
+
+fn emit_once_cell_resolution(n: &SyntaxNode, res: Tri, ctx: &mut RuleCtx<'_>) -> bool {
     if res != Tri::No {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Build)
@@ -94,6 +98,17 @@ fn emit_once_cell_advisory(
     } else {
         false
     }
+}
+
+fn emit_once_cell_advisory(
+    n: &SyntaxNode,
+    path_node: &SyntaxNode,
+    targets: &[&str; 2],
+    ctx: &mut RuleCtx<'_>,
+) -> bool {
+    let active = active_once_cell_targets(n, targets, ctx);
+    let res = ctx.resolves_to_external_dep(path_node, active);
+    emit_once_cell_resolution(n, res, ctx)
 }
 
 fn check_std_lazy_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -138,13 +153,7 @@ fn check_once_cell_lazy_path_type(n: &SyntaxNode, path_ty: &ast::PathType, ctx: 
         return;
     }
     let Some(path) = path_ty.path() else { return };
-    emit_once_cell_advisory(
-        n,
-        path.syntax(),
-        "once_cell::unsync::Lazy",
-        "once_cell::sync::Lazy",
-        ctx,
-    );
+    emit_once_cell_advisory(n, path.syntax(), &ONCE_CELL_LAZY_TARGETS, ctx);
 }
 
 fn check_static_lazy_lock(n: &SyntaxNode, st: &ast::Static, ctx: &mut RuleCtx<'_>) {
@@ -155,13 +164,7 @@ fn check_static_lazy_lock(n: &SyntaxNode, st: &ast::Static, ctx: &mut RuleCtx<'_
     let Some(path) = path_ty.path() else { return };
 
     if ctx.has_dependency("once_cell", n)
-        && emit_once_cell_advisory(
-            n,
-            path.syntax(),
-            "once_cell::unsync::Lazy",
-            "once_cell::sync::Lazy",
-            ctx,
-        )
+        && emit_once_cell_advisory(n, path.syntax(), &ONCE_CELL_LAZY_TARGETS, ctx)
     {
         return;
     }
@@ -1227,44 +1230,19 @@ impl<'a> CaptureChecker<'a> {
     }
 }
 
-fn parent_binding_has_explicit_ty(expr_node: &SyntaxNode) -> bool {
-    let Some(parent) = expr_node.parent() else {
-        return false;
-    };
-    if let Some(st) = ast::Static::cast(parent.clone()) {
-        return st.ty().is_some();
-    }
-    if let Some(c) = ast::Const::cast(parent.clone()) {
-        return c.ty().is_some();
-    }
-    if let Some(ls) = ast::LetStmt::cast(parent) {
-        return ls.ty().is_some();
-    }
-    false
-}
-
 fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !ctx.has_dependency("once_cell", n) {
         return;
     }
     if let Some(path_ty) = ast::PathType::cast(n.clone()) {
         let Some(path) = path_ty.path() else { return };
-        emit_once_cell_advisory(
-            n,
-            path.syntax(),
-            "once_cell::unsync::OnceCell",
-            "once_cell::sync::OnceCell",
-            ctx,
-        );
+        emit_once_cell_advisory(n, path.syntax(), &ONCE_CELL_TARGETS, ctx);
         return;
     }
 
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if parent_binding_has_explicit_ty(n) {
-        return;
-    }
     let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
@@ -1276,13 +1254,12 @@ fn check_std_once_lock(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     if !valid_ctor {
         return;
     }
-    emit_once_cell_advisory(
-        n,
-        qual.syntax(),
-        "once_cell::unsync::OnceCell",
-        "once_cell::sync::OnceCell",
-        ctx,
-    );
+    let once_cell_targets = active_once_cell_targets(n, &ONCE_CELL_TARGETS, ctx);
+    let res = ctx.resolves_to_external_dep(qual.syntax(), once_cell_targets);
+    if res == Tri::No || parent_binding_ty_mentions_external_dep(n, once_cell_targets, ctx) {
+        return;
+    }
+    emit_once_cell_resolution(n, res, ctx);
 }
 
 #[cfg(test)]
@@ -1533,5 +1510,38 @@ mod tests {
         )
         .expect("leaked expr");
         assert!(expr_captures_outer(&leaked_after_inner, &outer));
+    }
+
+    #[test]
+    fn std_once_lock_dedups_parenthesized_typed_binding_and_fires_on_infer_ty() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "std-once-lock")
+            .expect("std-once-lock rule exists");
+        let fc = file_ctx_with_deps(&["once_cell"]);
+
+        let src = r#"
+use once_cell::sync::OnceCell;
+
+pub fn bindings() {
+    let _inferred_ty: _ = OnceCell::new();
+    let _paren_typed: OnceCell<u32> = (OnceCell::new());
+    let _unrelated: Vec<u8> = Vec::new();
+}
+"#;
+        let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
+        let hits: Vec<(usize, &str)> = out
+            .findings
+            .iter()
+            .map(|f| (f.start.line, &src[f.byte_range.clone()]))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![(5, "OnceCell::new()"), (6, "OnceCell<u32>")],
+            "expected exactly one finding per binding: {:?}",
+            out.findings
+        );
     }
 }

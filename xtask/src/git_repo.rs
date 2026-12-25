@@ -113,11 +113,13 @@ pub(crate) fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<String, Str
 }
 
 /// Ensures `tests/ui`, `tests/rustdoc-ui`, and `tests/crashes` are added to the sparse-checkout
-/// cone of `cache_dir` and checks out `git_ref` (e.g. `"1.100.0"`).
+/// cone of `cache_dir` and checks out `git_ref` (e.g. `"1.101.0"`).
 pub(crate) fn ensure_sparse_ui_suite(cache_dir: &Path, git_ref: &str) -> Result<String, String> {
     validate_git_ref(git_ref)?;
     if !cache_dir.join(".git").exists() {
-        ensure_sparse_rust_repo(cache_dir, &[RustMinorVersion::new(1, 100)], false)?;
+        let seed_ver =
+            RustMinorVersion::parse_relaxed(git_ref).unwrap_or(RustMinorVersion::new(1, 101));
+        ensure_sparse_rust_repo(cache_dir, &[seed_ver], false)?;
     }
 
     let normalized_ref = if let Ok(ver) = git_ref.parse::<RustMinorVersion>() {
