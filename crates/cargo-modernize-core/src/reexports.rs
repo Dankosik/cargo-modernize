@@ -391,6 +391,19 @@ mod tests {
     }
 
     #[test]
+    fn canonicalizes_1_101_core_reexports() {
+        let table = ReexportsTable::builtin();
+        assert_eq!(
+            table.canonicalize_path("std::sync::SyncView"),
+            "core::sync::SyncView"
+        );
+        assert_eq!(
+            table.canonicalize_path("std::ffi::c_str::Display"),
+            "core::ffi::c_str::Display"
+        );
+    }
+
+    #[test]
     fn precomputed_reexports_matches_disk_toml_and_rejects_unknown_fields() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/reexports.toml");
         let raw = std::fs::read_to_string(&path).expect("read catalog/reexports.toml");

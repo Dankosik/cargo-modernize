@@ -891,10 +891,11 @@ impl<'g> GreenNodeView<'g> {
     /// `IF_EXPR` prefilter bitmask:
     /// - bit 0 (`1`): `let-chains` (no `else`, `then` block contains single nested `IF_EXPR` without `else`)
     /// - bit 1 (`2`): `bool-ok-or` (`else` is `BLOCK_EXPR`, condition is not `LET_EXPR`)
-    /// - bit 2 (`4`): `trim-affix` (`else` is `BLOCK_EXPR`, peeled condition is `LET_EXPR`)
+    /// - bit 2 (`4`): `trim-affix` / `slice-split-once` (`else` is `BLOCK_EXPR`, peeled condition is `LET_EXPR`)
     /// - bit 3 (`8`): `vec-pop-if` / `vec-deque-pop-if` / `option-take-if` (`else` is `BLOCK_EXPR`, cond is `_.is_some_and(_)`)
     /// - bit 4 (`16`): `int-lowest-highest-one` (`else` is `BLOCK_EXPR`, cond is `==` / `!=` `BIN_EXPR`)
     /// - bit 5 (`32`): `slice-split-off` (peeled condition is `let ... = _.split_first()` / `_.split_last()`)
+    /// - bit 6 (`64`): `vec-try-remove` (`else` is `BLOCK_EXPR`, cond is `<` / `<=` / `>` / `>=` `BIN_EXPR`)
     #[inline]
     pub(crate) fn if_expr_green_mask(&self) -> u8 {
         let mut cond: Option<&rowan::GreenNodeData> = None;
@@ -980,7 +981,7 @@ impl<'g> GreenNodeView<'g> {
             return mask;
         }
         if cond_kind == SyntaxKind::LET_EXPR {
-            mask |= green_masks::IF_TRIM_AFFIX;
+            mask |= green_masks::IF_LET_WITH_ELSE_BLOCK;
         } else {
             if !green_is_let_condition(cond) {
                 mask |= green_masks::IF_BOOL_OK_OR;
@@ -990,18 +991,23 @@ impl<'g> GreenNodeView<'g> {
             {
                 mask |= green_masks::IF_CONDITIONAL_POP_OR_TAKE;
             } else if cond_kind == SyntaxKind::BIN_EXPR {
-                let is_eq_or_neq = peeled_cond.children().any(|ch| {
-                    matches!(
-                        ch,
-                        rowan::NodeOrToken::Token(t)
-                            if matches!(
-                                SyntaxKind::from(t.kind().0),
-                                SyntaxKind::EQ2 | SyntaxKind::NEQ
-                            )
-                    )
-                });
-                if is_eq_or_neq {
-                    mask |= green_masks::IF_INT_LOWEST_HIGHEST_ONE;
+                for ch in peeled_cond.children() {
+                    if let rowan::NodeOrToken::Token(t) = ch {
+                        match SyntaxKind::from(t.kind().0) {
+                            SyntaxKind::EQ2 | SyntaxKind::NEQ => {
+                                mask |= green_masks::IF_INT_LOWEST_HIGHEST_ONE;
+                                break;
+                            }
+                            SyntaxKind::L_ANGLE
+                            | SyntaxKind::LTEQ
+                            | SyntaxKind::R_ANGLE
+                            | SyntaxKind::GTEQ => {
+                                mask |= green_masks::IF_VEC_TRY_REMOVE;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -1085,6 +1091,7 @@ impl<'g> GreenNodeView<'g> {
     /// `PATH_TYPE` prefilter bitmask:
     /// - bit 0 (`1`): `std-lazy-lock` (`...Lazy`)
     /// - bit 1 (`2`): `std-once-lock` (`...OnceCell`)
+    /// - bit 2 (`4`): `sync-view` (`...SyncWrapper`)
     #[inline]
     pub(crate) fn path_type_green_mask(&self) -> u8 {
         let path_raw = rowan::SyntaxKind(SyntaxKind::PATH.into());
@@ -1097,6 +1104,7 @@ impl<'g> GreenNodeView<'g> {
         match green_path_leaf_ident(path) {
             Some("Lazy") => green_masks::PATH_TYPE_ONCE_CELL_LAZY,
             Some("OnceCell") => green_masks::PATH_TYPE_ONCE_CELL,
+            Some("SyncWrapper") => green_masks::PATH_TYPE_SYNC_WRAPPER,
             _ => 0,
         }
     }

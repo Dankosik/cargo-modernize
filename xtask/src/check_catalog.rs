@@ -119,7 +119,7 @@ OPTIONS:
 
     let mut checked_fixtures = 0usize;
     let mut compiled_count = 0usize;
-    let rustc_bin = find_best_rustc();
+    let rustc_bin = find_best_rustc(inventory.max_rust_version);
     let fixture_out_dir = TempDir::new("cargo-modernize-fixture-check")?;
 
     for rule in selected_rules {
@@ -134,7 +134,12 @@ OPTIONS:
         let before_src = fs::read_to_string(&before_path)
             .map_err(|e| format!("failed to read {}: {e}", before_path.display()))?;
         let scan_src = strip_fixture_markers(&before_src);
-        let cfg = parse_fixture_headers(&before_src, &rule.meta, &before_path)?;
+        let cfg = parse_fixture_headers(
+            &before_src,
+            &rule.meta,
+            inventory.max_rust_version,
+            &before_path,
+        )?;
 
         let mut file_ctx = FileContext::default_for_tests(cfg.msrv, cfg.edition);
         file_ctx.display_path = before_path.to_string_lossy().to_string();
@@ -182,7 +187,12 @@ OPTIONS:
         if fixed_path.is_file() {
             let expected_fixed = fs::read_to_string(&fixed_path)
                 .map_err(|e| format!("failed to read {}: {e}", fixed_path.display()))?;
-            let _ = parse_fixture_headers(&expected_fixed, &rule.meta, &fixed_path)?;
+            let _ = parse_fixture_headers(
+                &expected_fixed,
+                &rule.meta,
+                inventory.max_rust_version,
+                &fixed_path,
+            )?;
             let _ = parse_fixture_markers(&expected_fixed, &rule.meta.id, &fixed_path)?;
             let actual_fixed = apply_replacements(&scan_src, &out.findings).map_err(|e| {
                 format!(
@@ -589,10 +599,15 @@ struct FixtureConfig {
     no_compile: bool,
 }
 
-fn parse_fixture_headers(src: &str, meta: &RuleMeta, path: &Path) -> Result<FixtureConfig, String> {
+fn parse_fixture_headers(
+    src: &str,
+    meta: &RuleMeta,
+    default_msrv: RustMinorVersion,
+    path: &Path,
+) -> Result<FixtureConfig, String> {
     let mut cfg = FixtureConfig {
         edition: meta.edition.unwrap_or(RustEdition::Edition2024),
-        msrv: RustMinorVersion::new(1, 100),
+        msrv: default_msrv,
         env_tier: EnvTier::Std,
         target_kind: meta.targets.first().copied().unwrap_or(TargetKind::Lib),
         has_links: false,
@@ -752,20 +767,37 @@ fn normalize_fixture_text(s: &str) -> String {
         .to_string()
 }
 
-fn find_best_rustc() -> String {
+fn parse_rustc_version(stdout: &str) -> Option<RustMinorVersion> {
+    let mut tokens = stdout.split_whitespace();
+    if tokens.next()? != "rustc" {
+        return None;
+    }
+    RustMinorVersion::parse_relaxed(tokens.next()?)
+}
+
+fn find_best_rustc(min_ver: RustMinorVersion) -> String {
     let opts = BoundedCommandOptions {
         rustup_auto_install: RustupAutoInstall::Disable,
         ..Default::default()
     };
-    if let Ok(out) = run_command_bounded(
-        "rustup",
-        ["which", "--toolchain", "1.100.0", "rustc"],
-        &opts,
-    ) && out.status.success()
+    if let Ok(out) = run_command_bounded("rustc", ["--version"], &opts)
+        && out.status.success()
+        && parse_rustc_version(&String::from_utf8_lossy(&out.stdout))
+            .is_some_and(|ver| ver >= min_ver)
     {
-        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !p.is_empty() {
-            return p;
+        return "rustc".to_string();
+    }
+    for toolchain in [min_ver.full_tag(), "stable".to_string()] {
+        if let Ok(out) = run_command_bounded(
+            "rustup",
+            ["which", "--toolchain", toolchain.as_str(), "rustc"],
+            &opts,
+        ) && out.status.success()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return p;
+            }
         }
     }
     "rustc".to_string()
@@ -936,26 +968,34 @@ mod tests {
     fn fixture_headers_fail_closed_on_unknown_and_unparseable_directives() {
         let meta = sample_rule_meta("sample-rule", vec![]);
         let path = Path::new("sample-rule.rs");
+        let default_msrv = RustMinorVersion::new(1, 101);
 
-        let err = parse_fixture_headers("//@ no_std\nfn f() {}\n", &meta, path)
+        let default_cfg = parse_fixture_headers("fn f() {}\n", &meta, default_msrv, path)
+            .expect("empty headers must inherit default_msrv");
+        assert_eq!(default_cfg.msrv, default_msrv);
+
+        let err = parse_fixture_headers("//@ no_std\nfn f() {}\n", &meta, default_msrv, path)
             .expect_err("unknown directive `//@ no_std` must fail");
         assert!(err.contains("unknown fixture directive"), "got: {err}");
 
-        let err = parse_fixture_headers("//@ edition: 2099\nfn f() {}\n", &meta, path)
-            .expect_err("unparseable edition must fail");
+        let err =
+            parse_fixture_headers("//@ edition: 2099\nfn f() {}\n", &meta, default_msrv, path)
+                .expect_err("unparseable edition must fail");
         assert!(err.contains("edition:"), "got: {err}");
 
-        let err = parse_fixture_headers("//@ msrv: 1.abc\nfn f() {}\n", &meta, path)
+        let err = parse_fixture_headers("//@ msrv: 1.abc\nfn f() {}\n", &meta, default_msrv, path)
             .expect_err("unparseable msrv must fail");
         assert!(err.contains("msrv:"), "got: {err}");
 
-        let err = parse_fixture_headers("//@ target: bogus\nfn f() {}\n", &meta, path)
-            .expect_err("unknown target must fail");
+        let err =
+            parse_fixture_headers("//@ target: bogus\nfn f() {}\n", &meta, default_msrv, path)
+                .expect_err("unknown target must fail");
         assert!(err.contains("target:"), "got: {err}");
 
         let ok = parse_fixture_headers(
             "//@ edition: 2021\n//@ msrv: 1.85\n//@ no-std\n//@ has-links\n//@ no-compile\n//@ target: custom-build\n",
             &meta,
+            default_msrv,
             path,
         )
         .expect("valid directives must parse");

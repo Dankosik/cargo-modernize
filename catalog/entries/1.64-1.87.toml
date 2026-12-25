@@ -2016,11 +2016,11 @@ const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver is `OsStr`/`OsString` (Rust 1.87+) or `Path`/`PathBuf` (Rust 1.0+), not `CStr`/`CString` or a custom type without `.display()`"
+check = "verify receiver is `OsStr`/`OsString` (Rust 1.87+) or `Path`/`PathBuf` (Rust 1.0+), not a custom type without `.display()` (for `CStr`/`CString` on Rust 1.101+, use `cstr-display`)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "receiver is `CStr`/`CString` (no `.display()`), formatting uses `{:?}` (escapes bytes differently) or width/alignment/precision specifiers like `{:10}` / `{:.2}` (Windows `Wtf8::fmt` can split/pad unpaired surrogates differently from `to_string_lossy()`), or the `Cow<'_, str>` value is passed to another helper rather than formatted directly"
+keep-when = "receiver is `CStr`/`CString` on MSRV < 1.101 (on Rust 1.101+, see `cstr-display`), formatting uses `{:?}` (escapes bytes differently) or width/alignment/precision specifiers like `{:10}` / `{:.2}` (Windows `Wtf8::fmt` can split/pad unpaired surrogates differently from `to_string_lossy()`), or the `Cow<'_, str>` value is passed to another helper rather than formatted directly"
 before-example = """
 println!("arg: {}", os_str.to_string_lossy());
 """

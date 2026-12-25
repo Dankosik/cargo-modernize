@@ -1,5 +1,6 @@
 //! Memory, pointer, cell, synchronization, and `core::ffi` modernization rules.
 
+use super::shared::parent_binding_ty_mentions_external_dep;
 use super::{
     Arg0Shape, DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch,
     MethodDispatch, MethodShape, ModuleReexportMigration, RecvShape, RuleCtx, RuleSpec,
@@ -36,6 +37,7 @@ pub(crate) const RULES: &[RuleSpec] = &[
     WAKER_NOOP,
     FUTURE_PRELUDE,
     STD_FUTURE_PRIMITIVES,
+    SYNC_VIEW,
 ];
 
 const ARC_UNWRAP_OR_CLONE: RuleSpec = RuleSpec {
@@ -1775,4 +1777,314 @@ fn use_tree_contains_nested_future_primitive(ut: &ast::UseTree) -> bool {
         }
     }
     false
+}
+
+const SYNC_VIEW: RuleSpec = RuleSpec {
+    id: "sync-view",
+    root_kinds: &[SyntaxKind::PATH_TYPE, SyntaxKind::CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["SyncWrapper"]),
+    dispatch: DispatchHints {
+        call_names: &["new", "from_mut", "from_pin_mut", "into_inner"],
+        kind_gates: &[KindGate::PathType(green_masks::PATH_TYPE_SYNC_WRAPPER)],
+        deps: DepGate::Any(&["sync_wrapper"]),
+        widen_on_use_alias: true,
+        ..DispatchHints::DEFAULT
+    },
+    check: check_sync_view,
+};
+
+fn emit_sync_wrapper_advisory(n: &SyntaxNode, res: Tri, ctx: &mut RuleCtx<'_>) {
+    if res != Tri::No {
+        ctx.emit(ast_utils::non_attr_range(n), None)
+            .verified_by(VerifiedBy::Reading)
+            .downgrade_on_unknown(res, "sync_wrapper::SyncWrapper");
+    }
+}
+
+fn check_sync_view(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if !ctx.has_dependency("sync_wrapper", n) {
+        return;
+    }
+    if let Some(path_ty) = ast::PathType::cast(n.clone()) {
+        let Some(path) = path_ty.path() else { return };
+        let res = ctx.resolves_to_external_dep(path.syntax(), &["sync_wrapper::SyncWrapper"]);
+        emit_sync_wrapper_advisory(n, res, ctx);
+        return;
+    }
+
+    let Some((callee, args)) = ast_utils::match_call(n) else {
+        return;
+    };
+    if args.len() != 1 {
+        return;
+    }
+    let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
+        return;
+    };
+    if !matches!(
+        strip_raw_ident(leaf.text()),
+        "new" | "from_mut" | "from_pin_mut" | "into_inner"
+    ) {
+        return;
+    }
+    let res = ctx.resolves_to_external_dep(qual.syntax(), &["sync_wrapper::SyncWrapper"]);
+    if res == Tri::No
+        || parent_binding_ty_mentions_external_dep(n, &["sync_wrapper::SyncWrapper"], ctx)
+    {
+        return;
+    }
+    emit_sync_wrapper_advisory(n, res, ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CatalogBundle;
+    use crate::context::{EnvTier, FileContext};
+    use crate::engine::scan_file_default;
+    use crate::rule::CompiledRule;
+    use crate::syntax_adapter::RustEdition;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    fn sync_view_rule() -> &'static CompiledRule {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        cat.ast_rules
+            .iter()
+            .find(|r| r.id() == "sync-view")
+            .expect("sync-view rule exists")
+    }
+
+    fn sync_wrapper_ctx(msrv: RustMinorVersion, env_tier: EnvTier, deps: &[&str]) -> FileContext {
+        let set: BTreeSet<String> = deps.iter().map(|d| (*d).to_string()).collect();
+        FileContext::builder("src/lib.rs", msrv, RustEdition::Edition2024)
+            .env_tier(env_tier, false)
+            .known_deps(Some(Arc::new(set)), None)
+            .build()
+    }
+
+    #[test]
+    fn sync_view_fires_in_no_std_at_1_101_and_suppressed_at_1_100() {
+        let rule = sync_view_rule();
+        let src = r#"
+#![no_std]
+use sync_wrapper::SyncWrapper;
+
+pub struct Holder<T>(pub SyncWrapper<T>);
+
+pub fn make(v: u32) {
+    let _w = SyncWrapper::new(v);
+}
+"#;
+        let ctx_101 = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::NoStd { alloc: false },
+            &["sync_wrapper"],
+        );
+        let out_101 = scan_file_default(src, &ctx_101, std::slice::from_ref(rule));
+        assert_eq!(out_101.findings.len(), 2, "{:?}", out_101.findings);
+        assert!(
+            out_101
+                .findings
+                .iter()
+                .all(|f| f.suggested_replacement.is_none())
+        );
+
+        let ctx_100 = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 100),
+            EnvTier::NoStd { alloc: false },
+            &["sync_wrapper"],
+        );
+        let out_100 = scan_file_default(src, &ctx_100, std::slice::from_ref(rule));
+        assert!(
+            out_100.findings.is_empty(),
+            "sync-view must be suppressed at MSRV 1.100: {:?}",
+            out_100.findings
+        );
+    }
+
+    #[test]
+    fn sync_view_suppressed_when_sync_wrapper_dependency_absent() {
+        let rule = sync_view_rule();
+        let src = r#"
+use sync_wrapper::SyncWrapper;
+
+pub struct Holder(pub SyncWrapper<u32>);
+
+pub fn make() {
+    let _w = SyncWrapper::new(1u32);
+}
+"#;
+        let no_deps = sync_wrapper_ctx(RustMinorVersion::new(1, 101), EnvTier::Std, &[]);
+        assert!(!SYNC_VIEW.dispatch.eligible_for_file_with(
+            SyntaxKind::PATH_TYPE,
+            &no_deps,
+            |_| false
+        ));
+        assert!(!SYNC_VIEW.dispatch.eligible_for_file_with(
+            SyntaxKind::CALL_EXPR,
+            &no_deps,
+            |_| false
+        ));
+        let out = scan_file_default(src, &no_deps, std::slice::from_ref(rule));
+        assert!(
+            out.findings.is_empty(),
+            "sync-view must not fire without sync_wrapper dependency: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn sync_view_fires_on_use_alias_in_type_and_call_positions() {
+        assert!(
+            SYNC_VIEW
+                .dispatch
+                .path_type_matches_alias(|id| id == "SyncWrapper", false)
+        );
+        assert!(
+            !SYNC_VIEW
+                .dispatch
+                .path_type_matches_alias(|id| id == "OnceCell", false)
+        );
+
+        let rule = sync_view_rule();
+        let src = r#"
+use core::pin::Pin;
+use sync_wrapper::SyncWrapper as Alias;
+
+pub struct Holder<T>(pub Alias<T>);
+
+pub fn calls(v: &mut u32, p: Pin<&mut u32>) {
+    let w = Alias::new(1u32);
+    let _r = Alias::from_mut(v);
+    let _p = Alias::from_pin_mut(p);
+    let _inner = Alias::into_inner(w);
+}
+"#;
+        let ctx = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::Std,
+            &["sync_wrapper"],
+        );
+        let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
+        assert_eq!(out.findings.len(), 5, "{:?}", out.findings);
+    }
+
+    #[test]
+    fn sync_view_dedups_typed_binding_without_hiding_untyped_or_into_inner() {
+        let rule = sync_view_rule();
+        let src = r#"
+use sync_wrapper::SyncWrapper;
+
+static S: SyncWrapper<u32> = SyncWrapper::new(1);
+const C: SyncWrapper<u32> = SyncWrapper::new(2);
+
+pub fn bindings(v: &mut u32) {
+    let x: SyncWrapper<u32> = SyncWrapper::new(1);
+    let _r: &mut SyncWrapper<u32> = SyncWrapper::from_mut(v);
+    let _inner: u32 = SyncWrapper::into_inner(x);
+    let _turbo = sync_wrapper::SyncWrapper::<u32>::new(3);
+}
+"#;
+        let ctx = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::Std,
+            &["sync_wrapper"],
+        );
+        let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
+        let hits: Vec<(usize, &str)> = out
+            .findings
+            .iter()
+            .map(|f| (f.start.line, &src[f.byte_range.clone()]))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![
+                (4, "SyncWrapper<u32>"),
+                (5, "SyncWrapper<u32>"),
+                (8, "SyncWrapper<u32>"),
+                (9, "SyncWrapper<u32>"),
+                (10, "SyncWrapper::into_inner(x)"),
+                (11, "sync_wrapper::SyncWrapper::<u32>::new(3)"),
+            ],
+            "{:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn sync_view_works_in_const_fn() {
+        let rule = sync_view_rule();
+        let src = r#"
+use sync_wrapper::SyncWrapper;
+
+pub const fn wrap(v: u32) -> SyncWrapper<u32> {
+    let w = SyncWrapper::new(v);
+    w
+}
+"#;
+        let ctx = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::NoStd { alloc: false },
+            &["sync_wrapper"],
+        );
+        let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
+        let lines: Vec<usize> = out.findings.iter().map(|f| f.start.line).collect();
+        assert_eq!(lines, vec![4, 5], "{:?}", out.findings);
+    }
+
+    #[test]
+    fn sync_view_ignores_local_shadow_and_std_sync_view() {
+        let rule = sync_view_rule();
+        let src = r#"
+pub fn already_migrated(v: u32) -> core::sync::SyncView<u32> {
+    let _ = std::sync::SyncView::new(v);
+    core::sync::SyncView::new(v)
+}
+
+mod shadowed {
+    pub struct SyncWrapper<T>(pub T);
+    impl<T> SyncWrapper<T> {
+        pub fn new(v: T) -> Self {
+            Self(v)
+        }
+    }
+    pub fn make() -> SyncWrapper<u32> {
+        let _w: SyncWrapper<u32> = SyncWrapper::new(1);
+        SyncWrapper::new(2)
+    }
+}
+"#;
+        let ctx = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::Std,
+            &["sync_wrapper"],
+        );
+        let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn sync_view_ignores_wrong_arity_constructor_calls() {
+        let rule = sync_view_rule();
+        let src = r#"
+use sync_wrapper::SyncWrapper;
+
+pub fn wrong_arity() {
+    let _zero = SyncWrapper::new();
+    let _two = SyncWrapper::new(1, 2);
+}
+"#;
+        let ctx = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::Std,
+            &["sync_wrapper"],
+        );
+        let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
+        assert!(
+            out.findings.is_empty(),
+            "wrong-arity SyncWrapper::new calls must not fire sync-view: {:?}",
+            out.findings
+        );
+    }
 }

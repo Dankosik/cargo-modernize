@@ -133,6 +133,10 @@ from = "std::ffi::c_void"
 to = "core::ffi::c_void"
 
 [[prefix_map]]
+from = "std::ffi::c_str::Display"
+to = "core::ffi::c_str::Display"
+
+[[prefix_map]]
 from = "std::ffi::CString"
 to = "alloc::ffi::CString"
 
@@ -219,6 +223,10 @@ to = "core::panic::abort_on_unwind"
 [[prefix_map]]
 from = "std::sync::atomic"
 to = "core::sync::atomic"
+
+[[prefix_map]]
+from = "std::sync::SyncView"
+to = "core::sync::SyncView"
 
 [[prefix_map]]
 from = "std::sync::Arc"

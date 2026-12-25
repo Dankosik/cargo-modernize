@@ -1,9 +1,10 @@
 //! String, `char`, `CStr`, and byte-slice modernization rules.
 
 use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, MethodDispatch,
-    MethodShape, RecvShape, RuleCtx, RuleSpec, expr_needs_trailing_semi, is_else_if_branch,
-    is_option_variant_path, is_result_variant_path, pat_introduces_ident, with_optional_semi,
+    Arg0Shape, DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch,
+    MethodDispatch, MethodShape, RecvShape, RuleCtx, RuleSpec, expr_needs_trailing_semi,
+    is_else_if_branch, is_option_variant_path, is_result_variant_path, pat_introduces_ident,
+    with_optional_semi,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
@@ -13,7 +14,7 @@ use crate::preds::{
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName};
+use crate::syntax_adapter::ast::{HasArgList, HasGenericArgs, HasLoopBody, HasName};
 use crate::syntax_adapter::{
     AstNode, FragmentEntryPoint, LexedBuffer, RustEdition, SyntaxKind, SyntaxNode, TextRange, ast,
     ast_utils, green_masks, is_noise_kind, literal_pattern_bytes, parse_int_literal_node,
@@ -32,6 +33,8 @@ pub(crate) const RULES: &[RuleSpec] = &[
     STRING_LEAK,
     STR_FROM_UTF8,
     OS_STR_DISPLAY,
+    CSTR_DISPLAY,
+    DEBUG_BUILDER_WITH,
 ];
 
 const TRIM_AFFIX: RuleSpec = RuleSpec {
@@ -49,7 +52,7 @@ const TRIM_AFFIX: RuleSpec = RuleSpec {
                 shape: MethodShape::args(1).with_recv(RecvShape::MethodCallOrCall),
             },
         ],
-        kind_gates: &[KindGate::IfExpr(green_masks::IF_TRIM_AFFIX)],
+        kind_gates: &[KindGate::IfExpr(green_masks::IF_LET_WITH_ELSE_BLOCK)],
         ..DispatchHints::DEFAULT
     },
     check: check_trim_affix,
@@ -1191,10 +1194,16 @@ impl MoveTarget {
     }
 }
 
-enum BindingCheck {
-    NotFound,
-    Owned,
-    Rejected(String),
+enum LexicalBinding {
+    LetStmt(ast::LetStmt),
+    ForPat(ast::ForExpr),
+    IfLet(ast::LetExpr),
+    WhileLet(ast::LetExpr),
+    MatchGuardLet(ast::LetExpr),
+    MatchArm(ast::MatchArm),
+    ClosureParam(ast::Param),
+    FnParam(ast::Param),
+    ItemBarrier,
 }
 
 fn find_last_let_binding(
@@ -1204,7 +1213,7 @@ fn find_last_let_binding(
 ) -> Option<ast::LetStmt> {
     let mut found = None;
     for stmt in stmt_list.children() {
-        if usize::from(stmt.text_range().start()) >= site_start {
+        if usize::from(stmt.text_range().end()) > site_start {
             break;
         }
         if let Some(ls) = ast::LetStmt::cast(stmt)
@@ -1224,6 +1233,161 @@ fn find_param_binding(param_list: &ast::ParamList, ident: &str) -> Option<ast::P
             .pat()
             .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
     })
+}
+
+fn conjunct_let_expr(conj: &SyntaxNode) -> Option<ast::LetExpr> {
+    let mut cur = conj.clone();
+    loop {
+        if let Some(le) = ast::LetExpr::cast(cur.clone()) {
+            return Some(le);
+        }
+        if matches!(cur.kind(), SyntaxKind::BIN_EXPR | SyntaxKind::RANGE_EXPR) {
+            cur = cur.children().find(|c| ast::Expr::can_cast(c.kind()))?;
+        } else {
+            return None;
+        }
+    }
+}
+
+fn find_let_cond_binding(
+    body: Option<SyntaxNode>,
+    cond: Option<ast::Expr>,
+    site_range: TextRange,
+    ident: &str,
+) -> Option<ast::LetExpr> {
+    let in_body = body.is_some_and(|b| b.text_range().contains_range(site_range));
+    let cond = cond?;
+    let in_cond = cond.syntax().text_range().contains_range(site_range);
+    if !in_body && !in_cond {
+        return None;
+    }
+    let mut found = None;
+    for conj in ast_utils::flatten_bin_op(cond.syntax(), SyntaxKind::AMP2) {
+        if !in_body && conj.text_range().end() > site_range.start() {
+            break;
+        }
+        if let Some(le) = conjunct_let_expr(&conj)
+            && le
+                .pat()
+                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+        {
+            found = Some(le);
+        }
+    }
+    found
+}
+
+fn find_innermost_lexical_binding(ident: &str, site: &SyntaxNode) -> Option<LexicalBinding> {
+    let site_range = site.text_range();
+    let site_start = usize::from(site_range.start());
+    for anc in site.ancestors() {
+        match anc.kind() {
+            SyntaxKind::STMT_LIST => {
+                if let Some(ls) = find_last_let_binding(&anc, ident, site_start) {
+                    return Some(LexicalBinding::LetStmt(ls));
+                }
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(fe) = ast::ForExpr::cast(anc)
+                    && fe
+                        .loop_body()
+                        .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
+                    && fe
+                        .pat()
+                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                {
+                    return Some(LexicalBinding::ForPat(fe));
+                }
+            }
+            SyntaxKind::IF_EXPR => {
+                if let Some(ie) = ast::IfExpr::cast(anc)
+                    && let Some(le) = find_let_cond_binding(
+                        ie.then_branch().map(|b| b.syntax().clone()),
+                        ie.condition(),
+                        site_range,
+                        ident,
+                    )
+                {
+                    return Some(LexicalBinding::IfLet(le));
+                }
+            }
+            SyntaxKind::WHILE_EXPR => {
+                if let Some(we) = ast::WhileExpr::cast(anc)
+                    && let Some(le) = find_let_cond_binding(
+                        we.loop_body().map(|b| b.syntax().clone()),
+                        we.condition(),
+                        site_range,
+                        ident,
+                    )
+                {
+                    return Some(LexicalBinding::WhileLet(le));
+                }
+            }
+            SyntaxKind::MATCH_ARM => {
+                if let Some(ma) = ast::MatchArm::cast(anc) {
+                    let arm_expr = ma.expr();
+                    let arm_guard = ma.guard();
+                    if let Some(le) = find_let_cond_binding(
+                        arm_expr.as_ref().map(|e| e.syntax().clone()),
+                        arm_guard.as_ref().and_then(ast::MatchGuard::condition),
+                        site_range,
+                        ident,
+                    ) {
+                        return Some(LexicalBinding::MatchGuardLet(le));
+                    }
+                    let in_arm_scope = arm_expr
+                        .is_some_and(|e| e.syntax().text_range().contains_range(site_range))
+                        || arm_guard
+                            .is_some_and(|g| g.syntax().text_range().contains_range(site_range));
+                    if in_arm_scope
+                        && ma
+                            .pat()
+                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
+                    {
+                        return Some(LexicalBinding::MatchArm(ma));
+                    }
+                }
+            }
+            SyntaxKind::CLOSURE_EXPR => {
+                if let Some(cl) = ast::ClosureExpr::cast(anc)
+                    && cl
+                        .body()
+                        .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
+                    && let Some(param) = cl
+                        .param_list()
+                        .and_then(|pl| find_param_binding(&pl, ident))
+                {
+                    return Some(LexicalBinding::ClosureParam(param));
+                }
+            }
+            SyntaxKind::FN => {
+                if let Some(fn_node) = ast::Fn::cast(anc)
+                    && fn_node
+                        .body()
+                        .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
+                    && let Some(param) = fn_node
+                        .param_list()
+                        .and_then(|pl| find_param_binding(&pl, ident))
+                {
+                    return Some(LexicalBinding::FnParam(param));
+                }
+                return Some(LexicalBinding::ItemBarrier);
+            }
+            SyntaxKind::BLOCK_EXPR => {
+                if anc
+                    .children_with_tokens()
+                    .any(|e| e.kind() == SyntaxKind::CONST_KW)
+                {
+                    return Some(LexicalBinding::ItemBarrier);
+                }
+            }
+            kind if ast::Item::can_cast(kind) && kind != SyntaxKind::MACRO_CALL => {
+                return Some(LexicalBinding::ItemBarrier);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
@@ -1257,74 +1421,30 @@ struct BindingQuery<'a> {
     depth: u8,
 }
 
-fn check_let_stmt_binding(
-    stmt_list: &SyntaxNode,
-    site_start: usize,
-    query: BindingQuery<'_>,
-) -> BindingCheck {
-    let Some(ls) = find_last_let_binding(stmt_list, query.ident, site_start) else {
-        return BindingCheck::NotFound;
-    };
-    let noun = query.target.noun();
-    if ls
-        .pat()
-        .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), query.ident))
-    {
-        return BindingCheck::Rejected(format!(
-            "cannot move {noun}borrowed `ref` binding `{}` into `String::from_utf8_lossy_owned`",
-            query.ident
-        ));
-    }
-    let bad_ty = ls.ty().is_some_and(|ty| {
-        type_is_borrowed_or_shared(&ty)
-            || (query.target.requires_vec_u8() && type_is_non_vec_u8(&ty))
-    });
-    let bad_init = ls.initializer().is_some_and(|init| {
-        let init_syn = init.syntax();
-        (query.target.requires_vec_u8() && expr_produces_non_vec_u8(init_syn))
-            || expr_yields_borrowed_item_at(init_syn, ls.syntax(), query.depth)
-    });
-    if bad_ty || bad_init {
-        return BindingCheck::Rejected(format!(
-            "cannot move {noun}borrowed or non-`Vec<u8>` `{}` into `String::from_utf8_lossy_owned`",
-            query.ident
-        ));
-    }
-    BindingCheck::Owned
-}
-
-fn check_pattern_source_binding(
+fn check_pattern_source_reason(
     pat: &SyntaxNode,
     source: Option<(SyntaxNode, SyntaxNode)>,
     kind_label: &str,
     query: BindingQuery<'_>,
-) -> BindingCheck {
-    if !pat_introduces_ident(pat, query.ident) {
-        return BindingCheck::NotFound;
-    }
+) -> Option<String> {
     let pat_has_ref = pat_binds_ident_by_ref(pat, query.ident);
     let source_borrowed = source.is_some_and(|(expr, src_site)| {
         expr_yields_borrowed_item_at(&expr, &src_site, query.depth)
     });
-    if pat_has_ref || source_borrowed {
-        BindingCheck::Rejected(format!(
+    (pat_has_ref || source_borrowed).then(|| {
+        format!(
             "cannot move {}borrowed {kind_label} `{}` into `String::from_utf8_lossy_owned`",
             query.target.noun(),
             query.ident
-        ))
-    } else {
-        BindingCheck::Owned
-    }
+        )
+    })
 }
 
-fn check_param_list_binding(
-    param_list: Option<ast::ParamList>,
+fn check_param_reason(
+    param: &ast::Param,
     kind_label: &str,
     query: BindingQuery<'_>,
-) -> BindingCheck {
-    let Some(param) = param_list.and_then(|pl| find_param_binding(&pl, query.ident)) else {
-        return BindingCheck::NotFound;
-    };
+) -> Option<String> {
     let rejected = param
         .pat()
         .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), query.ident))
@@ -1332,39 +1452,13 @@ fn check_param_list_binding(
             type_is_borrowed_or_shared(&ty)
                 || (query.target.requires_vec_u8() && type_is_non_vec_u8(&ty))
         });
-    if rejected {
-        BindingCheck::Rejected(format!(
+    rejected.then(|| {
+        format!(
             "cannot move {}borrowed or non-`Vec<u8>` {kind_label} `{}`",
             query.target.noun(),
             query.ident
-        ))
-    } else {
-        BindingCheck::Owned
-    }
-}
-
-fn check_let_cond_binding(
-    body: Option<ast::BlockExpr>,
-    cond: Option<ast::Expr>,
-    owner_site: &SyntaxNode,
-    site_range: TextRange,
-    kind_label: &str,
-    query: BindingQuery<'_>,
-) -> BindingCheck {
-    let Some(body) = body else {
-        return BindingCheck::NotFound;
-    };
-    if !body.syntax().text_range().contains_range(site_range) {
-        return BindingCheck::NotFound;
-    }
-    let Some(le) = cond.and_then(|c| find_let_expr_binding_ident(c.syntax(), query.ident)) else {
-        return BindingCheck::NotFound;
-    };
-    let Some(pat) = le.pat() else {
-        return BindingCheck::NotFound;
-    };
-    let source = le.expr().map(|e| (e.syntax().clone(), owner_site.clone()));
-    check_pattern_source_binding(pat.syntax(), source, kind_label, query)
+        )
+    })
 }
 
 fn borrowed_binding_reason(
@@ -1373,79 +1467,79 @@ fn borrowed_binding_reason(
     target: MoveTarget,
     depth: u8,
 ) -> Option<String> {
-    let site_range = site.text_range();
-    let site_start = usize::from(site_range.start());
     let query = BindingQuery {
         ident,
         target,
         depth,
     };
-    for anc in site.ancestors() {
-        let mut stop_at_fn = false;
-        let outcome = if anc.kind() == SyntaxKind::STMT_LIST {
-            check_let_stmt_binding(&anc, site_start, query)
-        } else if let Some(fe) = ast::ForExpr::cast(anc.clone()) {
-            if fe
-                .loop_body()
-                .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                && let Some(pat) = fe.pat()
+    match find_innermost_lexical_binding(ident, site)? {
+        LexicalBinding::LetStmt(ls) => {
+            let noun = target.noun();
+            if ls
+                .pat()
+                .is_some_and(|p| pat_binds_ident_by_ref(p.syntax(), ident))
             {
-                let source = fe
-                    .iterable()
-                    .map(|it| (it.syntax().clone(), fe.syntax().clone()));
-                check_pattern_source_binding(pat.syntax(), source, "loop item", query)
-            } else {
-                BindingCheck::NotFound
+                return Some(format!(
+                    "cannot move {noun}borrowed `ref` binding `{ident}` into `String::from_utf8_lossy_owned`"
+                ));
             }
-        } else if let Some(ie) = ast::IfExpr::cast(anc.clone()) {
-            check_let_cond_binding(
-                ie.then_branch(),
-                ie.condition(),
-                ie.syntax(),
-                site_range,
-                "`if let` binding",
-                query,
-            )
-        } else if let Some(we) = ast::WhileExpr::cast(anc.clone()) {
-            check_let_cond_binding(
-                we.loop_body(),
-                we.condition(),
-                we.syntax(),
-                site_range,
-                "`while let` binding",
-                query,
-            )
-        } else if let Some(ma) = ast::MatchArm::cast(anc.clone()) {
-            if let Some(pat) = ma.pat() {
-                let source = ma
-                    .syntax()
-                    .ancestors()
-                    .find_map(ast::MatchExpr::cast)
-                    .and_then(|me| me.expr().map(|e| (e.syntax().clone(), me.syntax().clone())));
-                check_pattern_source_binding(pat.syntax(), source, "match binding", query)
-            } else {
-                BindingCheck::NotFound
-            }
-        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
-            check_param_list_binding(cl.param_list(), "closure parameter", query)
-        } else if let Some(fn_node) = ast::Fn::cast(anc) {
-            stop_at_fn = true;
-            check_param_list_binding(fn_node.param_list(), "parameter", query)
-        } else {
-            BindingCheck::NotFound
-        };
-
-        match outcome {
-            BindingCheck::NotFound => {
-                if stop_at_fn {
-                    break;
-                }
-            }
-            BindingCheck::Owned => return None,
-            BindingCheck::Rejected(reason) => return Some(reason),
+            let bad_ty = ls.ty().is_some_and(|ty| {
+                type_is_borrowed_or_shared(&ty)
+                    || (target.requires_vec_u8() && type_is_non_vec_u8(&ty))
+            });
+            let bad_init = ls.initializer().is_some_and(|init| {
+                let init_syn = init.syntax();
+                (target.requires_vec_u8() && expr_produces_non_vec_u8(init_syn))
+                    || expr_yields_borrowed_item_at(init_syn, ls.syntax(), depth)
+            });
+            (bad_ty || bad_init).then(|| {
+                format!(
+                    "cannot move {noun}borrowed or non-`Vec<u8>` `{ident}` into `String::from_utf8_lossy_owned`"
+                )
+            })
         }
+        LexicalBinding::ForPat(fe) => {
+            let pat = fe.pat()?;
+            let source = fe
+                .iterable()
+                .map(|it| (it.syntax().clone(), fe.syntax().clone()));
+            check_pattern_source_reason(pat.syntax(), source, "loop item", query)
+        }
+        LexicalBinding::IfLet(le) => {
+            let pat = le.pat()?;
+            let source = le.expr().map(|e| (e.syntax().clone(), le.syntax().clone()));
+            check_pattern_source_reason(pat.syntax(), source, "`if let` binding", query)
+        }
+        LexicalBinding::WhileLet(le) => {
+            let pat = le.pat()?;
+            let source = le.expr().map(|e| (e.syntax().clone(), le.syntax().clone()));
+            check_pattern_source_reason(pat.syntax(), source, "`while let` binding", query)
+        }
+        LexicalBinding::MatchGuardLet(le) => {
+            let pat = le.pat()?;
+            let source = le.expr().map(|e| (e.syntax().clone(), le.syntax().clone()));
+            check_pattern_source_reason(
+                pat.syntax(),
+                source,
+                "`match` guard `if let` binding",
+                query,
+            )
+        }
+        LexicalBinding::MatchArm(ma) => {
+            let pat = ma.pat()?;
+            let source = ma
+                .syntax()
+                .ancestors()
+                .find_map(ast::MatchExpr::cast)
+                .and_then(|me| me.expr().map(|e| (e.syntax().clone(), me.syntax().clone())));
+            check_pattern_source_reason(pat.syntax(), source, "match binding", query)
+        }
+        LexicalBinding::ClosureParam(param) => {
+            check_param_reason(&param, "closure parameter", query)
+        }
+        LexicalBinding::FnParam(param) => check_param_reason(&param, "parameter", query),
+        LexicalBinding::ItemBarrier => None,
     }
-    None
 }
 
 fn peel_field_base(owned: &SyntaxNode) -> Option<SyntaxNode> {
@@ -1525,15 +1619,6 @@ fn expr_yields_borrowed_item(expr: &SyntaxNode) -> bool {
         );
     }
     false
-}
-
-fn find_let_expr_binding_ident(cond: &SyntaxNode, ident: &str) -> Option<ast::LetExpr> {
-    cond.descendants()
-        .filter_map(ast::LetExpr::cast)
-        .find(|le| {
-            le.pat()
-                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-        })
 }
 
 fn extract_field_root_ident(owned: &SyntaxNode) -> Option<String> {
@@ -1872,52 +1957,65 @@ fn check_str_from_utf8(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 }
 
+const FMT_TO_STRING_LOSSY_MACROS: &[MacroDispatch] = &[
+    MacroDispatch {
+        name: "format",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "format_args",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "write",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "writeln",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "print",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "println",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "eprint",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "eprintln",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+    MacroDispatch {
+        name: "panic",
+        required_tt_ident: Some("to_string_lossy"),
+    },
+];
+
 const OS_STR_DISPLAY: RuleSpec = RuleSpec {
     id: "os-str-display",
     root_kinds: &[SyntaxKind::MACRO_CALL],
     filter: DetectorFilter::all_idents(&["to_string_lossy"]),
     dispatch: DispatchHints {
-        macros: &[
-            MacroDispatch {
-                name: "format",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "format_args",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "write",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "writeln",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "print",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "println",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "eprint",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "eprintln",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-            MacroDispatch {
-                name: "panic",
-                required_tt_ident: Some("to_string_lossy"),
-            },
-        ],
+        macros: FMT_TO_STRING_LOSSY_MACROS,
         ..DispatchHints::DEFAULT
     },
     check: check_os_str_display,
+};
+
+const CSTR_DISPLAY: RuleSpec = RuleSpec {
+    id: "cstr-display",
+    root_kinds: &[SyntaxKind::MACRO_CALL],
+    filter: DetectorFilter::all_idents(&["to_string_lossy"]),
+    dispatch: DispatchHints {
+        macros: FMT_TO_STRING_LOSSY_MACROS,
+        ..DispatchHints::DEFAULT
+    },
+    check: check_cstr_display,
 };
 
 fn fmt_macro_format_arg_index(path: &ast::Path) -> Option<usize> {
@@ -1925,6 +2023,7 @@ fn fmt_macro_format_arg_index(path: &ast::Path) -> Option<usize> {
     let leaf = match segs.as_slice() {
         [only] => only.as_str(),
         [root, leaf] if root == "core" || root == "std" => leaf.as_str(),
+        [root, leaf] if root == "alloc" && leaf == "format" => "format",
         _ => return None,
     };
     match leaf {
@@ -2120,8 +2219,14 @@ fn parse_display_only_arg_flags(
 }
 
 fn type_is_cstr(ty: &ast::Type) -> bool {
-    match ty {
-        ast::Type::RefType(rt) => rt.ty().is_some_and(|inner| type_is_cstr(&inner)),
+    let mut cur = ty.clone();
+    while let ast::Type::RefType(rt) = cur {
+        let Some(inner) = rt.ty() else {
+            return false;
+        };
+        cur = inner;
+    }
+    match cur {
         ast::Type::PathType(pt) => pt
             .path()
             .and_then(|p| extract_path_segments(p.syntax()))
@@ -2131,8 +2236,58 @@ fn type_is_cstr(ty: &ast::Type) -> bool {
     }
 }
 
+fn peel_cstr_transparent(expr: &SyntaxNode) -> SyntaxNode {
+    let mut cur = ast_utils::peel_parens(expr);
+    loop {
+        if cur.kind() == SyntaxKind::REF_EXPR
+            && !cur
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::RAW_KW)
+            && let Some(inner) = cur.last_child()
+        {
+            cur = ast_utils::peel_parens(&inner);
+            continue;
+        }
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
+            && strip_raw_ident(m.text()) == "clone"
+            && args.is_empty()
+        {
+            cur = ast_utils::peel_parens(&recv);
+            continue;
+        }
+        break;
+    }
+    cur
+}
+
 fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
-    let cur = ast_utils::peel_parens(expr);
+    let mut cur = ast_utils::peel_parens(expr);
+    loop {
+        if let Some(te) = ast::TryExpr::cast(cur.clone())
+            && let Some(inner) = te.expr()
+        {
+            cur = ast_utils::peel_parens(inner.syntax());
+            continue;
+        }
+        if let Some(tail) = plain_unsafe_block_single_tail(&cur) {
+            cur = ast_utils::peel_parens(&tail);
+            continue;
+        }
+        if let Some((recv, m, _)) = ast_utils::match_method_call(&cur)
+            && matches!(strip_raw_ident(m.text()), "unwrap" | "expect" | "clone")
+        {
+            cur = ast_utils::peel_parens(&recv);
+            continue;
+        }
+        break;
+    }
+    if cur.kind() == SyntaxKind::LITERAL
+        && cur
+            .children_with_tokens()
+            .any(|el| el.kind() == SyntaxKind::C_STRING)
+    {
+        return true;
+    }
     if let Some((_, m, _)) = ast_utils::match_method_call(&cur)
         && matches!(strip_raw_ident(m.text()), "as_c_str" | "into_c_string")
     {
@@ -2148,48 +2303,64 @@ fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
     false
 }
 
-fn looks_like_cstr_receiver(recv: &SyntaxNode, site: &SyntaxNode) -> bool {
-    if expr_produces_cstr(recv) {
+fn binding_is_cstr_in_ancestors(ident: &str, site: &SyntaxNode) -> Option<bool> {
+    match find_innermost_lexical_binding(ident, site)? {
+        LexicalBinding::LetStmt(ls) => Some(
+            ls.ty().is_some_and(|ty| type_is_cstr(&ty))
+                || ls
+                    .initializer()
+                    .is_some_and(|init| expr_produces_cstr(init.syntax())),
+        ),
+        LexicalBinding::ClosureParam(param) | LexicalBinding::FnParam(param) => {
+            Some(param.ty().is_some_and(|ty| type_is_cstr(&ty)))
+        }
+        LexicalBinding::ForPat(_)
+        | LexicalBinding::IfLet(_)
+        | LexicalBinding::WhileLet(_)
+        | LexicalBinding::MatchGuardLet(_)
+        | LexicalBinding::MatchArm(_)
+        | LexicalBinding::ItemBarrier => Some(false),
+    }
+}
+
+fn looks_like_cstr_receiver(recv: &SyntaxNode, site: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
+    let base = peel_cstr_transparent(recv);
+    if expr_produces_cstr(&base) {
         return true;
     }
-    let Some(ident) = extract_binding_ident_str(recv) else {
+    let Some(ident) = extract_binding_ident_str(&base) else {
         return false;
     };
-    let site_start = usize::from(site.text_range().start());
-    for anc in site.ancestors() {
-        if anc.kind() == SyntaxKind::STMT_LIST {
-            if let Some(ls) = find_last_let_binding(&anc, &ident, site_start) {
-                return ls.ty().is_some_and(|ty| type_is_cstr(&ty))
-                    || ls
-                        .initializer()
-                        .is_some_and(|init| expr_produces_cstr(init.syntax()));
-            }
-        } else if let Some(cl) = ast::ClosureExpr::cast(anc.clone()) {
-            if let Some(param) = cl
-                .param_list()
-                .and_then(|pl| find_param_binding(&pl, &ident))
-            {
-                return param.ty().is_some_and(|ty| type_is_cstr(&ty));
-            }
-        } else if let Some(fn_node) = ast::Fn::cast(anc) {
-            if let Some(param) = fn_node
-                .param_list()
-                .and_then(|pl| find_param_binding(&pl, &ident))
-            {
-                return param.ty().is_some_and(|ty| type_is_cstr(&ty));
-            }
-            break;
+    if let Some(found) = binding_is_cstr_in_ancestors(&ident, site) {
+        return found;
+    }
+    for host in ctx.intermediate_hosts().iter().rev() {
+        if let Some(found) = binding_is_cstr_in_ancestors(&ident, host) {
+            return found;
         }
+    }
+    let anchor = ctx.scope_anchor_for(site);
+    if !std::ptr::eq(anchor, site)
+        && let Some(found) = binding_is_cstr_in_ancestors(&ident, anchor)
+    {
+        return found;
     }
     false
 }
 
-fn check_os_str_display_arg(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisplayLossyMode {
+    OsStrOrPath,
+    CStr,
+}
+
+fn check_display_lossy_arg(
     n: &SyntaxNode,
     interior: &str,
     interior_start: usize,
     val_range: std::ops::Range<usize>,
     is_display_only: bool,
+    mode: DisplayLossyMode,
     ctx: &mut RuleCtx<'_>,
 ) {
     let val_s = val_range.start;
@@ -2216,26 +2387,44 @@ fn check_os_str_display_arg(
         return;
     }
     if !is_display_only {
-        ctx.reject(
-            n,
-            "`OsStr::display()` formats non-Display specifiers (such as `{:?}`) differently from `to_string_lossy()`",
-        );
+        let reason = match mode {
+            DisplayLossyMode::OsStrOrPath => {
+                "`OsStr::display()` formats non-Display specifiers (such as `{:?}`) differently from `to_string_lossy()`"
+            }
+            DisplayLossyMode::CStr => {
+                "non-empty format specifiers are conservatively skipped for `CStr::display()` (`{:?}` delegates to `CStr::Debug`, which differs from `to_string_lossy()`)"
+            }
+        };
+        ctx.reject(n, reason);
         return;
     }
-    if looks_like_cstr_receiver(&recv, n) {
-        ctx.reject(n, "`CStr` / `CString` does not have a `.display()` method");
-        return;
+    match mode {
+        DisplayLossyMode::OsStrOrPath => {
+            if looks_like_cstr_receiver(&recv, n, ctx) {
+                ctx.reject(
+                    n,
+                    "`CStr` / `CString` `.display()` requires Rust 1.101 (handled by `cstr-display`)",
+                );
+                return;
+            }
+        }
+        DisplayLossyMode::CStr => {
+            if ctx.supports_std(n) && !looks_like_cstr_receiver(&recv, n, ctx) {
+                ctx.reject(
+                    n,
+                    "receiver is not recognized as `CStr` / `CString` in `std` crate (handled by `os-str-display` for `OsStr`/`Path`)",
+                );
+                return;
+            }
+        }
     }
-    let Some(span_start) = interior_start
-        .checked_add(val_s)
-        .and_then(|o| o.checked_add(usize::from(peeled.text_range().start())))
-    else {
+    let Some(base) = interior_start.checked_add(val_s) else {
         return;
     };
-    let Some(span_end) = interior_start
-        .checked_add(val_s)
-        .and_then(|o| o.checked_add(usize::from(peeled.text_range().end())))
-    else {
+    let Some(span_start) = base.checked_add(usize::from(peeled.text_range().start())) else {
+        return;
+    };
+    let Some(span_end) = base.checked_add(usize::from(peeled.text_range().end())) else {
         return;
     };
     if ctx.tree_text.get(span_start..span_end) != Some(peeled.text().to_string().as_str()) {
@@ -2244,13 +2433,23 @@ fn check_os_str_display_arg(
     let (Ok(start_u32), Ok(end_u32)) = (u32::try_from(span_start), u32::try_from(span_end)) else {
         return;
     };
+    let peeled_recv = ast_utils::peel_parens(&recv);
+    let recv_hole = base
+        .checked_add(usize::from(peeled_recv.text_range().start()))
+        .zip(base.checked_add(usize::from(peeled_recv.text_range().end())))
+        .and_then(|(rs, re)| u32::try_from(rs).ok().zip(u32::try_from(re).ok()))
+        .map(|(rs, re)| TextRange::new(rs.into(), re.into()));
     let repl = format!("{}.display()", sugg::recv(&recv));
-    ctx.emit(TextRange::new(start_u32.into(), end_u32.into()), Some(repl))
+    let eb = ctx
+        .emit(TextRange::new(start_u32.into(), end_u32.into()), Some(repl))
         .verified_by(VerifiedBy::Build);
+    if let Some(hole) = recv_hole {
+        eb.preserved_holes(vec![hole]);
+    }
 }
 
-fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if !ctx.supports_std(n) {
+fn check_display_lossy_macro(n: &SyntaxNode, ctx: &mut RuleCtx<'_>, mode: DisplayLossyMode) {
+    if mode == DisplayLossyMode::OsStrOrPath && !ctx.supports_std(n) {
         return;
     }
     let Some(mc) = ast::MacroCall::cast(n.clone()) else {
@@ -2308,15 +2507,167 @@ fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 
     for (i, &(_, val_s, val_e)) in parsed_args.iter().enumerate() {
         let is_display_only = display_only_flags.get(i).copied().unwrap_or(false);
-        check_os_str_display_arg(
+        check_display_lossy_arg(
             n,
             interior,
             interior_start,
             val_s..val_e,
             is_display_only,
+            mode,
             ctx,
         );
     }
+}
+
+fn check_os_str_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    check_display_lossy_macro(n, ctx, DisplayLossyMode::OsStrOrPath);
+}
+
+fn check_cstr_display(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    check_display_lossy_macro(n, ctx, DisplayLossyMode::CStr);
+}
+
+const DEBUG_BUILDER_WITH: RuleSpec = RuleSpec {
+    id: "debug-builder-with",
+    root_kinds: &[SyntaxKind::METHOD_CALL_EXPR],
+    filter: DetectorFilter::all_idents(&["from_fn"]),
+    dispatch: DispatchHints {
+        methods: &[
+            MethodDispatch {
+                name: "field",
+                shape: MethodShape {
+                    arg_counts: (1 << 1) | (1 << 2),
+                    recv: RecvShape::Any,
+                    arg0: Arg0Shape::Any,
+                },
+            },
+            MethodDispatch {
+                name: "entry",
+                shape: MethodShape::args(1),
+            },
+            MethodDispatch {
+                name: "key",
+                shape: MethodShape::args(1),
+            },
+            MethodDispatch {
+                name: "value",
+                shape: MethodShape::args(1),
+            },
+        ],
+        ..DispatchHints::DEFAULT
+    },
+    check: check_debug_builder_with,
+};
+
+fn check_debug_builder_with(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
+    if ctx.in_const(n) == Some(true) {
+        ctx.reject(n, "`Debug*::*_with` methods are not `const fn`");
+        return;
+    }
+    let Some(mc) = ast::MethodCallExpr::cast(n.clone()) else {
+        return;
+    };
+    if mc.receiver().is_none() {
+        return;
+    }
+    let Some(name_ref) = mc.name_ref() else {
+        return;
+    };
+    let Some(m_tok) = name_ref.ident_token() else {
+        return;
+    };
+    let Some(arg_list) = mc.arg_list() else {
+        return;
+    };
+    let args: Vec<SyntaxNode> = arg_list.args().map(|a| a.syntax().clone()).collect();
+    let (target_method, name_arg, val_arg) = match (strip_raw_ident(m_tok.text()), args.as_slice())
+    {
+        ("field", [name_arg, val_arg]) => ("field_with", Some(name_arg), val_arg),
+        ("field", [val_arg]) => ("field_with", None, val_arg),
+        ("entry", [val_arg]) => ("entry_with", None, val_arg),
+        ("key", [val_arg]) => ("key_with", None, val_arg),
+        ("value", [val_arg]) => ("value_with", None, val_arg),
+        _ => return,
+    };
+
+    let val_peeled = ast_utils::peel_parens(val_arg);
+    if val_peeled.kind() != SyntaxKind::REF_EXPR {
+        return;
+    }
+    let is_mut_or_raw_ref = val_peeled.children_with_tokens().any(|e| {
+        matches!(
+            e.kind(),
+            SyntaxKind::MUT_KW | SyntaxKind::RAW_KW | SyntaxKind::CONST_KW
+        )
+    });
+    let Some(ref_inner) = val_peeled.last_child() else {
+        return;
+    };
+    let Some((callee, call_args)) = ast_utils::match_call(&ref_inner) else {
+        return;
+    };
+    let [cb] = call_args.as_slice() else {
+        return;
+    };
+    let callee_peeled = ast_utils::peel_parens(&callee);
+    let Some((_path, seg, _leaf)) = ast_utils::match_path_expr_leaf(&callee_peeled) else {
+        return;
+    };
+    let res = ctx.resolves_to(&callee_peeled, &["core::fmt::from_fn", "std::fmt::from_fn"]);
+    if res == Tri::No {
+        return;
+    }
+    if is_mut_or_raw_ref {
+        ctx.reject(
+            n,
+            "only shared `&fmt::from_fn(...)` references are rewritten to `*_with(...)`",
+        );
+        return;
+    }
+    if mc.generic_arg_list().is_some() {
+        ctx.reject(
+            n,
+            "turbofish generic arguments on debug builder method cannot be preserved on `*_with`",
+        );
+        return;
+    }
+    if seg.generic_arg_list().is_some() {
+        ctx.reject(
+            n,
+            "turbofish generic arguments on `fmt::from_fn::<...>` cannot be transferred to `*_with`",
+        );
+        return;
+    }
+
+    let span = TextRange::new(
+        name_ref.syntax().text_range().start(),
+        arg_list.syntax().text_range().end(),
+    );
+    let target_indent = ctx.line_indent_at(usize::from(span.start()));
+    let cb_rendered = sugg::reindent_node(cb, target_indent, ctx);
+    let close = if sugg::ends_with_line_comment(&cb_rendered) {
+        "\n)"
+    } else {
+        ")"
+    };
+    let (repl, holes) = match name_arg {
+        Some(name_arg) => {
+            let name_rendered = sugg::reindent_node(name_arg, target_indent, ctx);
+            (
+                format!("{target_method}({name_rendered}, {cb_rendered}{close}"),
+                vec![name_arg.text_range(), cb.text_range()],
+            )
+        }
+        None => (
+            format!("{target_method}({cb_rendered}{close}"),
+            vec![cb.text_range()],
+        ),
+    };
+    ctx.emit(span, Some(repl))
+        .preserved_holes(holes)
+        .track_removed_import(&callee_peeled)
+        .downgrade_on_unknown(res, "core::fmt::from_fn")
+        .verified_by(VerifiedBy::Build);
 }
 
 #[cfg(test)]
@@ -2341,7 +2692,7 @@ mod tests {
         }
         assert_eq!(
             TRIM_AFFIX.dispatch.kind_mask_for(SyntaxKind::IF_EXPR),
-            green_masks::IF_TRIM_AFFIX
+            green_masks::IF_LET_WITH_ELSE_BLOCK
         );
         assert_eq!(
             STRIP_CIRCUMFIX.dispatch.kind_mask_for(SyntaxKind::BIN_EXPR),
@@ -2366,6 +2717,17 @@ mod tests {
             &[MacroDispatch::any("cstr")]
         );
         const { assert!(C_STR_LITERALS.dispatch.widen_on_use_alias) };
+        assert_eq!(OS_STR_DISPLAY.dispatch.macros, FMT_TO_STRING_LOSSY_MACROS);
+        assert_eq!(CSTR_DISPLAY.dispatch.macros, FMT_TO_STRING_LOSSY_MACROS);
+        assert_eq!(
+            DEBUG_BUILDER_WITH
+                .dispatch
+                .methods
+                .iter()
+                .map(|m| m.name)
+                .collect::<Vec<_>>(),
+            vec!["field", "entry", "key", "value"]
+        );
     }
 
     #[test]
@@ -2487,6 +2849,1730 @@ pub fn kept() -> &'static CStr {
         assert_eq!(
             hit_kept.applicability,
             Some(Applicability::MachineApplicable)
+        );
+    }
+
+    #[test]
+    fn cstr_display_and_os_str_display_do_not_overlap_in_std() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let src = r#"
+use std::ffi::{CStr, CString, OsStr};
+
+pub fn both(os: &OsStr, c: &CStr, cs: CString) -> (String, String, String, String) {
+    let a = format!("{}", os.to_string_lossy());
+    let b = format!("{}", c.to_string_lossy());
+    let d = format!("{}", c"hello".to_string_lossy());
+    let e = format!("{}", cs.as_c_str().to_string_lossy());
+    (a, b, d, e)
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let os_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "os-str-display")
+            .collect();
+        let cstr_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "cstr-display")
+            .collect();
+
+        assert_eq!(os_hits.len(), 1, "expected 1 os-str-display: {os_hits:#?}");
+        assert_eq!(
+            os_hits[0].suggested_replacement.as_deref(),
+            Some("os.display()")
+        );
+        assert_eq!(
+            cstr_hits.len(),
+            3,
+            "expected 3 cstr-display hits: {cstr_hits:#?}"
+        );
+        let cstr_repls: Vec<Option<&str>> = cstr_hits
+            .iter()
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            cstr_repls,
+            vec![
+                Some("c.display()"),
+                Some("c\"hello\".display()"),
+                Some("cs.as_c_str().display()"),
+            ]
+        );
+        for o in &os_hits {
+            for c in &cstr_hits {
+                assert!(
+                    o.byte_range.end <= c.byte_range.start
+                        || c.byte_range.end <= o.byte_range.start,
+                    "os-str-display and cstr-display spans must never overlap: {o:?} vs {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cstr_display_runs_in_no_std_and_skips_os_str_display() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let mut fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        fc.env_tier = crate::context::EnvTier::NoStd { alloc: true };
+        let src = r#"
+#![no_std]
+extern crate alloc;
+
+pub fn fmt_unknown(val: &CustomWrapper) -> alloc::string::String {
+    alloc::format!("{}", val.to_string_lossy())
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            !out.findings.iter().any(|f| f.rule_id == "os-str-display"),
+            "os-str-display must not emit in #![no_std]: {:?}",
+            out.findings
+        );
+        let cstr_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "cstr-display")
+            .collect();
+        assert_eq!(
+            cstr_hits.len(),
+            1,
+            "expected cstr-display in #![no_std]: {cstr_hits:#?}"
+        );
+        assert_eq!(
+            cstr_hits[0].suggested_replacement.as_deref(),
+            Some("val.display()")
+        );
+    }
+
+    #[test]
+    fn msrv_1_100_suppresses_cstr_display_and_debug_builder_with() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let src = r#"
+use core::ffi::CStr;
+use core::fmt::{self, from_fn};
+use std::ffi::OsStr;
+
+pub fn f(c: &CStr, os: &OsStr, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let _ = format!("{} {}", c.to_string_lossy(), os.to_string_lossy());
+    fmt.debug_map()
+        .key(&from_fn(|f| f.write_str("k")))
+        .value(&fmt::from_fn(|f| f.write_str("v")))
+        .finish()
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| matches!(f.rule_id.as_str(), "cstr-display" | "debug-builder-with")),
+            "1.101 rules must be suppressed at MSRV 1.100: {:?}",
+            out.findings
+        );
+        let os_hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "os-str-display")
+            .collect();
+        assert_eq!(
+            os_hits.len(),
+            1,
+            "os-str-display must still emit only for os at MSRV 1.100: {os_hits:#?}"
+        );
+        assert_eq!(
+            os_hits[0].suggested_replacement.as_deref(),
+            Some("os.display()")
+        );
+    }
+
+    #[test]
+    fn debug_builder_with_tracks_collective_unused_imports() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let all_removed = r#"
+use core::fmt::{self, from_fn};
+
+pub fn both(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_map()
+        .key(&from_fn(|f| f.write_str("k")))
+        .value(&from_fn(|f| f.write_str("v")))
+        .finish()
+}
+"#;
+        let out_all = scan_file_default(all_removed, &fc, &cat.ast_rules);
+        let hits_all: Vec<_> = out_all
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .collect();
+        assert_eq!(hits_all.len(), 2, "expected 2 hits: {hits_all:#?}");
+        for hit in hits_all {
+            assert!(
+                hit.check_condition
+                    .as_deref()
+                    .is_some_and(|c| c.contains("imported `from_fn` unused")),
+                "expected collective unused import note for `from_fn`: {hit:?}"
+            );
+        }
+
+        let import_kept = r#"
+use core::fmt::{self, from_fn};
+
+pub fn kept(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let _ = from_fn(|f| f.write_str("still_used"));
+    f.debug_tuple("T")
+        .field(&from_fn(|f| f.write_str("x")))
+        .finish()
+}
+"#;
+        let out_kept = scan_file_default(import_kept, &fc, &cat.ast_rules);
+        let hit_kept = out_kept
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "debug-builder-with")
+            .expect("expected debug-builder-with finding");
+        assert!(
+            !hit_kept
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("imported `from_fn` unused")),
+            "must not warn about unused `from_fn` when still referenced: {hit_kept:?}"
+        );
+    }
+
+    #[test]
+    fn debug_builder_with_chained_calls_have_disjoint_spans_and_fix_in_one_pass() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let src = concat!(
+            "use core::fmt;\n",
+            "pub fn f(f: &mut fmt::Formatter<'_>) -> fmt::Result {\n",
+            "    f.debug_map().key(&fmt::from_fn(|f| f.write_str(\"k\"))).value(&fmt::from_fn(|f| f.write_str(\"v\"))).finish()\n",
+            "}\n",
+        );
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .collect();
+        assert_eq!(hits.len(), 2, "expected 2 chained hits: {hits:#?}");
+        assert!(
+            hits[0].byte_range.end < hits[1].byte_range.start,
+            "chained spans must be strictly disjoint: {:?} vs {:?}",
+            hits[0].byte_range,
+            hits[1].byte_range
+        );
+
+        let mut fixed = src.to_string();
+        for hit in hits.iter().rev() {
+            let repl = hit
+                .suggested_replacement
+                .as_deref()
+                .expect("replacement expected");
+            fixed.replace_range(hit.byte_range.clone(), repl);
+        }
+        let expected = concat!(
+            "use core::fmt;\n",
+            "pub fn f(f: &mut fmt::Formatter<'_>) -> fmt::Result {\n",
+            "    f.debug_map().key_with(|f| f.write_str(\"k\")).value_with(|f| f.write_str(\"v\")).finish()\n",
+            "}\n",
+        );
+        assert_eq!(fixed, expected);
+
+        let rescan = scan_file_default(&fixed, &fc, &cat.ast_rules);
+        assert!(
+            !rescan
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "debug-builder-with"),
+            "fixed chained code must rescan cleanly: {:?}",
+            rescan.findings
+        );
+    }
+
+    #[test]
+    fn os_str_display_why_reject_references_cstr_display_and_const_skips_debug_builder_with() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let os_rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.meta.id == "os-str-display")
+            .expect("os-str-display rule");
+        let src = "use core::ffi::CStr;\npub fn f(c: &CStr) -> String {\n    format!(\"{}\", c.to_string_lossy())\n}\n";
+        let (parsed, sum) = crate::syntax_adapter::parse_source_file_with_summary(
+            src,
+            RustEdition::Edition2024,
+            false,
+            crate::rules::filter_ident_table(),
+        );
+        let li = crate::syntax_adapter::LineIndex::new(src);
+        let line_range = li.line_content_range(src, 3).expect("line 3 range");
+        let trace = crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+            root: &parsed.root,
+            bom: crate::syntax_adapter::Utf8BomText::new(src),
+            raw_text: src,
+            line_index: &li,
+            line_range: Some(&line_range),
+            fenced_doc_spans: &sum.fenced_doc_spans,
+            file_ctx: &fc,
+            rule: os_rule,
+            parent_loader: &(),
+        });
+        assert!(
+            trace.rejects.iter().any(|(_, msg)| {
+                msg == "`CStr` / `CString` `.display()` requires Rust 1.101 (handled by `cstr-display`)"
+            }),
+            "expected os-str-display why reject referencing cstr-display: {:?}",
+            trace.rejects
+        );
+
+        let const_src = r#"
+use core::fmt;
+const fn bad(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_tuple("T").field(&fmt::from_fn(|f| f.write_str("a"))).finish()
+}
+"#;
+        let const_out = scan_file_default(const_src, &fc, &cat.ast_rules);
+        assert!(
+            !const_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "debug-builder-with"),
+            "debug-builder-with must not emit inside const fn: {:?}",
+            const_out.findings
+        );
+    }
+
+    #[test]
+    fn cstr_display_handles_transparent_ref_clone_and_nested_macro_without_os_str_overlap() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let src = r#"
+use core::ffi::CStr;
+
+pub fn check(c: &CStr) {
+    let _a = format!("{}", (&c).to_string_lossy());
+    let _b = format!("{}", c.clone().to_string_lossy());
+    assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+}
+"#;
+        let fc_101 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let out_101 = scan_file_default(src, &fc_101, &cat.ast_rules);
+        let cstr_hits: Vec<Option<&str>> = out_101
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "cstr-display")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            cstr_hits,
+            vec![
+                Some("(&c).display()"),
+                Some("c.clone().display()"),
+                Some("c.display()"),
+            ],
+            "expected all three cstr-display hits at MSRV 1.101: {:?}",
+            out_101.findings
+        );
+        assert!(
+            !out_101
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "os-str-display"),
+            "os-str-display must not fire on transparent CStr receivers in std: {:?}",
+            out_101.findings
+        );
+
+        let fc_100 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let out_100 = scan_file_default(src, &fc_100, &cat.ast_rules);
+        assert!(
+            !out_100
+                .findings
+                .iter()
+                .any(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display")),
+            "neither cstr-display nor os-str-display may fire at MSRV 1.100: {:?}",
+            out_100.findings
+        );
+    }
+
+    #[test]
+    fn debug_builder_with_skips_builder_method_turbofish() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let src = r#"
+use core::fmt;
+
+pub fn check(builder: &mut fmt::DebugStruct<'_, '_>) {
+    builder.field::<()>("a", &fmt::from_fn(|f| f.write_str("a")));
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| f.rule_id == "debug-builder-with"),
+            "builder method turbofish must not fire debug-builder-with: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn cstr_display_respects_nested_macro_intermediate_hosts() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc_100 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let fc_101 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let nested_inner_cstr = r#"
+use core::ffi::CStr;
+
+pub fn check() {
+    let _ = vec![{
+        let c: &CStr = c"ok";
+        assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+    }];
+}
+"#;
+        let out_100 = scan_file_default(nested_inner_cstr, &fc_100, &cat.ast_rules);
+        assert!(
+            !out_100
+                .findings
+                .iter()
+                .any(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display")),
+            "nested fragment CStr must suppress os-str-display at MSRV 1.100: {:?}",
+            out_100.findings
+        );
+        let out_101 = scan_file_default(nested_inner_cstr, &fc_101, &cat.ast_rules);
+        let hits_101: Vec<(&str, Option<&str>)> = out_101
+            .findings
+            .iter()
+            .filter(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display"))
+            .map(|f| (f.rule_id.as_str(), f.suggested_replacement.as_deref()))
+            .collect();
+        assert_eq!(
+            hits_101,
+            vec![("cstr-display", Some("c.display()"))],
+            "nested fragment CStr must emit cstr-display only at MSRV 1.101: {:?}",
+            out_101.findings
+        );
+
+        let nested_shadow_os = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn check(c: &CStr, os: &OsStr) {
+    let _ = c;
+    let _ = vec![{
+        let c: &OsStr = os;
+        assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+    }];
+}
+"#;
+        for (msrv_label, fc) in [("1.100", &fc_100), ("1.101", &fc_101)] {
+            let out = scan_file_default(nested_shadow_os, fc, &cat.ast_rules);
+            let hits: Vec<(&str, Option<&str>)> = out
+                .findings
+                .iter()
+                .filter(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display"))
+                .map(|f| (f.rule_id.as_str(), f.suggested_replacement.as_deref()))
+                .collect();
+            assert_eq!(
+                hits,
+                vec![("os-str-display", Some("c.display()"))],
+                "nested fragment OsStr shadow must emit os-str-display only at MSRV {msrv_label}: {:?}",
+                out.findings
+            );
+        }
+
+        let nested_closure_capture = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer_closure(c: &CStr) {
+    let _ = vec![|other: &OsStr| {
+        let _ = other;
+        assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+    }];
+}
+"#;
+        let cl_out_101 = scan_file_default(nested_closure_capture, &fc_101, &cat.ast_rules);
+        let cl_hits_101: Vec<(&str, Option<&str>)> = cl_out_101
+            .findings
+            .iter()
+            .filter(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display"))
+            .map(|f| (f.rule_id.as_str(), f.suggested_replacement.as_deref()))
+            .collect();
+        assert_eq!(
+            cl_hits_101,
+            vec![("cstr-display", Some("c.display()"))],
+            "closure with unrelated param must still inherit outer CStr param: {:?}",
+            cl_out_101.findings
+        );
+    }
+
+    #[test]
+    fn cstr_display_stops_at_inner_fn_boundaries() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc_100 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let fc_101 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let inner_fn_isolation = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+fn get_os() -> &'static OsStr {
+    OsStr::new("ok")
+}
+
+pub fn outer(c: &CStr) {
+    let _ = c;
+    fn inner_param(c: &OsStr) {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    fn inner_untyped_let() {
+        let c = get_os();
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    let _ = vec![{
+        fn inner_fragment_item() {
+            let _ = format!("{}", c.to_string_lossy());
+        }
+    }];
+    let _ = vec![{
+        fn inner_nested_fragment_item() {
+            assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+        }
+    }];
+    let _ = (inner_param, inner_untyped_let);
+}
+"#;
+        for (msrv_label, fc) in [("1.100", &fc_100), ("1.101", &fc_101)] {
+            let out = scan_file_default(inner_fn_isolation, fc, &cat.ast_rules);
+            let hits: Vec<(&str, Option<&str>)> = out
+                .findings
+                .iter()
+                .filter(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display"))
+                .map(|f| (f.rule_id.as_str(), f.suggested_replacement.as_deref()))
+                .collect();
+            assert_eq!(
+                hits,
+                vec![
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                ],
+                "inner fn items must not inherit outer fn CStr param at MSRV {msrv_label}: {:?}",
+                out.findings
+            );
+        }
+    }
+
+    fn assert_display_lossy_hits(
+        cat: &CatalogBundle,
+        src: &str,
+        minor: u32,
+        expected: &[(&str, Option<&str>)],
+        context: &str,
+    ) {
+        let fc = FileContext::default_for_tests(
+            RustMinorVersion::new(1, minor),
+            RustEdition::Edition2024,
+        );
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let actual: Vec<(&str, Option<&str>)> = out
+            .findings
+            .iter()
+            .filter(|f| matches!(f.rule_id.as_str(), "cstr-display" | "os-str-display"))
+            .map(|f| (f.rule_id.as_str(), f.suggested_replacement.as_deref()))
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "{context} (MSRV 1.{minor}): {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn cstr_display_peels_try_unsafe_block_unwrap_expect_and_clone_initializers() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let src = r#"
+use std::ffi::{CStr, CString, NulError};
+
+pub fn check(p: *const std::ffi::c_char) -> Result<(), NulError> {
+    let a = CString::new("a")?;
+    let _ = format!("{}", a.to_string_lossy());
+    let b = unsafe { CStr::from_ptr(p) };
+    let _ = format!("{}", b.to_string_lossy());
+    let c = CString::new("b").unwrap();
+    let _ = format!("{}", c.to_string_lossy());
+    let d = CString::new("c").expect("ok");
+    let _ = format!("{}", d.to_string_lossy());
+    let e = c"d".clone();
+    let _ = format!("{}", e.to_string_lossy());
+    let f = CString::new("f")?.clone();
+    let _ = format!("{}", f.to_string_lossy());
+    Ok(())
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            src,
+            101,
+            &[
+                ("cstr-display", Some("a.display()")),
+                ("cstr-display", Some("b.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("d.display()")),
+                ("cstr-display", Some("e.display()")),
+                ("cstr-display", Some("f.display()")),
+            ],
+            "expected cstr-display on all peeled CStr/CString initializers",
+        );
+        assert_display_lossy_hits(
+            cat,
+            src,
+            100,
+            &[],
+            "neither cstr-display nor os-str-display may fire",
+        );
+    }
+
+    #[test]
+    fn cstr_display_handles_self_shadowing_let_and_typed_opaque_initializer() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let shadow_format = r#"
+use core::ffi::CStr;
+
+pub fn shadow_format(c: &CStr) -> String {
+    let c = format!("{}", c.to_string_lossy());
+    c
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            shadow_format,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "self-shadowing `let c = format!(...)` must resolve RHS `c` to outer `&CStr`",
+        );
+        assert_display_lossy_hits(
+            cat,
+            shadow_format,
+            100,
+            &[],
+            "self-shadowing `let c = format!(...)` must emit nothing",
+        );
+
+        let shadow_to_cstr = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn shadow_to_cstr(c: &OsStr) -> &'static CStr {
+    let c: &CStr = {
+        let _ = format!("{}", c.to_string_lossy());
+        c"ok"
+    };
+    c
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                shadow_to_cstr,
+                minor,
+                &[("os-str-display", Some("c.display()"))],
+                "self-shadowing `let c: &CStr = { ... }` must resolve RHS `c` to outer `&OsStr`",
+            );
+        }
+
+        let let_else_shadow = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn let_else_shadow(c: &CStr, os_opt: Option<&OsStr>) {
+    let Some(c) = os_opt else {
+        let _ = format!("{}", c.to_string_lossy());
+        return;
+    };
+    let _ = format!("{}", c.to_string_lossy());
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            let_else_shadow,
+            100,
+            &[("os-str-display", Some("c.display()"))],
+            "`let ... else` must keep outer `&CStr` inside `else` and shadow after",
+        );
+        assert_display_lossy_hits(
+            cat,
+            let_else_shadow,
+            101,
+            &[
+                ("cstr-display", Some("c.display()")),
+                ("os-str-display", Some("c.display()")),
+            ],
+            "`let ... else` must emit cstr-display in `else` and os-str-display after",
+        );
+
+        let typed_opaque_adjacent = r#"
+use core::ffi::CStr;
+
+pub fn typed_opaque(get_c: fn() -> &'static CStr) -> String {
+    let c: &CStr = get_c();format!("{}", c.to_string_lossy())
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            typed_opaque_adjacent,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "typed `let c: &CStr = get_c();format!(...)` must resolve `c` via `ls.ty()` at exact statement end boundary",
+        );
+        assert_display_lossy_hits(
+            cat,
+            typed_opaque_adjacent,
+            100,
+            &[],
+            "typed `let c: &CStr = get_c();format!(...)` must emit nothing",
+        );
+
+        let same_block_shadow = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn same_block_shadow(get_c: fn() -> &'static CStr, os: &OsStr) {
+    let c: &CStr = get_c();
+    let _ = c;
+    let c: &OsStr = os;
+    let _ = format!("{}", c.to_string_lossy());
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                same_block_shadow,
+                minor,
+                &[("os-str-display", Some("c.display()"))],
+                "later same-block `let c: &OsStr` must win over earlier `let c: &CStr`",
+            );
+        }
+    }
+
+    #[test]
+    fn cstr_display_handles_closure_parameter_annotations_and_shadowing() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let closure_cstr = r#"
+use core::ffi::CStr;
+
+pub fn closure_cstr() {
+    let _f = |c: &CStr| format!("{}", c.to_string_lossy());
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            closure_cstr,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "typed `&CStr` closure param must emit cstr-display",
+        );
+        assert_display_lossy_hits(
+            cat,
+            closure_cstr,
+            100,
+            &[],
+            "typed `&CStr` closure param must emit nothing",
+        );
+
+        let closure_shadows = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer(c: &CStr) {
+    let _ = c;
+    let _typed = |c: &OsStr| format!("{}", c.to_string_lossy());
+    let _untyped = |c| format!("{}", c.to_string_lossy());
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                closure_shadows,
+                minor,
+                &[
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                ],
+                "typed non-CStr and untyped closure params must shadow outer `&CStr`",
+            );
+        }
+    }
+
+    #[test]
+    fn cstr_display_resolves_three_layer_nested_macro_shadowing_innermost_first() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let outer_cstr_inner_os = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn check(get_c: fn() -> &'static CStr, os: &OsStr) {
+    let _ = vec![{
+        let c: &CStr = get_c();
+        let _ = c;
+        dbg!({
+            let c: &OsStr = os;
+            assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+        });
+    }];
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                outer_cstr_inner_os,
+                minor,
+                &[("os-str-display", Some("c.display()"))],
+                "3-layer inner `&OsStr` must override outer `&CStr`",
+            );
+        }
+
+        let outer_os_inner_cstr = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn check(get_c: fn() -> &'static CStr, os: &OsStr) {
+    let _ = vec![{
+        let c: &OsStr = os;
+        let _ = c;
+        dbg!({
+            let c: &CStr = get_c();
+            assert_eq!(format!("{}", c.to_string_lossy()), "ok");
+        });
+    }];
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            outer_os_inner_cstr,
+            100,
+            &[],
+            "3-layer inner `&CStr` must suppress os-str-display",
+        );
+        assert_display_lossy_hits(
+            cat,
+            outer_os_inner_cstr,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "3-layer inner `&CStr` must override outer `&OsStr`",
+        );
+    }
+
+    #[test]
+    fn cstr_display_respects_pattern_binding_shadows_and_non_shadowed_positions() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let shadowed = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(
+    c: &CStr,
+    os_opt: Option<&'a OsStr>,
+    os_slice: &[&'a OsStr],
+    mut iter: impl Iterator<Item = &'a OsStr>,
+) {
+    let _ = c;
+    if let Some(c) = os_opt {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    while let Some(c) = iter.next() {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    for c in os_slice {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    match os_opt {
+        Some(c) => {
+            let _ = format!("{}", c.to_string_lossy());
+        }
+        None => {}
+    }
+    match os_opt {
+        Some(c) if !format!("{}", c.to_string_lossy()).is_empty() => {}
+        _ => {}
+    }
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                shadowed,
+                minor,
+                &[
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                ],
+                "if-let/while-let/for/match/match-guard pattern bindings must shadow outer `&CStr`",
+            );
+        }
+
+        let non_shadowed = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(
+    c: &CStr,
+    os_opt: Option<&'a OsStr>,
+    os_slice: &[&'a OsStr],
+    mut iter: impl Iterator<Item = &'a OsStr>,
+) {
+    for c in format!("{}", c.to_string_lossy()).bytes() {
+        let _ = c;
+    }
+    for other in os_slice {
+        let _ = (other, format!("{}", c.to_string_lossy()));
+    }
+    if let Some(c) = os_opt {
+        let _ = c;
+    } else {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    if let Some(other) = os_opt {
+        let _ = (other, format!("{}", c.to_string_lossy()));
+    }
+    while let Some(c) = Some(format!("{}", c.to_string_lossy())) {
+        let _ = c;
+        break;
+    }
+    while let Some(other) = iter.next() {
+        let _ = (other, format!("{}", c.to_string_lossy()));
+    }
+    match os_opt {
+        Some(other) => {
+            let _ = (other, format!("{}", c.to_string_lossy()));
+        }
+        None => {}
+    }
+    match (os_opt, 0) {
+        (c, pat_macro!(format!("{}", c.to_string_lossy()))) => {
+            let _ = c;
+        }
+        _ => {}
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            non_shadowed,
+            100,
+            &[],
+            "non-shadowed positions must keep outer `&CStr` and emit nothing",
+        );
+        assert_display_lossy_hits(
+            cat,
+            non_shadowed,
+            101,
+            &[
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+            ],
+            "non-shadowed positions must inherit outer `&CStr` and emit cstr-display",
+        );
+    }
+
+    #[test]
+    fn cstr_display_stops_at_module_static_and_const_item_barriers() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let barriers = r#"
+use core::ffi::CStr;
+
+top_macro!(format!("{}", os.to_string_lossy()));
+
+pub fn outer(c: &CStr) {
+    let _ = c;
+    const K: fn() -> String = || format!("{}", c.to_string_lossy());
+    static S: fn() -> String = || format!("{}", c.to_string_lossy());
+    mod inner {
+        item_macro!(format!("{}", c.to_string_lossy()));
+    }
+    let _ = (K, S);
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                barriers,
+                minor,
+                &[
+                    ("os-str-display", Some("os.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                ],
+                "top-level macro and const/static/mod item barriers must not resolve as CStr",
+            );
+        }
+
+        let inner_cstr_inside_barrier = r#"
+use core::ffi::CStr;
+
+pub fn outer(c: &CStr) {
+    let _ = c;
+    static S: fn() -> String = || {
+        let c = c"ok";
+        format!("{}", c.to_string_lossy())
+    };
+    let _ = S;
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            inner_cstr_inside_barrier,
+            100,
+            &[],
+            "local CStr binding inside static barrier must emit nothing",
+        );
+        assert_display_lossy_hits(
+            cat,
+            inner_cstr_inside_barrier,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "local CStr binding inside static barrier must emit cstr-display",
+        );
+    }
+
+    #[test]
+    fn cstr_display_ignores_nested_if_let_inside_if_and_while_conditions() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let src = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(
+    c: &CStr,
+    os_opt: Option<&'a OsStr>,
+    mut iter: impl Iterator<Item = &'a OsStr>,
+) {
+    if (|| {
+        if let Some(c) = os_opt {
+            !c.is_empty()
+        } else {
+            true
+        }
+    })() {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    if {
+        if let Some(c) = os_opt {
+            !c.is_empty()
+        } else {
+            true
+        }
+    } {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    while (|| {
+        if let Some(c) = iter.next() {
+            !c.is_empty()
+        } else {
+            false
+        }
+    })() {
+        let _ = format!("{}", c.to_string_lossy());
+        break;
+    }
+    while {
+        if let Some(c) = iter.next() {
+            !c.is_empty()
+        } else {
+            false
+        }
+    } {
+        let _ = format!("{}", c.to_string_lossy());
+        break;
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            src,
+            100,
+            &[],
+            "nested if-let inside closure/block in if/while condition must keep outer `&CStr` and emit nothing",
+        );
+        assert_display_lossy_hits(
+            cat,
+            src,
+            101,
+            &[
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+            ],
+            "nested if-let inside closure/block in if/while condition must keep outer `&CStr`",
+        );
+    }
+
+    #[test]
+    fn cstr_display_handles_edition_2024_let_chains_and_low_prec_rhs() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let chained_shadow = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn chained_shadow<'a>(
+    c: &CStr,
+    os_opt: Option<&'a OsStr>,
+    mut iter: impl Iterator<Item = &'a OsStr>,
+) {
+    let _ = c;
+    if let Some(c) = os_opt && !format!("{}", c.to_string_lossy()).is_empty() {
+        let _ = c;
+    }
+    while let Some(c) = iter.next() && !format!("{}", c.to_string_lossy()).is_empty() {
+        let _ = c;
+        break;
+    }
+    if let Some(c) = os_opt && let Some(_len) = Some(format!("{}", c.to_string_lossy()).len()) {
+        let _ = c;
+    }
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                chained_shadow,
+                minor,
+                &[
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                ],
+                "later conjuncts in if/while let_chains must see shadowed binding",
+            );
+        }
+
+        let chained_unshadowed = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn chained_unshadowed<'a>(
+    c: &CStr,
+    os_opt: Option<&'a OsStr>,
+    mut iter: impl Iterator<Item = &'a OsStr>,
+) {
+    if !format!("{}", c.to_string_lossy()).is_empty() && let Some(c) = os_opt {
+        let _ = c;
+    }
+    if let Some(c) = Some(format!("{}", c.to_string_lossy())) && true {
+        let _ = c;
+    }
+    while !format!("{}", c.to_string_lossy()).is_empty() && let Some(c) = iter.next() {
+        let _ = c;
+        break;
+    }
+    while let Some(c) = Some(format!("{}", c.to_string_lossy())) && true {
+        let _ = c;
+        break;
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            chained_unshadowed,
+            100,
+            &[],
+            "earlier conjunct and own scrutinee in let_chains must keep outer `&CStr`",
+        );
+        assert_display_lossy_hits(
+            cat,
+            chained_unshadowed,
+            101,
+            &[
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+            ],
+            "earlier conjunct and own scrutinee in let_chains must keep outer `&CStr`",
+        );
+
+        let low_prec_rhs = r#"
+use core::ffi::CStr;
+
+pub fn low_prec_let_rhs(c: &CStr, flag: bool, other: bool) {
+    if let c = 0..10 {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    if let c = flag || other {
+        let _ = format!("{}", c.to_string_lossy());
+    }
+    if let c = 0..format!("{}", c.to_string_lossy()).len() {
+        let _ = c;
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            low_prec_rhs,
+            100,
+            &[
+                ("os-str-display", Some("c.display()")),
+                ("os-str-display", Some("c.display()")),
+            ],
+            "low-precedence let RHS must shadow in body while preserving outer `&CStr` in RHS",
+        );
+        assert_display_lossy_hits(
+            cat,
+            low_prec_rhs,
+            101,
+            &[
+                ("os-str-display", Some("c.display()")),
+                ("os-str-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+            ],
+            "low-precedence let RHS must shadow in body while preserving outer `&CStr` in RHS",
+        );
+    }
+
+    #[test]
+    fn from_utf8_lossy_owned_respects_let_chains_and_shadowing() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let borrowed_in_chain = r#"
+pub fn outer(v: Vec<u8>, slice: &[Vec<u8>]) {
+    if let Some(v) = slice.first() && !String::from_utf8_lossy(&v).into_owned().is_empty() {}
+    while let Some(v) = slice.first() && !String::from_utf8_lossy(&v).into_owned().is_empty() {
+        break;
+    }
+}
+"#;
+        let out_chain = scan_file_default(borrowed_in_chain, &fc, &cat.ast_rules);
+        assert!(
+            !out_chain
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "borrowed let_chain binding must not trigger from-utf8-lossy-owned in later conjunct: {:?}",
+            out_chain.findings
+        );
+        let lossy_rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.meta.id == "from-utf8-lossy-owned")
+            .expect("from-utf8-lossy-owned rule");
+        let (parsed_chain, sum_chain) = crate::syntax_adapter::parse_source_file_with_summary(
+            borrowed_in_chain,
+            RustEdition::Edition2024,
+            false,
+            crate::rules::filter_ident_table(),
+        );
+        let li_chain = crate::syntax_adapter::LineIndex::new(borrowed_in_chain);
+        for (line_no, expected_kind) in [(3, "`if let` binding"), (4, "`while let` binding")] {
+            let line_range = li_chain
+                .line_content_range(borrowed_in_chain, line_no)
+                .expect("line range");
+            let trace = crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+                root: &parsed_chain.root,
+                bom: crate::syntax_adapter::Utf8BomText::new(borrowed_in_chain),
+                raw_text: borrowed_in_chain,
+                line_index: &li_chain,
+                line_range: Some(&line_range),
+                fenced_doc_spans: &sum_chain.fenced_doc_spans,
+                file_ctx: &fc,
+                rule: lossy_rule,
+                parent_loader: &(),
+            });
+            let expected_msg = format!(
+                "cannot move borrowed {expected_kind} `v` into `String::from_utf8_lossy_owned`"
+            );
+            assert!(
+                trace.rejects.iter().any(|(_, msg)| msg == &expected_msg),
+                "line {line_no} must reject specifically as borrowed {expected_kind}, got: {:?}",
+                trace.rejects
+            );
+        }
+
+        let double_shadow_borrowed_last = r#"
+pub fn double_shadow_borrowed_last(owned_opt: Option<Vec<u8>>, slice: &[Vec<u8>]) -> String {
+    if let Some(v) = owned_opt && let Some(v) = slice.first() {
+        return String::from_utf8_lossy(&v).into_owned();
+    }
+    String::new()
+}
+"#;
+        let out_double = scan_file_default(double_shadow_borrowed_last, &fc, &cat.ast_rules);
+        assert!(
+            !out_double
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "double-shadowing let_chain with borrowed second binding must not fire: {:?}",
+            out_double.findings
+        );
+
+        let chained_borrowed_dep = r#"
+pub fn chained_borrowed_dep(x: Option<Vec<u8>>, slice: &[Option<Vec<u8>>]) -> String {
+    let _ = x;
+    if let Some(x) = slice.first() && let Some(v) = x {
+        return String::from_utf8_lossy(&v).into_owned();
+    }
+    String::new()
+}
+"#;
+        let out_dep = scan_file_default(chained_borrowed_dep, &fc, &cat.ast_rules);
+        assert!(
+            !out_dep
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "let_chain binding scrutinee referencing earlier borrowed conjunct must not fire: {:?}",
+            out_dep.findings
+        );
+
+        let positive_twins = r#"
+pub fn double_shadow_owned_last(owned_opt: Option<Vec<u8>>, slice: &[Vec<u8>]) -> String {
+    if let Some(v) = slice.first() && let Some(v) = owned_opt {
+        return String::from_utf8_lossy(&v).into_owned();
+    }
+    String::new()
+}
+
+pub fn nested_cond_let_does_not_shadow_owned(v: Vec<u8>, slice: &[Vec<u8>]) -> String {
+    if (|| {
+        if let Some(v) = slice.first() {
+            !v.is_empty()
+        } else {
+            true
+        }
+    })() {
+        return String::from_utf8_lossy(&v).into_owned();
+    }
+    String::new()
+}
+"#;
+        let out_pos = scan_file_default(positive_twins, &fc, &cat.ast_rules);
+        let pos_repls: Vec<Option<&str>> = out_pos
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "from-utf8-lossy-owned")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            pos_repls,
+            vec![
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(v)"),
+            ],
+            "owned later shadow and unshadowed outer Vec<u8> must still fire: {:?}",
+            out_pos.findings
+        );
+    }
+
+    #[test]
+    fn cstr_display_macro_fragment_shadows_and_item_const_barriers_do_not_leak_outer_cstr() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let fragment_shadows_and_barriers = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(
+    c: &CStr,
+    os_opt: Option<&'a OsStr>,
+    os_slice: &[&'a OsStr],
+    mut iter: impl Iterator<Item = &'a OsStr>,
+) {
+    let _ = c;
+    let _ = vec![{
+        for c in os_slice {
+            let _ = format!("{}", c.to_string_lossy());
+        }
+    }];
+    let _ = vec![{
+        if let Some(c) = os_opt {
+            let _ = format!("{}", c.to_string_lossy());
+        }
+    }];
+    let _ = vec![{
+        while let Some(c) = iter.next() {
+            let _ = format!("{}", c.to_string_lossy());
+        }
+    }];
+    let _ = vec![{
+        match os_opt {
+            Some(c) => {
+                let _ = format!("{}", c.to_string_lossy());
+            }
+            None => {}
+        }
+    }];
+    struct Local;
+    impl Local {
+        def_method!(format!("{}", c.to_string_lossy()));
+    }
+    let _ = vec![{
+        struct FragLocal;
+        impl FragLocal {
+            def_method!(format!("{}", c.to_string_lossy()));
+        }
+    }];
+    let _ = vec![{
+        trait FragTrait {
+            def_method!(format!("{}", c.to_string_lossy()));
+        }
+    }];
+    let _: fn() -> String = const { || format!("{}", c.to_string_lossy()) };
+    let _ = vec![{
+        let _: fn() -> String = const { || format!("{}", c.to_string_lossy()) };
+    }];
+    let _ = vec![{
+        const K: fn() -> String = || format!("{}", c.to_string_lossy());
+        let _ = K;
+    }];
+    let _ = vec![{
+        let _cl = |c| format!("{}", c.to_string_lossy());
+    }];
+}
+"#;
+        let expected_eleven = [
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+            ("os-str-display", Some("c.display()")),
+        ];
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                fragment_shadows_and_barriers,
+                minor,
+                &expected_eleven,
+                "macro-fragment shadows and impl/trait/const/inline-const barriers must not leak outer `&CStr`",
+            );
+        }
+
+        let const_block_positive_twins = r#"
+use core::ffi::CStr;
+
+pub fn outer(c: &CStr) {
+    let _: fn() -> String = const {
+        || {
+            let c = c"ok";
+            format!("{}", c.to_string_lossy())
+        }
+    };
+    {
+        const SIBLING: i32 = 1;
+        let _ = SIBLING;
+        let _ = format!("{}", c.to_string_lossy());
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            const_block_positive_twins,
+            100,
+            &[],
+            "local CStr inside inline const and outer CStr beside sibling const item must emit nothing",
+        );
+        assert_display_lossy_hits(
+            cat,
+            const_block_positive_twins,
+            101,
+            &[
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+            ],
+            "local CStr inside inline const and outer CStr beside sibling const item must emit cstr-display",
+        );
+    }
+
+    #[test]
+    fn type_is_cstr_handles_deeply_nested_ref_types_iteratively() {
+        let refs = "&".repeat(512);
+        let src = format!(
+            "fn f(c: {refs}core::ffi::CStr, os: {refs}std::ffi::OsStr) {{ let _ = (c, os); }}\n"
+        );
+        let parsed = crate::syntax_adapter::parse_source_file(&src, RustEdition::Edition2024);
+        assert_eq!(parsed.error_count, 0);
+        let mut param_tys = parsed
+            .root
+            .descendants()
+            .filter_map(ast::Param::cast)
+            .filter_map(|p| p.ty());
+        let cstr_ty = param_tys.next().expect("cstr param type");
+        let os_ty = param_tys.next().expect("os param type");
+        assert!(type_is_cstr(&cstr_ty));
+        assert!(!type_is_cstr(&os_ty));
+    }
+
+    #[test]
+    fn cstr_display_respects_match_guard_if_let_shadowing_and_conjunct_order() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let guard_if_let_shadowed = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(c: &CStr, os_opt: Option<&'a OsStr>) {
+    let _ = c;
+    match os_opt {
+        _ if let Some(c) = os_opt => {
+            let _ = format!("{}", c.to_string_lossy());
+        }
+        _ => {}
+    }
+    let _ = vec![{
+        match os_opt {
+            _ if let Some(c) = os_opt => {
+                let _ = format!("{}", c.to_string_lossy());
+            }
+            _ => {}
+        }
+    }];
+    match os_opt {
+        _ if let Some(c) = os_opt && !format!("{}", c.to_string_lossy()).is_empty() => {
+            let _ = c;
+        }
+        _ => {}
+    }
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                guard_if_let_shadowed,
+                minor,
+                &[
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                    ("os-str-display", Some("c.display()")),
+                ],
+                "match guard `if let` bindings must shadow outer `&CStr` in arm body, macro fragment, and later guard conjunct",
+            );
+        }
+
+        let guard_unshadowed = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(c: &CStr, os_opt: Option<&'a OsStr>) {
+    match os_opt {
+        _ if !format!("{}", c.to_string_lossy()).is_empty() && let Some(c) = os_opt => {
+            let _ = c;
+        }
+        _ => {}
+    }
+    match os_opt {
+        _ if let Some(c) = Some(format!("{}", c.to_string_lossy())) => {
+            let _ = c;
+        }
+        _ => {}
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            guard_unshadowed,
+            100,
+            &[],
+            "earlier guard conjunct and guard scrutinee must keep outer `&CStr` and emit nothing",
+        );
+        assert_display_lossy_hits(
+            cat,
+            guard_unshadowed,
+            101,
+            &[
+                ("cstr-display", Some("c.display()")),
+                ("cstr-display", Some("c.display()")),
+            ],
+            "earlier guard conjunct and guard scrutinee must keep outer `&CStr` and emit cstr-display",
+        );
+    }
+
+    #[test]
+    fn cstr_display_match_arm_attr_does_not_inherit_arm_pattern_binding() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let arm_attr_src = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn outer<'a>(c: &CStr, os_opt: Option<&'a OsStr>) {
+    match os_opt {
+        #[my_attr(format!("{}", c.to_string_lossy()))]
+        Some(c) => {
+            let _ = c;
+        }
+        None => {}
+    }
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            arm_attr_src,
+            100,
+            &[],
+            "match arm outer attribute must not inherit arm pattern binding and must emit nothing",
+        );
+        assert_display_lossy_hits(
+            cat,
+            arm_attr_src,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "match arm outer attribute must resolve `c` to outer `&CStr` and emit cstr-display",
+        );
+    }
+
+    #[test]
+    fn from_utf8_lossy_owned_respects_match_guard_if_let_shadowing() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let borrowed_guard_cases = r#"
+pub fn guard_borrowed_arm(v: Vec<u8>, slice: &[Vec<u8>]) -> String {
+    match () {
+        _ if let Some(v) = slice.first() => String::from_utf8_lossy(&v).into_owned(),
+        _ => String::from_utf8_lossy(&v).into_owned(),
+    }
+}
+
+pub fn guard_shadows_owned_pat(owned_opt: Option<Vec<u8>>, slice: &[Vec<u8>]) -> String {
+    match owned_opt {
+        Some(v) if let Some(v) = slice.first() => String::from_utf8_lossy(&v).into_owned(),
+        _ => String::new(),
+    }
+}
+
+pub fn guard_borrowed_later_conjunct(slice: &[Vec<u8>]) -> String {
+    match () {
+        _ if let Some(v) = slice.first() && !String::from_utf8_lossy(&v).into_owned().is_empty() => String::new(),
+        _ => String::new(),
+    }
+}
+"#;
+        let out_borrowed = scan_file_default(borrowed_guard_cases, &fc, &cat.ast_rules);
+        let borrowed_hits: Vec<_> = out_borrowed
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "from-utf8-lossy-owned")
+            .map(|f| (f.start.line, f.suggested_replacement.as_deref()))
+            .collect();
+        assert_eq!(
+            borrowed_hits,
+            vec![(5, Some("String::from_utf8_lossy_owned(v)"))],
+            "only the fallback arm using outer owned `v` may trigger from-utf8-lossy-owned; borrowed match guard `if let` bindings must not fire: {:?}",
+            out_borrowed.findings
+        );
+
+        let lossy_rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.meta.id == "from-utf8-lossy-owned")
+            .expect("from-utf8-lossy-owned rule");
+        let (parsed, sum) = crate::syntax_adapter::parse_source_file_with_summary(
+            borrowed_guard_cases,
+            RustEdition::Edition2024,
+            false,
+            crate::rules::filter_ident_table(),
+        );
+        let li = crate::syntax_adapter::LineIndex::new(borrowed_guard_cases);
+        let expected_msg = "cannot move borrowed `match` guard `if let` binding `v` into `String::from_utf8_lossy_owned`";
+        for line_no in [4, 11, 18] {
+            let line_range = li
+                .line_content_range(borrowed_guard_cases, line_no)
+                .expect("line range");
+            let trace = crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+                root: &parsed.root,
+                bom: crate::syntax_adapter::Utf8BomText::new(borrowed_guard_cases),
+                raw_text: borrowed_guard_cases,
+                line_index: &li,
+                line_range: Some(&line_range),
+                fenced_doc_spans: &sum.fenced_doc_spans,
+                file_ctx: &fc,
+                rule: lossy_rule,
+                parent_loader: &(),
+            });
+            assert!(
+                trace.rejects.iter().any(|(_, msg)| msg == expected_msg),
+                "line {line_no} must reject specifically as borrowed `match` guard `if let` binding, got: {:?}",
+                trace.rejects
+            );
+        }
+
+        let owned_guard_twins = r#"
+pub fn owned_guard_direct(v: &[u8], owned_opt: Option<Vec<u8>>) -> String {
+    let _ = v;
+    match () {
+        _ if let Some(v) = owned_opt => String::from_utf8_lossy(&v).into_owned(),
+        _ => String::new(),
+    }
+}
+
+pub fn owned_guard_shadows_borrowed_pat(owned_opt: Option<Vec<u8>>, slice: &[Vec<u8>]) -> String {
+    match slice.first() {
+        Some(v) if let Some(v) = owned_opt => String::from_utf8_lossy(&v).into_owned(),
+        _ => String::new(),
+    }
+}
+"#;
+        let out_owned = scan_file_default(owned_guard_twins, &fc, &cat.ast_rules);
+        let owned_repls: Vec<Option<&str>> = out_owned
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "from-utf8-lossy-owned")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            owned_repls,
+            vec![
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(v)"),
+            ],
+            "owned match guard `if let` bindings must emit from-utf8-lossy-owned: {:?}",
+            out_owned.findings
         );
     }
 }

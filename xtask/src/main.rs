@@ -95,8 +95,8 @@ SUBCOMMANDS:
 
 INVENTORY TARGETS:
     1.NN            Generate catalog/inventory/1.NN.toml (with 1.(NN-1).0 -> 1.NN.0 AST diff)
-    1.56..=1.100    Generate all release inventories in the inclusive range
-    --all           Alias for 1.56..=1.100 --editions
+    1.56..=1.101    Generate all release inventories in the inclusive range
+    --all           Alias for 1.56..=1.101 --editions
     beta            Generate inventory for the current origin/beta branch
 
 INVENTORY OPTIONS:
@@ -106,7 +106,7 @@ INVENTORY OPTIONS:
 
 STRESS-UI OPTIONS:
     --rust-repo <PATH>      Path to cached rust-lang/rust repo (default: target/rust-inventory-repo)
-    --ref <GIT_REF>         Tag or commit to check out (default: 1.100.0)
+    --ref <GIT_REF>         Tag or commit to check out (default: 1.101.0)
     --max-ms <MS>           Max wall-clock milliseconds per file <= 2 MiB (default: 200)"
     );
 }
@@ -136,7 +136,7 @@ fn cmd_inventory(raw_args: &[String]) -> Result<(), String> {
             "--all" => {
                 target = Some(InventoryTarget::Range(
                     RustMinorVersion::new(1, 56),
-                    RustMinorVersion::new(1, 100),
+                    RustMinorVersion::new(1, 101),
                 ));
                 gen_editions = true;
             }
@@ -201,7 +201,7 @@ fn run_tag_range_inventory(
     let prev_start = lo
         .prev_minor()
         .ok_or_else(|| format!("cannot compute predecessor tag for {lo}"))?;
-    let top_meta_ver = hi.max(RustMinorVersion::new(1, 100));
+    let top_meta_ver = hi.max(RustMinorVersion::new(1, 101));
 
     let mut needed_tags = Vec::new();
     for minor in prev_start.minor..=hi.minor {

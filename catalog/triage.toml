@@ -1,7 +1,7 @@
-# Family- and section-classified triage ledger covering Rust 1.64..=1.100 and Edition 2024.
+# Family- and section-classified triage ledger covering Rust 1.64..=1.101 and Edition 2024.
 # Generated deterministically from `catalog/inventory/*.toml` and cross-linked to
 # `catalog/entries/*.toml`, `catalog/manifest-rules.toml`, and `catalog/text-rules.toml`.
-covers = ["1.64", "1.100"]
+covers = ["1.64", "1.101"]
 
 [[entry]]
 key = "1.64::const::const_slice_from_raw_parts"
@@ -12929,3 +12929,487 @@ since = "1.100"
 outcome = "out-of-scope"
 reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
 checked-sources = ["catalog/inventory/1.100.toml"]
+
+[[entry]]
+key = "1.101::const::const_binary_heap_len"
+since = "1.101"
+outcome = "no-old-form"
+reason = "const-fn stabilization (C0: enables new const evaluation; no unambiguous legacy workaround)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::const::const_btree_len"
+since = "1.101"
+outcome = "no-old-form"
+reason = "const-fn stabilization (C0: enables new const evaluation; no unambiguous legacy workaround)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::const::const_linked_list_len"
+since = "1.101"
+outcome = "no-old-form"
+reason = "const-fn stabilization (C0: enables new const evaluation; no unambiguous legacy workaround)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::const::const_vec_deque_len"
+since = "1.101"
+outcome = "no-old-form"
+reason = "const-fn stabilization (C0: enables new const evaluation; no unambiguous legacy workaround)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::deprecated::alloc_vec_from_elem"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "already warned natively by rustc #[deprecated]"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lang::optimize_attribute"
+since = "1.101"
+outcome = "needs-types"
+rules = ["optimize-attribute"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::cstr_display"
+since = "1.101"
+outcome = "rule"
+rules = ["cstr-display"]
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::debug_closure_helpers"
+since = "1.101"
+outcome = "rule"
+rules = ["debug-builder-with"]
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::exclusive_wrapper"
+since = "1.101"
+outcome = "rule"
+rules = ["sync-view"]
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::funnel_shifts"
+since = "1.101"
+outcome = "needs-types"
+rules = ["uint-funnel-shift"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::more_from_nonzero"
+since = "1.101"
+outcome = "needs-types"
+rules = ["nonzero-ref-array-conversions"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::num_buffer_default"
+since = "1.101"
+outcome = "no-old-form"
+reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom; cross-referenced in int-format-into)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::pointer_try_cast_aligned"
+since = "1.101"
+outcome = "needs-types"
+rules = ["ptr-try-cast-aligned"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::ptr_cast_slice"
+since = "1.101"
+outcome = "needs-types"
+rules = ["ptr-cast-slice"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::slice_split_once"
+since = "1.101"
+outcome = "rule"
+rules = ["slice-split-once"]
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::string_into_chars"
+since = "1.101"
+outcome = "needs-types"
+rules = ["string-into-chars"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::vec_into_iter_allocator"
+since = "1.101"
+outcome = "no-old-form"
+reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom; cross-referenced in allocator-api)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::vec_try_remove"
+since = "1.101"
+outcome = "rule"
+rules = ["vec-try-remove"]
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::windows_process_exit_code_from"
+since = "1.101"
+outcome = "no-old-form"
+reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::lib::windows_process_extensions_inherit_handles"
+since = "1.101"
+outcome = "no-old-form"
+reason = "net-new standard library API, trait impl, or platform capability (C0: no universal legacy idiom)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::cargo::pr17215"
+since = "1.101"
+outcome = "needs-types"
+rules = ["cargo-default-profile"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::cargo::pr17488"
+since = "1.101"
+outcome = "needs-types"
+rules = ["cargo-trim-paths"]
+reason = "C4 type-wall guideline covered in catalog/entries/ for guidelines list, explain, and Clippy candidate export"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::0acad011"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "already warned natively by rustc #[deprecated]"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::27c32a72"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr159021"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr159580"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr160902"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr160904"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr162140"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr162444"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr162597"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr162652"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr162761"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr162974"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr163161"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr163267"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr163572"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr164028"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr17329"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compatibility_notes::pr17503"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compatibility note / compiler diagnostic advisory outside source rewrite scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compiler::pr149245"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compiler codegen/flag/linker change outside source modernization scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compiler::pr162460"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compiler codegen/flag/linker change outside source modernization scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compiler::pr163436"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compiler codegen/flag/linker change outside source modernization scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::compiler::pr166973"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "compiler codegen/flag/linker change outside source modernization scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr157273"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr159744"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr160186"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr160877"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr161904"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr161998"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::language::pr164414"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "already warned natively by rustc let_underscore_drop_guard lint (cross-referenced in drop-guard)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::libraries::123b7c0d"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::libraries::pr158186"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::libraries::pr159564"
+since = "1.101"
+outcome = "no-old-form"
+reason = "release-note improvement without standalone CST rewrite target (structured APIs triaged under lib/lang/const)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::rustdoc::pr163224"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "rustdoc CLI/HTML rendering change outside source modernization scope"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::1e64de8c"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::34aa6598"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::4bbe2acf"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::66978920"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::963d131b"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::99de662a"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::cb3abdae"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::dc4ac5e4"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::note::stabilized_apis::fa8fb5ce"
+since = "1.101"
+outcome = "out-of-scope"
+reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::relax::core_iter_traits_doubleendediterator_advance_back_by"
+since = "1.101"
+outcome = "no-old-form"
+reason = "bound relaxation / trait generalization (C0: no standalone old idiom to rewrite)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::relax::core_iter_traits_doubleendediterator_nth_back"
+since = "1.101"
+outcome = "no-old-form"
+reason = "bound relaxation / trait generalization (C0: no standalone old idiom to rewrite)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::relax::core_iter_traits_iterator_advance_by"
+since = "1.101"
+outcome = "no-old-form"
+reason = "bound relaxation / trait generalization (C0: no standalone old idiom to rewrite)"
+checked-sources = ["catalog/inventory/1.101.toml"]
+
+[[entry]]
+key = "1.101::relax::core_iter_traits_iterator_nth"
+since = "1.101"
+outcome = "no-old-form"
+reason = "bound relaxation / trait generalization (C0: no standalone old idiom to rewrite)"
+checked-sources = ["catalog/inventory/1.101.toml"]

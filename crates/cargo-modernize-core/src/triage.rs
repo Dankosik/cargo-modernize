@@ -41,7 +41,7 @@ struct RawTriageFile {
     entries: Vec<TriageEntry>,
 }
 
-/// Top-level `catalog/triage.toml` document (`covers = ["1.64", "1.100"]`), enforcing
+/// Top-level `catalog/triage.toml` document (`covers = ["1.64", "1.101"]`), enforcing
 /// `covers[0] <= covers[1]` on construction and deserialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawTriageFile", rename_all = "kebab-case")]

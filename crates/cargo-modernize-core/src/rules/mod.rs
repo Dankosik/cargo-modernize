@@ -50,7 +50,7 @@ pub struct RuleSpec {
     pub(crate) check: fn(&SyntaxNode, &mut RuleCtx<'_>),
 }
 
-/// Complete registry of all executable Rust CST rules (`1.64..=1.100` + editions).
+/// Complete registry of all executable Rust CST rules (`1.64..=1.101` + editions).
 pub fn all_rule_specs() -> &'static [&'static RuleSpec] {
     static SPECS: std::sync::OnceLock<Vec<&'static RuleSpec>> = std::sync::OnceLock::new();
     SPECS

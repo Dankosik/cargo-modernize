@@ -4,6 +4,7 @@
 mod common;
 
 use common::{run_modernize, write_file_all};
+use std::collections::BTreeSet;
 use tempfile::TempDir;
 
 #[test]
@@ -782,4 +783,240 @@ fn subcommands_reject_scan_only_and_unused_top_level_flags() {
             res.stderr
         );
     }
+}
+
+#[test]
+fn rust_1_101_guidelines_explain_and_why_cstr_display() {
+    let tmp = TempDir::new().unwrap();
+
+    let list_101 = run_modernize(
+        tmp.path(),
+        &[
+            "modernize",
+            "guidelines",
+            "list",
+            "--msrv",
+            "1.101",
+            "--since",
+            "1.101",
+            "--edition",
+            "2024",
+            "--format",
+            "compact",
+        ],
+    );
+    assert!(list_101.success(), "stderr: {}", list_101.stderr);
+    let compact_lines: Vec<&str> = list_101.stdout.lines().collect();
+    assert_eq!(
+        compact_lines.first().copied(),
+        Some(
+            "rust-modern-guidelines (13 entries; msrv <= 1.101, edition <= 2024, since >= 1.101):"
+        ),
+        "unexpected compact header:\n{}",
+        list_101.stdout
+    );
+    let actual_ids: BTreeSet<&str> = compact_lines
+        .iter()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let expected_ids: BTreeSet<&str> = BTreeSet::from([
+        "sync-view",
+        "cstr-display",
+        "debug-builder-with",
+        "vec-try-remove",
+        "slice-split-once",
+        "cargo-trim-paths",
+        "optimize-attribute",
+        "string-into-chars",
+        "ptr-try-cast-aligned",
+        "nonzero-ref-array-conversions",
+        "ptr-cast-slice",
+        "uint-funnel-shift",
+        "cargo-default-profile",
+    ]);
+    assert_eq!(
+        actual_ids, expected_ids,
+        "unexpected Rust 1.101 guidelines compact list:\n{}",
+        list_101.stdout
+    );
+
+    let json_101 = run_modernize(
+        tmp.path(),
+        &[
+            "modernize",
+            "guidelines",
+            "list",
+            "--msrv",
+            "1.101",
+            "--since",
+            "1.101",
+            "--edition",
+            "2024",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(json_101.success(), "stderr: {}", json_101.stderr);
+    let rows_101: Vec<serde_json::Value> =
+        serde_json::from_str(&json_101.stdout).expect("valid JSON");
+    assert_eq!(rows_101.len(), 13);
+    assert_eq!(
+        rows_101.iter().filter(|r| r["track"] == "rust-ast").count(),
+        5
+    );
+    assert_eq!(
+        rows_101
+            .iter()
+            .filter(|r| r["track"] == "guideline-only")
+            .count(),
+        8
+    );
+
+    let list_100 = run_modernize(
+        tmp.path(),
+        &[
+            "modernize",
+            "guidelines",
+            "list",
+            "--msrv",
+            "1.100",
+            "--since",
+            "1.101",
+            "--edition",
+            "2024",
+            "--format",
+            "compact",
+        ],
+    );
+    assert!(list_100.success(), "stderr: {}", list_100.stderr);
+    let lines_100: Vec<&str> = list_100.stdout.lines().collect();
+    assert_eq!(
+        lines_100,
+        vec!["rust-modern-guidelines (0 entries; msrv <= 1.100, edition <= 2024, since >= 1.101):"],
+        "MSRV 1.100 must return 0 Rust 1.101 entries:\n{}",
+        list_100.stdout
+    );
+
+    let exp = run_modernize(
+        tmp.path(),
+        &[
+            "modernize",
+            "explain",
+            "sync-view",
+            "cstr-display",
+            "vec-try-remove",
+            "slice-split-once",
+            "debug-builder-with",
+            "cargo-trim-paths",
+            "optimize-attribute",
+        ],
+    );
+    assert!(exp.success(), "stderr: {}", exp.stderr);
+    let out = &exp.stdout;
+    assert_eq!(
+        out.matches("When to keep old form:").count(),
+        7,
+        "expected keep-when section for all 7 explained rules:\n{out}"
+    );
+    for needle in [
+        "Rule: sync-view (track: rust-ast, class: C1, impact: high)",
+        "SyncWrapper::new(fut)",
+        "SyncView::new(fut)",
+        "preserving SemVer compatibility where `sync_wrapper::SyncWrapper<T>` appears",
+        "https://doc.rust-lang.org/1.101.0/core/sync/struct.SyncView.html",
+        "Rule: cstr-display (track: rust-ast, class: C3, impact: medium)",
+        "name.to_string_lossy()",
+        "name.display()",
+        "`c_str::Display`'s `Debug` delegates to `CStr::Debug`",
+        "https://doc.rust-lang.org/1.101.0/core/ffi/struct.CStr.html#method.display",
+        "Rule: vec-try-remove (track: rust-ast, class: C3, impact: medium)",
+        "if idx < items.len()",
+        "items.try_remove(idx)",
+        "`String::remove(idx) -> char` lacks `try_remove`",
+        "https://doc.rust-lang.org/1.101.0/alloc/vec/struct.Vec.html#method.try_remove",
+        "Rule: slice-split-once (track: rust-ast, class: C3, impact: medium)",
+        "bytes.iter().position(|&b| b == b':').map(|i| (&bytes[..i], &bytes[i + 1..]))",
+        "bytes.split_once(|&b| b == b':')",
+        "mutable subslices (`&mut s[..i]`) are needed",
+        "https://doc.rust-lang.org/1.101.0/std/primitive.slice.html#method.split_once",
+        "Rule: debug-builder-with (track: rust-ast, class: C3, impact: medium)",
+        "&fmt::from_fn(|f| write!(f, \"{:#x}\", self.0))",
+        ".field_with(\"val\", |f| write!(f, \"{:#x}\", self.0))",
+        "calling 2-argument `DebugMap::entry(&k, &v)`",
+        "https://doc.rust-lang.org/1.101.0/core/fmt/struct.DebugStruct.html#method.field_with",
+        "Rule: cargo-trim-paths (track: guideline-only, class: C4, impact: high)",
+        "trim-paths = \"object\"",
+        "relying on exact custom `--remap-path-prefix` string formats",
+        "https://github.com/rust-lang/cargo/pull/17488",
+        "Rule: optimize-attribute (track: guideline-only, class: C4, impact: medium)",
+        "#[optimize(size)]",
+        "compiling under `-C opt-level=0` (where the attribute is a no-op)",
+        "https://github.com/rust-lang/rust/issues/54882",
+    ] {
+        assert!(
+            out.contains(needle),
+            "expected `{needle}` in batched Rust 1.101 explain output:\n{out}"
+        );
+    }
+
+    let ws = tmp.path().join("cstr_why_ws");
+    write_file_all(
+        &ws.join("Cargo.toml"),
+        r#"[package]
+name = "cstr-why"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+"#,
+    );
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"use std::ffi::CStr;
+
+pub fn fmt_cstr(c: &CStr) -> String {
+    format!("{}", c.to_string_lossy())
+}
+"#,
+    );
+
+    let why_os = run_modernize(&ws, &["why", "os-str-display", "src/lib.rs:4"]);
+    assert!(why_os.success(), "stderr: {}", why_os.stderr);
+    assert!(
+        why_os
+            .stdout
+            .contains("rejected by Rust rule `os-str-display`")
+            && why_os.stdout.contains(
+                "`CStr` / `CString` `.display()` requires Rust 1.101 (handled by `cstr-display`)"
+            ),
+        "expected updated Rust 1.101 cstr-display redirect from `why os-str-display`:\n{}",
+        why_os.stdout
+    );
+
+    let why_cstr = run_modernize(&ws, &["why", "cstr-display", "src/lib.rs:4"]);
+    assert!(why_cstr.success(), "stderr: {}", why_cstr.stderr);
+    assert!(
+        why_cstr.stdout.contains("MATCHED on line 4"),
+        "expected `why cstr-display` to match at MSRV 1.101:\n{}",
+        why_cstr.stdout
+    );
+
+    let why_cstr_100 = run_modernize(
+        &ws,
+        &[
+            "why",
+            "--assume-rust-version",
+            "1.100",
+            "cstr-display",
+            "src/lib.rs:4",
+        ],
+    );
+    assert!(why_cstr_100.success(), "stderr: {}", why_cstr_100.stderr);
+    assert!(
+        why_cstr_100.stdout.contains("rejected by version gate")
+            && why_cstr_100.stdout.contains("1.101")
+            && why_cstr_100.stdout.contains("1.100"),
+        "expected version gate rejection for `cstr-display` at MSRV 1.100:\n{}",
+        why_cstr_100.stdout
+    );
 }
