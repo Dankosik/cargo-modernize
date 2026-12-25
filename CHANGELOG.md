@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-25
+
+### Added
+
+- **Rust `1.101` release inventory, triage, and modernization catalog (`#7`)**:
+  - Extracted the Rust `1.101.0` stabilization inventory (`catalog/inventory/1.101.toml`, bringing total triaged upstream stabilizations to `1,905` across Rust `1.64–1.101`), updated `catalog/triage.toml` and `catalog/reexports.toml`, and synced plugin/marketplace metadata to `158` curated entries (`83` Rust AST rules, `6` manifest rules, `2` text rules, `67` `C4` guidelines).
+  - Added 5 new Rust `1.101` CST rules with paired compilable fixtures:
+    - `sync-view` (`C1`, `mem_sync_ffi.rs`) — `SyncView` for `Mutex`/`RwLock`/`OnceLock`/`LazyLock` (`::new`, `::from`, `::default` and qualified/aliased paths via green-gated `KindGate::PathExpr`).
+    - `cstr-display` (`C3`, `str_bytes.rs`) — `CStr::display()` in formatting macros instead of `.to_string_lossy()`, plus `os-str-display` disambiguation for all `CStr`/`CString` receiver shapes at MSRV `1.87–1.100`.
+    - `debug-builder-with` (`C3`, `str_bytes.rs`) — `DebugStruct::field_with` / `DebugList::entry_with` / `DebugSet::entry_with` / `DebugMap::{key,value}_with` replacing `&fmt::from_fn(...)`, with cross-item local-value shadowing checks and drop-order behavior notes.
+    - `vec-try-remove` (`C3`, `collections.rs`) — `Vec::try_remove(idx)` replacing `if idx < v.len() { Some(v.remove(idx)) } else { None }` (with symmetric multiline receiver reindentation and float-sign guards).
+    - `slice-split-once` (`C3`, `collections.rs`) — `slice::split_once` / `split_once_mut` / `rsplit_once` / `rsplit_once_mut` replacing `position`/`rposition` + `split_at`/`split_at_mut`, guarding against predicates mutating/capturing `Copy` receivers and parenthesized patterns.
+  - Added 8 new Rust `1.101` `C4` guidelines (`catalog/entries/1.101.toml`): `cargo-trim-paths`, `optimize-attribute`, `string-into-chars`, `ptr-try-cast-aligned`, `nonzero-ref-array-conversions`, `ptr-cast-slice`, `uint-funnel-shift`, and `cargo-default-profile`.
+
+### Fixed
+
+- **Engine, lexical scope, parent-slot legality, and borrow-liveness hardening**:
+  - Unified `UseTree` binding extraction (`scope::visit_use_tree`), lexical ancestor walking (`scope::lexical::walk_lexical_ancestors` separating `WalkMode::ValueCapture` vs `WalkMode::NameShadowing`), and condition conjunct traversal (`for_each_cond_conjunct`).
+  - Centralized parent-slot legality checks (`else if` and comma-less non-final `MATCH_ARM`) in `engine/eval.rs::evaluate_emission` before macro-splice validation, and removed redundant per-rule `in_const` / control-flow checks.
+  - Hardened cross-host move liveness and scoped borrow-alias / RAII-guard tracking (`preds/liveness.rs`, `rules/str_bytes.rs`, `rules/io_fs_path.rs`): unified `is_safe_to_move_across_hosts` with accurate `intermediate_host_offsets`, typed `RaiiBorrowGuard` (`Named` / `Unaddressed`) with reference-extended temporary and place-projection/cast peeling, post-order `ScopedAliasEnv` traversal across nested blocks/branches/loops/match arms/closures/`async` blocks (keeping `const {}` as the capture barrier), fail-closed `self_receiver_is_owned_self`, and Unicode `$` format-count parsing.
+- **Catalog, `xtask`, and release-workflow verification**:
+  - Replaced nightly `pointer::is_aligned_to` (`E0658`) in `ptr-try-cast-aligned` examples with stable `cast::<T>()` + `is_aligned()`, corrected `loongarch64` `lsx_*`/`lasx_*` triage notes, and aligned `cargo-default-profile`, `slice-split-once`, `cstr-display`, `sync-view`, and `debug-builder-with` catalog guidance.
+  - Hardened `xtask check-catalog` toolchain selection to verify `rustc --version >= min_ver`, derived `stress-ui` default `--ref` from the catalog's max release inventory, and extended `.github/workflows/release.yml` `verify-tag` to assert `plugin.json` and `.claude-plugin/plugin.json` versions match `Cargo.toml`.
+
 ## [0.3.7] - 2026-12-14
 
 ### Performance
