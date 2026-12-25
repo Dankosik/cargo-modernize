@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-25
+
+### Fixed
+
+- **Rust `1.101` catalog & rule accuracy (`catalog/entries/1.101.toml`, `rules/`)**:
+  - Updated `cargo-trim-paths` guidance to document only the stabilized Cargo `1.101` scopes (`"none"`, `"object"`, `"all"`) and refined `optimize-attribute` guidance to reflect `#[unsafe(naked)]` incompatibility for all `#[optimize(...)]` forms plus `#[optimize(none)]` MIR/`#[inline]` behavior.
+  - Hardened `cstr-display` / `os-str-display` receiver analysis (`rules/str_bytes.rs`): added deref (`*c`), `Option`/`Result` unwrapping (`if let`, `let ... else`, `.unwrap()`, `.expect()`, `.as_deref()`, `.unwrap_or(...)`), and `for` loop element recognition, plus order-independent value-namespace `use`/`fn` shadowing checks for file-level `const`/`static` `CStr` items (ignoring module-only `use ...::{self}`).
+  - Hardened `from-utf8-lossy-owned` `self` receiver checks (`rules/str_bytes.rs`, `scope/lexical.rs`, `rules/ctx.rs`): rejects trait default methods, inherent non-`Vec<u8>` impls, borrowed/parenthesized `impl` targets, and shadowed `Vec` paths via cross-host `ScopeTrail` resolution (`resolves_to_in_trail`).
+  - Hardened `vec-try-remove`, `slice-split-once`, `sync-view`, and `debug-builder-with` (`rules/{collections,shared,mem_sync_ffi,str_bytes}.rs`, `syntax_adapter/`): switched `vec-try-remove` to a positive place/integer-index allowlist, hardened `pred_captures_receiver_ident` and `is_option_variant_path`/`is_result_variant_path` against shadowed `core`/`std` paths and uppercase/qualified receivers, unified `SYNC_WRAPPER_CTOR_NAMES` across green prefiltering and dispatch, and ordered `debug-builder-with` path resolution before local-shadowing `why` rejection.
+- **Lexical scope, parent-slot legality, borrow-liveness, and `xtask` hardening**:
+  - Fixed `scope/mod.rs` + `scope/lexical.rs` so module-only `use ...::{self}` imports do not act as value-namespace barriers, and unified `use_tree_binds_*` helpers across lexical shadowing and import tracking.
+  - Fixed `engine/eval.rs` + `sugg.rs` parent-slot validation to locate the outermost replaced expression node (catching `box-into-non-null`'s enclosing `unsafe {}` block in comma-less match arms), exclude `async {}`/`gen {}` from comma-optional blocks, and share `is_else_if_branch`/`is_commaless_non_final_match_arm` with diagnostic-only rule emissions.
+  - Hardened `preds/liveness.rs` move safety across preceding `match` arm guards, `loop`/`..` RAII guards, side-effect stores (`=`, compound assignments `+=`, deref/field/index projections, non-place receivers, `&mut`/plain/composite call arguments, local closures), fail-closed scoped outer-state tracking, qualified std macro scanning (`format_args!`, `matches!` guards, named format args), and a unified fail-closed non-borrowing method allowlist.
+  - Removed the hardcoded `1.101` fallback in `xtask/src/git_repo.rs` (threading `inventory.max_rust_version` from `stress_ui.rs`) and avoided `rustc`/`TempDir` setup under `cargo xtask check-catalog --no-compile`.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
@@ -12,11 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rust `1.101` release inventory, triage, and modernization catalog (`#7`)**:
   - Extracted the Rust `1.101.0` stabilization inventory (`catalog/inventory/1.101.toml`, bringing total triaged upstream stabilizations to `1,905` across Rust `1.64–1.101`), updated `catalog/triage.toml` and `catalog/reexports.toml`, and synced plugin/marketplace metadata to `158` curated entries (`83` Rust AST rules, `6` manifest rules, `2` text rules, `67` `C4` guidelines).
   - Added 5 new Rust `1.101` CST rules with paired compilable fixtures:
-    - `sync-view` (`C1`, `mem_sync_ffi.rs`) — `SyncView` for `Mutex`/`RwLock`/`OnceLock`/`LazyLock` (`::new`, `::from`, `::default` and qualified/aliased paths via green-gated `KindGate::PathExpr`).
-    - `cstr-display` (`C3`, `str_bytes.rs`) — `CStr::display()` in formatting macros instead of `.to_string_lossy()`, plus `os-str-display` disambiguation for all `CStr`/`CString` receiver shapes at MSRV `1.87–1.100`.
+    - `sync-view` (`C1`, `mem_sync_ffi.rs`) — replaces `sync_wrapper::SyncWrapper<T>` (`::new`, `::from_mut`, `::from_pin_mut`, `::from`, `::default`, and type paths via green-gated `KindGate::PathExpr` / `KindGate::PathType`) with `core::sync::SyncView<T>` (and advises on `&mut`-only `Mutex<T>` in `explain`).
+    - `cstr-display` (`C3`, `str_bytes.rs`) — `CStr::display()` in formatting macros instead of `.to_string_lossy()`, plus `os-str-display` disambiguation for `CStr`/`CString` receiver shapes at MSRV `1.87–1.100`.
     - `debug-builder-with` (`C3`, `str_bytes.rs`) — `DebugStruct::field_with` / `DebugList::entry_with` / `DebugSet::entry_with` / `DebugMap::{key,value}_with` replacing `&fmt::from_fn(...)`, with cross-item local-value shadowing checks and drop-order behavior notes.
-    - `vec-try-remove` (`C3`, `collections.rs`) — `Vec::try_remove(idx)` replacing `if idx < v.len() { Some(v.remove(idx)) } else { None }` (with symmetric multiline receiver reindentation and float-sign guards).
-    - `slice-split-once` (`C3`, `collections.rs`) — `slice::split_once` / `split_once_mut` / `rsplit_once` / `rsplit_once_mut` replacing `position`/`rposition` + `split_at`/`split_at_mut`, guarding against predicates mutating/capturing `Copy` receivers and parenthesized patterns.
+    - `vec-try-remove` (`C3`, `collections.rs`) — `Vec::try_remove(idx)` replacing `if idx < v.len() { Some(v.remove(idx)) } else { None }` (with symmetric multiline receiver reindentation and index/receiver purity guards).
+    - `slice-split-once` (`C3`, `collections.rs`) — `slice::split_once` / `slice::rsplit_once` replacing `iter().position()` / `rposition()` + manual slicing `(&s[..i], &s[i + 1..])`, guarding against predicates mutating/capturing receivers and parenthesized patterns.
   - Added 8 new Rust `1.101` `C4` guidelines (`catalog/entries/1.101.toml`): `cargo-trim-paths`, `optimize-attribute`, `string-into-chars`, `ptr-try-cast-aligned`, `nonzero-ref-array-conversions`, `ptr-cast-slice`, `uint-funnel-shift`, and `cargo-default-profile`.
 
 ### Fixed
