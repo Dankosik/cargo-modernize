@@ -23,6 +23,7 @@ pub(crate) enum CoordMapper<'a> {
         body_offset: usize,
         host_main_node: &'a SyntaxNode,
         intermediate_hosts: &'a [SyntaxNode],
+        intermediate_host_offsets: &'a [usize],
         source_kind: &'a FragmentSourceKind,
         inherited_in_const: Option<bool>,
     },
@@ -32,6 +33,7 @@ pub(crate) enum CoordMapper<'a> {
         extra_tree_offset: usize,
         frag_host_in_doc: Option<&'a SyntaxNode>,
         intermediate_hosts: &'a [SyntaxNode],
+        intermediate_host_offsets: &'a [usize],
         inherited_in_const: Option<bool>,
     },
 }
@@ -212,6 +214,30 @@ impl CoordMapper<'_> {
             | Self::Doc {
                 intermediate_hosts, ..
             } => intermediate_hosts,
+        }
+    }
+
+    pub(crate) fn intermediate_host_offsets(&self) -> &[usize] {
+        match self {
+            Self::Main { .. } => &[],
+            Self::Fragment {
+                intermediate_host_offsets,
+                ..
+            }
+            | Self::Doc {
+                intermediate_host_offsets,
+                ..
+            } => intermediate_host_offsets,
+        }
+    }
+
+    pub(crate) fn site_scope_offset(&self) -> usize {
+        match self {
+            Self::Main { .. } => 0,
+            Self::Fragment { body_offset, .. } => *body_offset,
+            Self::Doc {
+                extra_tree_offset, ..
+            } => *extra_tree_offset,
         }
     }
 
@@ -685,6 +711,7 @@ fn test_host() {
             body_offset: 0,
             host_main_node: test_host,
             intermediate_hosts: &[],
+            intermediate_host_offsets: &[],
             source_kind: &source_kind,
             inherited_in_const: None,
         };
@@ -701,6 +728,7 @@ fn test_host() {
             body_offset: 0,
             host_main_node: plain_host,
             intermediate_hosts: &[],
+            intermediate_host_offsets: &[],
             source_kind: &source_kind,
             inherited_in_const: None,
         };
@@ -725,6 +753,7 @@ fn test_host() {
             body_offset: 0,
             host_main_node: plain_host,
             intermediate_hosts: &inter_hosts,
+            intermediate_host_offsets: &[0],
             source_kind: &source_kind,
             inherited_in_const: None,
         };
@@ -752,6 +781,7 @@ fn test_host() {
             extra_tree_offset: 0,
             frag_host_in_doc: None,
             intermediate_hosts: &[],
+            intermediate_host_offsets: &[],
             inherited_in_const: None,
         };
         check_mapper(
@@ -778,6 +808,7 @@ fn test_host() {
             extra_tree_offset: 0,
             frag_host_in_doc: None,
             intermediate_hosts: &[],
+            intermediate_host_offsets: &[],
             inherited_in_const: None,
         };
         check_mapper(

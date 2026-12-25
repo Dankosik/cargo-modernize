@@ -4,12 +4,12 @@
     "name": "Daniil Koryto",
     "url": "https://github.com/Dankosik"
   },
-  "description": "Version-accurate Rust 1.64–1.100 modernization guidelines and diff verification skill powered by cargo-modernize.",
+  "description": "Version-accurate Rust 1.64–1.101 modernization guidelines and diff verification skill powered by cargo-modernize.",
   "plugins": [
     {
       "name": "cargo-modernize",
       "source": "./",
-      "description": "Progressive-disclosure Rust 1.64–1.100 & Edition 2024 modernization skill powered by cargo-modernize (145 rules & C4 guidelines, MSRV/#![no_std]/const-aware)."
+      "description": "Progressive-disclosure Rust 1.64–1.101 & Edition 2024 modernization skill powered by cargo-modernize (158 rules & C4 guidelines, MSRV/#![no_std]/const-aware)."
     }
   ]
 }

@@ -16,7 +16,7 @@ const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn cmd_stress_ui(raw_args: &[String], workspace_root: &Path) -> Result<(), String> {
     let mut rust_repo: Option<PathBuf> = None;
-    let mut git_ref = String::from("1.101.0");
+    let mut git_ref: Option<String> = None;
     let mut max_ms: f64 = 200.0;
 
     let mut args = ArgCursor::new(raw_args);
@@ -32,7 +32,7 @@ USAGE:
 
 OPTIONS:
     --rust-repo <PATH>   Path to cached rust-lang/rust repo (default: target/rust-inventory-repo)
-    --ref <GIT_REF>      Tag or commit to check out (default: 1.101.0)
+    --ref <GIT_REF>      Tag or commit to check out (default: latest catalog inventory release tag)
     --max-ms <MS>        Maximum allowed wall-clock milliseconds per file <= 2 MiB (default: 200)"
                 );
                 return Ok(());
@@ -41,7 +41,7 @@ OPTIONS:
                 rust_repo = Some(args.next_path("--rust-repo")?);
             }
             "--ref" => {
-                git_ref = args.next_value("--ref", "a <GIT_REF>")?.to_string();
+                git_ref = Some(args.next_value("--ref", "a <GIT_REF>")?.to_string());
             }
             "--max-ms" => {
                 let m = args.next_value("--max-ms", "a number")?;
@@ -57,6 +57,11 @@ OPTIONS:
         }
     }
 
+    let inventory = InventoryIndex::from_dir(&workspace_root.join("catalog/inventory"))
+        .map_err(|e| e.to_string())?;
+    let msrv = inventory.max_rust_version;
+    let git_ref = git_ref.unwrap_or_else(|| msrv.full_tag());
+
     let repo_dir = rust_repo.unwrap_or_else(|| workspace_root.join("target/rust-inventory-repo"));
     eprintln!(
         "Preparing sparse UI & crash suites in {} at `{git_ref}` ...",
@@ -65,9 +70,6 @@ OPTIONS:
     let sha = git_repo::ensure_sparse_ui_suite(&repo_dir, &git_ref)?;
     eprintln!("Checked out rust-lang/rust@{sha}");
 
-    let inventory = InventoryIndex::from_dir(&workspace_root.join("catalog/inventory"))
-        .map_err(|e| e.to_string())?;
-    let msrv = inventory.max_rust_version;
     let rules = Arc::new(build_stress_ruleset()?);
     eprintln!("Compiled {} executable Rust CST rules", rules.len());
 

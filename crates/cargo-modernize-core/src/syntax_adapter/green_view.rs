@@ -1109,6 +1109,32 @@ impl<'g> GreenNodeView<'g> {
         }
     }
 
+    /// `PATH_EXPR` prefilter bitmask:
+    /// - bit 0 (`1`): `sync-view` qualified constructor fn-item path (`...::new|from_mut|from_pin_mut|into_inner|from|default`)
+    #[inline]
+    pub(crate) fn path_expr_green_mask(&self) -> u8 {
+        let path_raw = rowan::SyntaxKind(SyntaxKind::PATH.into());
+        let Some(path) = self.0.children().find_map(|ch| match ch {
+            rowan::NodeOrToken::Node(n) if n.kind() == path_raw => Some(n),
+            _ => None,
+        }) else {
+            return 0;
+        };
+        let has_qualifier = path.children().any(|ch| match ch {
+            rowan::NodeOrToken::Node(n) => n.kind() == path_raw,
+            rowan::NodeOrToken::Token(_) => false,
+        });
+        if !has_qualifier {
+            return 0;
+        }
+        match green_path_leaf_ident(path) {
+            Some("new" | "from_mut" | "from_pin_mut" | "into_inner" | "from" | "default") => {
+                green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR
+            }
+            _ => 0,
+        }
+    }
+
     /// `MATCH_EXPR` prefilter bitmask:
     /// - bit 0 (`1`): `result-flatten` (`Ok(v) => v`, `Err(e) => Err(e)`)
     /// - bit 1 (`2`): `option-as-slice` (`Some(x) => call(..)`, `None => ..`)

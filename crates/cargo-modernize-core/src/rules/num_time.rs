@@ -2,7 +2,7 @@
 
 use super::{
     Arg0Shape, DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, RecvShape,
-    RuleCtx, RuleSpec, is_else_if_branch,
+    RuleCtx, RuleSpec,
 };
 use crate::inventory::RustMinorVersion;
 use crate::preds::{ConstIntTy, ConstIntVal, Tri, eval_const_int_typed, same_pure_expr};
@@ -1207,13 +1207,6 @@ fn check_int_lowest_highest_one_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
-    if is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
     let (Some(cond), Some(then_blk), Some(ast::ElseBranch::Block(else_blk))) = (
         if_expr.condition(),
         if_expr.then_branch(),

@@ -49,6 +49,7 @@ fn filter_ident_table_fits_in_bitset_and_method_call_dispatch_covers_specs() {
         }
         for &gated_kind in &[
             SyntaxKind::PATH,
+            SyntaxKind::PATH_EXPR,
             SyntaxKind::PATH_TYPE,
             SyntaxKind::ATTR,
             SyntaxKind::BIN_EXPR,

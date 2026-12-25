@@ -3,16 +3,15 @@
 use super::{
     Arg0Shape, DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch,
     MethodDispatch, MethodShape, RecvShape, RuleCtx, RuleSpec, expr_needs_trailing_semi,
-    is_else_if_branch, is_option_variant_path, is_result_variant_path, pat_introduces_ident,
-    with_optional_semi,
+    is_option_variant_path, is_result_variant_path, with_optional_semi,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
-    Tri, expr_is_tail_of_callable, extract_binding_ident_str, is_place_expr, is_safe_to_move_after,
-    same_pure_expr,
+    Tri, expr_is_tail_of_callable, extract_binding_ident_str, extract_move_ident_str,
+    is_place_expr, same_pure_expr,
 };
 use crate::rule::VerifiedBy;
-use crate::scope::extract_path_segments;
+use crate::scope::{LexicalBinding, ScopeTrail, extract_path_segments, with_path_segments};
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasArgList, HasGenericArgs, HasLoopBody, HasName};
 use crate::syntax_adapter::{
@@ -151,9 +150,6 @@ fn emit_trim_affix(
 }
 
 fn check_trim_affix_if_let(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if is_else_if_branch(n) {
-        return;
-    }
     let Some(ie) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -1136,12 +1132,12 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         return;
     };
-    if let Some(reason) = non_vec_u8_expr_reason(&owned, n) {
+    if let Some(reason) = non_vec_u8_expr_reason(&owned, n, ctx) {
         ctx.reject(n, reason);
         return;
     }
-    if let Some(ident) = extract_binding_ident_str(&owned)
-        && !is_safe_to_move_after(&ident, n)
+    if let Some(ident) = extract_move_ident_str(&owned)
+        && !ctx.is_safe_to_move_after(&ident, n)
     {
         ctx.reject(
             n,
@@ -1150,7 +1146,7 @@ fn check_from_utf8_lossy_owned(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
     if let Some(root_ident) = extract_field_root_ident(&owned)
-        && !is_safe_to_move_after(&root_ident, n)
+        && !ctx.is_safe_to_move_after(&root_ident, n)
     {
         ctx.reject(
             n,
@@ -1194,202 +1190,6 @@ impl MoveTarget {
     }
 }
 
-enum LexicalBinding {
-    LetStmt(ast::LetStmt),
-    ForPat(ast::ForExpr),
-    IfLet(ast::LetExpr),
-    WhileLet(ast::LetExpr),
-    MatchGuardLet(ast::LetExpr),
-    MatchArm(ast::MatchArm),
-    ClosureParam(ast::Param),
-    FnParam(ast::Param),
-    ItemBarrier,
-}
-
-fn find_last_let_binding(
-    stmt_list: &SyntaxNode,
-    ident: &str,
-    site_start: usize,
-) -> Option<ast::LetStmt> {
-    let mut found = None;
-    for stmt in stmt_list.children() {
-        if usize::from(stmt.text_range().end()) > site_start {
-            break;
-        }
-        if let Some(ls) = ast::LetStmt::cast(stmt)
-            && ls
-                .pat()
-                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-        {
-            found = Some(ls);
-        }
-    }
-    found
-}
-
-fn find_param_binding(param_list: &ast::ParamList, ident: &str) -> Option<ast::Param> {
-    param_list.params().find(|param| {
-        param
-            .pat()
-            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-    })
-}
-
-fn conjunct_let_expr(conj: &SyntaxNode) -> Option<ast::LetExpr> {
-    let mut cur = conj.clone();
-    loop {
-        if let Some(le) = ast::LetExpr::cast(cur.clone()) {
-            return Some(le);
-        }
-        if matches!(cur.kind(), SyntaxKind::BIN_EXPR | SyntaxKind::RANGE_EXPR) {
-            cur = cur.children().find(|c| ast::Expr::can_cast(c.kind()))?;
-        } else {
-            return None;
-        }
-    }
-}
-
-fn find_let_cond_binding(
-    body: Option<SyntaxNode>,
-    cond: Option<ast::Expr>,
-    site_range: TextRange,
-    ident: &str,
-) -> Option<ast::LetExpr> {
-    let in_body = body.is_some_and(|b| b.text_range().contains_range(site_range));
-    let cond = cond?;
-    let in_cond = cond.syntax().text_range().contains_range(site_range);
-    if !in_body && !in_cond {
-        return None;
-    }
-    let mut found = None;
-    for conj in ast_utils::flatten_bin_op(cond.syntax(), SyntaxKind::AMP2) {
-        if !in_body && conj.text_range().end() > site_range.start() {
-            break;
-        }
-        if let Some(le) = conjunct_let_expr(&conj)
-            && le
-                .pat()
-                .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-        {
-            found = Some(le);
-        }
-    }
-    found
-}
-
-fn find_innermost_lexical_binding(ident: &str, site: &SyntaxNode) -> Option<LexicalBinding> {
-    let site_range = site.text_range();
-    let site_start = usize::from(site_range.start());
-    for anc in site.ancestors() {
-        match anc.kind() {
-            SyntaxKind::STMT_LIST => {
-                if let Some(ls) = find_last_let_binding(&anc, ident, site_start) {
-                    return Some(LexicalBinding::LetStmt(ls));
-                }
-            }
-            SyntaxKind::FOR_EXPR => {
-                if let Some(fe) = ast::ForExpr::cast(anc)
-                    && fe
-                        .loop_body()
-                        .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                    && fe
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                {
-                    return Some(LexicalBinding::ForPat(fe));
-                }
-            }
-            SyntaxKind::IF_EXPR => {
-                if let Some(ie) = ast::IfExpr::cast(anc)
-                    && let Some(le) = find_let_cond_binding(
-                        ie.then_branch().map(|b| b.syntax().clone()),
-                        ie.condition(),
-                        site_range,
-                        ident,
-                    )
-                {
-                    return Some(LexicalBinding::IfLet(le));
-                }
-            }
-            SyntaxKind::WHILE_EXPR => {
-                if let Some(we) = ast::WhileExpr::cast(anc)
-                    && let Some(le) = find_let_cond_binding(
-                        we.loop_body().map(|b| b.syntax().clone()),
-                        we.condition(),
-                        site_range,
-                        ident,
-                    )
-                {
-                    return Some(LexicalBinding::WhileLet(le));
-                }
-            }
-            SyntaxKind::MATCH_ARM => {
-                if let Some(ma) = ast::MatchArm::cast(anc) {
-                    let arm_expr = ma.expr();
-                    let arm_guard = ma.guard();
-                    if let Some(le) = find_let_cond_binding(
-                        arm_expr.as_ref().map(|e| e.syntax().clone()),
-                        arm_guard.as_ref().and_then(ast::MatchGuard::condition),
-                        site_range,
-                        ident,
-                    ) {
-                        return Some(LexicalBinding::MatchGuardLet(le));
-                    }
-                    let in_arm_scope = arm_expr
-                        .is_some_and(|e| e.syntax().text_range().contains_range(site_range))
-                        || arm_guard
-                            .is_some_and(|g| g.syntax().text_range().contains_range(site_range));
-                    if in_arm_scope
-                        && ma
-                            .pat()
-                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    {
-                        return Some(LexicalBinding::MatchArm(ma));
-                    }
-                }
-            }
-            SyntaxKind::CLOSURE_EXPR => {
-                if let Some(cl) = ast::ClosureExpr::cast(anc)
-                    && cl
-                        .body()
-                        .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                    && let Some(param) = cl
-                        .param_list()
-                        .and_then(|pl| find_param_binding(&pl, ident))
-                {
-                    return Some(LexicalBinding::ClosureParam(param));
-                }
-            }
-            SyntaxKind::FN => {
-                if let Some(fn_node) = ast::Fn::cast(anc)
-                    && fn_node
-                        .body()
-                        .is_some_and(|b| b.syntax().text_range().contains_range(site_range))
-                    && let Some(param) = fn_node
-                        .param_list()
-                        .and_then(|pl| find_param_binding(&pl, ident))
-                {
-                    return Some(LexicalBinding::FnParam(param));
-                }
-                return Some(LexicalBinding::ItemBarrier);
-            }
-            SyntaxKind::BLOCK_EXPR => {
-                if anc
-                    .children_with_tokens()
-                    .any(|e| e.kind() == SyntaxKind::CONST_KW)
-                {
-                    return Some(LexicalBinding::ItemBarrier);
-                }
-            }
-            kind if ast::Item::can_cast(kind) && kind != SyntaxKind::MACRO_CALL => {
-                return Some(LexicalBinding::ItemBarrier);
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
     match ty {
         ast::Type::RefType(_) | ast::Type::PtrType(_) => true,
@@ -1397,7 +1197,7 @@ fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
             .path()
             .and_then(|p| extract_path_segments(p.syntax()))
             .and_then(|(_, segs)| segs.last().cloned())
-            .is_some_and(|leaf| matches!(leaf.as_str(), "Arc" | "Rc" | "Cow")),
+            .is_some_and(|leaf| matches!(leaf.as_str(), "Arc" | "Rc" | "Cow" | "Pin")),
         _ => false,
     }
 }
@@ -1426,10 +1226,11 @@ fn check_pattern_source_reason(
     source: Option<(SyntaxNode, SyntaxNode)>,
     kind_label: &str,
     query: BindingQuery<'_>,
+    trail: ScopeTrail<'_>,
 ) -> Option<String> {
     let pat_has_ref = pat_binds_ident_by_ref(pat, query.ident);
     let source_borrowed = source.is_some_and(|(expr, src_site)| {
-        expr_yields_borrowed_item_at(&expr, &src_site, query.depth)
+        expr_yields_borrowed_item_at(&expr, &src_site, query.depth, trail)
     });
     (pat_has_ref || source_borrowed).then(|| {
         format!(
@@ -1466,13 +1267,15 @@ fn borrowed_binding_reason(
     site: &SyntaxNode,
     target: MoveTarget,
     depth: u8,
+    trail: ScopeTrail<'_>,
 ) -> Option<String> {
     let query = BindingQuery {
         ident,
         target,
         depth,
     };
-    match find_innermost_lexical_binding(ident, site)? {
+    let (binding, next_trail) = trail.find_binding(ident, site)?;
+    match binding {
         LexicalBinding::LetStmt(ls) => {
             let noun = target.noun();
             if ls
@@ -1490,7 +1293,7 @@ fn borrowed_binding_reason(
             let bad_init = ls.initializer().is_some_and(|init| {
                 let init_syn = init.syntax();
                 (target.requires_vec_u8() && expr_produces_non_vec_u8(init_syn))
-                    || expr_yields_borrowed_item_at(init_syn, ls.syntax(), depth)
+                    || expr_yields_borrowed_item_at(init_syn, ls.syntax(), depth, next_trail)
             });
             (bad_ty || bad_init).then(|| {
                 format!(
@@ -1503,17 +1306,23 @@ fn borrowed_binding_reason(
             let source = fe
                 .iterable()
                 .map(|it| (it.syntax().clone(), fe.syntax().clone()));
-            check_pattern_source_reason(pat.syntax(), source, "loop item", query)
+            check_pattern_source_reason(pat.syntax(), source, "loop item", query, next_trail)
         }
         LexicalBinding::IfLet(le) => {
             let pat = le.pat()?;
             let source = le.expr().map(|e| (e.syntax().clone(), le.syntax().clone()));
-            check_pattern_source_reason(pat.syntax(), source, "`if let` binding", query)
+            check_pattern_source_reason(pat.syntax(), source, "`if let` binding", query, next_trail)
         }
         LexicalBinding::WhileLet(le) => {
             let pat = le.pat()?;
             let source = le.expr().map(|e| (e.syntax().clone(), le.syntax().clone()));
-            check_pattern_source_reason(pat.syntax(), source, "`while let` binding", query)
+            check_pattern_source_reason(
+                pat.syntax(),
+                source,
+                "`while let` binding",
+                query,
+                next_trail,
+            )
         }
         LexicalBinding::MatchGuardLet(le) => {
             let pat = le.pat()?;
@@ -1523,6 +1332,7 @@ fn borrowed_binding_reason(
                 source,
                 "`match` guard `if let` binding",
                 query,
+                next_trail,
             )
         }
         LexicalBinding::MatchArm(ma) => {
@@ -1532,7 +1342,7 @@ fn borrowed_binding_reason(
                 .ancestors()
                 .find_map(ast::MatchExpr::cast)
                 .and_then(|me| me.expr().map(|e| (e.syntax().clone(), me.syntax().clone())));
-            check_pattern_source_reason(pat.syntax(), source, "match binding", query)
+            check_pattern_source_reason(pat.syntax(), source, "match binding", query, next_trail)
         }
         LexicalBinding::ClosureParam(param) => {
             check_param_reason(&param, "closure parameter", query)
@@ -1552,7 +1362,53 @@ fn peel_field_base(owned: &SyntaxNode) -> Option<SyntaxNode> {
     Some(cur)
 }
 
-fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+fn type_is_bare_self(mut ty: ast::Type) -> bool {
+    let mut depth = 0usize;
+    while let ast::Type::ParenType(pt) = ty {
+        depth += 1;
+        if depth > 64 {
+            return false;
+        }
+        let Some(inner) = pt.ty() else {
+            return false;
+        };
+        ty = inner;
+    }
+    let ast::Type::PathType(pt) = ty else {
+        return false;
+    };
+    let Some(path) = pt.path() else {
+        return false;
+    };
+    let Some(seg) = path.segment() else {
+        return false;
+    };
+    if !seg
+        .syntax()
+        .children()
+        .all(|c| c.kind() == SyntaxKind::NAME_REF)
+    {
+        return false;
+    }
+    with_path_segments(path.syntax(), |leading_cc, segs| {
+        !leading_cc && segs == ["Self"]
+    })
+    .unwrap_or(false)
+}
+
+fn self_receiver_is_owned_self(site: &SyntaxNode, trail: ScopeTrail<'_>) -> bool {
+    trail
+        .find_enclosing_fn_for_self(site)
+        .and_then(|fn_node| fn_node.param_list())
+        .and_then(|pl| pl.self_param())
+        .is_some_and(|sp| sp.amp_token().is_none() && sp.ty().is_none_or(type_is_bare_self))
+}
+
+fn borrowed_field_root_reason(
+    owned: &SyntaxNode,
+    site: &SyntaxNode,
+    trail: ScopeTrail<'_>,
+) -> Option<String> {
     let cur = peel_field_base(owned)?;
     if matches!(cur.kind(), SyntaxKind::PREFIX_EXPR | SyntaxKind::INDEX_EXPR) {
         return Some(
@@ -1560,28 +1416,25 @@ fn borrowed_field_root_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<S
                 .to_string(),
         );
     }
-    if ast::PathExpr::cast(cur.clone()).is_some_and(|pe| pe.syntax().text() == "self") {
-        for anc in site.ancestors() {
-            if let Some(fn_node) = ast::Fn::cast(anc) {
-                if let Some(sp) = fn_node.param_list().and_then(|pl| pl.self_param())
-                    && (sp.amp_token().is_some()
-                        || sp.ty().is_some_and(|ty| type_is_borrowed_or_shared(&ty)))
-                {
-                    return Some(
-                        "cannot move field out of borrowed or shared `self` receiver into `String::from_utf8_lossy_owned`"
-                            .to_string(),
-                    );
-                }
-                break;
-            }
+    if ast_utils::is_self_path_expr(&cur) {
+        if !self_receiver_is_owned_self(site, trail) {
+            return Some(
+                "cannot move field out of non-owned `self` receiver into `String::from_utf8_lossy_owned`"
+                    .to_string(),
+            );
         }
         return None;
     }
     let ident = extract_binding_ident_str(&cur)?;
-    borrowed_binding_reason(&ident, site, MoveTarget::Field, 4)
+    borrowed_binding_reason(&ident, site, MoveTarget::Field, 4, trail)
 }
 
-fn expr_yields_borrowed_item_at(expr: &SyntaxNode, site: &SyntaxNode, depth: u8) -> bool {
+fn expr_yields_borrowed_item_at(
+    expr: &SyntaxNode,
+    site: &SyntaxNode,
+    depth: u8,
+    trail: ScopeTrail<'_>,
+) -> bool {
     if expr_yields_borrowed_item(expr) {
         return true;
     }
@@ -1590,7 +1443,8 @@ fn expr_yields_borrowed_item_at(expr: &SyntaxNode, site: &SyntaxNode, depth: u8)
     };
     let e = ast_utils::peel_parens(expr);
     if let Some(ident) = extract_binding_ident_str(&e) {
-        return borrowed_binding_reason(&ident, site, MoveTarget::Field, next_depth).is_some();
+        return borrowed_binding_reason(&ident, site, MoveTarget::Field, next_depth, trail)
+            .is_some();
     }
     false
 }
@@ -1623,10 +1477,7 @@ fn expr_yields_borrowed_item(expr: &SyntaxNode) -> bool {
 
 fn extract_field_root_ident(owned: &SyntaxNode) -> Option<String> {
     let cur = peel_field_base(owned)?;
-    if ast::PathExpr::cast(cur.clone()).is_some_and(|pe| pe.syntax().text() == "self") {
-        return Some("self".to_string());
-    }
-    extract_binding_ident_str(&cur)
+    extract_move_ident_str(&cur)
 }
 
 fn is_const_or_static_path(owned: &SyntaxNode) -> bool {
@@ -1759,15 +1610,29 @@ fn expr_produces_non_vec_u8(expr: &SyntaxNode) -> bool {
     false
 }
 
-fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<String> {
+fn non_vec_u8_expr_reason(
+    owned: &SyntaxNode,
+    site: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
+) -> Option<String> {
     if is_const_or_static_path(owned) {
         return Some(
             "constant or static path cannot be moved by value as an owned `Vec<u8>` into `String::from_utf8_lossy_owned`"
                 .to_string(),
         );
     }
-    if let Some(reason) = borrowed_field_root_reason(owned, site) {
+    let trail = ctx.lexical_scope(site);
+    if let Some(reason) = borrowed_field_root_reason(owned, site, trail) {
         return Some(reason);
+    }
+    if ast_utils::is_self_path_expr(owned) {
+        if !self_receiver_is_owned_self(site, trail) {
+            return Some(
+                "cannot move non-owned `self` receiver into `String::from_utf8_lossy_owned`"
+                    .to_string(),
+            );
+        }
+        return None;
     }
     if expr_produces_non_vec_u8(owned) {
         return Some(
@@ -1776,7 +1641,7 @@ fn non_vec_u8_expr_reason(owned: &SyntaxNode, site: &SyntaxNode) -> Option<Strin
         );
     }
     let ident = extract_binding_ident_str(owned)?;
-    borrowed_binding_reason(&ident, site, MoveTarget::WholeValue, 4)
+    borrowed_binding_reason(&ident, site, MoveTarget::WholeValue, 4, trail)
 }
 
 const CHAR_MAX_LEN: RuleSpec = RuleSpec {
@@ -2067,7 +1932,8 @@ fn split_named_fmt_arg(
             }
             break;
         }
-        if k == SyntaxKind::EQ {
+        if k == SyntaxKind::EQ && (idx + 1 >= lexed.len() || lexed.kind(idx + 1) != SyntaxKind::EQ)
+        {
             let eq_end = lexed.text_range(idx).end;
             let Some(rest) = trimmed.get(eq_end..) else {
                 break;
@@ -2085,7 +1951,7 @@ fn record_fmt_spec_arg_refs(
     named_map: &[(&str, usize)],
     next_pos: &mut usize,
     non_display_refs: &mut Vec<usize>,
-) {
+) -> Option<()> {
     let mut rest = spec;
     let mut chars = rest.chars();
     let c0 = chars.next();
@@ -2101,41 +1967,50 @@ fn record_fmt_spec_arg_refs(
     if let Some(r) = rest.strip_prefix('#') {
         rest = r;
     }
-    if let Some(r) = rest.strip_prefix('0') {
+    if !rest.starts_with("0$")
+        && let Some(r) = rest.strip_prefix('0')
+    {
         rest = r;
     }
-    rest = consume_fmt_count(rest, named_map, non_display_refs);
+    rest = consume_fmt_count(rest, named_map, non_display_refs)?;
     if let Some(after_dot) = rest.strip_prefix('.') {
-        if after_dot.starts_with('*') {
+        let after_prec = if let Some(after_star) = after_dot.strip_prefix('*') {
             non_display_refs.push(*next_pos);
             *next_pos += 1;
+            after_star
         } else {
-            let _ = consume_fmt_count(after_dot, named_map, non_display_refs);
+            consume_fmt_count(after_dot, named_map, non_display_refs)?
+        };
+        if after_prec.contains('$') {
+            return None;
         }
+    } else if rest.contains(['$', '.']) {
+        return None;
     }
+    Some(())
 }
 
 fn consume_fmt_count<'a>(
     s: &'a str,
     named_map: &[(&str, usize)],
     non_display_refs: &mut Vec<usize>,
-) -> &'a str {
-    if let Some((param, after_dollar)) = s.split_once('$')
-        && !param.is_empty()
-        && param
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
+) -> Option<&'a str> {
+    let head = s.split_once('.').map_or(s, |(before_dot, _)| before_dot);
+    if let Some(dollar_idx) = head.find('$') {
+        let param = s.get(..dollar_idx)?;
+        let after_dollar = s.get(dollar_idx + 1..)?;
+        if param.is_empty() || !param.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
         if param.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(idx) = param.parse::<usize>() {
-                non_display_refs.push(idx);
-            }
+            let idx = param.parse::<usize>().ok()?;
+            non_display_refs.push(idx);
         } else if let Some(&(_, idx)) = named_map.iter().find(|&&(n, _)| n == param) {
             non_display_refs.push(idx);
         }
-        return after_dollar;
+        return Some(after_dollar);
     }
-    s.trim_start_matches(|c: char| c.is_ascii_digit())
+    Some(s.trim_start_matches(|c: char| c.is_ascii_digit()))
 }
 
 fn parse_display_only_arg_flags(
@@ -2181,7 +2056,7 @@ fn parse_display_only_arg_flags(
                         named_map,
                         &mut next_pos,
                         &mut extra_non_display,
-                    );
+                    )?;
                     for idx in extra_non_display {
                         if let Some(slot) = used_non_display.get_mut(idx) {
                             *slot = true;
@@ -2218,25 +2093,63 @@ fn parse_display_only_arg_flags(
     )
 }
 
+const MAX_CSTR_RESOLVE_DEPTH: u8 = 4;
+
 fn type_is_cstr(ty: &ast::Type) -> bool {
     let mut cur = ty.clone();
-    while let ast::Type::RefType(rt) = cur {
-        let Some(inner) = rt.ty() else {
-            return false;
-        };
-        cur = inner;
-    }
-    match cur {
-        ast::Type::PathType(pt) => pt
-            .path()
-            .and_then(|p| extract_path_segments(p.syntax()))
-            .and_then(|(_, segs)| segs.last().cloned())
-            .is_some_and(|leaf| matches!(leaf.as_str(), "CStr" | "CString")),
-        _ => false,
+    loop {
+        match cur {
+            ast::Type::RefType(rt) => {
+                let Some(inner) = rt.ty() else {
+                    return false;
+                };
+                cur = inner;
+            }
+            ast::Type::ParenType(pt) => {
+                let Some(inner) = pt.ty() else {
+                    return false;
+                };
+                cur = inner;
+            }
+            ast::Type::PathType(pt) => {
+                let Some(seg) = pt.path().and_then(|p| p.segment()) else {
+                    return false;
+                };
+                let Some(leaf_tok) = seg.name_ref().and_then(|nr| nr.ident_token()) else {
+                    return false;
+                };
+                let leaf = strip_raw_ident(leaf_tok.text());
+                if matches!(leaf, "CStr" | "CString") && seg.generic_arg_list().is_none() {
+                    return true;
+                }
+                let inner_ty = match leaf {
+                    "Box" | "Arc" | "Rc" => seg.generic_arg_list().and_then(|gal| {
+                        gal.generic_args().find_map(|arg| match arg {
+                            ast::GenericArg::TypeArg(ta) => ta.ty(),
+                            _ => None,
+                        })
+                    }),
+                    "Cow" => seg.generic_arg_list().and_then(|gal| {
+                        gal.generic_args()
+                            .filter_map(|arg| match arg {
+                                ast::GenericArg::TypeArg(ta) => ta.ty(),
+                                _ => None,
+                            })
+                            .last()
+                    }),
+                    _ => None,
+                };
+                let Some(next) = inner_ty else {
+                    return false;
+                };
+                cur = next;
+            }
+            _ => return false,
+        }
     }
 }
 
-fn peel_cstr_transparent(expr: &SyntaxNode) -> SyntaxNode {
+fn peel_cstr_expr(expr: &SyntaxNode) -> SyntaxNode {
     let mut cur = ast_utils::peel_parens(expr);
     loop {
         if cur.kind() == SyntaxKind::REF_EXPR
@@ -2248,21 +2161,6 @@ fn peel_cstr_transparent(expr: &SyntaxNode) -> SyntaxNode {
             cur = ast_utils::peel_parens(&inner);
             continue;
         }
-        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
-            && strip_raw_ident(m.text()) == "clone"
-            && args.is_empty()
-        {
-            cur = ast_utils::peel_parens(&recv);
-            continue;
-        }
-        break;
-    }
-    cur
-}
-
-fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
-    let mut cur = ast_utils::peel_parens(expr);
-    loop {
         if let Some(te) = ast::TryExpr::cast(cur.clone())
             && let Some(inner) = te.expr()
         {
@@ -2273,79 +2171,257 @@ fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
             cur = ast_utils::peel_parens(&tail);
             continue;
         }
-        if let Some((recv, m, _)) = ast_utils::match_method_call(&cur)
-            && matches!(strip_raw_ident(m.text()), "unwrap" | "expect" | "clone")
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
+            && matches!(
+                (strip_raw_ident(m.text()), args.as_slice()),
+                (
+                    "unwrap" | "clone" | "to_owned" | "ok" | "unwrap_or_default",
+                    []
+                ) | ("expect", [_])
+            )
         {
             cur = ast_utils::peel_parens(&recv);
             continue;
         }
         break;
     }
-    if cur.kind() == SyntaxKind::LITERAL
-        && cur
+    cur
+}
+
+fn expr_base_produces_cstr(base: &SyntaxNode) -> bool {
+    if base.kind() == SyntaxKind::LITERAL
+        && base
             .children_with_tokens()
             .any(|el| el.kind() == SyntaxKind::C_STRING)
     {
         return true;
     }
-    if let Some((_, m, _)) = ast_utils::match_method_call(&cur)
+    if let Some((_, m, args)) = ast_utils::match_method_call(base)
+        && args.is_empty()
         && matches!(strip_raw_ident(m.text()), "as_c_str" | "into_c_string")
     {
         return true;
     }
-    if let Some((callee, _)) = ast_utils::match_call(&cur)
+    if let Some((callee, _)) = ast_utils::match_call(base)
         && let Some((_, segs)) = extract_path_segments(&ast_utils::peel_parens(&callee))
-        && let [.., ty_seg, _] = segs.as_slice()
+        && let [.., ty_seg, fn_seg] = segs.as_slice()
         && matches!(ty_seg.as_str(), "CStr" | "CString")
+        && matches!(
+            fn_seg.as_str(),
+            "new"
+                | "from_ptr"
+                | "from_bytes_with_nul"
+                | "from_bytes_with_nul_unchecked"
+                | "from_bytes_until_nul"
+                | "from_vec_with_nul"
+                | "from_vec_with_nul_unchecked"
+                | "from_vec_unchecked"
+                | "from_raw"
+                | "default"
+        )
     {
         return true;
     }
     false
 }
 
-fn binding_is_cstr_in_ancestors(ident: &str, site: &SyntaxNode) -> Option<bool> {
-    match find_innermost_lexical_binding(ident, site)? {
-        LexicalBinding::LetStmt(ls) => Some(
-            ls.ty().is_some_and(|ty| type_is_cstr(&ty))
-                || ls
-                    .initializer()
-                    .is_some_and(|init| expr_produces_cstr(init.syntax())),
-        ),
-        LexicalBinding::ClosureParam(param) | LexicalBinding::FnParam(param) => {
-            Some(param.ty().is_some_and(|ty| type_is_cstr(&ty)))
+fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
+    expr_base_produces_cstr(&peel_cstr_expr(expr))
+}
+
+fn pat_binds_ident_inside_err(pat: &SyntaxNode, ident: &str) -> bool {
+    pat.descendants().any(|desc| {
+        let Some(ip) = ast::IdentPat::cast(desc) else {
+            return false;
+        };
+        let binds_ident = ip
+            .name()
+            .and_then(|nm| nm.ident_token())
+            .is_some_and(|t| strip_raw_ident(t.text()) == ident);
+        if !binds_ident {
+            return false;
         }
-        LexicalBinding::ForPat(_)
-        | LexicalBinding::IfLet(_)
-        | LexicalBinding::WhileLet(_)
-        | LexicalBinding::MatchGuardLet(_)
-        | LexicalBinding::MatchArm(_)
-        | LexicalBinding::ItemBarrier => Some(false),
+        for anc in ip.syntax().ancestors() {
+            if let Some(tsp) = ast::TupleStructPat::cast(anc.clone())
+                && tsp
+                    .path()
+                    .and_then(|p| p.segment())
+                    .and_then(|seg| seg.name_ref())
+                    .and_then(|nr| nr.ident_token())
+                    .is_some_and(|tok| strip_raw_ident(tok.text()) == "Err")
+            {
+                return true;
+            }
+            if anc == *pat {
+                break;
+            }
+        }
+        false
+    })
+}
+
+fn extract_uppercase_single_path_ident(node: &SyntaxNode) -> Option<String> {
+    let peeled = ast_utils::peel_parens(node);
+    let (path, seg, leaf) = ast_utils::match_path_expr_leaf(&peeled)?;
+    if path.qualifier().is_some()
+        || seg
+            .syntax()
+            .first_token()
+            .is_some_and(|t| t.kind() == SyntaxKind::COLON2)
+        || seg.generic_arg_list().is_some()
+    {
+        return None;
     }
+    let ident = strip_raw_ident(leaf.text());
+    ident
+        .starts_with(|c: char| c.is_ascii_uppercase())
+        .then(|| ident.to_string())
+}
+
+enum ConstStaticSearch {
+    Found(bool),
+    ModuleBarrier,
+    NotFound,
+}
+
+fn find_const_or_static_cstr_in_tree(ident: &str, start: &SyntaxNode) -> ConstStaticSearch {
+    for anc in start.ancestors() {
+        match anc.kind() {
+            SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE => {
+                for child in anc.children() {
+                    if let Some(c) = ast::Const::cast(child.clone())
+                        && c.name()
+                            .and_then(|nm| nm.ident_token())
+                            .is_some_and(|t| strip_raw_ident(t.text()) == ident)
+                    {
+                        let is_cstr = c.ty().is_some_and(|ty| type_is_cstr(&ty))
+                            || c.body().is_some_and(|b| expr_produces_cstr(b.syntax()));
+                        return ConstStaticSearch::Found(is_cstr);
+                    }
+                    if let Some(s) = ast::Static::cast(child)
+                        && s.name()
+                            .and_then(|nm| nm.ident_token())
+                            .is_some_and(|t| strip_raw_ident(t.text()) == ident)
+                    {
+                        let is_cstr = s.ty().is_some_and(|ty| type_is_cstr(&ty))
+                            || s.body().is_some_and(|b| expr_produces_cstr(b.syntax()));
+                        return ConstStaticSearch::Found(is_cstr);
+                    }
+                }
+            }
+            SyntaxKind::MODULE => return ConstStaticSearch::ModuleBarrier,
+            _ => {}
+        }
+    }
+    ConstStaticSearch::NotFound
+}
+
+fn find_const_or_static_cstr(ident: &str, site: &SyntaxNode, trail: ScopeTrail<'_>) -> bool {
+    for start in trail.iter_sites(site) {
+        match find_const_or_static_cstr_in_tree(ident, start) {
+            ConstStaticSearch::Found(yes) => return yes,
+            ConstStaticSearch::ModuleBarrier => return false,
+            ConstStaticSearch::NotFound => {}
+        }
+    }
+    false
+}
+
+fn binding_is_cstr_at(
+    binding: LexicalBinding,
+    ident: &str,
+    trail: ScopeTrail<'_>,
+    depth: u8,
+) -> bool {
+    match binding {
+        LexicalBinding::LetStmt(ls) => {
+            if ls.ty().is_some_and(|ty| type_is_cstr(&ty)) {
+                return true;
+            }
+            let Some(init) = ls.initializer() else {
+                return false;
+            };
+            if ls
+                .pat()
+                .is_some_and(|p| pat_binds_ident_inside_err(p.syntax(), ident))
+            {
+                return false;
+            }
+            if expr_produces_cstr(init.syntax()) {
+                return true;
+            }
+            let Some(next_depth) = depth.checked_sub(1) else {
+                return false;
+            };
+            looks_like_cstr_expr_at(init.syntax(), ls.syntax(), trail, next_depth)
+        }
+        LexicalBinding::ClosureParam(param) | LexicalBinding::FnParam(param) => {
+            param.ty().is_some_and(|ty| type_is_cstr(&ty))
+        }
+        LexicalBinding::IfLet(le)
+        | LexicalBinding::WhileLet(le)
+        | LexicalBinding::MatchGuardLet(le) => {
+            let Some(pat) = le.pat() else {
+                return false;
+            };
+            if pat_binds_ident_inside_err(pat.syntax(), ident) {
+                return false;
+            }
+            let Some(scrut) = le.expr() else {
+                return false;
+            };
+            let Some(next_depth) = depth.checked_sub(1) else {
+                return false;
+            };
+            looks_like_cstr_expr_at(scrut.syntax(), le.syntax(), trail, next_depth)
+        }
+        LexicalBinding::MatchArm(ma) => {
+            let Some(pat) = ma.pat() else {
+                return false;
+            };
+            if pat_binds_ident_inside_err(pat.syntax(), ident) {
+                return false;
+            }
+            let Some(me) = ma.syntax().ancestors().find_map(ast::MatchExpr::cast) else {
+                return false;
+            };
+            let Some(scrut) = me.expr() else {
+                return false;
+            };
+            let Some(next_depth) = depth.checked_sub(1) else {
+                return false;
+            };
+            looks_like_cstr_expr_at(scrut.syntax(), me.syntax(), trail, next_depth)
+        }
+        LexicalBinding::ForPat(_) | LexicalBinding::ItemBarrier => false,
+    }
+}
+
+fn looks_like_cstr_expr_at(
+    expr: &SyntaxNode,
+    site: &SyntaxNode,
+    trail: ScopeTrail<'_>,
+    depth: u8,
+) -> bool {
+    let base = peel_cstr_expr(expr);
+    if expr_base_produces_cstr(&base) {
+        return true;
+    }
+    if let Some(ident) = extract_binding_ident_str(&base) {
+        return trail
+            .find_binding(&ident, site)
+            .is_some_and(|(binding, next_trail)| {
+                binding_is_cstr_at(binding, &ident, next_trail, depth)
+            });
+    }
+    if let Some(const_ident) = extract_uppercase_single_path_ident(&base) {
+        return find_const_or_static_cstr(&const_ident, site, trail);
+    }
+    false
 }
 
 fn looks_like_cstr_receiver(recv: &SyntaxNode, site: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
-    let base = peel_cstr_transparent(recv);
-    if expr_produces_cstr(&base) {
-        return true;
-    }
-    let Some(ident) = extract_binding_ident_str(&base) else {
-        return false;
-    };
-    if let Some(found) = binding_is_cstr_in_ancestors(&ident, site) {
-        return found;
-    }
-    for host in ctx.intermediate_hosts().iter().rev() {
-        if let Some(found) = binding_is_cstr_in_ancestors(&ident, host) {
-            return found;
-        }
-    }
-    let anchor = ctx.scope_anchor_for(site);
-    if !std::ptr::eq(anchor, site)
-        && let Some(found) = binding_is_cstr_in_ancestors(&ident, anchor)
-    {
-        return found;
-    }
-    false
+    looks_like_cstr_expr_at(recv, site, ctx.lexical_scope(site), MAX_CSTR_RESOLVE_DEPTH)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2560,10 +2636,6 @@ const DEBUG_BUILDER_WITH: RuleSpec = RuleSpec {
 };
 
 fn check_debug_builder_with(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) == Some(true) {
-        ctx.reject(n, "`Debug*::*_with` methods are not `const fn`");
-        return;
-    }
     let Some(mc) = ast::MethodCallExpr::cast(n.clone()) else {
         return;
     };
@@ -2610,9 +2682,18 @@ fn check_debug_builder_with(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     };
     let callee_peeled = ast_utils::peel_parens(&callee);
-    let Some((_path, seg, _leaf)) = ast_utils::match_path_expr_leaf(&callee_peeled) else {
+    let Some((path, seg, leaf)) = ast_utils::match_path_expr_leaf(&callee_peeled) else {
         return;
     };
+    if path.qualifier().is_none()
+        && seg
+            .syntax()
+            .first_token()
+            .is_none_or(|t| t.kind() != SyntaxKind::COLON2)
+        && ctx.is_shadowed_by_local_value(strip_raw_ident(leaf.text()), n)
+    {
+        return;
+    }
     let res = ctx.resolves_to(&callee_peeled, &["core::fmt::from_fn", "std::fmt::from_fn"]);
     if res == Tri::No {
         return;
@@ -4573,6 +4654,971 @@ pub fn owned_guard_shadows_borrowed_pat(owned_opt: Option<Vec<u8>>, slice: &[Vec
             ],
             "owned match guard `if let` bindings must emit from-utf8-lossy-owned: {:?}",
             out_owned.findings
+        );
+    }
+
+    #[test]
+    fn debug_builder_with_respects_local_value_shadowing_aliases_globs_std_no_std_and_reindent() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let local_shadows = r#"
+use core::fmt::{self, from_fn};
+use core::fmt::from_fn as ff;
+
+pub fn shadow_let(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let from_fn = |n: u32| n + 1;
+    let ff = |n: u32| n + 2;
+    f.debug_struct("ShadowLet")
+        .field("a", &from_fn(41))
+        .field("b", &ff(40))
+        .finish()
+}
+
+pub fn shadow_fn_param(f: &mut fmt::Formatter<'_>, from_fn: fn(u32) -> u32) -> fmt::Result {
+    f.debug_struct("ShadowParam")
+        .field("a", &from_fn(1))
+        .finish()
+}
+
+pub fn shadow_closure_param(f: &mut fmt::Formatter<'_>) {
+    let _cl = |from_fn: fn(u32) -> u32| {
+        f.debug_struct("ShadowClosure")
+            .field("a", &from_fn(1))
+            .finish()
+    };
+}
+
+pub fn shadow_if_let(f: &mut fmt::Formatter<'_>, opt: Option<fn(u32) -> u32>) -> fmt::Result {
+    if let Some(from_fn) = opt {
+        f.debug_struct("ShadowIfLet")
+            .field("a", &from_fn(1))
+            .finish()?;
+    }
+    Ok(())
+}
+
+pub fn shadow_in_macro_fragment(f: &mut fmt::Formatter<'_>) {
+    let from_fn = |n: u32| n + 1;
+    let _ = vec![
+        f.debug_struct("ShadowMacro")
+            .field("a", &from_fn(41))
+            .finish(),
+    ];
+}
+"#;
+        let out_shadows = scan_file_default(local_shadows, &fc, &cat.ast_rules);
+        assert!(
+            !out_shadows
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "debug-builder-with"),
+            "locally value-bound `from_fn` / aliased `ff` must not fire debug-builder-with: {:?}",
+            out_shadows.findings
+        );
+
+        let glob_src = r#"
+use core::fmt::*;
+
+pub fn via_glob(f: &mut Formatter<'_>) -> Result {
+    let _ = from_fn(|f| f.write_str("kept"));
+    f.debug_tuple("G")
+        .field(&from_fn(|f| f.write_str("g")))
+        .finish()
+}
+"#;
+        let out_glob = scan_file_default(glob_src, &fc, &cat.ast_rules);
+        let glob_hits: Vec<_> = out_glob
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .collect();
+        assert_eq!(glob_hits.len(), 1, "expected 1 glob hit: {glob_hits:#?}");
+        assert_eq!(
+            glob_hits[0].applicability,
+            Some(Applicability::MaybeIncorrect)
+        );
+        assert!(
+            glob_hits[0]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("opaque glob import in scope")),
+            "glob import must downgrade with opaque glob note: {:?}",
+            glob_hits[0]
+        );
+
+        let alias_and_std_src = r#"
+use core::fmt::from_fn as ff;
+
+pub fn via_alias_and_std(f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let _ = ff(|f| f.write_str("kept"));
+    f.debug_struct("S")
+        .field("a", &ff(|f| f.write_str("a")))
+        .field("b", &std::fmt::from_fn(|f| f.write_str("b")))
+        .finish()
+}
+"#;
+        let out_alias = scan_file_default(alias_and_std_src, &fc, &cat.ast_rules);
+        let alias_repls: Vec<Option<&str>> = out_alias
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            alias_repls,
+            vec![
+                Some("field_with(\"a\", |f| f.write_str(\"a\"))"),
+                Some("field_with(\"b\", |f| f.write_str(\"b\"))"),
+            ],
+            "aliased and std::fmt::from_fn calls must emit debug-builder-with: {:?}",
+            out_alias.findings
+        );
+
+        let mut fc_no_std =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        fc_no_std.env_tier = crate::context::EnvTier::NoStd { alloc: false };
+        let no_std_src = r#"
+#![no_std]
+use core::fmt;
+
+pub fn core_only(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_list()
+        .entry(&fmt::from_fn(|f| f.write_str("ok")))
+        .finish()
+}
+"#;
+        let out_no_std = scan_file_default(no_std_src, &fc_no_std, &cat.ast_rules);
+        let no_std_repls: Vec<Option<&str>> = out_no_std
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            no_std_repls,
+            vec![Some("entry_with(|f| f.write_str(\"ok\"))")],
+            "debug-builder-with must work in pure #![no_std]: {:?}",
+            out_no_std.findings
+        );
+
+        let multiline_src = concat!(
+            "use core::fmt;\n",
+            "pub fn multiline(f: &mut fmt::Formatter<'_>, x: u32) -> fmt::Result {\n",
+            "    f.debug_struct(\"M\")\n",
+            "        .field(\n",
+            "            \"a\",\n",
+            "            &fmt::from_fn(|f| {\n",
+            "                write!(f, \"{x:#x}\") // inner comment\n",
+            "            }),\n",
+            "        )\n",
+            "        .field(\n",
+            "            \"b\",\n",
+            "            &fmt::from_fn(\n",
+            "                |f| f.write_str(\"b\") // trailing comment\n",
+            "            ),\n",
+            "        )\n",
+            "        .finish()\n",
+            "}\n",
+        );
+        let out_ml = scan_file_default(multiline_src, &fc, &cat.ast_rules);
+        let ml_hits: Vec<_> = out_ml
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .collect();
+        assert_eq!(ml_hits.len(), 2, "expected 2 multiline hits: {ml_hits:#?}");
+        assert!(
+            ml_hits[0]
+                .check_condition
+                .as_deref()
+                .is_none_or(|c| !c.contains("inline comments")),
+            "inner closure comment must be preserved without dropped-comment note: {:?}",
+            ml_hits[0]
+        );
+        assert!(
+            ml_hits[1]
+                .check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("inline comments that would be dropped")),
+            "trailing comment outside closure hole must be flagged as dropped: {:?}",
+            ml_hits[1]
+        );
+        let mut fixed = multiline_src.to_string();
+        for hit in ml_hits.iter().rev() {
+            let repl = hit
+                .suggested_replacement
+                .as_deref()
+                .expect("expected replacement for multiline debug-builder-with");
+            fixed.replace_range(hit.byte_range.clone(), repl);
+        }
+        let expected_fixed = concat!(
+            "use core::fmt;\n",
+            "pub fn multiline(f: &mut fmt::Formatter<'_>, x: u32) -> fmt::Result {\n",
+            "    f.debug_struct(\"M\")\n",
+            "        .field_with(\"a\", |f| {\n",
+            "            write!(f, \"{x:#x}\") // inner comment\n",
+            "        })\n",
+            "        .field_with(\"b\", |f| f.write_str(\"b\"))\n",
+            "        .finish()\n",
+            "}\n",
+        );
+        assert_eq!(fixed, expected_fixed);
+        let reparsed = crate::syntax_adapter::parse_source_file(&fixed, RustEdition::Edition2024);
+        assert_eq!(
+            reparsed.error_count, 0,
+            "reindented multiline replacement must parse with zero errors:\n{fixed}"
+        );
+    }
+
+    #[test]
+    fn cstr_display_recognizes_all_seven_receiver_shapes_and_rejects_err_and_into_string() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        let all_seven_forms = r#"
+use std::borrow::Cow;
+use std::ffi::{CStr, CString};
+use std::rc::Rc;
+use std::sync::Arc;
+
+const APP_NAME: &CStr = c"app";
+static STATIC_NAME: &CStr = c"static_app";
+
+pub fn all_shapes(
+    c: &CStr,
+    boxed: Box<CStr>,
+    ref_boxed: &Box<CStr>,
+    arced: Arc<CStr>,
+    rced: Rc<CStr>,
+    cowed: Cow<'_, CStr>,
+    bytes: &[u8],
+) {
+    let _ = format!("{}", APP_NAME.to_string_lossy());
+    let _ = format!("{}", STATIC_NAME.to_string_lossy());
+    let alias = c;
+    let _ = format!("{}", alias.to_string_lossy());
+    let r = &c"hello";
+    let _ = format!("{}", r.to_string_lossy());
+    let owned = c"hello".to_owned();
+    let _ = format!("{}", owned.to_string_lossy());
+    let _ = format!("{}", boxed.to_string_lossy());
+    let _ = format!("{}", ref_boxed.to_string_lossy());
+    let _ = format!("{}", arced.to_string_lossy());
+    let _ = format!("{}", rced.to_string_lossy());
+    let _ = format!("{}", cowed.to_string_lossy());
+    if let Ok(cs) = CString::new(bytes) {
+        let _ = format!("{}", cs.to_string_lossy());
+    }
+    match CStr::from_bytes_until_nul(bytes) {
+        Ok(cs) => {
+            let _ = format!("{}", cs.to_string_lossy());
+        }
+        Err(_) => {}
+    }
+    if let Some(cs) = CString::new(bytes).ok() {
+        let _ = format!("{}", cs.to_string_lossy());
+    }
+    let def = CString::new(bytes).unwrap_or_default();
+    let _ = format!("{}", def.to_string_lossy());
+    assert_eq!(format!("{}", APP_NAME.to_string_lossy()), "app");
+    {
+        const LOCAL_NAME: &CStr = c"local";
+        let _ = format!("{}", LOCAL_NAME.to_string_lossy());
+    }
+    while let Ok(cs) = CString::new(bytes) {
+        let _ = format!("{}", cs.to_string_lossy());
+        break;
+    }
+    match () {
+        _ if let Ok(cs) = CString::new(bytes) => {
+            let _ = format!("{}", cs.to_string_lossy());
+        }
+        _ => {}
+    }
+    let _ = vec![{
+        let frag_alias = c;
+        assert_eq!(format!("{}", frag_alias.to_string_lossy()), "ok");
+    }];
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            all_seven_forms,
+            100,
+            &[],
+            "all 7 CStr/CString shapes must emit 0 findings (no false os-str-display) at MSRV 1.100",
+        );
+        assert_display_lossy_hits(
+            cat,
+            all_seven_forms,
+            101,
+            &[
+                ("cstr-display", Some("APP_NAME.display()")),
+                ("cstr-display", Some("STATIC_NAME.display()")),
+                ("cstr-display", Some("alias.display()")),
+                ("cstr-display", Some("r.display()")),
+                ("cstr-display", Some("owned.display()")),
+                ("cstr-display", Some("boxed.display()")),
+                ("cstr-display", Some("ref_boxed.display()")),
+                ("cstr-display", Some("arced.display()")),
+                ("cstr-display", Some("rced.display()")),
+                ("cstr-display", Some("cowed.display()")),
+                ("cstr-display", Some("cs.display()")),
+                ("cstr-display", Some("cs.display()")),
+                ("cstr-display", Some("cs.display()")),
+                ("cstr-display", Some("def.display()")),
+                ("cstr-display", Some("APP_NAME.display()")),
+                ("cstr-display", Some("LOCAL_NAME.display()")),
+                ("cstr-display", Some("cs.display()")),
+                ("cstr-display", Some("cs.display()")),
+                ("cstr-display", Some("frag_alias.display()")),
+            ],
+            "all 7 CStr/CString shapes must emit cstr-display only at MSRV 1.101",
+        );
+
+        let neg_cases = r#"
+use std::ffi::{CStr, CString, OsStr};
+
+const NAME: &CStr = c"app";
+
+pub fn negatives(cs: CString, c: &CStr, bytes: &[u8], os: &'static OsStr) {
+    let _ = NAME;
+    if let Err(e) = CString::new(bytes) {
+        let _ = format!("{}", e.to_string_lossy());
+    }
+    match CStr::from_bytes_until_nul(bytes) {
+        Ok(_) => {}
+        Err(e) => {
+            let _ = format!("{}", e.to_string_lossy());
+        }
+    }
+    let s1 = CString::into_string(cs).unwrap();
+    let _ = format!("{}", s1.to_string_lossy());
+    let s2 = CStr::to_str(c).unwrap();
+    let _ = format!("{}", s2.to_string_lossy());
+    {
+        const NAME: &OsStr = os;
+        let _ = format!("{}", NAME.to_string_lossy());
+    }
+}
+
+mod isolated {
+    pub fn no_parent_const_leak() {
+        let _ = format!("{}", NAME.to_string_lossy());
+    }
+}
+"#;
+        let fc_101 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let out_neg = scan_file_default(neg_cases, &fc_101, &cat.ast_rules);
+        assert!(
+            !out_neg.findings.iter().any(|f| f.rule_id == "cstr-display"),
+            "Err(e), CString::into_string, CStr::to_str, and shadowed const must not trigger cstr-display: {:?}",
+            out_neg.findings
+        );
+        let into_str_expr = parse_snippet(
+            "CString::into_string(cs)",
+            FragmentEntryPoint::Expr,
+            RustEdition::Edition2024,
+        )
+        .expect("parse CString::into_string");
+        let to_str_expr = parse_snippet(
+            "CStr::to_str(c)",
+            FragmentEntryPoint::Expr,
+            RustEdition::Edition2024,
+        )
+        .expect("parse CStr::to_str");
+        assert!(!expr_produces_cstr(&into_str_expr));
+        assert!(!expr_produces_cstr(&to_str_expr));
+    }
+
+    #[test]
+    fn fmt_parser_handles_unicode_width_param_eq2_expr_and_fails_closed_on_unknown_dollar() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+
+        assert_eq!(
+            split_named_fmt_arg("a == b", 0, 6, RustEdition::Edition2024),
+            (None, 0, 6)
+        );
+        assert_eq!(
+            parse_display_only_arg_flags("{:@$.*} {}", 3, &[]),
+            None,
+            "unrecognized width `$` specifier must fail closed"
+        );
+        assert_eq!(
+            parse_display_only_arg_flags("{:.@$} {}", 2, &[]),
+            None,
+            "unrecognized precision `$` specifier must fail closed"
+        );
+        assert_eq!(
+            parse_display_only_arg_flags("{:1$2$} {}", 3, &[]),
+            None,
+            "duplicate width `$` specifier must fail closed"
+        );
+
+        let unicode_width_src = r#"
+use core::ffi::CStr;
+use std::ffi::OsStr;
+
+pub fn check(c: &CStr, os: &OsStr) -> (String, String) {
+    let α = 10usize;
+    let a = format!("{:α$.*} {:?} {}", 2, "hi", c.to_string_lossy(), "ok");
+    let b = format!("{:α$.*} {:?} {}", 2, "hi", os.to_string_lossy(), "ok");
+    (a, b)
+}
+"#;
+        for minor in [100, 101] {
+            assert_display_lossy_hits(
+                cat,
+                unicode_width_src,
+                minor,
+                &[],
+                "Unicode width `$` before `.*` must keep `{:?}` aligned so neither cstr-display nor os-str-display rewrites",
+            );
+        }
+
+        let eq2_src = r#"
+use core::ffi::CStr;
+
+pub fn check_eq(a: i32, b: i32, c: &CStr) -> String {
+    format!("{a} {} {}", a == b, c.to_string_lossy())
+}
+"#;
+        assert_display_lossy_hits(
+            cat,
+            eq2_src,
+            101,
+            &[("cstr-display", Some("c.display()"))],
+            "`a == b` must not be parsed as named format arg `a = ...`",
+        );
+    }
+
+    #[test]
+    fn from_utf8_lossy_owned_prevents_boom_liveness_and_macro_fragment_e0382() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let boom_liveness = r#"
+pub fn post_if_reuse_with_nested_closure_if_let(v: Vec<u8>, slice: &[Vec<u8>]) -> usize {
+    if (|| {
+        if let Some(v) = slice.first() {
+            !v.is_empty()
+        } else {
+            true
+        }
+    })() {
+        let _ = String::from_utf8_lossy(&v).into_owned();
+    }
+    v.len()
+}
+
+pub fn while_loop_reuse_with_nested_closure_if_let(v: Vec<u8>, slice: &[Vec<u8>]) {
+    while (|| {
+        if let Some(v) = slice.first() {
+            !v.is_empty()
+        } else {
+            false
+        }
+    })() {
+        let _ = String::from_utf8_lossy(&v).into_owned();
+    }
+}
+"#;
+        let out_boom = scan_file_default(boom_liveness, &fc, &cat.ast_rules);
+        assert!(
+            !out_boom
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "post-if and while-loop reuse with nested closure `if let` in condition must emit 0 findings: {:?}",
+            out_boom.findings
+        );
+
+        let macro_fragment_unsafe = r#"
+pub fn borrowed_slice_in_macro(v: &[u8]) {
+    assert_eq!(String::from_utf8_lossy(&v).into_owned(), "ok");
+}
+
+pub fn reused_vec_after_macro(v: Vec<u8>) -> usize {
+    assert_eq!(String::from_utf8_lossy(&v).into_owned(), "ok");
+    v.len()
+}
+
+pub fn reused_vec_in_intermediate_host() {
+    let _ = vec![{
+        let v = Vec::new();
+        assert_eq!(String::from_utf8_lossy(&v).into_owned(), "ok");
+        v.len()
+    }];
+}
+
+pub struct Holder {
+    buf: Vec<u8>,
+}
+
+impl Holder {
+    pub fn borrowed_self_in_macro(&self) {
+        assert_eq!(String::from_utf8_lossy(&self.buf).into_owned(), "ok");
+    }
+}
+"#;
+        let out_macro_unsafe = scan_file_default(macro_fragment_unsafe, &fc, &cat.ast_rules);
+        assert!(
+            !out_macro_unsafe
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "borrowed slice, post-macro reuse, intermediate-host reuse, and `&self.buf` inside macro fragments must emit 0 findings: {:?}",
+            out_macro_unsafe.findings
+        );
+
+        let macro_fragment_safe = r#"
+pub fn last_use_vec_in_macro(v: Vec<u8>) {
+    assert_eq!(String::from_utf8_lossy(&v).into_owned(), "ok");
+}
+
+pub fn local_shadow_inside_macro(v: Vec<u8>) -> usize {
+    let _ = vec![{
+        let v = Vec::new();
+        String::from_utf8_lossy(&v).into_owned()
+    }];
+    v.len()
+}
+
+pub struct OwnedHolder {
+    buf: Vec<u8>,
+}
+
+impl OwnedHolder {
+    pub fn owned_self_in_macro(self) {
+        assert_eq!(String::from_utf8_lossy(&self.buf).into_owned(), "ok");
+    }
+}
+"#;
+        let out_macro_safe = scan_file_default(macro_fragment_safe, &fc, &cat.ast_rules);
+        let safe_repls: Vec<Option<&str>> = out_macro_safe
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "from-utf8-lossy-owned")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            safe_repls,
+            vec![
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(self.buf)"),
+            ],
+            "owned last-use Vec<u8>, fragment-local shadow, and owned `self.buf` inside macro fragments must still emit: {:?}",
+            out_macro_safe.findings
+        );
+
+        let extra_unsafe = r#"
+pub fn sibling_assert(v: Vec<u8>) {
+    assert_eq!(String::from_utf8_lossy(&v).into_owned().len(), v.len());
+}
+
+pub fn sibling_vec(v: Vec<u8>) -> Vec<usize> {
+    vec![String::from_utf8_lossy(&v).into_owned().len(), v.len()]
+}
+
+pub fn host_alias_in_macro(v: Vec<u8>) {
+    let alias = &v;
+    assert_eq!(String::from_utf8_lossy(&v).into_owned().len(), alias.len());
+}
+
+pub fn host_alias_in_vec_block(v: Vec<u8>) -> Vec<usize> {
+    let alias = &v;
+    vec![{
+        let _ = String::from_utf8_lossy(&v).into_owned();
+        alias.len()
+    }]
+}
+
+pub fn match_guard_if_let_alias(v: Vec<u8>) -> usize {
+    match () {
+        _ if let Some(alias) = Some(&v) => {
+            let _ = String::from_utf8_lossy(&v).into_owned();
+            alias.len()
+        }
+        _ => 0,
+    }
+}
+
+pub struct OwnedBuf {
+    buf: Vec<u8>,
+}
+
+impl OwnedBuf {
+    pub fn reused_self_field_direct(self) -> usize {
+        let _ = String::from_utf8_lossy(&self.buf).into_owned();
+        self.buf.len()
+    }
+
+    pub fn reused_self_field_assert_sibling(self) {
+        assert_eq!(
+            String::from_utf8_lossy(&self.buf).into_owned().len(),
+            self.buf.len()
+        );
+    }
+
+    pub fn reused_self_field_after_assert(self) -> usize {
+        assert_eq!(String::from_utf8_lossy(&self.buf).into_owned(), "ok");
+        self.buf.len()
+    }
+}
+
+pub trait VecExt {
+    fn reused_self(self) -> usize;
+    fn reused_self_in_assert(self);
+    fn borrowed_self(&self) -> String;
+}
+
+impl VecExt for Vec<u8> {
+    fn reused_self(self) -> usize {
+        let _ = String::from_utf8_lossy(&self).into_owned();
+        self.len()
+    }
+
+    fn reused_self_in_assert(self) {
+        assert_eq!(String::from_utf8_lossy(&self).into_owned().len(), self.len());
+    }
+
+    fn borrowed_self(&self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+"#;
+        let out_extra = scan_file_default(extra_unsafe, &fc, &cat.ast_rules);
+        assert!(
+            !out_extra
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "sibling macro args, host borrow aliases, match-guard `if let` borrow aliases, and reused/borrowed `self` must emit 0 findings: {:?}",
+            out_extra.findings
+        );
+
+        let guard_raii_pin_and_nested_unsafe = r#"
+pub struct G<'a>(pub &'a Vec<u8>);
+impl Drop for G<'_> {
+    fn drop(&mut self) {}
+}
+
+pub fn match_guard_scrutinee_alias(v: Vec<u8>) -> usize {
+    match &v {
+        alias if !String::from_utf8_lossy(&v).into_owned().is_empty() => alias.len(),
+        _ => 0,
+    }
+}
+
+pub fn match_guard_chained_alias(v: Vec<u8>) -> usize {
+    match &v {
+        alias if let Some(a2) = Some(alias)
+            && !String::from_utf8_lossy(&v).into_owned().is_empty() =>
+        {
+            a2.len()
+        }
+        _ => 0,
+    }
+}
+
+pub fn match_guard_raii(v: Vec<u8>) {
+    match () {
+        _ if let Some(_g) = Some(G(&v)) => {
+            let _ = String::from_utf8_lossy(&v).into_owned();
+        }
+        _ => {}
+    }
+}
+
+pub fn if_let_raii(v: Vec<u8>) {
+    if let Some(_g) = Some(G(&v)) {
+        let _ = String::from_utf8_lossy(&v).into_owned();
+    }
+}
+
+pub fn if_let_wildcard_raii(v: Vec<u8>) {
+    if let Some(_) = Some(G(&v)) {
+        let _ = String::from_utf8_lossy(&v).into_owned();
+    }
+}
+
+pub fn match_scrutinee_raii(v: Vec<u8>) {
+    match Some(G(&v)) {
+        Some(_g) => {
+            let _ = String::from_utf8_lossy(&v).into_owned();
+        }
+        None => {}
+    }
+}
+
+cfg_if::cfg_if! {
+    if #[cfg(all())] {
+        pub fn nested_cfg_if_sibling_reuse(v: Vec<u8>) {
+            assert_eq!(String::from_utf8_lossy(&v).into_owned().len(), v.len());
+        }
+    }
+}
+
+pub fn format_inline_capture(v: Vec<u8>) -> String {
+    format!("{v} {}", String::from_utf8_lossy(&v).into_owned())
+}
+
+pub struct PinnedHolder {
+    buf: Vec<u8>,
+}
+
+impl PinnedHolder {
+    pub fn pinned_field(self: std::pin::Pin<&mut Self>) -> String {
+        String::from_utf8_lossy(&self.buf).into_owned()
+    }
+}
+
+pub trait PinVecExt {
+    fn borrowed_mut_self(&mut self) -> String;
+    fn explicit_ref_self(self: &Self) -> String;
+    fn pinned_self(self: std::pin::Pin<&mut Self>) -> String;
+    fn boxed_self(self: Box<Self>) -> String;
+}
+
+impl PinVecExt for Vec<u8> {
+    fn borrowed_mut_self(&mut self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+
+    fn explicit_ref_self(self: &Self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+
+    fn pinned_self(self: std::pin::Pin<&mut Self>) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+
+    fn boxed_self(self: Box<Self>) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+pub type Pinned<'a, T> = std::pin::Pin<&'a mut T>;
+
+impl PinnedHolder {
+    pub fn pinned_alias_field(self: Pinned<'_, Self>) -> String {
+        String::from_utf8_lossy(&self.buf).into_owned()
+    }
+}
+
+pub struct MacroFieldSelf {
+    buf: Vec<u8>,
+}
+
+impl MacroFieldSelf {
+    def_method!(String::from_utf8_lossy(&self.buf).into_owned());
+}
+
+pub struct MacroWholeSelf;
+
+impl MacroWholeSelf {
+    def_method!(String::from_utf8_lossy(&self).into_owned());
+}
+
+/// ```ignore
+/// let _ = String::from_utf8_lossy(&self.buf).into_owned();
+/// ```
+pub fn doc_self_field_snippet() {}
+
+/// ```ignore
+/// let _ = String::from_utf8_lossy(&self).into_owned();
+/// ```
+pub fn doc_self_whole_snippet() {}
+"#;
+        let out_guard_raii =
+            scan_file_default(guard_raii_pin_and_nested_unsafe, &fc, &cat.ast_rules);
+        assert!(
+            !out_guard_raii
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "from-utf8-lossy-owned"),
+            "match guard borrow aliases, branch RAII guards, nested cfg_if sibling reuse, inline format capture, Pin<&mut Self>, Box<Self>, aliased Pin receiver, macro-generated self method, and doctest self snippet must emit 0 findings: {:?}",
+            out_guard_raii.findings
+        );
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"self_fail_closed\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.101\"\n",
+        )
+        .expect("write Cargo.toml");
+        std::fs::create_dir_all(dir.path().join("src")).expect("create src");
+        std::fs::write(
+            dir.path().join("src/lib.rs"),
+            r#"pub struct MacroFieldSelf {
+    buf: Vec<u8>,
+}
+
+impl MacroFieldSelf {
+    def_method!(String::from_utf8_lossy(&self.buf).into_owned());
+}
+
+pub struct MacroWholeSelf;
+
+impl MacroWholeSelf {
+    def_method!(String::from_utf8_lossy(&self).into_owned());
+}
+
+/// ```ignore
+/// let _ = String::from_utf8_lossy(&self.buf).into_owned();
+/// ```
+pub fn doc_self_field_snippet() {}
+
+/// ```ignore
+/// let _ = String::from_utf8_lossy(&self).into_owned();
+/// ```
+pub fn doc_self_whole_snippet() {}
+"#,
+        )
+        .expect("write src/lib.rs");
+        let why_opts = crate::explain::WhyOptions {
+            manifest_path: Some(dir.path().join("Cargo.toml")),
+            cwd: Some(dir.path().to_path_buf()),
+            ignore_clippy_conf_dir: true,
+            ..Default::default()
+        };
+        for line in [6usize, 12, 16, 21] {
+            let loc = format!("src/lib.rs:{line}");
+            let rep = crate::explain::explain_why_not_matched(
+                cat,
+                "from-utf8-lossy-owned",
+                &loc,
+                &why_opts,
+            )
+            .expect("explain why");
+            assert!(
+                rep.contains("non-owned `self` receiver"),
+                "expected non-owned `self` rejection (unmasked by liveness) at {loc}, got:\n{rep}"
+            );
+        }
+
+        let nested_field_format_and_owned_self_safe = r#"
+/* padding to guarantee non-zero host file offsets for nested macro fragments */
+pub struct Other {
+    pub v: usize,
+}
+
+pub fn nested_ok(v: Vec<u8>) {
+    let _ = vec![{
+        assert_eq!(String::from_utf8_lossy(&v).into_owned(), "ok");
+    }];
+}
+
+pub fn field_sibling_ok(v: Vec<u8>, other: Other) {
+    assert_eq!(String::from_utf8_lossy(&v).into_owned().len(), other.v);
+}
+
+pub fn format_non_capturing_ok(v: Vec<u8>) -> String {
+    format!("{}", String::from_utf8_lossy(&v).into_owned())
+}
+
+pub trait VecExtOwned {
+    fn owned_self(self) -> String;
+    fn mut_owned_self(self) -> String;
+    fn explicit_owned_self(self: Self) -> String;
+    fn explicit_paren_self(self: (Self)) -> String;
+}
+
+impl VecExtOwned for Vec<u8> {
+    fn owned_self(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+
+    fn mut_owned_self(mut self) -> String {
+        self.clear();
+        String::from_utf8_lossy(&self).into_owned()
+    }
+
+    fn explicit_owned_self(self: Self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+
+    fn explicit_paren_self(self: (Self)) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+"#;
+        let out_positive_extra =
+            scan_file_default(nested_field_format_and_owned_self_safe, &fc, &cat.ast_rules);
+        let pos_repls: Vec<Option<&str>> = out_positive_extra
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "from-utf8-lossy-owned")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            pos_repls,
+            vec![
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(v)"),
+                Some("String::from_utf8_lossy_owned(self)"),
+                Some("String::from_utf8_lossy_owned(self)"),
+                Some("String::from_utf8_lossy_owned(self)"),
+                Some("String::from_utf8_lossy_owned(self)"),
+            ],
+            "nested safe macro move, `.v` field sibling, non-capturing format!, and owned `self`/`mut self`/`self: Self`/`self: (Self)` must all emit: {:?}",
+            out_positive_extra.findings
+        );
+    }
+
+    #[test]
+    fn debug_builder_with_respects_cross_item_local_value_shadowing() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let src = r#"
+use std::fmt::{self, from_fn};
+
+pub fn outer(from_fn: usize) {
+    let _ = from_fn;
+    fn inner(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S")
+            .field("x", &from_fn(|w| w.write_str("a")))
+            .finish()
+    }
+    fn inner_reimport(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use std::fmt::from_fn;
+        f.debug_struct("S")
+            .field("y", &from_fn(|w| w.write_str("b")))
+            .finish()
+    }
+    mod inner_mod {
+        use std::fmt::{self, from_fn};
+        pub fn fmt_it(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("S")
+                .field("z", &from_fn(|w| w.write_str("c")))
+                .finish()
+        }
+    }
+    let _ = (inner, inner_reimport, inner_mod::fmt_it);
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let repls: Vec<Option<&str>> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "debug-builder-with")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            repls,
+            vec![
+                Some(r#"field_with("y", |w| w.write_str("b"))"#),
+                Some(r#"field_with("z", |w| w.write_str("c"))"#),
+            ],
+            "outer `from_fn` param must suppress nested `fn inner` while inner `use` and nested `mod` still match: {:?}",
+            out.findings
         );
     }
 }

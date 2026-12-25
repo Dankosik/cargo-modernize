@@ -372,6 +372,7 @@ pub(crate) enum KindGate {
     StmtList(u8),
     IfExpr(u8),
     Path(u8),
+    PathExpr(u8),
     PathType(u8),
     MatchExpr(u8),
     WhileLetChain,
@@ -392,6 +393,7 @@ impl KindGate {
                 | (Self::StmtList(_), SyntaxKind::STMT_LIST)
                 | (Self::IfExpr(_), SyntaxKind::IF_EXPR)
                 | (Self::Path(_), SyntaxKind::PATH)
+                | (Self::PathExpr(_), SyntaxKind::PATH_EXPR)
                 | (Self::PathType(_), SyntaxKind::PATH_TYPE)
                 | (Self::MatchExpr(_), SyntaxKind::MATCH_EXPR)
                 | (Self::WhileLetChain, SyntaxKind::WHILE_EXPR)
@@ -411,6 +413,7 @@ impl KindGate {
             | Self::StmtList(m)
             | Self::IfExpr(m)
             | Self::Path(m)
+            | Self::PathExpr(m)
             | Self::PathType(m)
             | Self::MatchExpr(m) => m,
             Self::WhileLetChain => green_masks::WILDCARD,
@@ -480,7 +483,7 @@ impl KindGate {
             },
             Self::CStrBlock => &[SyntaxKind::CALL_EXPR],
             Self::NonZeroTry => &[SyntaxKind::METHOD_CALL_EXPR, SyntaxKind::CALL_EXPR],
-            Self::Attr(_) | Self::Path(_) | Self::PathType(_) => &[],
+            Self::Attr(_) | Self::Path(_) | Self::PathExpr(_) | Self::PathType(_) => &[],
         }
     }
 }

@@ -1,13 +1,10 @@
 //! Macro, `#[cfg]`, `unsafe extern`, and `build.rs` directive modernization rules.
 
-use super::{
-    DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, RuleCtx, RuleSpec,
-    pat_introduces_ident,
-};
+use super::{DepGate, DetectorFilter, DispatchHints, KindGate, MacroDispatch, RuleCtx, RuleSpec};
 use crate::context::TargetKind;
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;
-use crate::scope::extract_path_segments;
+use crate::scope::{LexicalBinding, extract_path_segments};
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::green_masks;
@@ -217,10 +214,6 @@ fn check_assert_matches(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
                 .downgrade_on_unknown(res, "assert_matches!");
             return;
         }
-    }
-    if ctx.in_const(n) == Some(true) {
-        ctx.reject(n, "`assert_matches!` is not usable in `const` context");
-        return;
     }
     let Some((core_m, std_m)) = classify_assert_macro_target(&path) else {
         return;
@@ -775,31 +768,11 @@ fn writer_expr_is_std_io_stdout(writer: &SyntaxNode, site: &SyntaxNode, ctx: &Ru
     let Some(ident) = crate::preds::extract_binding_ident_str(&cur) else {
         return false;
     };
-    let site_start = site.text_range().start();
-    for anc in site.ancestors() {
-        if anc.kind() != SyntaxKind::STMT_LIST {
-            continue;
-        }
-        let mut found = None;
-        for stmt in anc.children() {
-            if stmt.text_range().start() >= site_start {
-                break;
-            }
-            if let Some(ls) = ast::LetStmt::cast(stmt)
-                && ls
-                    .pat()
-                    .is_some_and(|p| pat_introduces_ident(p.syntax(), &ident))
-            {
-                found = Some(ls);
-            }
-        }
-        if let Some(ls) = found {
-            return ls
-                .initializer()
-                .is_some_and(|init| expr_is_std_io_stdout_call(init.syntax(), ctx));
-        }
-    }
-    false
+    let Some(LexicalBinding::LetStmt(ls)) = ctx.find_lexical_binding(&ident, site) else {
+        return false;
+    };
+    ls.initializer()
+        .is_some_and(|init| expr_is_std_io_stdout_call(init.syntax(), ctx))
 }
 
 fn rewrite_cargo_literal_token_text(raw_lit: &str, is_links_metadata: bool) -> Option<String> {

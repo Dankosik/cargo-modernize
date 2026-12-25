@@ -721,6 +721,7 @@ fn scan_materialized_file_dual(
                         body_offset: frag.body_offset,
                         host_main_node: &frag.host_node,
                         intermediate_hosts: &frag.intermediate_hosts,
+                        intermediate_host_offsets: &frag.intermediate_host_offsets,
                         source_kind: &frag.source_kind,
                         inherited_in_const: frag.inherited_in_const,
                     };
@@ -847,6 +848,7 @@ fn scan_materialized_file_dual(
                         extra_tree_offset: 0,
                         frag_host_in_doc: None,
                         intermediate_hosts: &[],
+                        intermediate_host_offsets: &[],
                         inherited_in_const: None,
                     };
                     let env = TreeScanEnv {
@@ -894,6 +896,7 @@ fn scan_materialized_file_dual(
                                 extra_tree_offset: dfrag.body_offset,
                                 frag_host_in_doc: Some(&dfrag.host_node),
                                 intermediate_hosts: &dfrag.intermediate_hosts,
+                                intermediate_host_offsets: &dfrag.intermediate_host_offsets,
                                 inherited_in_const: dfrag.inherited_in_const,
                             };
                             let frag_src =
@@ -1158,6 +1161,8 @@ pub(super) fn for_each_nested_fragment_with_opts(
                     };
                 nf.intermediate_hosts = parent.intermediate_hosts.clone();
                 nf.intermediate_hosts.push(nf.host_node.clone());
+                nf.intermediate_host_offsets = parent.intermediate_host_offsets.clone();
+                nf.intermediate_host_offsets.push(parent.body_offset);
                 nf.source_kind = propagate_nested_source_kind(&parent.source_kind, &nf.source_kind);
                 nf.host_node = parent.host_node.clone();
 
@@ -2019,6 +2024,7 @@ impl<'a> DispatchTable<'a> {
             SyntaxKind::STMT_LIST => apply_bitmask(|v| v.stmt_list_green_mask()),
             SyntaxKind::IF_EXPR => apply_bitmask(|v| v.if_expr_green_mask()),
             SyntaxKind::PATH => apply_bitmask(|v| v.path_green_mask()),
+            SyntaxKind::PATH_EXPR => apply_bitmask(|v| v.path_expr_green_mask()),
             SyntaxKind::PATH_TYPE => apply_bitmask(|v| v.path_type_green_mask()),
             SyntaxKind::MATCH_EXPR => apply_bitmask(|v| v.match_expr_green_mask()),
             _ if (mask & green_masks::WILDCARD) != 0 => u8::MAX,
@@ -2056,7 +2062,9 @@ impl<'a> DispatchTable<'a> {
     fn fragment_extract_opts<'f>(&self, filter: &'f FragmentFilter<'f>) -> FragmentExtractOpts<'f> {
         FragmentExtractOpts {
             skip_atomic_literals: !self.has_kind(SyntaxKind::LITERAL),
-            skip_atomic_idents: !self.has_kind(SyntaxKind::PATH_EXPR)
+            skip_atomic_idents: (self.kind_masks[SyntaxKind::PATH_EXPR as usize]
+                & !green_masks::PATH_EXPR_QUALIFIED_ONLY)
+                == 0
                 && !self.has_kind(SyntaxKind::PATH)
                 && !self.has_kind(SyntaxKind::NAME_REF),
             skip_attrs: false,

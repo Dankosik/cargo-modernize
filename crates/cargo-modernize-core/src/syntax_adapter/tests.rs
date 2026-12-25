@@ -797,3 +797,34 @@ fn summary_tracks_named_use_aliases_and_scope_type_aliases_precisely() {
         }
     }
 }
+
+#[test]
+fn path_expr_green_mask_gates_qualified_sync_wrapper_constructors() {
+    let cases = [
+        ("new", 0),
+        ("::new", 0),
+        ("Foo::bar", 0),
+        ("SyncWrapper::new", green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR),
+        ("Sw::from", green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR),
+        ("Sw::default", green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR),
+        (
+            "sync_wrapper::SyncWrapper::<u32>::from_mut",
+            green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR,
+        ),
+        (
+            "SyncWrapper::from_pin_mut",
+            green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR,
+        ),
+        ("Sw::r#into_inner", green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR),
+    ];
+    for (expr_src, expected) in cases {
+        let node = parse_snippet(expr_src, FragmentEntryPoint::Expr, RustEdition::Edition2024)
+            .unwrap_or_else(|e| panic!("failed to parse `{expr_src}`: {e}"));
+        assert_eq!(node.kind(), SyntaxKind::PATH_EXPR, "{expr_src}");
+        assert_eq!(
+            GreenNodeView(node.green()).path_expr_green_mask(),
+            expected,
+            "path_expr_green_mask mismatch for `{expr_src}`"
+        );
+    }
+}

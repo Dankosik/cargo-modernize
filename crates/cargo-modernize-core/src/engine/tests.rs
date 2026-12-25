@@ -2174,3 +2174,403 @@ fn leaf_file_attributes_do_not_swallow_cross_module_aliases_and_macro_why_parity
         "expected rule rejection reason inside macro fragment in `why`:\n{why_macro}"
     );
 }
+
+#[test]
+fn size_of_prelude_respects_let_chains_match_guard_and_intermediate_hosts() {
+    let rule = builtin_rule("size-of-prelude");
+    let fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+    let src = r#"
+pub fn f(opt: Option<usize>, v: Option<u8>) -> usize {
+    let mut acc = 0;
+    if let Some(size_of) = opt && core::mem::size_of::<u32>() == size_of {
+        acc += core::mem::size_of::<u32>() + size_of;
+    } else {
+        acc += core::mem::size_of::<u32>();
+    }
+    if core::mem::size_of::<u32>() > 0 && let Some(size_of) = opt {
+        acc += size_of;
+    }
+    match v {
+        Some(_) if let Some(size_of) = opt && core::mem::size_of::<u32>() == size_of => {
+            acc += core::mem::size_of::<u32>() + size_of;
+        }
+        _ => {}
+    }
+    let _ = vec![{
+        let size_of = 4usize;
+        assert_eq!(core::mem::size_of::<u32>(), size_of);
+    }];
+    acc
+}
+"#;
+    let out = scan_file_default(src, &fc, std::slice::from_ref(&rule));
+    let hit_lines: Vec<usize> = out.findings.iter().map(|f| f.start.line).collect();
+    assert_eq!(
+        hit_lines,
+        vec![7, 9],
+        "only `else` branch (line 7) and pre-binding conjunct (line 9) must match: {:?}",
+        out.findings
+    );
+    for hit in &out.findings {
+        assert_eq!(hit.applicability, Some(Applicability::MachineApplicable));
+        assert_eq!(
+            hit.suggested_replacement.as_deref(),
+            Some("size_of::<u32>()")
+        );
+    }
+}
+
+#[test]
+fn central_parent_slot_legality_guards_commaless_match_arms_and_else_if_branches() {
+    let task_ready = builtin_rule("task-ready");
+    let bool_ok_or = builtin_rule("bool-ok-or");
+    let slice_split_off = builtin_rule("slice-split-off");
+    let fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+    let src = concat!(
+        "use std::task::Poll;\n",
+        "\n",
+        "pub fn ready_arms(sel: u8, poll: Poll<i32>) -> Poll<i32> {\n",
+        "    let v = match sel {\n",
+        "        0 => match poll { Poll::Ready(x) => x, Poll::Pending => return Poll::Pending }\n",
+        "        1 => match poll { Poll::Ready(x) => x, Poll::Pending => return Poll::Pending },\n",
+        "        _ => match poll { Poll::Ready(x) => x, Poll::Pending => return Poll::Pending }\n",
+        "    };\n",
+        "    Poll::Ready(v)\n",
+        "}\n",
+        "\n",
+        "pub fn bool_arms(sel: u8, ok: bool) -> Result<(), u8> {\n",
+        "    match sel {\n",
+        "        0 => if ok { Ok(()) } else { Err(0) }\n",
+        "        1 => if ok { Ok(()) } else { Err(1) },\n",
+        "        _ => if ok { Ok(()) } else { Err(2) }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn else_if_branches(flag: bool, ok: bool, mut tail: &[i32]) -> Result<i32, u8> {\n",
+        "    let _res = if flag {\n",
+        "        Ok(())\n",
+        "    } else if ok {\n",
+        "        Ok(())\n",
+        "    } else {\n",
+        "        Err(9)\n",
+        "    };\n",
+        "    let n = if flag {\n",
+        "        0\n",
+        "    } else if let Some((&x, rem)) = tail.split_last() {\n",
+        "        tail = rem;\n",
+        "        x\n",
+        "    } else {\n",
+        "        1\n",
+        "    };\n",
+        "    let _ = tail;\n",
+        "    Ok(n)\n",
+        "}\n",
+    );
+
+    let rules = vec![task_ready.clone(), bool_ok_or.clone(), slice_split_off];
+    let out = scan_file_default(src, &fc, &rules);
+    let summary: Vec<(&str, usize, Option<&str>)> = out
+        .findings
+        .iter()
+        .map(|f| {
+            (
+                f.rule_id.as_str(),
+                f.start.line,
+                f.suggested_replacement.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("task-ready", 6, Some("std::task::ready!(poll)")),
+            ("task-ready", 7, Some("std::task::ready!(poll)")),
+            ("bool-ok-or", 15, Some("ok.ok_or(1)")),
+            ("bool-ok-or", 16, Some("ok.ok_or(2)")),
+            (
+                "slice-split-off",
+                30,
+                Some(
+                    "if let Some(&x) = tail.split_off_last() {\n        x\n    } else {\n        1\n    }"
+                )
+            ),
+        ],
+        "commaless non-final match arms and bare-expr else-if branches must be suppressed while comma-terminated, final, and if-expr replacements remain active: {:?}",
+        out.findings
+    );
+
+    let (parsed, sum) = crate::syntax_adapter::parse_source_file_with_summary(
+        src,
+        RustEdition::Edition2024,
+        false,
+        crate::rules::filter_ident_table(),
+    );
+    let li = crate::syntax_adapter::LineIndex::new(src);
+    for (rule, line_no, expected_reason) in [
+        (
+            &task_ready,
+            5usize,
+            "cannot replace a comma-less non-final `match` arm with a bare expression",
+        ),
+        (
+            &bool_ok_or,
+            14usize,
+            "cannot replace a comma-less non-final `match` arm with a bare expression",
+        ),
+        (
+            &bool_ok_or,
+            23usize,
+            "cannot replace an `else if` branch with a bare expression",
+        ),
+    ] {
+        let line_range = li.line_content_range(src, line_no).expect("line range");
+        let trace = trace_rule_rejects_on_line(&LineTraceInput {
+            root: &parsed.root,
+            bom: crate::syntax_adapter::Utf8BomText::new(src),
+            raw_text: src,
+            line_index: &li,
+            line_range: Some(&line_range),
+            fenced_doc_spans: &sum.fenced_doc_spans,
+            file_ctx: &fc,
+            rule,
+            parent_loader: &(),
+        });
+        assert!(
+            trace.rejects.iter().any(|(_, msg)| msg == expected_reason),
+            "expected `{expected_reason}` for `{}` on line {line_no}, got: {:?}",
+            rule.id(),
+            trace.rejects
+        );
+    }
+}
+
+#[test]
+fn size_of_prelude_suppresses_outer_local_value_shadowing_across_items_but_not_nested_mod() {
+    let rule = builtin_rule("size-of-prelude");
+    let fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+    let src = r#"
+pub fn demo(size_of: usize) -> usize {
+    let _ = size_of;
+    let a = const { core::mem::size_of::<u32>() };
+    const B: usize = core::mem::size_of::<u32>();
+    static C: usize = core::mem::size_of::<u32>();
+    fn inner() -> usize {
+        core::mem::size_of::<u32>()
+    }
+    struct S;
+    impl S {
+        fn method() -> usize {
+            core::mem::size_of::<u32>()
+        }
+    }
+    fn inner_with_use() -> usize {
+        use core::mem::size_of;
+        core::mem::size_of::<u32>()
+    }
+    mod inner_mod {
+        pub fn f() -> usize {
+            core::mem::size_of::<u32>()
+        }
+    }
+    a + B + C + inner() + S::method() + inner_with_use() + inner_mod::f()
+}
+"#;
+    let out = scan_file_default(src, &fc, std::slice::from_ref(&rule));
+    let hit_lines: Vec<usize> = out.findings.iter().map(|f| f.start.line).collect();
+    assert_eq!(
+        hit_lines,
+        vec![18, 22],
+        "`size-of-prelude` must suppress const block, const, static, nested fn, and nested impl method when outer param shadows `size_of`, while firing after inner `use` and inside nested `mod`: {:?}",
+        out.findings
+    );
+}
+
+#[test]
+fn size_of_prelude_handles_use_sub_self_inner_items_and_closure_param_types() {
+    let rule = builtin_rule("size-of-prelude");
+    let fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+
+    let src = r#"
+pub fn outer(size_of: usize) -> usize {
+    let _ = size_of;
+    fn inner_sub_self() -> usize {
+        use crate::m::size_of::{sub::self};
+        core::mem::size_of::<u32>()
+    }
+    fn inner_fn_item() -> usize {
+        fn size_of() -> usize { 0 }
+        core::mem::size_of::<u32>()
+    }
+    fn inner_const_item() -> usize {
+        const size_of: usize = 0;
+        core::mem::size_of::<u32>()
+    }
+    fn inner_direct_self() -> usize {
+        use core::mem::{size_of};
+        core::mem::size_of::<u32>()
+    }
+    inner_sub_self() + inner_fn_item() + inner_const_item() + inner_direct_self()
+}
+
+pub fn closure_param_shadowing() {
+    let _a = |size_of: [u8; core::mem::size_of::<u32>()]| { let _ = size_of; };
+    let _b = |x: [u8; core::mem::size_of::<u32>()], size_of: usize| { let _ = (x, size_of); };
+    let _c = |size_of: usize| -> [u8; core::mem::size_of::<u32>()] { let _ = size_of; [0; 4] };
+    let _d = |other: [u8; core::mem::size_of::<u32>()]| { let _ = other; };
+}
+"#;
+    let out = scan_file_default(src, &fc, std::slice::from_ref(&rule));
+    let hit_lines: Vec<usize> = out.findings.iter().map(|f| f.start.line).collect();
+    assert_eq!(
+        hit_lines,
+        vec![18, 27],
+        "`size-of-prelude` must suppress `use crate::m::size_of::{{sub::self}}`, inner `fn`/`const size_of`, and closure param/ret types shadowed by `size_of`, while firing on `use core::mem::{{size_of}}` and unshadowed closure param type: {:?}",
+        out.findings
+    );
+}
+
+#[test]
+fn parent_slot_rejection_runs_before_oversized_macro_splice_bypass() {
+    let bool_ok_or = builtin_rule("bool-ok-or");
+    let task_ready = builtin_rule("task-ready");
+    let fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+    let padding = "        let _pad = 0usize;\n".repeat(2600);
+    assert!(padding.len() > 64 * 1024);
+    let src = format!(
+        "use std::task::Poll;\n\
+         cfg_if::cfg_if! {{\n\
+             if #[cfg(all())] {{\n\
+                 pub fn oversized_else_if(a: bool, ok: bool) -> Result<(), u8> {{\n\
+                     if a {{\n\
+                         Ok(())\n\
+                     }} else if ok {{ Ok(()) }} else {{ Err(9) }}\n\
+                 }}\n\
+                 pub fn oversized_match(p: Poll<u8>) -> Poll<u8> {{\n\
+                     match p {{\n\
+                         Poll::Ready(v) => match Poll::Ready(v) {{ Poll::Ready(x) => x, Poll::Pending => return Poll::Pending }}\n\
+                         Poll::Pending => Poll::Pending,\n\
+                     }}\n\
+                 }}\n\
+                 pub fn pad() {{\n\
+         {padding}\
+                 }}\n\
+             }}\n\
+         }}\n"
+    );
+
+    let rules = [bool_ok_or.clone(), task_ready.clone()];
+    let out = scan_file_default(&src, &fc, &rules);
+    assert!(
+        out.findings.is_empty(),
+        "oversized macro (> 64 KiB) must not bypass parent-slot rejection for `else if` or comma-less match arm: {:?}",
+        out.findings
+    );
+
+    let (parsed, sum) = crate::syntax_adapter::parse_source_file_with_summary(
+        &src,
+        RustEdition::Edition2024,
+        false,
+        crate::rules::filter_ident_table(),
+    );
+    let li = crate::syntax_adapter::LineIndex::new(&src);
+    for (rule, line_no, expected_reason) in [
+        (
+            &bool_ok_or,
+            7usize,
+            "cannot replace an `else if` branch with a bare expression",
+        ),
+        (
+            &task_ready,
+            11usize,
+            "cannot replace a comma-less non-final `match` arm with a bare expression",
+        ),
+    ] {
+        let line_range = li.line_content_range(&src, line_no).expect("line range");
+        let trace = trace_rule_rejects_on_line(&LineTraceInput {
+            root: &parsed.root,
+            bom: crate::syntax_adapter::Utf8BomText::new(&src),
+            raw_text: &src,
+            line_index: &li,
+            line_range: Some(&line_range),
+            fenced_doc_spans: &sum.fenced_doc_spans,
+            file_ctx: &fc,
+            rule,
+            parent_loader: &(),
+        });
+        assert!(
+            trace.rejects.iter().any(|(_, msg)| msg == expected_reason),
+            "expected `{expected_reason}` for `{}` on line {line_no} inside oversized macro, got: {:?}",
+            rule.id(),
+            trace.rejects
+        );
+    }
+}
+
+#[test]
+fn dispatch_table_keeps_skip_atomic_idents_with_qualified_path_expr_gate() {
+    let sync_view = builtin_rule("sync-view");
+    let mut fc =
+        FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+    fc.known_deps = Some(std::sync::Arc::new(std::collections::BTreeSet::from([
+        "sync_wrapper".to_string(),
+    ])));
+    let sample =
+        "use sync_wrapper::SyncWrapper;\npub fn f(x: i32) { let _ = SyncWrapper::new(x); }\n";
+    let (_parsed, green_summary) = crate::syntax_adapter::parse_source_file_with_summary(
+        sample,
+        RustEdition::Edition2024,
+        false,
+        crate::rules::filter_ident_table(),
+    );
+    let summary = FileTokenSummary::from_green_data(green_summary);
+    let target = DispatchTarget {
+        edition: RustEdition::Edition2024,
+        target_kind: crate::engine::TargetKind::Lib,
+        prune_by_node_kinds: false,
+    };
+    let active_sync = [&sync_view];
+    let dispatch = DispatchTable::build_dual(
+        &active_sync,
+        &[],
+        &fc,
+        target,
+        &summary,
+        ExternalAliasSummary::NONE,
+    );
+    assert!(
+        dispatch.has_kind(crate::syntax_adapter::SyntaxKind::PATH_EXPR),
+        "`SYNC_VIEW` must register its qualified `PATH_EXPR` gate"
+    );
+    let filter = dispatch.fragment_filter();
+    assert!(
+        dispatch.fragment_extract_opts(&filter).skip_atomic_idents,
+        "`SYNC_VIEW` qualified `PATH_EXPR` gate must preserve `skip_atomic_idents`"
+    );
+
+    let all_rules = &CatalogBundle::builtin().expect("builtin catalog").ast_rules;
+    let all_refs: Vec<&CompiledRule> = all_rules.iter().collect();
+    let all_dispatch = DispatchTable::build_dual(
+        &all_refs,
+        &[],
+        &fc,
+        target,
+        &summary,
+        ExternalAliasSummary::NONE,
+    );
+    let all_filter = all_dispatch.fragment_filter();
+    assert!(
+        all_dispatch
+            .fragment_extract_opts(&all_filter)
+            .skip_atomic_idents,
+        "full builtin ruleset must preserve `skip_atomic_idents`"
+    );
+}

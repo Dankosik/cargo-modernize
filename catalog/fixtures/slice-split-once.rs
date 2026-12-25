@@ -1,6 +1,6 @@
 //@ msrv: 1.101
 
-pub fn positive_map_forms(s: &[u8]) -> [Option<(&[u8], &[u8])>; 4] {
+pub fn positive_map_forms(s: &[u8]) -> [Option<(&[u8], &[u8])>; 5] {
     let a = s.iter().position(|&b| b == b':').map(|i| (&s[..i], &s[i + 1..])); //~ slice-split-once
     let b = s.iter().rposition(|&b| b == b'/').map(|i| (&s[..i], &s[i + 1..])); //~ slice-split-once
     let c = s.iter().position(|&b| b == b'=').map(|i| (&s[..i], &s[1 + i..])); //~ slice-split-once
@@ -8,10 +8,11 @@ pub fn positive_map_forms(s: &[u8]) -> [Option<(&[u8], &[u8])>; 4] {
         .iter()
         .position(u8::is_ascii_whitespace)
         .map(|mut i| (&s[..i], &s[i + 1_usize..]));
-    [a, b, c, d]
+    let e = s.iter().position(|&b| b == b',').map(|(i)| (&s[..i], &s[i + 1..])); //~ slice-split-once
+    [a, b, c, d, e]
 }
 
-pub fn positive_if_let_forms(s: &[u8]) -> [Option<(&[u8], &[u8])>; 2] {
+pub fn positive_if_let_forms(s: &[u8]) -> [Option<(&[u8], &[u8])>; 4] {
     let a = if let Some(i) = s.iter().position(|&b| b == b':') { //~ slice-split-once
         Some((&s[..i], &s[i + 1..]))
     } else {
@@ -22,7 +23,17 @@ pub fn positive_if_let_forms(s: &[u8]) -> [Option<(&[u8], &[u8])>; 2] {
     } else {
         None
     };
-    [a, b]
+    let c = if let (Some(i)) = s.iter().position(|&b| b == b';') { //~ slice-split-once
+        Some((&s[..i], &s[i + 1..]))
+    } else {
+        None
+    };
+    let d = if let Some((i)) = s.iter().rposition(|&b| b == b'.') { //~ slice-split-once
+        Some((&s[..i], &s[i + 1..]))
+    } else {
+        None
+    };
+    [a, b, c, d]
 }
 
 fn get_slice(s: &[u8]) -> &[u8] {
@@ -121,4 +132,55 @@ pub fn match_arm_cases(flag: bool, s: &[u8]) -> [Option<(&[u8], &[u8])>; 3] {
         false => None,
     };
     [comma_terminated_non_final, commaless_final, commaless_non_final]
+}
+
+pub struct SliceHolder<'a> {
+    pub s: &'a [u8],
+}
+
+pub fn negative_pred_captures_receiver<'a>(
+    mut s: &'a [u8],
+    other: &'a [u8],
+) -> [Option<(&'a [u8], &'a [u8])>; 4] {
+    let local_map = s
+        .iter()
+        .position(|&b| {
+            if b == b'!' {
+                s = other;
+            }
+            b == b':'
+        })
+        .map(|i| (&s[..i], &s[i + 1..]));
+    let local_if_let = if let Some(i) = s.iter().position(|&b| {
+        if b == b'!' {
+            s = other;
+        }
+        b == b':'
+    }) {
+        Some((&s[..i], &s[i + 1..]))
+    } else {
+        None
+    };
+    let mut st = SliceHolder { s };
+    let field_map = st
+        .s
+        .iter()
+        .position(|&b| {
+            if b == b'!' {
+                st.s = other;
+            }
+            b == b':'
+        })
+        .map(|i| (&st.s[..i], &st.s[i + 1..]));
+    let field_if_let = if let Some(i) = st.s.iter().position(|&b| {
+        if b == b'!' {
+            st.s = other;
+        }
+        b == b':'
+    }) {
+        Some((&st.s[..i], &st.s[i + 1..]))
+    } else {
+        None
+    };
+    [local_map, local_if_let, field_map, field_if_let]
 }

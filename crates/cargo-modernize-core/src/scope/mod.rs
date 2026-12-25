@@ -1,11 +1,16 @@
 //! Scope-aware, `Send + Sync` import map, `(edition, env_tier)` prelude, root-crate
 //! qualification, and lazy `ParentScopeLoader`.
 
+mod lexical;
 mod resolve;
 mod root_crate;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use lexical::{
+    LexicalBinding, ScopeTrail, cond_binds_ident_before, cond_binds_ident_for_body,
+    for_each_cond_conjunct, for_each_cond_let_expr,
+};
 pub(crate) use resolve::{
     BlockScopeCache, LazyCfgTest, ScopeResolveEnv, apply_dep_rename,
     stmt_list_has_opaque_sibling_macro,
@@ -24,7 +29,7 @@ use crate::syntax_adapter::{
     RustEdition, SyntaxKind, SyntaxNode, SyntaxToken, ast_utils, non_noise_tokens, strip_raw_ident,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::ops::Deref;
+use std::ops::{ControlFlow, Deref};
 use std::sync::Arc;
 
 const MAX_PATH_SEGMENTS: usize = 128;
@@ -549,103 +554,154 @@ struct ScopeCollector {
     alias_summary: ExternalAliasSummary,
 }
 
-impl ScopeCollector {
-    fn collect_use_tree(
-        &mut self,
-        tree: &SyntaxNode,
-        prefix: &str,
-        prefix_leading_cc: bool,
-        is_cfg: bool,
-        depth: usize,
-    ) {
-        if depth > MAX_USE_TREE_DEPTH {
-            self.has_glob_other = true;
-            return;
-        }
-        let is_cfg = is_cfg || item_has_cfg_guard(tree);
-        let mut handle = |tree_leading_cc: bool, segs: &[&str]| {
-            let full_leading_cc = prefix_leading_cc || (prefix.is_empty() && tree_leading_cc);
+pub(super) enum UseTreeEvent<'a> {
+    Binding {
+        visible: &'a str,
+        path: &'a [&'a str],
+        cfg_guarded: bool,
+    },
+    Glob {
+        leading_coloncolon: bool,
+        path: &'a [&'a str],
+        cfg_guarded: bool,
+    },
+    DepthExceeded,
+}
 
-            let mut full: Vec<&str> = prefix.split("::").filter(|s| !s.is_empty()).collect();
-            full.extend_from_slice(segs);
+pub(super) fn visit_use_tree(
+    tree: &SyntaxNode,
+    outer_cfg_guarded: bool,
+    f: &mut impl FnMut(UseTreeEvent<'_>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    visit_use_tree_inner(tree, &[], false, outer_cfg_guarded, 0, f)
+}
 
-            if let Some(list) = tree
-                .children()
-                .find(|c| c.kind() == SyntaxKind::USE_TREE_LIST)
-            {
-                let next_prefix = full.join("::");
-                for child in list.children().filter(|c| c.kind() == SyntaxKind::USE_TREE) {
-                    self.collect_use_tree(&child, &next_prefix, full_leading_cc, is_cfg, depth + 1);
-                }
-                return;
+fn visit_use_tree_inner(
+    tree: &SyntaxNode,
+    prefix: &[&str],
+    prefix_leading_cc: bool,
+    is_cfg: bool,
+    depth: usize,
+    f: &mut impl FnMut(UseTreeEvent<'_>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    if depth > MAX_USE_TREE_DEPTH {
+        return f(UseTreeEvent::DepthExceeded);
+    }
+    let is_cfg = is_cfg || item_has_cfg_guard(tree);
+    let mut handle = |tree_leading_cc: bool, segs: &[&str]| -> ControlFlow<()> {
+        let full_leading_cc = prefix_leading_cc || (prefix.is_empty() && tree_leading_cc);
+
+        let mut full: Vec<&str> = Vec::with_capacity(prefix.len() + segs.len());
+        full.extend_from_slice(prefix);
+        full.extend_from_slice(segs);
+
+        if let Some(list) = tree
+            .children()
+            .find(|c| c.kind() == SyntaxKind::USE_TREE_LIST)
+        {
+            for child in list.children().filter(|c| c.kind() == SyntaxKind::USE_TREE) {
+                visit_use_tree_inner(&child, &full, full_leading_cc, is_cfg, depth + 1, f)?;
             }
+            return ControlFlow::Continue(());
+        }
 
-            if tree
-                .children_with_tokens()
-                .any(|e| e.kind() == SyntaxKind::STAR)
-            {
-                if !full_leading_cc && full == ["super"] {
-                    self.has_glob_super = true;
-                    if !is_cfg {
-                        self.has_unconditional_glob_super = true;
-                    }
-                } else if !full_leading_cc
-                    && full
-                        .first()
-                        .is_some_and(|head| matches!(*head, "crate" | "self" | "super"))
-                {
-                    let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
-                    if !self.local_globs.contains(&path_vec) {
-                        self.local_globs.push(path_vec);
-                    }
-                } else if !full_leading_cc
-                    && full
-                        .first()
-                        .is_some_and(|head| !matches!(*head, "std" | "core" | "alloc"))
-                {
-                    let path_vec: Vec<String> = full.iter().map(|s| (*s).to_string()).collect();
-                    if !self.bare_globs.contains(&path_vec) {
-                        self.bare_globs.push(path_vec);
-                    }
-                } else {
+        if tree
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::STAR)
+        {
+            return f(UseTreeEvent::Glob {
+                leading_coloncolon: full_leading_cc,
+                path: &full,
+                cfg_guarded: is_cfg,
+            });
+        }
+
+        if full.last() == Some(&"self") {
+            full.pop();
+        }
+        let rename = extract_rename(tree);
+        let visible = rename.as_deref().or_else(|| full.last().copied());
+        if let Some(vis) = visible
+            && vis != "_"
+            && !full.is_empty()
+        {
+            return f(UseTreeEvent::Binding {
+                visible: vis,
+                path: &full,
+                cfg_guarded: is_cfg,
+            });
+        }
+        ControlFlow::Continue(())
+    };
+
+    if let Some(path) = tree.children().find(|c| c.kind() == SyntaxKind::PATH) {
+        with_path_segments(&path, |lc, segs| handle(lc, segs)).unwrap_or_else(|| handle(false, &[]))
+    } else {
+        handle(false, &[])
+    }
+}
+
+impl ScopeCollector {
+    fn collect_use_tree(&mut self, tree: &SyntaxNode, is_cfg: bool) {
+        let _ = visit_use_tree(tree, is_cfg, &mut |event| {
+            match event {
+                UseTreeEvent::DepthExceeded => {
                     self.has_glob_other = true;
                 }
-                return;
-            }
-
-            if full.last() == Some(&"self") {
-                full.pop();
-            }
-            let rename = extract_rename(tree);
-            let visible = rename.as_deref().or_else(|| full.last().copied());
-            if let Some(vis) = visible
-                && vis != "_"
-                && !full.is_empty()
-            {
-                if rename.is_some()
-                    && let Some(&orig_leaf) = full.last()
-                    && orig_leaf != vis
-                {
-                    self.alias_summary
-                        .record_use_ident(orig_leaf, filter_ident_table());
+                UseTreeEvent::Glob {
+                    leading_coloncolon,
+                    path,
+                    cfg_guarded,
+                } => {
+                    if !leading_coloncolon && path == ["super"] {
+                        self.has_glob_super = true;
+                        if !cfg_guarded {
+                            self.has_unconditional_glob_super = true;
+                        }
+                    } else if !leading_coloncolon
+                        && path
+                            .first()
+                            .is_some_and(|head| matches!(*head, "crate" | "self" | "super"))
+                    {
+                        let path_vec: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+                        if !self.local_globs.contains(&path_vec) {
+                            self.local_globs.push(path_vec);
+                        }
+                    } else if !leading_coloncolon
+                        && path
+                            .first()
+                            .is_some_and(|head| !matches!(*head, "std" | "core" | "alloc"))
+                    {
+                        let path_vec: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+                        if !self.bare_globs.contains(&path_vec) {
+                            self.bare_globs.push(path_vec);
+                        }
+                    } else {
+                        self.has_glob_other = true;
+                    }
                 }
-                self.per_name
-                    .entry(vis.to_string())
-                    .or_default()
-                    .push(ScopeCandidate {
-                        cfg_guarded: is_cfg,
-                        binding: ScopeBinding::Use(full.join("::")),
-                    });
+                UseTreeEvent::Binding {
+                    visible,
+                    path,
+                    cfg_guarded,
+                } => {
+                    if let Some(&orig_leaf) = path.last()
+                        && orig_leaf != visible
+                    {
+                        self.alias_summary
+                            .record_use_ident(orig_leaf, filter_ident_table());
+                    }
+                    self.per_name
+                        .entry(visible.to_string())
+                        .or_default()
+                        .push(ScopeCandidate {
+                            cfg_guarded,
+                            binding: ScopeBinding::Use(path.join("::")),
+                        });
+                }
             }
-        };
-
-        if let Some(path) = tree.children().find(|c| c.kind() == SyntaxKind::PATH) {
-            if with_path_segments(&path, |lc, segs| handle(lc, segs)).is_none() {
-                handle(false, &[]);
-            }
-        } else {
-            handle(false, &[]);
-        }
+            ControlFlow::Continue(())
+        });
     }
 }
 
@@ -669,7 +725,7 @@ fn scan_scope_node(container: &SyntaxNode) -> RawScannedScope {
         match item.kind() {
             SyntaxKind::USE => {
                 if let Some(tree) = item.children().find(|c| c.kind() == SyntaxKind::USE_TREE) {
-                    col.collect_use_tree(&tree, "", false, is_cfg, 0);
+                    col.collect_use_tree(&tree, is_cfg);
                 }
             }
             SyntaxKind::EXTERN_CRATE => {
@@ -1049,7 +1105,7 @@ fn canonical_binding_key(b: &ScopeBinding, reexports: &ReexportsTable) -> Option
     }
 }
 
-fn item_has_cfg_guard(node: &SyntaxNode) -> bool {
+pub(super) fn item_has_cfg_guard(node: &SyntaxNode) -> bool {
     node.children()
         .filter(|c| c.kind() == SyntaxKind::ATTR)
         .any(|attr| {

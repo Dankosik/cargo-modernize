@@ -211,6 +211,8 @@ pub(crate) struct ExtractedFragment {
     pub host_node: SyntaxNode,
     /// Outer-to-inner intermediate `MACRO_CALL`/`ATTR` host nodes from parent fragments (empty for depth-0 fragments).
     pub intermediate_hosts: Vec<SyntaxNode>,
+    /// Base byte offset in the owning scope buffer for each entry in `intermediate_hosts` (1-to-1 with `intermediate_hosts`).
+    pub intermediate_host_offsets: Vec<usize>,
     pub source_kind: FragmentSourceKind,
     /// Const-context hint inherited from intermediate parent fragments (e.g. `const fn` inside `proptest!`).
     pub inherited_in_const: Option<bool>,
@@ -1166,6 +1168,7 @@ fn try_parse_and_record(
                 body_offset: ctx.inner_body_base + byte_start,
                 host_node,
                 intermediate_hosts: Vec::new(),
+                intermediate_host_offsets: Vec::new(),
                 source_kind,
                 inherited_in_const: None,
                 has_nested_macro_or_attr,

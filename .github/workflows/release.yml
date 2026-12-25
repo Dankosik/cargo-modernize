@@ -17,13 +17,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Verify tag matches workspace and crate versions
+      - name: Verify tag matches workspace, crate, and plugin versions
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           python3 - "${RELEASE_TAG}" <<'PY'
-          import sys, tomllib
+          import json, sys, tomllib
 
           tag = sys.argv[1]
           with open("Cargo.toml", "rb") as f:
@@ -44,7 +44,18 @@ jobs:
                       f"error: [workspace.dependencies].{crate} version `{dep_ver}` != `{version}`"
                   )
 
-          print(f"Verified tag {tag} matches Cargo.toml version {version}")
+          for plugin_path in ("plugin.json", ".claude-plugin/plugin.json"):
+              with open(plugin_path, "r", encoding="utf-8") as f:
+                  plugin_manifest = json.load(f)
+              plugin_ver = plugin_manifest.get("version")
+              if plugin_ver != version:
+                  sys.exit(
+                      f"error: {plugin_path} version `{plugin_ver}` != `{version}`"
+                  )
+
+          print(
+              f"Verified tag {tag} matches Cargo.toml and plugin manifest version {version}"
+          )
           PY
 
   build:

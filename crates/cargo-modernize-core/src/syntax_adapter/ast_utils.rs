@@ -62,6 +62,21 @@ pub(crate) fn range_within_outer(outer_span: TextRange, child: &SyntaxNode) -> T
 /// Unwraps outer `PAREN_EXPR` wrappers that carry no attributes or comments.
 pub(crate) use super::strip_plain_parens as peel_parens;
 
+/// Unwraps outer `PAREN_PAT` wrappers that carry no `ATTR` children.
+pub(crate) fn peel_pat_parens(node: &SyntaxNode) -> SyntaxNode {
+    let mut curr = node.clone();
+    while curr.kind() == SyntaxKind::PAREN_PAT {
+        if curr.children().any(|c| c.kind() == SyntaxKind::ATTR) {
+            break;
+        }
+        let Some(inner) = ast::ParenPat::cast(curr.clone()).and_then(|pp| pp.pat()) else {
+            break;
+        };
+        curr = inner.syntax().clone();
+    }
+    curr
+}
+
 /// Returns the first token inside a direct `SyntaxKind::NAME` child node, if present.
 #[inline]
 pub(crate) fn child_name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
@@ -413,13 +428,26 @@ pub(crate) fn same_tokens_in_range(a: &SyntaxNode, a_range: TextRange, b: &Synta
     }
 }
 
-/// Checks whether `node` mentions variable identifier `ident` (skipping `.field` / `.method()` names).
+/// Returns `true` when `node` (peeling plain parentheses) is a bare `self` path expression.
+pub(crate) fn is_self_path_expr(node: &SyntaxNode) -> bool {
+    let cur = peel_parens(node);
+    ast::PathExpr::cast(cur).is_some_and(|pe| {
+        let mut toks = non_noise_tokens(pe.syntax());
+        toks.next().is_some_and(|t| t.kind() == SyntaxKind::SELF_KW) && toks.next().is_none()
+    })
+}
+
+/// Checks whether `node` mentions variable identifier `ident` (including `self` keyword tokens,
+/// skipping `.field` / `.method()` names).
 pub(crate) fn mentions_ident(node: &SyntaxNode, ident: &str) -> bool {
+    let check_self = ident == "self";
     for el in node.descendants_with_tokens() {
         let Some(tok) = el.into_token() else {
             continue;
         };
-        if tok.kind() == SyntaxKind::IDENT && strip_raw_ident(tok.text()) == ident {
+        if (tok.kind() == SyntaxKind::IDENT && strip_raw_ident(tok.text()) == ident)
+            || (check_self && tok.kind() == SyntaxKind::SELF_KW)
+        {
             if let Some(nr) = tok.parent().filter(|p| p.kind() == SyntaxKind::NAME_REF)
                 && let Some(gp) = nr.parent()
                 && matches!(
@@ -443,7 +471,7 @@ pub(crate) fn mentions_ident(node: &SyntaxNode, ident: &str) -> bool {
 
 /// Returns `true` when a Rust format string literal may capture `ident` inline
 /// (`{ident}`, `{ident:?}`, `{ident :?}`, `{:ident$}`, `{:.ident$}`), ignoring escaped `{{`.
-fn format_string_captures_ident(raw: &str, ident: &str) -> bool {
+pub(crate) fn format_string_captures_ident(raw: &str, ident: &str) -> bool {
     let bytes = raw.as_bytes();
     let ident_bytes = ident.as_bytes();
     let mut i = 0;
@@ -625,7 +653,7 @@ pub(crate) fn extract_call_1(expr: &SyntaxNode, path_segs: &[&str]) -> Option<Sy
 /// Matches a 1-element tuple-struct or tuple-variant pattern `Variant(inner_pat)`
 /// (also accepting `core::...::Variant` / `std::...::Variant` when last segment matches `variant`).
 pub(crate) fn extract_tuple_pat_1(pat: &SyntaxNode, variant: &str) -> Option<SyntaxNode> {
-    let stripped = strip_plain_parens(pat);
+    let stripped = peel_pat_parens(pat);
     let tp = ast::TupleStructPat::cast(stripped)?;
     let path = tp.path()?;
     let last_seg = path.segment()?.name_ref()?.ident_token()?;
@@ -806,4 +834,53 @@ pub(crate) fn match_if_return_pair(
     let ret_val = ret_expr.expr()?.syntax().clone();
     let span = TextRange::new(non_attr_range(prev).start(), tail.text_range().end());
     Some((cond, ret_val, tail.clone(), span))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax_adapter::{FragmentEntryPoint, parse_snippet};
+
+    #[test]
+    fn peel_pat_parens_unwraps_nested_paren_pats_and_preserves_tuples() {
+        let nested = parse_snippet(
+            "(((Some(x))))",
+            FragmentEntryPoint::Pattern,
+            RustEdition::Edition2024,
+        )
+        .expect("nested pat");
+        assert_eq!(nested.kind(), SyntaxKind::PAREN_PAT);
+        let peeled = peel_pat_parens(&nested);
+        assert_eq!(peeled.kind(), SyntaxKind::TUPLE_STRUCT_PAT);
+        assert_eq!(peeled.text().to_string(), "Some(x)");
+
+        let single = parse_snippet("(x)", FragmentEntryPoint::Pattern, RustEdition::Edition2024)
+            .expect("single paren pat");
+        assert_eq!(single.kind(), SyntaxKind::PAREN_PAT);
+        let peeled_single = peel_pat_parens(&single);
+        assert_eq!(peeled_single.kind(), SyntaxKind::IDENT_PAT);
+        assert_eq!(peeled_single.text().to_string(), "x");
+
+        let plain = parse_snippet(
+            "Some(x)",
+            FragmentEntryPoint::Pattern,
+            RustEdition::Edition2024,
+        )
+        .expect("plain pat");
+        assert_eq!(peel_pat_parens(&plain), plain);
+
+        let tuple_one = parse_snippet(
+            "(x,)",
+            FragmentEntryPoint::Pattern,
+            RustEdition::Edition2024,
+        )
+        .expect("1-tuple pat");
+        assert_eq!(tuple_one.kind(), SyntaxKind::TUPLE_PAT);
+        assert_eq!(peel_pat_parens(&tuple_one), tuple_one);
+
+        let unit = parse_snippet("()", FragmentEntryPoint::Pattern, RustEdition::Edition2024)
+            .expect("unit pat");
+        assert_eq!(unit.kind(), SyntaxKind::TUPLE_PAT);
+        assert_eq!(peel_pat_parens(&unit), unit);
+    }
 }

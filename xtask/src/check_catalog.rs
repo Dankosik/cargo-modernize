@@ -775,29 +775,48 @@ fn parse_rustc_version(stdout: &str) -> Option<RustMinorVersion> {
     RustMinorVersion::parse_relaxed(tokens.next()?)
 }
 
+fn rustc_meets_min_version(
+    rustc_bin: &str,
+    min_ver: RustMinorVersion,
+    opts: &BoundedCommandOptions,
+) -> bool {
+    let Ok(out) = run_command_bounded(rustc_bin, ["--version"], opts) else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_rustc_version(&stdout).is_some_and(|ver| ver >= min_ver)
+}
+
 fn find_best_rustc(min_ver: RustMinorVersion) -> String {
     let opts = BoundedCommandOptions {
         rustup_auto_install: RustupAutoInstall::Disable,
         ..Default::default()
     };
-    if let Ok(out) = run_command_bounded("rustc", ["--version"], &opts)
-        && out.status.success()
-        && parse_rustc_version(&String::from_utf8_lossy(&out.stdout))
-            .is_some_and(|ver| ver >= min_ver)
-    {
+    if rustc_meets_min_version("rustc", min_ver, &opts) {
         return "rustc".to_string();
     }
-    for toolchain in [min_ver.full_tag(), "stable".to_string()] {
-        if let Ok(out) = run_command_bounded(
+    for toolchain in [
+        min_ver.full_tag(),
+        "stable".to_string(),
+        "beta".to_string(),
+        "nightly".to_string(),
+    ] {
+        let Ok(out) = run_command_bounded(
             "rustup",
             ["which", "--toolchain", toolchain.as_str(), "rustc"],
             &opts,
-        ) && out.status.success()
-        {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return p;
-            }
+        ) else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let candidate = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !candidate.is_empty() && rustc_meets_min_version(&candidate, min_ver, &opts) {
+            return candidate;
         }
     }
     "rustc".to_string()

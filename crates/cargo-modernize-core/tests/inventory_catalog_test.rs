@@ -343,6 +343,12 @@ fn builtin_catalog_const_allowed_metadata_invariants() {
         "strict-provenance",
         "int-format-into",
         "slice-first-last-chunk",
+        "cstr-display",
+        "debug-builder-with",
+        "vec-try-remove",
+        "slice-split-once",
+        "string-into-chars",
+        "cargo-trim-paths",
     ] {
         assert!(
             !meta(id).const_allowed,
@@ -371,6 +377,10 @@ fn builtin_catalog_const_allowed_metadata_invariants() {
         "generic-arg-infer",
         "static-mut-references",
         "gen-keyword-reservation",
+        "sync-view",
+        "optimize-attribute",
+        "ptr-cast-slice",
+        "uint-funnel-shift",
     ] {
         assert!(
             meta(id).const_allowed,
@@ -399,6 +409,14 @@ fn builtin_catalog_crate_tier_default_and_verified_by_invariants() {
         "waker-noop",
         "slice-first-last-chunk",
         "exclusive-range-pattern",
+        "sync-view",
+        "cstr-display",
+        "debug-builder-with",
+        "slice-split-once",
+        "optimize-attribute",
+        "ptr-cast-slice",
+        "uint-funnel-shift",
+        "cargo-trim-paths",
     ] {
         assert_eq!(meta(id).crate_tier, CrateTier::Core, "`{id}` tier");
     }
@@ -407,6 +425,8 @@ fn builtin_catalog_crate_tier_default_and_verified_by_invariants() {
         "arc-into-inner",
         "new-zeroed-uninit-alloc",
         "vec-push-mut",
+        "vec-try-remove",
+        "string-into-chars",
     ] {
         assert_eq!(meta(id).crate_tier, CrateTier::Alloc, "`{id}` tier");
     }
@@ -418,13 +438,47 @@ fn builtin_catalog_crate_tier_default_and_verified_by_invariants() {
         assert_eq!(meta(id).crate_tier, CrateTier::Std, "`{id}` tier");
     }
     assert_eq!(meta("result-option-inspect").default, RuleDefault::Off);
-    assert_eq!(meta("pin-macro").verified_by, Some(VerifiedBy::Build));
-    assert_eq!(
-        meta("uint-bit-width").verified_by,
-        Some(VerifiedBy::Reading)
-    );
-    assert_eq!(
-        meta("int-lowest-highest-one").verified_by,
-        Some(VerifiedBy::Reading)
-    );
+    for id in [
+        "sync-view",
+        "cstr-display",
+        "debug-builder-with",
+        "vec-try-remove",
+        "slice-split-once",
+        "optimize-attribute",
+        "string-into-chars",
+        "ptr-cast-slice",
+        "uint-funnel-shift",
+        "cargo-trim-paths",
+    ] {
+        assert_eq!(meta(id).default, RuleDefault::On, "`{id}` default");
+    }
+    for id in [
+        "pin-macro",
+        "cstr-display",
+        "debug-builder-with",
+        "vec-try-remove",
+        "slice-split-once",
+        "string-into-chars",
+        "ptr-cast-slice",
+    ] {
+        assert_eq!(
+            meta(id).verified_by,
+            Some(VerifiedBy::Build),
+            "`{id}` verified_by"
+        );
+    }
+    for id in [
+        "uint-bit-width",
+        "int-lowest-highest-one",
+        "sync-view",
+        "optimize-attribute",
+        "uint-funnel-shift",
+        "cargo-trim-paths",
+    ] {
+        assert_eq!(
+            meta(id).verified_by,
+            Some(VerifiedBy::Reading),
+            "`{id}` verified_by"
+        );
+    }
 }

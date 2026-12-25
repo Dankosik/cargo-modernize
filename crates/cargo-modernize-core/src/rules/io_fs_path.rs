@@ -7,7 +7,7 @@ use super::{
 };
 use crate::inventory::RustMinorVersion;
 use crate::preds::{
-    Tri, extract_binding_ident_str, is_mutated_after_stmt_slice, is_safe_to_move_after,
+    Tri, extract_binding_ident_str, extract_move_ident_str, is_mutated_after_stmt_slice,
 };
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
@@ -177,9 +177,8 @@ fn resolve_read_to_string_reader(
             .any(|e| e.kind() == SyntaxKind::MUT_KW)
         && let Some(inner) = peeled_raw.last_child()
     {
-        let peeled_inner = ast_utils::peel_parens(&inner);
-        return if let Some(r_ident) = extract_binding_ident_str(&peeled_inner)
-            && is_safe_to_move_after(&r_ident, second_stmt)
+        return if let Some(r_ident) = extract_move_ident_str(&inner)
+            && ctx.is_safe_to_move_after(&r_ident, second_stmt)
         {
             Some(inner)
         } else {
@@ -197,8 +196,8 @@ fn resolve_read_to_string_reader(
         );
         return None;
     }
-    if let Some(r_ident) = extract_binding_ident_str(&peeled_raw)
-        && !is_safe_to_move_after(&r_ident, second_stmt)
+    if let Some(r_ident) = extract_move_ident_str(&peeled_raw)
+        && !ctx.is_safe_to_move_after(&r_ident, second_stmt)
     {
         ctx.reject(
             second_stmt,
@@ -252,8 +251,7 @@ fn check_io_read_to_string(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         );
         let mut holes = vec![reader.text_range()];
         holes.extend(matched.extra_holes);
-        let moves_local_reader =
-            extract_binding_ident_str(&ast_utils::peel_parens(&reader)).is_some();
+        let moves_local_reader = extract_move_ident_str(&reader).is_some();
         ctx.emit(span, Some(repl))
             .replacement_kind(ReplacementKind::Stmts)
             .via_ufcs(matched.via_ufcs)
@@ -1814,5 +1812,238 @@ pub fn lock(f: &std::fs::File) {
             "{:?}",
             out.findings[0]
         );
+    }
+
+    #[test]
+    fn io_read_to_string_checks_cross_host_macro_liveness() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let unsafe_src = r#"
+use std::io::Read;
+
+pub fn reused_after_vec_macro<R: Read>(mut r: R) -> (Vec<String>, String) {
+    let items = vec![{
+        let mut s = String::new();
+        r.read_to_string(&mut s).unwrap();
+        s
+    }];
+    let mut rest = String::new();
+    let _ = r.read_to_string(&mut rest);
+    (items, rest)
+}
+
+pub fn reused_in_sibling_vec_arg<R: Read>(mut r: R) -> Vec<String> {
+    vec![
+        {
+            let mut s = String::new();
+            r.read_to_string(&mut s).unwrap();
+            s
+        },
+        {
+            let mut rest = String::new();
+            let _ = r.read_to_string(&mut rest);
+            rest
+        },
+    ]
+}
+"#;
+        let out_unsafe = scan_file_default(unsafe_src, &fc, &cat.ast_rules);
+        assert!(
+            !out_unsafe
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "io-read-to-string"),
+            "reader reused after or across sibling args of an enclosing macro must emit 0 `io-read-to-string` findings: {:?}",
+            out_unsafe.findings
+        );
+
+        let safe_src = r#"
+use std::io::Read;
+
+pub fn last_use_in_vec_macro<R: Read>(mut r: R) -> Vec<String> {
+    vec![{
+        let mut s = String::new();
+        r.read_to_string(&mut s).unwrap();
+        s
+    }]
+}
+"#;
+        let out_safe = scan_file_default(safe_src, &fc, &cat.ast_rules);
+        let hits: Vec<_> = out_safe
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "io-read-to-string")
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "last-use reader inside `vec![{{ ... }}]` must still match: {:?}",
+            out_safe.findings
+        );
+    }
+
+    #[test]
+    fn io_read_to_string_handles_self_reader_liveness_moves_and_macro_hosts() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let reused_direct_and_macro = r#"
+use std::io::{self, Read};
+
+pub trait ReadExt: Read + Sized {
+    fn reused_direct(&mut self) -> io::Result<(String, String)> {
+        let mut s = String::new();
+        self.read_to_string(&mut s)?;
+        let mut rest = String::new();
+        let _ = self.read_to_string(&mut rest);
+        Ok((s, rest))
+    }
+
+    fn reused_ufcs_by_value(&mut self) -> io::Result<(String, String)> {
+        let mut s = String::new();
+        std::io::Read::read_to_string(self, &mut s)?;
+        let mut rest = String::new();
+        let _ = self.read_to_string(&mut rest);
+        Ok((s, rest))
+    }
+
+    fn reused_after_vec_macro(mut self) -> (Vec<String>, Self) {
+        let items = vec![{
+            let mut s = String::new();
+            self.read_to_string(&mut s).unwrap();
+            s
+        }];
+        (items, self)
+    }
+
+    fn reused_in_sibling_vec_arg(&mut self) -> Vec<String> {
+        vec![
+            {
+                let mut s = String::new();
+                self.read_to_string(&mut s).unwrap();
+                s
+            },
+            {
+                let mut rest = String::new();
+                let _ = self.read_to_string(&mut rest);
+                rest
+            },
+        ]
+    }
+}
+"#;
+        let out_reused = scan_file_default(reused_direct_and_macro, &fc, &cat.ast_rules);
+        assert!(
+            !out_reused
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "io-read-to-string"),
+            "reused `self` (direct, by-value UFCS, and cross-host macro) must emit 0 `io-read-to-string` findings: {:?}",
+            out_reused.findings
+        );
+
+        let reused_ufcs_mut_ref = r#"
+use std::io::{self, Read};
+
+pub trait ReadUfcsExt: Read + Sized {
+    fn reused_ufcs_mut_ref(mut self) -> io::Result<(String, Self)> {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut self, &mut s)?;
+        Ok((s, self))
+    }
+}
+"#;
+        let out_ufcs_reused = scan_file_default(reused_ufcs_mut_ref, &fc, &cat.ast_rules);
+        let ufcs_hits: Vec<_> = out_ufcs_reused
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "io-read-to-string")
+            .collect();
+        assert_eq!(ufcs_hits.len(), 1, "{:?}", out_ufcs_reused.findings);
+        assert_eq!(
+            ufcs_hits[0].suggested_replacement.as_deref(),
+            Some("let s = std::io::read_to_string(&mut self)?;"),
+            "reused UFCS `&mut self` must keep `&mut self` instead of moving `self`: {:?}",
+            ufcs_hits[0]
+        );
+        assert_eq!(ufcs_hits[0].verified_by, Some(VerifiedBy::Build));
+        assert!(
+            ufcs_hits[0]
+                .check_condition
+                .as_deref()
+                .is_none_or(|c| !c.contains("Drop")),
+            "borrowed `&mut self` UFCS rewrite must not carry move `Drop`-timing downgrade: {:?}",
+            ufcs_hits[0]
+        );
+
+        let last_use_self = r#"
+use std::io::{self, Read};
+
+pub trait ReadOwnedExt: Read + Sized {
+    fn into_text_direct(mut self) -> io::Result<String> {
+        let mut s = String::new();
+        self.read_to_string(&mut s)?;
+        Ok(s)
+    }
+
+    fn into_text_ufcs(mut self) -> io::Result<String> {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut self, &mut s)?;
+        Ok(s)
+    }
+
+    fn into_text_in_vec_macro(mut self) -> Vec<String> {
+        vec![{
+            let mut s = String::new();
+            self.read_to_string(&mut s).unwrap();
+            s
+        }]
+    }
+}
+"#;
+        let out_last_use = scan_file_default(last_use_self, &fc, &cat.ast_rules);
+        let last_hits: Vec<_> = out_last_use
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "io-read-to-string")
+            .collect();
+        assert_eq!(
+            last_hits.len(),
+            3,
+            "last-use `mut self` (direct, UFCS, and inside `vec!`) must all match: {:?}",
+            out_last_use.findings
+        );
+        assert_eq!(
+            last_hits
+                .iter()
+                .map(|f| f.suggested_replacement.as_deref())
+                .collect::<Vec<_>>(),
+            vec![
+                Some("let s = std::io::read_to_string(self)?;"),
+                Some("let s = std::io::read_to_string(self)?;"),
+                Some("let s = std::io::read_to_string(self).unwrap();"),
+            ]
+        );
+        for hit in &last_hits {
+            assert_eq!(
+                hit.verified_by,
+                Some(VerifiedBy::Reading),
+                "moving `mut self` must preserve `VerifiedBy::Reading`: {hit:?}"
+            );
+            assert_eq!(
+                hit.confidence,
+                Confidence::Check,
+                "moving `mut self` must downgrade confidence to `Check`: {hit:?}"
+            );
+            assert!(
+                hit.check_condition
+                    .as_deref()
+                    .is_some_and(|c| c.contains("verify `Drop` timing")),
+                "moving `mut self` must carry the `Drop`-timing downgrade note: {hit:?}"
+            );
+        }
     }
 }

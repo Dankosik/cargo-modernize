@@ -21,7 +21,7 @@ const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "migrate `get_mut()` to `AsMut::as_mut()` (trait method — `SyncView` has no inherent `get_mut`), `get_pin_mut()` to `as_pin_mut()`, and keep `new`/`into_inner`/`from_mut`/`from_pin_mut` plus built-in `Future`/`Fn*`/`AsyncFn*` impls; replacing `SyncWrapper<T>` in public API signatures is SemVer-breaking; for unnecessary `Mutex<T>` wrappers around `!Sync` fields, verify all accesses require `&mut self` (never `&self` shared locking)"
+check = "migrate `get_mut()` to `AsMut::as_mut()` (trait method — `SyncView` has no inherent `get_mut`, and `AsMut::as_mut()` is not yet stable in `const fn` while `const_convert` is unstable, unlike `const fn` `new`/`into_inner`/`from_mut`/`from_pin_mut`/`as_pin_mut`/`as_pin_ref`), `get_pin_mut()` to `as_pin_mut()`, and keep built-in `Future`/`Fn*`/`AsyncFn*` impls; replacing `SyncWrapper<T>` in public API signatures is SemVer-breaking; for unnecessary `Mutex<T>` wrappers around `!Sync` fields, verify all accesses require `&mut self` (never `&self` shared locking)"
 verified-by = "reading"
 behavior = "none"
 semver = "breaking"
@@ -78,7 +78,7 @@ check = "verify receiver is `CStr`/`CString` (available in `core::ffi::CStr::dis
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "formatting uses `{:?}` (`c_str::Display`'s `Debug` delegates to `CStr::Debug`, not `Cow<str>::Debug`) or width/alignment/precision specifiers like `{:10}` / `{:.2}`, the `Cow<'_, str>` value is passed to another helper rather than formatted directly, or supporting MSRV < 1.101"
+keep-when = "formatting uses `{:?}` (`c_str::Display`'s `Debug` delegates to `CStr::Debug`, diverging from `Cow<str>::Debug`), the `Cow<'_, str>` value is passed to another helper rather than formatted directly, or supporting MSRV < 1.101 (non-empty format specifiers such as `{:10}` or `{:.2}` are conservatively skipped by the CST rule)"
 before-example = """
 use core::ffi::CStr;
 
@@ -109,7 +109,6 @@ status = "stable"
 default = "on"
 check = "verify the receiver is a `core::fmt::Debug*` builder (`DebugStruct`, `DebugTuple`, `DebugList`, `DebugSet`, or `DebugMap`); `*_with` accepts `FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result` (strictly more permissive than `fmt::from_fn`'s `Fn`)"
 verified-by = "build"
-behavior = "none"
 semver = "none"
 keep-when = "the receiver is not a standard `core::fmt::Debug*` builder, calling 2-argument `DebugMap::entry(&k, &v)` (split into `.key_with(...).value_with(...)` if custom formatting is needed), reusing a named `Debug` wrapper type across APIs, or supporting MSRV < 1.101"
 before-example = """
@@ -134,6 +133,13 @@ impl fmt::Debug for Hex {
     }
 }
 """
+[entry.behavior]
+evaluation = "same"
+drop-order = "differs for `move` closures owning `Drop` guards: `*_with` consumes the closure by value so captured values are dropped when `*_with` returns rather than at the end of the enclosing statement as with `&fmt::from_fn(...)`"
+panic-overflow = "same"
+evaluation-count = "same"
+type-inference = "same"
+const-eval = "same"
 
 [[entry]]
 id = "vec-try-remove"
@@ -181,11 +187,11 @@ const = false
 confidence = "check"
 status = "stable"
 default = "on"
-check = "verify receiver derefs to `[T]` (available in `core` since Rust 1.101) and is not a custom collection lacking `split_once` / `rsplit_once`"
+check = "verify receiver derefs to `[T]` (available in `core` since Rust 1.101), is not a custom collection lacking `split_once` / `rsplit_once`, and the predicate satisfies `for<'r> FnMut(&'r T) -> bool` (not tied to the slice's `'a` lifetime or escaping `&'a T` references)"
 verified-by = "build"
 behavior = "none"
 semver = "none"
-keep-when = "receiver is a custom type without `split_once` / `rsplit_once`, the delimiter element must be kept (`&s[..=i]` or `&s[i..]`), mutable subslices (`&mut s[..i]`) are needed, or supporting MSRV < 1.101"
+keep-when = "receiver is a custom type without `split_once` / `rsplit_once`, the predicate is tied to the slice's `'a` lifetime or escapes `&'a T` references (`slice::split_once` / `rsplit_once` require `for<'r> FnMut(&'r T) -> bool`), the delimiter element must be kept (`&s[..=i]` or `&s[i..]`), mutable subslices (`&mut s[..i]`) are needed, or supporting MSRV < 1.101"
 before-example = """
 fn split_header(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     bytes.iter().position(|&b| b == b':').map(|i| (&bytes[..i], &bytes[i + 1..]))
@@ -296,7 +302,7 @@ id = "ptr-try-cast-aligned"
 class = "c4"
 impact = "medium"
 track = "guideline-only"
-summary = "Use `ptr.try_cast_aligned::<U>()` (1.101) instead of `is_aligned_to(align_of::<U>())` + `.cast()`, `cast().is_aligned()`, or `addr() % align_of == 0`"
+summary = "Use `ptr.try_cast_aligned::<U>()` (1.101) instead of `p.cast::<U>()` + `.is_aligned()` or `p.addr() % align_of::<U>() == 0` + `.cast::<U>()`"
 message = "use `(*const T | *mut T | NonNull<T>)::try_cast_aligned::<U>()` (Rust 1.101, `core`) instead of manually checking alignment before casting to `*const U` / `*mut U` / `NonNull<U>`"
 requires = ["1.101::lib::pointer_try_cast_aligned"]
 crate-tier = "core"
@@ -309,11 +315,12 @@ verified-by = "build"
 behavior = "none"
 semver = "none"
 keep-when = "checking alignment against a value different from `align_of::<U>()`, working in a `const fn` (`try_cast_aligned` is not `const`), or supporting MSRV < 1.101"
-clippy-candidate-note = "Detect `if p.is_aligned_to(align_of::<U>()) { Some(p.cast::<U>()) } else { None }`, `let q = p.cast::<U>(); q.is_aligned().then_some(q)`, and `(p.addr() % align_of::<U>() == 0).then(|| p.cast::<U>())` when `TyCtxt` confirms `p` is `*const T`, `*mut T`, or `NonNull<T>`."
+clippy-candidate-note = "Detect `let q = p.cast::<U>(); if q.is_aligned() { Some(q) } else { None }`, `let q = p.cast::<U>(); q.is_aligned().then_some(q)`, and `(p.addr() % align_of::<U>() == 0).then(|| p.cast::<U>())` when `TyCtxt` confirms `p` is `*const T`, `*mut T`, or `NonNull<T>`."
 before-example = """
 fn cast_u32(p: *const u8) -> Option<*const u32> {
-    if p.is_aligned_to(core::mem::align_of::<u32>()) {
-        Some(p.cast::<u32>())
+    let q = p.cast::<u32>();
+    if q.is_aligned() {
+        Some(q)
     } else {
         None
     }
@@ -456,7 +463,7 @@ class = "c4"
 impact = "low"
 track = "guideline-only"
 summary = "Configure `build.profile` / `install.profile` in `.cargo/config.toml` (1.101) instead of wrapper aliases repeating `--profile`"
-message = "configure `build.profile` (e.g. `\"debug\"`) and `install.profile` in `.cargo/config.toml` (Cargo 1.101) to override Cargo's default build or install profile instead of maintaining wrapper scripts or shell aliases"
+message = "configure `build.profile` (e.g. `\"fast-dev\"` or `\"dev\"`) and `install.profile` in `.cargo/config.toml` (Cargo 1.101) to override Cargo's default build or install profile instead of maintaining wrapper scripts or shell aliases"
 requires = ["1.101::note::cargo::pr17215"]
 confidence = "check"
 status = "stable"
@@ -473,7 +480,7 @@ b = "build --profile fast-dev"
 """
 after-example = """
 [build]
-profile = "debug" # or a custom profile name; applies to `cargo build` and `cargo test`
+profile = "fast-dev" # or a built-in profile like "dev" / "release"; applies to `cargo build` and `cargo test`
 
 [install]
 profile = "release" # scopes `cargo install`

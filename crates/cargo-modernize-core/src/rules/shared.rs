@@ -5,39 +5,13 @@ use crate::preds::{Tri, extract_binding_ident_str, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasLoopBody, HasName};
+use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, ast_utils, strip_plain_parens,
     strip_raw_ident,
 };
 
 const MAX_USE_TREE_DEPTH: usize = 32;
-
-/// Returns `true` when `n` is an `IF_EXPR` standing directly as the `else if` branch of an outer
-/// `IF_EXPR`. Replacing such a branch with a bare non-`if` expression produces syntactically invalid
-/// Rust (`if a { ... } else expr`).
-pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
-    n.parent().and_then(ast::IfExpr::cast).is_some_and(|outer| {
-        matches!(
-            outer.else_branch(),
-            Some(ast::ElseBranch::IfExpr(ref inner)) if inner.syntax() == n
-        )
-    })
-}
-
-/// Returns `true` when `n` stands directly as the body expression of a comma-less non-final
-/// `match` arm. Replacing a block-like expression (`if` / `match`) in that slot with a bare
-/// expression produces syntactically invalid Rust without a separating comma before the next arm.
-pub(crate) fn is_commaless_non_final_match_arm(n: &SyntaxNode) -> bool {
-    n.parent().and_then(ast::MatchArm::cast).is_some_and(|arm| {
-        arm.expr().is_some_and(|e| e.syntax() == n)
-            && arm.comma_token().is_none()
-            && arm
-                .syntax()
-                .next_sibling()
-                .is_some_and(|s| s.kind() == SyntaxKind::MATCH_ARM)
-    })
-}
 
 /// Returns `true` when `expr_node` (peeling outer parentheses) is the initializer or body of a
 /// `static`, `const`, or `let` binding whose explicit type annotation mentions a `PathType`
@@ -82,105 +56,6 @@ pub(crate) fn parent_binding_ty_mentions_external_dep(
 #[inline]
 pub(crate) fn pat_introduces_ident(pat: &SyntaxNode, ident: &str) -> bool {
     crate::syntax_adapter::pat_green_introduces_ident(pat, ident)
-}
-
-/// Returns `true` when `ident` is introduced as a local value binding (`let`, function/closure
-/// parameter, `for`, `match` arm, or `if let`/`while let` pattern) enclosing `at_node`.
-pub(crate) fn is_bound_as_local_value(ident: &str, at_node: &SyntaxNode) -> bool {
-    let site_start = at_node.text_range().start();
-    let mut cur = at_node.clone();
-    while let Some(parent) = cur.parent() {
-        match parent.kind() {
-            SyntaxKind::STMT_LIST => {
-                let limit = cur.text_range().start().min(site_start);
-                for stmt in parent.children() {
-                    if stmt.text_range().start() >= limit {
-                        break;
-                    }
-                    if let Some(ls) = ast::LetStmt::cast(stmt)
-                        && ls
-                            .pat()
-                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    {
-                        return true;
-                    }
-                }
-            }
-            SyntaxKind::FN => {
-                if let Some(func) = ast::Fn::cast(parent.clone())
-                    && let Some(pl) = func.param_list()
-                    && pl.params().any(|p| {
-                        p.pat()
-                            .is_some_and(|pat| pat_introduces_ident(pat.syntax(), ident))
-                    })
-                {
-                    return true;
-                }
-                break;
-            }
-            SyntaxKind::CLOSURE_EXPR => {
-                if let Some(cl) = ast::ClosureExpr::cast(parent.clone())
-                    && let Some(pl) = cl.param_list()
-                    && pl.params().any(|p| {
-                        p.pat()
-                            .is_some_and(|pat| pat_introduces_ident(pat.syntax(), ident))
-                    })
-                {
-                    return true;
-                }
-            }
-            SyntaxKind::FOR_EXPR => {
-                if let Some(fe) = ast::ForExpr::cast(parent.clone())
-                    && fe.loop_body().is_some_and(|b| b.syntax() == &cur)
-                    && fe
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                {
-                    return true;
-                }
-            }
-            SyntaxKind::MATCH_ARM => {
-                if let Some(ma) = ast::MatchArm::cast(parent.clone())
-                    && ma
-                        .pat()
-                        .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    && ma.pat().is_none_or(|p| p.syntax() != &cur)
-                {
-                    return true;
-                }
-            }
-            SyntaxKind::IF_EXPR => {
-                if let Some(ie) = ast::IfExpr::cast(parent.clone())
-                    && ie.then_branch().is_some_and(|b| b.syntax() == &cur)
-                    && let Some(cond) = ie.condition()
-                    && cond.syntax().descendants().any(|d| {
-                        ast::LetExpr::cast(d)
-                            .and_then(|le| le.pat())
-                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    })
-                {
-                    return true;
-                }
-            }
-            SyntaxKind::WHILE_EXPR => {
-                if let Some(we) = ast::WhileExpr::cast(parent.clone())
-                    && we.loop_body().is_some_and(|b| b.syntax() == &cur)
-                    && let Some(cond) = we.condition()
-                    && cond.syntax().descendants().any(|d| {
-                        ast::LetExpr::cast(d)
-                            .and_then(|le| le.pat())
-                            .is_some_and(|p| pat_introduces_ident(p.syntax(), ident))
-                    })
-                {
-                    return true;
-                }
-            }
-            SyntaxKind::MODULE | SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST => break,
-            _ => {}
-        }
-        cur = parent;
-    }
-    false
 }
 
 /// Finds the nearest enclosing `STMT_LIST` / `ITEM_LIST` / `SOURCE_FILE` containing a `use` item
@@ -573,11 +448,25 @@ fn closure_param_may_change_ref_dispatch(body: &SyntaxNode, param_name: &str) ->
     false
 }
 
-fn pred_captures_receiver_ident(pred: &SyntaxNode, recv: &SyntaxNode) -> bool {
+/// Returns `true` when `pred` captures the root receiver identifier of `recv` (peeling outer
+/// parentheses, field accesses, and `*` dereferences).
+pub(crate) fn pred_captures_receiver_ident(pred: &SyntaxNode, recv: &SyntaxNode) -> bool {
     let mut cur = strip_plain_parens(recv);
-    while let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
-        let Some(base) = fe.expr() else { break };
-        cur = strip_plain_parens(base.syntax());
+    loop {
+        if let Some(fe) = ast::FieldExpr::cast(cur.clone()) {
+            let Some(base) = fe.expr() else { break };
+            cur = strip_plain_parens(base.syntax());
+        } else if let Some(pe) = ast::PrefixExpr::cast(cur.clone())
+            && pe.op_token().is_some_and(|t| t.kind() == SyntaxKind::STAR)
+        {
+            let Some(inner) = pe.expr() else { break };
+            cur = strip_plain_parens(inner.syntax());
+        } else {
+            break;
+        }
+    }
+    if ast_utils::is_self_path_expr(&cur) {
+        return ast_utils::mentions_ident(pred, "self");
     }
     let Some(root_ident) = extract_binding_ident_str(&cur) else {
         return false;
@@ -812,13 +701,6 @@ pub(crate) fn check_conditional_pop_or_take(
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
-    if is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
     let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
         if_expr.condition(),
         if_expr.then_branch(),
@@ -971,5 +853,65 @@ use futures::{future::ready};
             !use_tree_binds_ident(&deep_ut, None, "Target", 0),
             "nested use tree beyond MAX_USE_TREE_DEPTH must stop without recursing unboundedly"
         );
+    }
+
+    #[test]
+    fn pred_captures_receiver_ident_peels_deref_fields_and_parens() {
+        use crate::syntax_adapter::{FragmentEntryPoint, parse_snippet};
+
+        let parse_expr = |s: &str| {
+            parse_snippet(s, FragmentEntryPoint::Expr, RustEdition::Edition2024)
+                .unwrap_or_else(|e| panic!("failed to parse `{s}`: {e}"))
+        };
+
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| x == s.len()"),
+            &parse_expr("*s")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| x == s.len()"),
+            &parse_expr("(**s)")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| x == st.limit"),
+            &parse_expr("st.s")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| x == st.limit"),
+            &parse_expr("(*st).s")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| x == st.limit"),
+            &parse_expr("*st.s")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|&b| { if b == b'!' { self.s = other; } b == b':' }"),
+            &parse_expr("self.s")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| self.is_ready() && *x > 0"),
+            &parse_expr("(*self).v")
+        ));
+        assert!(pred_captures_receiver_ident(
+            &parse_expr("|x| self.is_ready() && *x > 0"),
+            &parse_expr("self")
+        ));
+
+        assert!(!pred_captures_receiver_ident(
+            &parse_expr("|s| s > 0"),
+            &parse_expr("*s")
+        ));
+        assert!(!pred_captures_receiver_ident(
+            &parse_expr("|x| x > 0"),
+            &parse_expr("*s")
+        ));
+        assert!(!pred_captures_receiver_ident(
+            &parse_expr("|x| x > 0"),
+            &parse_expr("self.s")
+        ));
+        assert!(!pred_captures_receiver_ident(
+            &parse_expr("|x| x == s.len()"),
+            &parse_expr("!s")
+        ));
     }
 }

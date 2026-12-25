@@ -37,7 +37,7 @@ fn fmt_custom(f: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 pub fn negative_builders(f: &mut fmt::Formatter<'_>, val: u32) -> fmt::Result {
-    let mut wrapped = fmt::from_fn(|f| write!(f, "{val}"));
+    let mut wrapped = from_fn(|f| write!(f, "{val}"));
     f.debug_struct("Plain")
         .field("val", &val)
         .field("mut_ref", &mut fmt::from_fn(|f| write!(f, "{val}")))
@@ -50,6 +50,13 @@ pub fn negative_builders(f: &mut fmt::Formatter<'_>, val: u32) -> fmt::Result {
     let _ = &mut wrapped;
     f.debug_map()
         .entry(&"k", &fmt::from_fn(|f| write!(f, "{val}")))
+        .finish()
+}
+
+pub fn negative_local_shadow(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let from_fn = |n: u32| n + 1;
+    f.debug_struct("LocalShadow")
+        .field("a", &from_fn(41))
         .finish()
 }
 

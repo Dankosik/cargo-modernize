@@ -33,9 +33,10 @@ pub(crate) use filter::{
 pub(crate) use shared::{
     ModuleReexportMigration, TargetPrefixMode, UseTreeMatch, check_conditional_pop_or_take,
     check_module_reexport_migration, classify_top_level_use_tree, expr_needs_trailing_semi,
-    find_import_scope_root, import_may_become_unused_in_scope, is_bound_as_local_value,
-    is_else_if_branch, is_option_variant_path, is_option_variant_path_syntactic,
-    is_result_variant_path, pat_introduces_ident, with_optional_semi,
+    find_import_scope_root, import_may_become_unused_in_scope, is_option_variant_path,
+    is_option_variant_path_syntactic, is_result_variant_path,
+    parent_binding_ty_mentions_external_dep, pat_introduces_ident, pred_captures_receiver_ident,
+    with_optional_semi,
 };
 
 use crate::syntax_adapter::{SyntaxKind, SyntaxNode};

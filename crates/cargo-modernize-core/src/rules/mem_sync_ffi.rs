@@ -1,11 +1,10 @@
 //! Memory, pointer, cell, synchronization, and `core::ffi` modernization rules.
 
-use super::shared::parent_binding_ty_mentions_external_dep;
 use super::{
     Arg0Shape, DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch,
     MethodDispatch, MethodShape, ModuleReexportMigration, RecvShape, RuleCtx, RuleSpec,
     TargetPrefixMode, UseTreeMatch, check_module_reexport_migration, classify_top_level_use_tree,
-    is_bound_as_local_value,
+    parent_binding_ty_mentions_external_dep,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::inventory::RustMinorVersion;
@@ -408,7 +407,7 @@ fn emit_box_into_non_null(
                     .to_string(),
             );
         }
-        if solo_unsafe_block.is_some() && !box_arg_provably_safe_outside_unsafe(&box_arg, n) {
+        if solo_unsafe_block.is_some() && !box_arg_provably_safe_outside_unsafe(&box_arg, n, ctx) {
             notes.push(
                 "verify the inner `Box` expression does not itself require `unsafe` before removing the enclosing `unsafe` block"
                     .to_string(),
@@ -474,13 +473,17 @@ fn check_box_into_non_null(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     }
 }
 
-fn box_arg_provably_safe_outside_unsafe(arg: &SyntaxNode, at_node: &SyntaxNode) -> bool {
+fn box_arg_provably_safe_outside_unsafe(
+    arg: &SyntaxNode,
+    at_node: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
+) -> bool {
     let peeled = ast_utils::peel_parens(arg);
     if peeled.kind() == SyntaxKind::PATH_EXPR
         && let Some((false, segs)) = extract_path_segments(&peeled)
         && let [seg] = segs.as_slice()
     {
-        return is_bound_as_local_value(seg, at_node);
+        return ctx.is_bound_as_local_value(seg, at_node);
     }
     false
 }
@@ -1781,11 +1784,25 @@ fn use_tree_contains_nested_future_primitive(ut: &ast::UseTree) -> bool {
 
 const SYNC_VIEW: RuleSpec = RuleSpec {
     id: "sync-view",
-    root_kinds: &[SyntaxKind::PATH_TYPE, SyntaxKind::CALL_EXPR],
+    root_kinds: &[
+        SyntaxKind::PATH_TYPE,
+        SyntaxKind::CALL_EXPR,
+        SyntaxKind::PATH_EXPR,
+    ],
     filter: DetectorFilter::all_idents(&["SyncWrapper"]),
     dispatch: DispatchHints {
-        call_names: &["new", "from_mut", "from_pin_mut", "into_inner"],
-        kind_gates: &[KindGate::PathType(green_masks::PATH_TYPE_SYNC_WRAPPER)],
+        call_names: &[
+            "new",
+            "from_mut",
+            "from_pin_mut",
+            "into_inner",
+            "from",
+            "default",
+        ],
+        kind_gates: &[
+            KindGate::PathType(green_masks::PATH_TYPE_SYNC_WRAPPER),
+            KindGate::PathExpr(green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR),
+        ],
         deps: DepGate::Any(&["sync_wrapper"]),
         widen_on_use_alias: true,
         ..DispatchHints::DEFAULT
@@ -1793,12 +1810,44 @@ const SYNC_VIEW: RuleSpec = RuleSpec {
     check: check_sync_view,
 };
 
+fn sync_wrapper_ctor_arity(name: &str) -> Option<usize> {
+    match name {
+        "default" => Some(0),
+        "new" | "from_mut" | "from_pin_mut" | "into_inner" | "from" => Some(1),
+        _ => None,
+    }
+}
+
+fn is_call_expr_callee(n: &SyntaxNode) -> bool {
+    let mut cur = n.clone();
+    while let Some(parent) = cur.parent() {
+        if parent.kind() == SyntaxKind::PAREN_EXPR {
+            cur = parent;
+            continue;
+        }
+        return ast::CallExpr::cast(parent)
+            .and_then(|call| call.expr())
+            .is_some_and(|callee| callee.syntax() == &cur);
+    }
+    false
+}
+
 fn emit_sync_wrapper_advisory(n: &SyntaxNode, res: Tri, ctx: &mut RuleCtx<'_>) {
     if res != Tri::No {
         ctx.emit(ast_utils::non_attr_range(n), None)
             .verified_by(VerifiedBy::Reading)
             .downgrade_on_unknown(res, "sync_wrapper::SyncWrapper");
     }
+}
+
+fn emit_sync_wrapper_expr_if_resolved(n: &SyntaxNode, qual: &ast::Path, ctx: &mut RuleCtx<'_>) {
+    let res = ctx.resolves_to_external_dep(qual.syntax(), &["sync_wrapper::SyncWrapper"]);
+    if res == Tri::No
+        || parent_binding_ty_mentions_external_dep(n, &["sync_wrapper::SyncWrapper"], ctx)
+    {
+        return;
+    }
+    emit_sync_wrapper_advisory(n, res, ctx);
 }
 
 fn check_sync_view(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
@@ -1812,28 +1861,33 @@ fn check_sync_view(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
         return;
     }
 
+    if n.kind() == SyntaxKind::PATH_EXPR {
+        if is_call_expr_callee(n) {
+            return;
+        }
+        let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(n) else {
+            return;
+        };
+        if sync_wrapper_ctor_arity(strip_raw_ident(leaf.text())).is_none() {
+            return;
+        }
+        emit_sync_wrapper_expr_if_resolved(n, &qual, ctx);
+        return;
+    }
+
     let Some((callee, args)) = ast_utils::match_call(n) else {
         return;
     };
-    if args.len() != 1 {
-        return;
-    }
     let Some((qual, _seg, leaf)) = ast_utils::match_qualified_path_expr(&callee) else {
         return;
     };
-    if !matches!(
-        strip_raw_ident(leaf.text()),
-        "new" | "from_mut" | "from_pin_mut" | "into_inner"
-    ) {
+    let Some(expected_arity) = sync_wrapper_ctor_arity(strip_raw_ident(leaf.text())) else {
+        return;
+    };
+    if args.len() != expected_arity {
         return;
     }
-    let res = ctx.resolves_to_external_dep(qual.syntax(), &["sync_wrapper::SyncWrapper"]);
-    if res == Tri::No
-        || parent_binding_ty_mentions_external_dep(n, &["sync_wrapper::SyncWrapper"], ctx)
-    {
-        return;
-    }
-    emit_sync_wrapper_advisory(n, res, ctx);
+    emit_sync_wrapper_expr_if_resolved(n, &qual, ctx);
 }
 
 #[cfg(test)]
@@ -1923,6 +1977,11 @@ pub fn make() {
         ));
         assert!(!SYNC_VIEW.dispatch.eligible_for_file_with(
             SyntaxKind::CALL_EXPR,
+            &no_deps,
+            |_| false
+        ));
+        assert!(!SYNC_VIEW.dispatch.eligible_for_file_with(
+            SyntaxKind::PATH_EXPR,
             &no_deps,
             |_| false
         ));
@@ -2073,6 +2132,10 @@ use sync_wrapper::SyncWrapper;
 pub fn wrong_arity() {
     let _zero = SyncWrapper::new();
     let _two = SyncWrapper::new(1, 2);
+    let _paren_zero = (SyncWrapper::new)();
+    let _from_zero = SyncWrapper::from();
+    let _from_two = SyncWrapper::from(1, 2);
+    let _default_one = SyncWrapper::<u32>::default(1);
 }
 "#;
         let ctx = sync_wrapper_ctx(
@@ -2083,7 +2146,69 @@ pub fn wrong_arity() {
         let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
         assert!(
             out.findings.is_empty(),
-            "wrong-arity SyncWrapper::new calls must not fire sync-view: {:?}",
+            "wrong-arity SyncWrapper calls must not fire sync-view: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn sync_view_detects_from_default_and_fn_item_path_exprs() {
+        let rule = sync_view_rule();
+        let src = r#"
+use sync_wrapper::SyncWrapper;
+use sync_wrapper::SyncWrapper as Sw;
+
+pub fn constructors_and_fn_items(v: u32, opt: Option<u32>) {
+    let _from = SyncWrapper::from(v);
+    let _default = SyncWrapper::<u32>::default();
+    let _alias_from = Sw::from(v);
+    let _alias_default = Sw::<u32>::default();
+    let _mapped = opt.map(SyncWrapper::new);
+    let _mapped_alias = opt.map(Sw::from);
+    let _paren_call = (SyncWrapper::new)(v);
+    let _typed_from: SyncWrapper<u32> = SyncWrapper::from(v);
+    let _typed_default: SyncWrapper<u32> = SyncWrapper::default();
+    let _typed_fn: fn(u32) -> SyncWrapper<u32> = SyncWrapper::new;
+}
+
+mod shadowed {
+    pub struct SyncWrapper<T>(pub T);
+    impl<T> SyncWrapper<T> {
+        pub fn new(v: T) -> Self {
+            Self(v)
+        }
+    }
+    pub fn mapped(opt: Option<u32>) -> Option<SyncWrapper<u32>> {
+        opt.map(SyncWrapper::new)
+    }
+}
+"#;
+        let ctx = sync_wrapper_ctx(
+            RustMinorVersion::new(1, 101),
+            EnvTier::Std,
+            &["sync_wrapper"],
+        );
+        let out = scan_file_default(src, &ctx, std::slice::from_ref(rule));
+        let hits: Vec<(usize, &str)> = out
+            .findings
+            .iter()
+            .map(|f| (f.start.line, &src[f.byte_range.clone()]))
+            .collect();
+        assert_eq!(
+            hits,
+            vec![
+                (6, "SyncWrapper::from(v)"),
+                (7, "SyncWrapper::<u32>::default()"),
+                (8, "Sw::from(v)"),
+                (9, "Sw::<u32>::default()"),
+                (10, "SyncWrapper::new"),
+                (11, "Sw::from"),
+                (12, "(SyncWrapper::new)(v)"),
+                (13, "SyncWrapper<u32>"),
+                (14, "SyncWrapper<u32>"),
+                (15, "SyncWrapper<u32>"),
+            ],
+            "{:?}",
             out.findings
         );
     }

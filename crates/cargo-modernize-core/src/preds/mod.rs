@@ -6,12 +6,12 @@ mod liveness;
 
 pub(crate) use const_int::{ConstIntTy, ConstIntVal, eval_const_int_typed};
 pub(crate) use expr::{
-    expr_is_tail_of_callable, extract_binding_ident_str, is_let_condition, is_place_expr,
-    is_pure_value_expr, same_pure_expr,
+    expr_is_tail_of_callable, extract_binding_ident_str, extract_move_ident_str, is_let_condition,
+    is_place_expr, is_pure_value_expr, same_pure_expr,
 };
 pub(crate) use liveness::{
-    is_safe_to_move_after, is_str_mutated_after_stmt_slice as is_mutated_after_stmt_slice,
-    is_unused_after_stmt_slice,
+    MoveHostContext, is_safe_to_move_across_hosts,
+    is_str_mutated_after_stmt_slice as is_mutated_after_stmt_slice, is_unused_after_stmt_slice,
 };
 
 use crate::context::{EnvTier, FileContext};

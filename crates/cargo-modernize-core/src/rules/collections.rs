@@ -1,18 +1,17 @@
 //! Slice, `Vec`, and iterator modernization rules.
 
-use super::shared::is_commaless_non_final_match_arm;
 use super::{
     Arg0Shape, DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape,
     ModuleReexportMigration, RecvShape, RuleCtx, RuleSpec, TargetPrefixMode,
-    check_conditional_pop_or_take, check_module_reexport_migration, is_else_if_branch,
-    is_option_variant_path, pat_introduces_ident,
+    check_conditional_pop_or_take, check_module_reexport_migration, is_option_variant_path,
+    pat_introduces_ident, pred_captures_receiver_ident,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, same_pure_expr};
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::{HasArgList, HasGenericArgs, HasLoopBody, HasName, RangeItem};
+use crate::syntax_adapter::ast::{HasGenericArgs, HasLoopBody, HasName, RangeItem};
 use crate::syntax_adapter::green_masks;
 use crate::syntax_adapter::{
     AstNode, MAX_AST_DEPTH, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, ast_utils,
@@ -1178,9 +1177,6 @@ fn extract_split_off_header(n: &SyntaxNode) -> Option<SplitOffControlHeader> {
         });
     }
     let ie = ast::IfExpr::cast(n.clone())?;
-    if is_else_if_branch(n) {
-        return None;
-    }
     let (cond_expr, body_blk) = (ie.condition()?, ie.then_branch()?);
     let else_tail = ie.else_branch().map(|eb| match eb {
         ast::ElseBranch::Block(b) => b.syntax().clone(),
@@ -1275,10 +1271,6 @@ fn is_slice_reassignment_stmt(stmt: &SyntaxNode, slice_ident: &str, rest_ident: 
 }
 
 fn check_slice_split_off(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) == Some(true) {
-        ctx.reject(n, "`split_off_first` / `split_off_last` is not const-fn");
-        return;
-    }
     let Some(header) = extract_split_off_header(n) else {
         return;
     };
@@ -1345,15 +1337,17 @@ fn check_slice_split_off(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 fn match_plain_method_call(
     node: &SyntaxNode,
 ) -> Option<(SyntaxNode, SyntaxToken, Vec<SyntaxNode>)> {
-    let stripped = ast_utils::peel_parens(node);
-    let mc = ast::MethodCallExpr::cast(stripped)?;
+    let mc = ast::MethodCallExpr::cast(ast_utils::peel_parens(node))?;
     if mc.generic_arg_list().is_some() {
         return None;
     }
-    let recv = mc.receiver()?.syntax().clone();
-    let name_tok = mc.name_ref()?.ident_token()?;
-    let args = mc.arg_list()?.args().map(|a| a.syntax().clone()).collect();
-    Some((recv, name_tok, args))
+    ast_utils::match_method_call(mc.syntax())
+}
+
+fn reindented_recv(expr: &SyntaxNode, target_indent: &str, ctx: &RuleCtx<'_>) -> String {
+    let inner = ast_utils::peel_parens(expr);
+    let reindented = sugg::reindent_node(&inner, target_indent, ctx);
+    sugg::recv_text(&inner, &reindented)
 }
 
 fn match_option_some_call(expr: &SyntaxNode, ctx: &RuleCtx<'_>) -> Option<SyntaxNode> {
@@ -1479,20 +1473,14 @@ fn emit_vec_try_remove_if_matched(
     let [rem_idx] = rem_args.as_slice() else {
         return;
     };
-    if subtree_has_escaping_control_flow(&rem_recv) || subtree_has_escaping_control_flow(rem_idx) {
-        ctx.reject(
-            n,
-            "receiver or index expression contains escaping control flow",
-        );
-        return;
-    }
     let rem_idx_peeled = ast_utils::peel_parens(rem_idx);
     if let Some(lit) = parse_int_literal_node(&rem_idx_peeled) {
         if lit.is_negative || !matches!(lit.suffix.as_deref(), None | Some("usize")) {
             ctx.reject(n, "index literal is not a non-negative `usize` literal");
             return;
         }
-    } else if rem_idx_peeled.kind() == SyntaxKind::LITERAL {
+    } else if rem_idx_peeled.kind() == SyntaxKind::LITERAL || is_float_literal_node(&rem_idx_peeled)
+    {
         return;
     }
     if !same_pure_expr(&bounds.vec_recv, &rem_recv) {
@@ -1512,7 +1500,7 @@ fn emit_vec_try_remove_if_matched(
     let target_indent = ctx.line_indent(n);
     let repl = format!(
         "{}.try_remove({})",
-        sugg::recv(&rem_recv),
+        reindented_recv(&rem_recv, target_indent, ctx),
         sugg::reindent_node(rem_idx, target_indent, ctx),
     );
     ctx.emit(ast_utils::non_attr_range(n), Some(repl))
@@ -1521,20 +1509,6 @@ fn emit_vec_try_remove_if_matched(
 }
 
 fn check_vec_try_remove_if(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
-    if is_commaless_non_final_match_arm(n) {
-        ctx.reject(
-            n,
-            "cannot replace a comma-less non-final `match` arm with a bare expression",
-        );
-        return;
-    }
     let Some(ie) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -1595,10 +1569,6 @@ fn check_vec_try_remove_then(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 }
 
 fn check_vec_try_remove(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) == Some(true) {
-        ctx.reject(n, "`Vec::try_remove` is not const-fn");
-        return;
-    }
     match n.kind() {
         SyntaxKind::IF_EXPR => check_vec_try_remove_if(n, ctx),
         SyntaxKind::METHOD_CALL_EXPR => check_vec_try_remove_then(n, ctx),
@@ -1664,9 +1634,7 @@ fn match_iter_position_call(expr: &SyntaxNode) -> Option<IterPositionCall> {
 }
 
 fn extract_plain_binding_ident(pat: &ast::Pat) -> Option<String> {
-    let ast::Pat::IdentPat(ip) = pat else {
-        return None;
-    };
+    let ip = ast::IdentPat::cast(ast_utils::peel_pat_parens(pat.syntax()))?;
     if ip.ref_token().is_some()
         || ip.pat().is_some()
         || ip.syntax().children().any(|c| c.kind() == SyntaxKind::ATTR)
@@ -1769,10 +1737,17 @@ fn emit_slice_split_once_if_matched(
         );
         return;
     }
+    if pred_captures_receiver_ident(&pos.pred_arg, &pos.slice_recv) {
+        ctx.reject(
+            n,
+            "predicate references the slice receiver, which could rebind or mutate it during iteration",
+        );
+        return;
+    }
     let target_indent = ctx.line_indent(n);
     let repl = format!(
         "{}.{}({})",
-        sugg::recv(&pos.slice_recv),
+        reindented_recv(&pos.slice_recv, target_indent, ctx),
         pos.target_method,
         sugg::reindent_node(&pos.pred_arg, target_indent, ctx),
     );
@@ -1828,20 +1803,6 @@ fn check_slice_split_once_map(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 }
 
 fn check_slice_split_once_if_let(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
-    if is_commaless_non_final_match_arm(n) {
-        ctx.reject(
-            n,
-            "cannot replace a comma-less non-final `match` arm with a bare expression",
-        );
-        return;
-    }
     let Some(ie) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
@@ -1859,7 +1820,7 @@ fn check_slice_split_once_if_let(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some(pos) = match_iter_position_call(scrutinee.syntax()) else {
         return;
     };
-    let Some(tp) = ast::TupleStructPat::cast(ast_utils::peel_parens(pat.syntax())) else {
+    let Some(tp) = ast::TupleStructPat::cast(ast_utils::peel_pat_parens(pat.syntax())) else {
         return;
     };
     let Some(pat_path) = tp.path() else {
@@ -1885,10 +1846,6 @@ fn check_slice_split_once_if_let(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
 }
 
 fn check_slice_split_once(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
-    if ctx.in_const(n) == Some(true) {
-        ctx.reject(n, "`slice::split_once` / `rsplit_once` is not const-fn");
-        return;
-    }
     match n.kind() {
         SyntaxKind::METHOD_CALL_EXPR => check_slice_split_once_map(n, ctx),
         SyntaxKind::IF_EXPR => check_slice_split_once_if_let(n, ctx),
@@ -2402,5 +2359,295 @@ pub fn edge_negatives(v: &mut Vec<i32>, i: usize, s: &mut [u8], end: usize) {
                 trace.rejects
             );
         }
+    }
+
+    #[test]
+    fn const_fn_why_rejects_only_matching_vec_try_remove_and_slice_split_once() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let src = concat!(
+            "pub const fn f(a: usize, b: usize, v: &mut Vec<i32>, i: usize, s: &[u8]) -> (usize, Option<i32>, Option<(&[u8], &[u8])>) {\n",
+            "    let unrelated = if a < b { 1 } else { 2 };\n",
+            "    let matched_vec = if i < v.len() { Some(v.remove(i)) } else { None };\n",
+            "    let matched_slice = if let Some(k) = s.iter().position(|&x| x == b':') { Some((&s[..k], &s[k + 1..])) } else { None };\n",
+            "    (unrelated, matched_vec, matched_slice)\n",
+            "}\n",
+        );
+        let (parsed, sum) = crate::syntax_adapter::parse_source_file_with_summary(
+            src,
+            RustEdition::Edition2024,
+            false,
+            crate::rules::filter_ident_table(),
+        );
+        let li = crate::syntax_adapter::LineIndex::new(src);
+        let trace_line = |rule_id: &str, line_no: usize| {
+            let rule = cat
+                .ast_rules
+                .iter()
+                .find(|r| r.id() == rule_id)
+                .expect("rule exists");
+            let line_range = li.line_content_range(src, line_no).expect("line range");
+            crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+                root: &parsed.root,
+                bom: crate::syntax_adapter::Utf8BomText::new(src),
+                raw_text: src,
+                line_index: &li,
+                line_range: Some(&line_range),
+                fenced_doc_spans: &sum.fenced_doc_spans,
+                file_ctx: &fc,
+                rule,
+                parent_loader: &(),
+            })
+        };
+
+        for rule_id in ["vec-try-remove", "slice-split-once"] {
+            let unrelated_trace = trace_line(rule_id, 2);
+            assert!(
+                unrelated_trace.rejects.is_empty(),
+                "unrelated `if` in `const fn` must emit zero rejections for `{rule_id}`: {:?}",
+                unrelated_trace.rejects
+            );
+        }
+
+        let vec_const_trace = trace_line("vec-try-remove", 3);
+        assert!(
+            vec_const_trace
+                .rejects
+                .iter()
+                .any(|(_, msg)| msg == "rule replacement is not allowed in `const` context"),
+            "matching `vec-try-remove` in `const fn` must hit central const reject: {:?}",
+            vec_const_trace.rejects
+        );
+
+        let slice_const_trace = trace_line("slice-split-once", 4);
+        assert!(
+            slice_const_trace
+                .rejects
+                .iter()
+                .any(|(_, msg)| msg == "rule replacement is not allowed in `const` context"),
+            "matching `slice-split-once` in `const fn` must hit central const reject: {:?}",
+            slice_const_trace.rejects
+        );
+    }
+
+    #[test]
+    fn vec_try_remove_rejects_negative_float_literal_and_reindents_multiline_receivers() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let neg_float_src = concat!(
+            "pub fn float_idx(v: &mut Vec<i32>) -> Option<i32> {\n",
+            "    if -1.0 < v.len() { Some(v.remove(-1.0)) } else { None }\n",
+            "}\n",
+        );
+        let neg_out = scan_file_default(neg_float_src, &fc, &cat.ast_rules);
+        assert!(
+            !neg_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "vec-try-remove"),
+            "negative float literal `-1.0` must not match vec-try-remove: {:?}",
+            neg_out.findings
+        );
+
+        let multiline_recv_src = concat!(
+            "pub struct State<'a> { pub items: Vec<i32>, pub ptr: &'a mut Vec<i32>, pub idx: usize }\n",
+            "pub fn multiline_recvs(state: &mut State<'_>) -> (Option<i32>, Option<i32>) {\n",
+            "    let a = if state.idx < state.items.len() {\n",
+            "        Some(\n",
+            "            state\n",
+            "                .items\n",
+            "                .remove(\n",
+            "                    state\n",
+            "                        .idx,\n",
+            "                ),\n",
+            "        )\n",
+            "    } else {\n",
+            "        None\n",
+            "    };\n",
+            "    let b = if state.idx < (*state.ptr).len() {\n",
+            "        Some(\n",
+            "            (*state\n",
+            "                .ptr)\n",
+            "                .remove(state.idx),\n",
+            "        )\n",
+            "    } else {\n",
+            "        None\n",
+            "    };\n",
+            "    (a, b)\n",
+            "}\n",
+        );
+        let out = scan_file_default(multiline_recv_src, &fc, &cat.ast_rules);
+        let repls: Vec<Option<&str>> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "vec-try-remove")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            repls,
+            vec![
+                Some("state\n        .items.try_remove(state\n        .idx)"),
+                Some("(*state\n        .ptr).try_remove(state.idx)"),
+            ],
+            "multiline receivers and deref precedence must reindent symmetrically: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn slice_split_once_guards_predicate_receiver_capture_and_matches_parenthesized_pats() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let parens_src = concat!(
+            "pub fn paren_pats(s: &[u8]) -> [Option<(&[u8], &[u8])>; 4] {\n",
+            "    let a = if let (Some(i)) = s.iter().position(|&b| b == b':') {\n",
+            "        Some((&s[..i], &s[i + 1..]))\n",
+            "    } else {\n",
+            "        None\n",
+            "    };\n",
+            "    let b = if let Some((i)) = s.iter().rposition(|&b| b == b'/') {\n",
+            "        Some((&s[..i], &s[i + 1..]))\n",
+            "    } else {\n",
+            "        None\n",
+            "    };\n",
+            "    let c = s.iter().position(|&b| b == b'=').map(|(i)| (&s[..i], &s[i + 1..]));\n",
+            "    let d = s.iter().position(|&s| s == b';').map(|i| (&s[..i], &s[i + 1..]));\n",
+            "    [a, b, c, d]\n",
+            "}\n",
+        );
+        let parens_out = scan_file_default(parens_src, &fc, &cat.ast_rules);
+        let paren_repls: Vec<Option<&str>> = parens_out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "slice-split-once")
+            .map(|f| f.suggested_replacement.as_deref())
+            .collect();
+        assert_eq!(
+            paren_repls,
+            vec![
+                Some("s.split_once(|&b| b == b':')"),
+                Some("s.rsplit_once(|&b| b == b'/')"),
+                Some("s.split_once(|&b| b == b'=')"),
+                Some("s.split_once(|&s| s == b';')"),
+            ],
+            "parenthesized patterns and shadowed closure params must match: {:?}",
+            parens_out.findings
+        );
+
+        let capture_src = concat!(
+            "pub struct Holder<'a> { pub s: &'a [u8] }\n",
+            "pub fn mutating_preds<'a>(mut s: &'a [u8], other: &'a [u8]) -> [Option<(&'a [u8], &'a [u8])>; 4] {\n",
+            "    let a = s.iter().position(|&b| { if b == b'!' { s = other; } b == b':' }).map(|i| (&s[..i], &s[i + 1..]));\n",
+            "    let b = if let Some(i) = s.iter().position(|&b| { if b == b'!' { s = other; } b == b':' }) { Some((&s[..i], &s[i + 1..])) } else { None };\n",
+            "    let mut st = Holder { s };\n",
+            "    let c = st.s.iter().position(|&b| { if b == b'!' { st.s = other; } b == b':' }).map(|i| (&st.s[..i], &st.s[i + 1..]));\n",
+            "    let d = if let Some(i) = st.s.iter().position(|&b| { if b == b'!' { st.s = other; } b == b':' }) { Some((&st.s[..i], &st.s[i + 1..])) } else { None };\n",
+            "    [a, b, c, d]\n",
+            "}\n",
+        );
+        let cap_out = scan_file_default(capture_src, &fc, &cat.ast_rules);
+        assert!(
+            !cap_out
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "slice-split-once"),
+            "predicates capturing or reassigning slice receiver must not match: {:?}",
+            cap_out.findings
+        );
+
+        let (parsed, sum) = crate::syntax_adapter::parse_source_file_with_summary(
+            capture_src,
+            RustEdition::Edition2024,
+            false,
+            crate::rules::filter_ident_table(),
+        );
+        let li = crate::syntax_adapter::LineIndex::new(capture_src);
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "slice-split-once")
+            .expect("slice-split-once rule exists");
+        for line_no in [3usize, 4, 6, 7] {
+            let line_range = li
+                .line_content_range(capture_src, line_no)
+                .expect("line range");
+            let trace = crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+                root: &parsed.root,
+                bom: crate::syntax_adapter::Utf8BomText::new(capture_src),
+                raw_text: capture_src,
+                line_index: &li,
+                line_range: Some(&line_range),
+                fenced_doc_spans: &sum.fenced_doc_spans,
+                file_ctx: &fc,
+                rule,
+                parent_loader: &(),
+            });
+            assert!(
+                trace.rejects.iter().any(|(_, msg)| {
+                    msg == "predicate references the slice receiver, which could rebind or mutate it during iteration"
+                }),
+                "line {line_no} must report receiver-capture rejection: {:?}",
+                trace.rejects
+            );
+        }
+    }
+
+    #[test]
+    fn self_receiver_capture_suppresses_slice_split_once_and_vec_pop_if() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let src = r#"
+pub struct SliceHolder<'a> {
+    pub s: &'a [u8],
+}
+
+impl<'a> SliceHolder<'a> {
+    pub fn split_mutating_self(&mut self, other: &'a [u8]) -> Option<(&[u8], &[u8])> {
+        self.s
+            .iter()
+            .position(|&b| {
+                if b == b'!' {
+                    self.s = other;
+                }
+                b == b':'
+            })
+            .map(|i| (&self.s[..i], &self.s[i + 1..]))
+    }
+}
+
+pub struct VecHolder {
+    pub v: Vec<i32>,
+    pub ready: bool,
+}
+
+impl VecHolder {
+    fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn pop_if_ready(&mut self) -> Option<i32> {
+        if self.v.last().is_some_and(|x| self.is_ready() && *x > 0) {
+            self.v.pop()
+        } else {
+            None
+        }
+    }
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| matches!(f.rule_id.as_str(), "slice-split-once" | "vec-pop-if")),
+            "predicates capturing `self` must suppress `slice-split-once` and `vec-pop-if`: {:?}",
+            out.findings
+        );
     }
 }

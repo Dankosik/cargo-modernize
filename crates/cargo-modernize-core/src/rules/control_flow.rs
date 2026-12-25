@@ -2,8 +2,7 @@
 
 use super::{
     DetectorFilter, DispatchHints, KindGate, MethodDispatch, MethodShape, RawEmission, RecvShape,
-    RuleCtx, RuleSpec, expr_needs_trailing_semi, is_else_if_branch, pat_introduces_ident,
-    with_optional_semi,
+    RuleCtx, RuleSpec, expr_needs_trailing_semi, pat_introduces_ident, with_optional_semi,
 };
 use crate::engine::subtree_has_escaping_control_flow;
 use crate::preds::{
@@ -601,13 +600,6 @@ fn check_bool_ok_or_if_expr(n: &SyntaxNode, ctx: &mut RuleCtx<'_>, in_fragment: 
     let Some(if_expr) = ast::IfExpr::cast(n.clone()) else {
         return;
     };
-    if is_else_if_branch(n) {
-        ctx.reject(
-            n,
-            "cannot replace an `else if` branch with a bare expression",
-        );
-        return;
-    }
     let (Some(cond), Some(then_b), Some(ast::ElseBranch::Block(else_b))) = (
         if_expr.condition(),
         if_expr.then_branch(),

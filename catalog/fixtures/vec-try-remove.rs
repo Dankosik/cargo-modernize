@@ -152,3 +152,43 @@ pub fn match_arm_cases(flag: bool, v: &mut Vec<i32>, i: usize) -> [Option<i32>; 
     };
     [comma_terminated_non_final, commaless_final, commaless_non_final]
 }
+
+pub struct VecState {
+    pub items: Vec<i32>,
+    pub idx: usize,
+}
+
+pub fn positive_multiline_recv(state: &mut VecState) -> Option<i32> {
+    if state.idx < state.items.len() { //~ vec-try-remove
+        Some(
+            state
+                .items
+                .remove(
+                    state
+                        .idx,
+                ),
+        )
+    } else {
+        None
+    }
+}
+
+pub struct FloatMap;
+
+impl FloatMap {
+    pub fn len(&self) -> f64 {
+        1.0
+    }
+
+    pub fn remove(&mut self, _: f64) -> f64 {
+        0.0
+    }
+}
+
+pub fn negative_float_literal(m: &mut FloatMap) -> Option<f64> {
+    if -1.0 < m.len() {
+        Some(m.remove(-1.0))
+    } else {
+        None
+    }
+}

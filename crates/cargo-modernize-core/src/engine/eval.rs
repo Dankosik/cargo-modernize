@@ -22,13 +22,15 @@ use crate::scope::{
     FileRole, MacroRootQuery, ModuleScopeSummary, ParentScopeLoader, PreludeMode,
     is_macro_root_unshadowed, summarize_source_file_scopes,
 };
-use crate::sugg::validate_replacement;
+use crate::sugg::{
+    ReplacementKind, ValidatedExpr, parse_and_validate_replacement_step1, validate_macro_splice,
+};
 use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
     AstNode, GreenDecision, LineIndex, MAX_AST_DEPTH, RustEdition, SkeletonFlags, SyntaxKind,
-    SyntaxNode, Utf8BomText, WalkEvent, call_expr_leaf_info_fast, macro_call_leaf_name_fast,
-    method_call_name_fast, non_noise_tokens, scan_skeleton_flags, strip_raw_ident,
-    walk_green_matching,
+    SyntaxNode, Utf8BomText, WalkEvent, ast, ast_utils, call_expr_leaf_info_fast,
+    macro_call_leaf_name_fast, method_call_name_fast, non_noise_tokens, scan_skeleton_flags,
+    strip_raw_ident, walk_green_matching,
 };
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -288,6 +290,7 @@ pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineT
                 body_offset: frag.body_offset,
                 host_main_node: &frag.host_node,
                 intermediate_hosts: &frag.intermediate_hosts,
+                intermediate_host_offsets: &frag.intermediate_host_offsets,
                 source_kind: &frag.source_kind,
                 inherited_in_const: frag.inherited_in_const,
             };
@@ -336,6 +339,7 @@ pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineT
                     extra_tree_offset: 0,
                     frag_host_in_doc: None,
                     intermediate_hosts: &[],
+                    intermediate_host_offsets: &[],
                     inherited_in_const: None,
                 };
                 eval_tree(
@@ -365,6 +369,7 @@ pub(crate) fn trace_rule_rejects_on_line(input: &LineTraceInput<'_>) -> AstLineT
                             extra_tree_offset: dfrag.body_offset,
                             frag_host_in_doc: Some(&dfrag.host_node),
                             intermediate_hosts: &dfrag.intermediate_hosts,
+                            intermediate_host_offsets: &dfrag.intermediate_host_offsets,
                             inherited_in_const: dfrag.inherited_in_const,
                         };
                         let dfrag_src = doc_block.parse_src.get(dfrag.body_offset..).unwrap_or("");
@@ -579,51 +584,79 @@ fn evaluate_emission(
 
     let enclosing_macro_range = env.coord.enclosing_macro_disk_range(env.raw_text);
     let mut validation_reject: Option<String> = None;
-    let suggested_replacement = em.replacement.and_then(|repl| {
-        if !validate_replacement(
-            env.raw_text,
-            disk_range.clone(),
-            &repl,
-            env.edition,
-            em.replacement_kind,
-            enclosing_macro_range,
-        ) {
-            validation_reject = Some(format!(
-                "rendered replacement failed syntax validation: `{repl}`"
-            ));
-            return None;
-        }
-        if let FindingOrigin::DocExample {
-            crosses_hidden_line,
-            ..
-        } = origin
-            && repl.contains('\n')
-        {
-            if crosses_hidden_line {
-                return None;
+    let suggested_replacement = if let Some(repl) = em.replacement {
+        match parse_and_validate_replacement_step1(&repl, env.edition, em.replacement_kind) {
+            None => {
+                validation_reject = Some(format!(
+                    "rendered replacement failed syntax validation: `{repl}`"
+                ));
+                None
             }
-            let prefix = env.coord.doc_continuation_prefix(em.tree_range)?;
-            let eol = if env
-                .raw_text
-                .get(disk_range.clone())
-                .is_some_and(|s| s.contains("\r\n"))
-            {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let mut prefixed = String::with_capacity(repl.len() + prefix.len() * 4);
-            for (idx, line) in repl.split('\n').enumerate() {
-                if idx > 0 {
-                    prefixed.push_str(eol);
-                    prefixed.push_str(prefix);
+            Some(validated) => {
+                if em.replacement_kind == ReplacementKind::Expr
+                    && em.tree_range == ast_utils::non_attr_range(node)
+                    && let Some(slot_reject) = parent_slot_expr_rejection(node, validated.expr)
+                {
+                    if let Some(rej) = why_rejects {
+                        rej.push(WhyReject {
+                            tree_range: em.tree_range,
+                            reason: slot_reject.to_string(),
+                        });
+                    }
+                    return None;
                 }
-                prefixed.push_str(line.strip_suffix('\r').unwrap_or(line));
+                if !validate_macro_splice(
+                    env.raw_text,
+                    disk_range.clone(),
+                    &repl,
+                    env.edition,
+                    enclosing_macro_range,
+                ) {
+                    validation_reject = Some(format!(
+                        "rendered replacement failed syntax validation: `{repl}`"
+                    ));
+                    None
+                } else if let FindingOrigin::DocExample {
+                    crosses_hidden_line,
+                    ..
+                } = origin
+                    && repl.contains('\n')
+                {
+                    if crosses_hidden_line {
+                        None
+                    } else {
+                        env.coord
+                            .doc_continuation_prefix(em.tree_range)
+                            .map(|prefix| {
+                                let eol = if env
+                                    .raw_text
+                                    .get(disk_range.clone())
+                                    .is_some_and(|s| s.contains("\r\n"))
+                                {
+                                    "\r\n"
+                                } else {
+                                    "\n"
+                                };
+                                let mut prefixed =
+                                    String::with_capacity(repl.len() + prefix.len() * 4);
+                                for (idx, line) in repl.split('\n').enumerate() {
+                                    if idx > 0 {
+                                        prefixed.push_str(eol);
+                                        prefixed.push_str(prefix);
+                                    }
+                                    prefixed.push_str(line.strip_suffix('\r').unwrap_or(line));
+                                }
+                                prefixed
+                            })
+                    }
+                } else {
+                    Some(repl)
+                }
             }
-            return Some(prefixed);
         }
-        Some(repl)
-    });
+    } else {
+        None
+    };
     if let Some(reason) = validation_reject
         && let Some(rej) = why_rejects
     {
@@ -1135,5 +1168,115 @@ fn compute_applicability(input: &ApplicabilityInput<'_>) -> Applicability {
         Applicability::MachineApplicable
     } else {
         Applicability::MaybeIncorrect
+    }
+}
+
+fn is_else_if_branch(n: &SyntaxNode) -> bool {
+    n.parent().and_then(ast::IfExpr::cast).is_some_and(|outer| {
+        matches!(
+            outer.else_branch(),
+            Some(ast::ElseBranch::IfExpr(ref inner)) if inner.syntax() == n
+        )
+    })
+}
+
+fn is_commaless_non_final_match_arm(n: &SyntaxNode) -> bool {
+    n.parent().and_then(ast::MatchArm::cast).is_some_and(|arm| {
+        arm.expr().is_some_and(|e| e.syntax() == n)
+            && arm.comma_token().is_none()
+            && arm
+                .syntax()
+                .next_sibling()
+                .is_some_and(|s| s.kind() == SyntaxKind::MATCH_ARM)
+    })
+}
+
+fn parent_slot_expr_rejection(
+    node: &SyntaxNode,
+    parsed: Option<ValidatedExpr>,
+) -> Option<&'static str> {
+    if is_else_if_branch(node)
+        && !parsed.is_some_and(|e| e.kind == SyntaxKind::IF_EXPR || e.is_plain_block)
+    {
+        return Some("cannot replace an `else if` branch with a bare expression");
+    }
+    if is_commaless_non_final_match_arm(node)
+        && !parsed.is_some_and(|e| {
+            matches!(
+                e.kind,
+                SyntaxKind::BLOCK_EXPR
+                    | SyntaxKind::IF_EXPR
+                    | SyntaxKind::MATCH_EXPR
+                    | SyntaxKind::LOOP_EXPR
+                    | SyntaxKind::WHILE_EXPR
+                    | SyntaxKind::FOR_EXPR
+            )
+        })
+    {
+        return Some("cannot replace a comma-less non-final `match` arm with a bare expression");
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax_adapter::{RustEdition, parse_source_file};
+
+    #[test]
+    fn parent_slot_expr_rejection_rejects_non_plain_block_in_else_if_slot() {
+        let src = "fn f(a: bool, b: bool) { if a {} else if b {} else {} }";
+        let parsed = parse_source_file(src, RustEdition::Edition2024);
+        let else_if_node = parsed
+            .root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::IF_EXPR)
+            .nth(1)
+            .expect("expected nested `else if` node");
+        assert!(is_else_if_branch(&else_if_node));
+
+        assert_eq!(
+            parent_slot_expr_rejection(
+                &else_if_node,
+                Some(ValidatedExpr {
+                    kind: SyntaxKind::BLOCK_EXPR,
+                    is_plain_block: false,
+                }),
+            ),
+            Some("cannot replace an `else if` branch with a bare expression"),
+            "modifier/labeled `BLOCK_EXPR` (`is_plain_block: false`) must be rejected in `else if` slot"
+        );
+        assert_eq!(
+            parent_slot_expr_rejection(
+                &else_if_node,
+                Some(ValidatedExpr {
+                    kind: SyntaxKind::BLOCK_EXPR,
+                    is_plain_block: true,
+                }),
+            ),
+            None,
+            "plain `{{ ... }}` block must be accepted in `else if` slot"
+        );
+        assert_eq!(
+            parent_slot_expr_rejection(
+                &else_if_node,
+                Some(ValidatedExpr {
+                    kind: SyntaxKind::IF_EXPR,
+                    is_plain_block: false,
+                }),
+            ),
+            None,
+            "`if` expression must be accepted in `else if` slot"
+        );
+        assert_eq!(
+            parent_slot_expr_rejection(
+                &else_if_node,
+                Some(ValidatedExpr {
+                    kind: SyntaxKind::METHOD_CALL_EXPR,
+                    is_plain_block: false,
+                }),
+            ),
+            Some("cannot replace an `else if` branch with a bare expression")
+        );
     }
 }

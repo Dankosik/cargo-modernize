@@ -221,6 +221,16 @@ pub(crate) fn extract_binding_ident_str(node: &SyntaxNode) -> Option<String> {
     (ident != "_").then(|| ident.to_string())
 }
 
+/// Extracts a movable local variable name from `expr`, returning `Some("self")` for a bare
+/// `self` path expression and otherwise delegating to [`extract_binding_ident_str`].
+pub(crate) fn extract_move_ident_str(expr: &SyntaxNode) -> Option<String> {
+    if ast_utils::is_self_path_expr(expr) {
+        Some("self".to_string())
+    } else {
+        extract_binding_ident_str(expr)
+    }
+}
+
 enum TailWalk {
     Expr(SyntaxNode),
     Block(SyntaxNode),

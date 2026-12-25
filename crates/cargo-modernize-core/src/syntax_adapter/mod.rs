@@ -182,6 +182,9 @@ pub(crate) mod green_masks {
     pub(crate) const PATH_TYPE_ONCE_CELL: u8 = 1 << 1;
     pub(crate) const PATH_TYPE_SYNC_WRAPPER: u8 = 1 << 2;
 
+    pub(crate) const PATH_EXPR_SYNC_WRAPPER_CTOR: u8 = 1 << 0;
+    pub(crate) const PATH_EXPR_QUALIFIED_ONLY: u8 = PATH_EXPR_SYNC_WRAPPER_CTOR;
+
     pub(crate) const MATCH_RESULT_FLATTEN: u8 = 1 << 0;
     pub(crate) const MATCH_OPTION_AS_SLICE: u8 = 1 << 1;
     pub(crate) const MATCH_OPTION_UNZIP: u8 = 1 << 2;

@@ -13355,14 +13355,14 @@ checked-sources = ["catalog/inventory/1.101.toml"]
 key = "1.101::note::stabilized_apis::963d131b"
 since = "1.101"
 outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+reason = "target-specific stdarch SIMD/arch intrinsics (`arch::loongarch64::lasx_*`) with no portable legacy idiom"
 checked-sources = ["catalog/inventory/1.101.toml"]
 
 [[entry]]
 key = "1.101::note::stabilized_apis::99de662a"
 since = "1.101"
 outcome = "out-of-scope"
-reason = "RELEASES.md stabilized-API summary duplicating structured lib/const inventory entries"
+reason = "target-specific stdarch SIMD/arch intrinsics (`arch::loongarch64::lsx_*`) with no portable legacy idiom"
 checked-sources = ["catalog/inventory/1.101.toml"]
 
 [[entry]]

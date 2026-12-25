@@ -1,10 +1,9 @@
 //! Lazy and one-time initialization modernization rules (`std-lazy-lock`, `std-once-lock`)
 //! with static capture and shadowing analysis.
 
-use super::shared::parent_binding_ty_mentions_external_dep;
 use super::{
     DepGate, DetectorFilter, DispatchHints, KindGate, KindGateCond, MacroDispatch, RuleCtx,
-    RuleSpec, pat_introduces_ident,
+    RuleSpec, parent_binding_ty_mentions_external_dep, pat_introduces_ident,
 };
 use crate::preds::Tri;
 use crate::rule::VerifiedBy;

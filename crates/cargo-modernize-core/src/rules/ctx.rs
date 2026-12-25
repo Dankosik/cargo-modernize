@@ -1,16 +1,19 @@
 //! Per-rule execution context (`RuleCtx`, `LazyFileScope`), emission builder (`RawEmission`),
 //! and `why` rejection provenance (`WhyReject`).
 
-use super::shared::{is_bound_as_local_value, removed_import_from_path};
+use super::shared::removed_import_from_path;
 use crate::context::{EnvTier, FileContext, NodeEffectiveContext};
 use crate::engine::CoordMapper;
 use crate::inventory::RustMinorVersion;
-use crate::preds::{PredEvalContext, Tri, eval_resolves_to_node};
+use crate::preds::{
+    MoveHostContext, PredEvalContext, Tri, eval_resolves_to_node, is_safe_to_move_across_hosts,
+};
 use crate::reexports::ReexportsTable;
 use crate::rule::VerifiedBy;
 use crate::scope::{
-    BlockScopeCache, LazyCfgTest, ModuleScopeSummary, ParentScopeLoader, Res, ScopeResolveEnv,
-    lookup_prelude_item, summarize_source_file_scopes, with_path_segments,
+    BlockScopeCache, LazyCfgTest, LexicalBinding, ModuleScopeSummary, ParentScopeLoader, Res,
+    ScopeResolveEnv, ScopeTrail, lookup_prelude_item, summarize_source_file_scopes,
+    with_path_segments,
 };
 use crate::sugg::ReplacementKind;
 use crate::syntax_adapter::{
@@ -163,7 +166,7 @@ pub(crate) struct RawEmission {
     pub tree_range: TextRange,
     /// Rendered replacement text, or `None` when diagnostic-only.
     pub replacement: Option<String>,
-    /// Expected syntax kind for `sugg::validate_replacement`.
+    /// Expected syntax kind for `sugg::parse_and_validate_replacement_step1`.
     pub replacement_kind: ReplacementKind,
     /// Optional per-site `verified-by` override (e.g. `Build` vs `Reading` depending on form).
     pub verified_by_override: Option<VerifiedBy>,
@@ -382,6 +385,58 @@ impl<'a> RuleCtx<'a> {
     #[inline]
     pub(crate) fn intermediate_hosts(&self) -> &[SyntaxNode] {
         self.coord.intermediate_hosts()
+    }
+
+    /// Builds a cross-host [`ScopeTrail`] rooted at `site` through `intermediate_hosts` and the
+    /// enclosing `scope_anchor`.
+    #[inline]
+    pub(crate) fn lexical_scope<'b>(&'b self, site: &'b SyntaxNode) -> ScopeTrail<'b> {
+        ScopeTrail::new(site, self.intermediate_hosts(), self.scope_anchor_for(site))
+    }
+
+    /// Value-capture lookup: resolves the innermost lexical value binding (or `ItemBarrier`) for
+    /// `ident` at `site`, walking `site`, any macro-fragment `intermediate_hosts`, and `scope_anchor`.
+    pub(crate) fn find_lexical_binding(
+        &self,
+        ident: &str,
+        site: &SyntaxNode,
+    ) -> Option<LexicalBinding> {
+        self.lexical_scope(site)
+            .find_binding(ident, site)
+            .map(|(binding, _)| binding)
+    }
+
+    /// Value-capture predicate: returns `true` when `ident` resolves to a capturable local value
+    /// binding (excluding `ItemBarrier`) at `site`, across `intermediate_hosts` and `scope_anchor`.
+    pub(crate) fn is_bound_as_local_value(&self, ident: &str, site: &SyntaxNode) -> bool {
+        self.lexical_scope(site)
+            .is_bound_as_local_value(ident, site)
+    }
+
+    /// Name-resolution local-value shadowing predicate: returns `true` when an enclosing local
+    /// `let`/param/pattern binding shadows bare `ident` in `rustc_resolve` (walking past
+    /// `const {}`, `const`, `static`, `fn`, `impl`, and `trait`, stopping at `mod` or an
+    /// unconditional inner value item introducing `ident`).
+    pub(crate) fn is_shadowed_by_local_value(&self, ident: &str, site: &SyntaxNode) -> bool {
+        self.lexical_scope(site)
+            .is_shadowed_by_local_value(ident, site)
+    }
+
+    /// Cross-host move liveness check ensuring `var_ident` can be moved at `moved_site` without
+    /// reuse in sibling expressions/macro args, subsequent statements, enclosing loops/closures,
+    /// or live borrow aliases across macro/doc host boundaries.
+    pub(crate) fn is_safe_to_move_after(&self, var_ident: &str, moved_site: &SyntaxNode) -> bool {
+        let anchor = self.scope_anchor_for(moved_site);
+        is_safe_to_move_across_hosts(
+            var_ident,
+            moved_site,
+            &MoveHostContext {
+                site_offset: self.coord.site_scope_offset(),
+                intermediate_hosts: self.coord.intermediate_hosts(),
+                intermediate_host_offsets: self.coord.intermediate_host_offsets(),
+                outer_anchor: (!std::ptr::eq(anchor, moved_site)).then_some(anchor),
+            },
+        )
     }
 
     /// Returns `true` when `node` sits inside an enclosing `unsafe { ... }` block or `unsafe fn`
@@ -704,12 +759,10 @@ impl<'a> RuleCtx<'a> {
         else {
             return Tri::No;
         };
-        let anchor = self.scope_anchor_for(at_node);
         if matches!(
             ident,
             "size_of" | "size_of_val" | "align_of" | "align_of_val" | "drop"
-        ) && (is_bound_as_local_value(ident, at_node)
-            || (anchor != at_node && is_bound_as_local_value(ident, anchor)))
+        ) && self.is_shadowed_by_local_value(ident, at_node)
         {
             return Tri::No;
         }

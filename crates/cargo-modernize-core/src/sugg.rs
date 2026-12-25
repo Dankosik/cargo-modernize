@@ -5,7 +5,7 @@
 //! - `NaN`-safe boolean negation (`negate_recv` — never flips `<`/`>`/`<=`/`>=`).
 //! - Environment- and scope-aware `core::`/`std::` path qualification delegates (`qualify`, `qualify_root_mod`).
 //! - RFC 3137-safe `let ... else` formatting (`format_let_else`).
-//! - Bounded 2-step post-validation (`validate_replacement`, reparsing both the snippet and any enclosing `MACRO_CALL`).
+//! - Bounded 2-step post-validation (`parse_and_validate_replacement_step1` and `validate_macro_splice`).
 //! - `O(N log N)` nested span disambiguation (`compute_rustfix_deferred_indices` for `rustfix`-compatible Cargo JSON).
 
 use crate::rule::Applicability;
@@ -548,72 +548,96 @@ fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
         )
 }
 
-/// 2-step syntax post-validation for rendered replacements:
-/// 1. Parses `replacement` as `kind` under `edition` (must produce zero syntax errors).
-/// 2. If the edit sits inside an enclosing `MACRO_CALL`, bounds the splice size to
-///    `MAX_MACRO_SPLICE_BYTES`, splices the edit into the enclosing `MACRO_CALL` source slice,
-///    and verifies the whole `MACRO_CALL` still parses cleanly.
-pub(crate) fn validate_replacement(
+/// Parsed root expression metadata returned by step-1 replacement syntax validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedExpr {
+    pub(crate) kind: SyntaxKind,
+    pub(crate) is_plain_block: bool,
+}
+
+/// Outcome of step-1 replacement syntax validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedReplacement {
+    /// Parsed root expression metadata when `kind == ReplacementKind::Expr`.
+    pub(crate) expr: Option<ValidatedExpr>,
+}
+
+/// Step-1 replacement syntax validation: parses `replacement` as `kind` under `edition` with zero
+/// syntax errors, returning root expression metadata for `ReplacementKind::Expr` so callers can
+/// enforce parent-slot legality before splicing into any enclosing macro.
+pub(crate) fn parse_and_validate_replacement_step1(
+    replacement: &str,
+    edition: RustEdition,
+    kind: ReplacementKind,
+) -> Option<ValidatedReplacement> {
+    if replacement.trim().is_empty() && kind != ReplacementKind::RawTokens {
+        return None;
+    }
+    let expr = match kind {
+        ReplacementKind::Expr => {
+            let root = parse_snippet(replacement, FragmentEntryPoint::Expr, edition).ok()?;
+            Some(ValidatedExpr {
+                kind: root.kind(),
+                is_plain_block: is_plain_block_expr(&root),
+            })
+        }
+        ReplacementKind::Stmts => {
+            parse_snippet(replacement, FragmentEntryPoint::MacroStmts, edition).ok()?;
+            None
+        }
+        ReplacementKind::Path => {
+            let wrapped = format!("use {replacement};");
+            parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).ok()?;
+            None
+        }
+        ReplacementKind::Attr => {
+            let wrapped = format!("{replacement}\nfn __modernize_attr_check() {{}}");
+            parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).ok()?;
+            None
+        }
+        ReplacementKind::RawTokens => None,
+    };
+    Some(ValidatedReplacement { expr })
+}
+
+/// Step-2 replacement syntax validation: when the edit sits inside `enclosing_macro_range`, bounds
+/// the splice size to `MAX_MACRO_SPLICE_BYTES`, splices `replacement` into the enclosing
+/// `MACRO_CALL` source slice, and verifies the whole `MACRO_CALL` still parses cleanly.
+pub(crate) fn validate_macro_splice(
     raw_file: &str,
     disk_range: Range<usize>,
     replacement: &str,
     edition: RustEdition,
-    kind: ReplacementKind,
     enclosing_macro_range: Option<Range<usize>>,
 ) -> bool {
-    if replacement.trim().is_empty() && kind != ReplacementKind::RawTokens {
-        return false;
-    }
-    let step1_ok = match kind {
-        ReplacementKind::Expr => {
-            parse_snippet(replacement, FragmentEntryPoint::Expr, edition).is_ok()
-        }
-        ReplacementKind::Stmts => {
-            parse_snippet(replacement, FragmentEntryPoint::MacroStmts, edition).is_ok()
-        }
-        ReplacementKind::Path => {
-            let wrapped = format!("use {replacement};");
-            parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).is_ok()
-        }
-        ReplacementKind::Attr => {
-            let wrapped = format!("{replacement}\nfn __modernize_attr_check() {{}}");
-            parse_snippet(&wrapped, FragmentEntryPoint::MacroItems, edition).is_ok()
-        }
-        ReplacementKind::RawTokens => true,
+    let Some(mac_range) = enclosing_macro_range else {
+        return true;
     };
-    if !step1_ok {
+    if !(mac_range.start <= disk_range.start && disk_range.end <= mac_range.end) {
+        return true;
+    }
+    let Some(mac_src) = raw_file.get(mac_range.clone()) else {
+        return true;
+    };
+    let replaced_len = disk_range.end.saturating_sub(disk_range.start);
+    let spliced_len = mac_src
+        .len()
+        .saturating_sub(replaced_len)
+        .saturating_add(replacement.len());
+    if mac_src.len() > MAX_MACRO_SPLICE_BYTES || spliced_len > MAX_MACRO_SPLICE_BYTES {
         return false;
     }
-    if let Some(mac_range) = enclosing_macro_range
-        && mac_range.start <= disk_range.start
-        && disk_range.end <= mac_range.end
-        && let Some(mac_src) = raw_file.get(mac_range.clone())
-    {
-        let replaced_len = disk_range.end.saturating_sub(disk_range.start);
-        let spliced_len = mac_src
-            .len()
-            .saturating_sub(replaced_len)
-            .saturating_add(replacement.len());
-        if mac_src.len() > MAX_MACRO_SPLICE_BYTES || spliced_len > MAX_MACRO_SPLICE_BYTES {
-            return false;
-        }
-        let rel_start = disk_range.start - mac_range.start;
-        let rel_end = disk_range.end - mac_range.start;
-        let (Some(prefix), Some(suffix)) = (mac_src.get(..rel_start), mac_src.get(rel_end..))
-        else {
-            return false;
-        };
-        let mut spliced = String::with_capacity(spliced_len);
-        spliced.push_str(prefix);
-        spliced.push_str(replacement);
-        spliced.push_str(suffix);
-        if parse_snippet(&spliced, FragmentEntryPoint::Expr, edition).is_err()
-            && parse_snippet(&spliced, FragmentEntryPoint::MacroItems, edition).is_err()
-        {
-            return false;
-        }
-    }
-    true
+    let rel_start = disk_range.start - mac_range.start;
+    let rel_end = disk_range.end - mac_range.start;
+    let (Some(prefix), Some(suffix)) = (mac_src.get(..rel_start), mac_src.get(rel_end..)) else {
+        return false;
+    };
+    let mut spliced = String::with_capacity(spliced_len);
+    spliced.push_str(prefix);
+    spliced.push_str(replacement);
+    spliced.push_str(suffix);
+    parse_snippet(&spliced, FragmentEntryPoint::Expr, edition).is_ok()
+        || parse_snippet(&spliced, FragmentEntryPoint::MacroItems, edition).is_ok()
 }
 
 /// Candidate replacement span used by JSON report rendering to prevent overlapping `rustfix`
@@ -800,12 +824,11 @@ mod tests {
 
         let utf8_src = "assert!(matches!(\"🦀\", _))";
         let crab_pos = utf8_src.find('🦀').expect("find crab");
-        assert!(!validate_replacement(
+        assert!(!validate_macro_splice(
             utf8_src,
             (crab_pos + 1)..(crab_pos + 2),
             "x",
             ed,
-            ReplacementKind::Expr,
             Some(0..utf8_src.len()),
         ));
     }
@@ -938,34 +961,73 @@ mod tests {
     fn validate_replacement_reparse_catches_broken_and_oversized_macro_splice() {
         let src = "assert!(matches!(x, Some(_)))";
         let ed = RustEdition::Edition2024;
-        assert!(validate_replacement(
+        assert_eq!(
+            parse_and_validate_replacement_step1(
+                "std::assert_matches!(x, Some(_))",
+                ed,
+                ReplacementKind::Expr,
+            ),
+            Some(ValidatedReplacement {
+                expr: Some(ValidatedExpr {
+                    kind: SyntaxKind::MACRO_EXPR,
+                    is_plain_block: false,
+                }),
+            })
+        );
+        assert!(validate_macro_splice(
             src,
             0..src.len(),
             "std::assert_matches!(x, Some(_))",
             ed,
-            ReplacementKind::Expr,
             Some(0..src.len()),
         ));
-        assert!(!validate_replacement(
-            src,
-            0..src.len(),
-            "std::assert_matches!(x, Some(_",
-            ed,
-            ReplacementKind::Expr,
-            Some(0..src.len()),
-        ));
+        assert!(
+            parse_and_validate_replacement_step1(
+                "std::assert_matches!(x, Some(_",
+                ed,
+                ReplacementKind::Expr,
+            )
+            .is_none()
+        );
+
+        assert_eq!(
+            parse_and_validate_replacement_step1("{ 1 }", ed, ReplacementKind::Expr),
+            Some(ValidatedReplacement {
+                expr: Some(ValidatedExpr {
+                    kind: SyntaxKind::BLOCK_EXPR,
+                    is_plain_block: true,
+                }),
+            })
+        );
+        for modified_block in [
+            "unsafe { 1 }",
+            "const { 1 }",
+            "async { 1 }",
+            "'lbl: { 1 }",
+            "#[allow(unused)] { 1 }",
+        ] {
+            assert_eq!(
+                parse_and_validate_replacement_step1(modified_block, ed, ReplacementKind::Expr),
+                Some(ValidatedReplacement {
+                    expr: Some(ValidatedExpr {
+                        kind: SyntaxKind::BLOCK_EXPR,
+                        is_plain_block: false,
+                    }),
+                }),
+                "modified block `{modified_block}` must not be marked plain"
+            );
+        }
 
         let mut huge_macro = String::from("vec![");
         huge_macro.push_str(&"0, ".repeat((MAX_MACRO_SPLICE_BYTES / 3) + 64));
         huge_macro.push_str("1]");
         assert!(huge_macro.len() > MAX_MACRO_SPLICE_BYTES);
         let target_start = huge_macro.len() - 2;
-        assert!(!validate_replacement(
+        assert!(!validate_macro_splice(
             &huge_macro,
             target_start..(target_start + 1),
             "2",
             ed,
-            ReplacementKind::Expr,
             Some(0..huge_macro.len()),
         ));
     }

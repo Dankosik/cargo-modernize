@@ -106,7 +106,7 @@ INVENTORY OPTIONS:
 
 STRESS-UI OPTIONS:
     --rust-repo <PATH>      Path to cached rust-lang/rust repo (default: target/rust-inventory-repo)
-    --ref <GIT_REF>         Tag or commit to check out (default: 1.101.0)
+    --ref <GIT_REF>         Tag or commit to check out (default: latest catalog inventory release tag)
     --max-ms <MS>           Max wall-clock milliseconds per file <= 2 MiB (default: 200)"
     );
 }

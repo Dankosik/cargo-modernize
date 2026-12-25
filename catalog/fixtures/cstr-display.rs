@@ -3,13 +3,25 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fmt::Write;
 
-pub fn positive(c: &CStr, cs: CString, buf: &mut String) -> (String, String, String, String) {
+const NAME: &CStr = c"app";
+
+pub fn positive(
+    c: &CStr,
+    cs: CString,
+    boxed: Box<CStr>,
+    bytes: &[u8],
+    buf: &mut String,
+) -> (String, String, String, String) {
     let prefix = "arg";
     let a = format!("{} {}", c.to_string_lossy(), cs.to_string_lossy()); //~ cstr-display //~ cstr-display
     let b = format!("{}", c"hello".to_string_lossy()); //~ cstr-display
     let d = format!("{prefix}: {val}", val = cs.as_c_str().to_string_lossy()); //~ cstr-display
     let e = format!("{}", cr#"raw"#.to_string_lossy()); //~ cstr-display
     let _ = writeln!(buf, "{}", c.to_string_lossy()); //~ cstr-display
+    let _ = writeln!(buf, "{} {}", NAME.to_string_lossy(), boxed.to_string_lossy()); //~ cstr-display //~ cstr-display
+    if let Ok(parsed) = CString::new(bytes) {
+        let _ = writeln!(buf, "{}", parsed.to_string_lossy()); //~ cstr-display
+    }
     (a, b, d, e)
 }
 

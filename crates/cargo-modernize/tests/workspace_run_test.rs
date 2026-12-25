@@ -2337,3 +2337,116 @@ pub fn split_kv(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
         clean.stdout
     );
 }
+
+#[test]
+fn sync_view_cli_msrv_and_dependency_gating() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path();
+
+    let manifest = |msrv: &str, with_sync_wrapper: bool| {
+        let deps = if with_sync_wrapper {
+            "\n[dependencies]\nsync_wrapper = \"1\"\n"
+        } else {
+            ""
+        };
+        format!(
+            r#"[package]
+name = "sync-view-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "{msrv}"
+{deps}"#
+        )
+    };
+    write_file_all(&ws.join("Cargo.toml"), manifest("1.101", true));
+    write_file_all(
+        &ws.join("src/lib.rs"),
+        r#"use core::sync::SyncView;
+use sync_wrapper::SyncWrapper;
+
+pub struct State<T> {
+    pub inner: SyncWrapper<T>,
+}
+
+pub fn make_wrapped(v: u32) -> State<u32> {
+    let _inferred = SyncWrapper::new(v);
+    State {
+        inner: SyncWrapper::new(v),
+    }
+}
+
+pub fn already_migrated(v: u32) -> SyncView<u32> {
+    SyncView::new(v)
+}
+"#,
+    );
+
+    let active = run_modernize(ws, &["--check", "--format", "json"]);
+    assert_eq!(
+        active.code, 1,
+        "expected exit 1 with sync-view findings at MSRV 1.101; stdout={}\nstderr={}",
+        active.stdout, active.stderr
+    );
+    assert!(active.stderr.is_empty(), "stderr: {}", active.stderr);
+    let mut hits: Vec<(String, u64, Option<String>)> = parse_json_lines(&active.stdout)
+        .into_iter()
+        .filter(|v| v["reason"] == "compiler-message")
+        .map(|v| {
+            let rule = v["modernize"]["rule_id"].as_str().unwrap().to_string();
+            let line = v["message"]["spans"][0]["line_start"].as_u64().unwrap();
+            let repl = v["message"]["children"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|c| c["spans"].as_array())
+                .and_then(|s| s.first())
+                .and_then(|s| s["suggested_replacement"].as_str())
+                .map(str::to_string);
+            (rule, line, repl)
+        })
+        .collect();
+    hits.sort_by_key(|h| h.1);
+    assert_eq!(
+        hits,
+        vec![
+            ("sync-view".to_string(), 5, None),
+            ("sync-view".to_string(), 9, None),
+            ("sync-view".to_string(), 11, None),
+        ],
+        "expected sync-view to fire on type and constructor sites at MSRV 1.101:\n{}",
+        active.stdout
+    );
+
+    write_file_all(&ws.join("Cargo.toml"), manifest("1.100", true));
+    let msrv_100 = run_modernize(ws, &["--check", "--format", "json"]);
+    assert_eq!(
+        msrv_100.code, 0,
+        "expected exit 0 at MSRV 1.100; stdout={}\nstderr={}",
+        msrv_100.stdout, msrv_100.stderr
+    );
+    let hits_100 = parse_json_lines(&msrv_100.stdout)
+        .into_iter()
+        .filter(|v| v["reason"] == "compiler-message")
+        .count();
+    assert_eq!(
+        hits_100, 0,
+        "sync-view must be suppressed at MSRV 1.100:\n{}",
+        msrv_100.stdout
+    );
+
+    write_file_all(&ws.join("Cargo.toml"), manifest("1.101", false));
+    let no_dep = run_modernize(ws, &["--check", "--format", "json"]);
+    assert_eq!(
+        no_dep.code, 0,
+        "expected exit 0 when sync_wrapper dependency is absent; stdout={}\nstderr={}",
+        no_dep.stdout, no_dep.stderr
+    );
+    let hits_no_dep = parse_json_lines(&no_dep.stdout)
+        .into_iter()
+        .filter(|v| v["reason"] == "compiler-message")
+        .count();
+    assert_eq!(
+        hits_no_dep, 0,
+        "sync-view must be suppressed when sync_wrapper is absent from Cargo.toml:\n{}",
+        no_dep.stdout
+    );
+}
