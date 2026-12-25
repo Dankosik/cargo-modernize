@@ -7,8 +7,9 @@ use crate::scope::{
 };
 use crate::syntax_adapter::ast::{HasArgList, HasLoopBody, HasName};
 use crate::syntax_adapter::{
-    AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, is_assignment_op_kind,
-    is_noise_kind, pat_green_introduces_ident, strip_plain_parens, strip_raw_ident,
+    AstNode, FragmentEntryPoint, RustEdition, SyntaxKind, SyntaxNode, TextRange, WalkEvent, ast,
+    ast_utils, is_assignment_op_kind, is_noise_kind, parse_snippet, pat_green_introduces_ident,
+    strip_plain_parens, strip_raw_ident,
 };
 use std::ops::Range;
 
@@ -70,6 +71,7 @@ struct BorrowAlias {
     ident: String,
     check_from: AliasCheckFrom,
     def_scope: Option<SyntaxNode>,
+    may_have_drop: bool,
 }
 
 enum RaiiBorrowGuard {
@@ -77,6 +79,9 @@ enum RaiiBorrowGuard {
         binding: String,
         def_end: u32,
         scope: SyntaxNode,
+    },
+    StoredIn {
+        target: String,
     },
     Unaddressed,
 }
@@ -123,7 +128,7 @@ pub(crate) struct MoveHostContext<'a> {
 ///   scopes when `var_ident` was declared outside),
 /// - repeated loop iterations (`loop` / `while` / `for` when `var_ident` is outer),
 /// - enclosing closures (moving a captured outer binding turns `Fn`/`FnMut` into `FnOnce`).
-pub(crate) fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
+fn is_safe_to_move_after(var_ident: &str, moved_site: &SyntaxNode) -> bool {
     if !is_ident_unused_after(var_ident, moved_site) {
         return false;
     }
@@ -637,7 +642,7 @@ fn is_ident_unused_after_from(
 
 fn has_live_raii_borrow_guard(site_start: u32, raii_borrow_guards: &[RaiiBorrowGuard]) -> bool {
     raii_borrow_guards.iter().any(|guard| match guard {
-        RaiiBorrowGuard::Unaddressed => true,
+        RaiiBorrowGuard::Unaddressed | RaiiBorrowGuard::StoredIn { .. } => true,
         RaiiBorrowGuard::Named {
             binding,
             def_end,
@@ -800,10 +805,21 @@ fn collect_live_borrow_aliases_before(
                         {
                             return CollectedBorrowAliases::DepthExceeded;
                         }
-                    } else if let Some(es) = ast::ExprStmt::cast(stmt)
+                    } else if let Some(es) = ast::ExprStmt::cast(stmt.clone())
                         && let Some(expr) = es.expr()
-                        && collect_borrow_aliases_from_expr(
+                    {
+                        if collect_borrow_aliases_from_expr(
                             expr.syntax(),
+                            Some(var_ident),
+                            &mut state,
+                            0,
+                        ) == AliasScanOutcome::DepthExceeded
+                        {
+                            return CollectedBorrowAliases::DepthExceeded;
+                        }
+                    } else if let Some(mc) = ast::MacroCall::cast(stmt)
+                        && collect_borrow_aliases_from_macro_call(
+                            &mc,
                             Some(var_ident),
                             &mut state,
                             0,
@@ -862,6 +878,32 @@ fn collect_live_borrow_aliases_before(
             }
             EnclosingScope::MatchArm { arm, role } => {
                 let match_expr = arm.syntax().ancestors().find_map(ast::MatchExpr::cast);
+                let scrut = match_expr.as_ref().and_then(ast::MatchExpr::expr);
+                if let Some(s) = &scrut
+                    && collect_borrow_aliases_from_expr(s.syntax(), Some(var_ident), &mut state, 0)
+                        == AliasScanOutcome::DepthExceeded
+                {
+                    return CollectedBorrowAliases::DepthExceeded;
+                }
+                if let Some(arm_list) = match_expr.as_ref().and_then(ast::MatchExpr::match_arm_list)
+                {
+                    for prior in arm_list.arms() {
+                        if prior.syntax() == arm.syntax() {
+                            break;
+                        }
+                        let Some(prior_guard) = prior.guard().and_then(|g| g.condition()) else {
+                            continue;
+                        };
+                        let mut env = ScopedAliasEnv::new(&mut state, Some(var_ident));
+                        if let Some(prior_pat) = prior.pat() {
+                            env.bind_scrutinee_pat(prior_pat.syntax(), scrut.as_ref());
+                        }
+                        if env.scan_cond(prior_guard.syntax(), 0) == AliasScanOutcome::DepthExceeded
+                        {
+                            return CollectedBorrowAliases::DepthExceeded;
+                        }
+                    }
+                }
                 let boundary = match role {
                     MatchArmRole::Expr => AliasCheckFrom::Site(
                         match_expr
@@ -870,9 +912,8 @@ fn collect_live_borrow_aliases_before(
                     ),
                     MatchArmRole::Guard => AliasCheckFrom::MatchArmGuard(arm.syntax().clone()),
                 };
-                if let Some(pat) = arm.pat() {
-                    let scrut = match_expr.and_then(|me| me.expr());
-                    if state.record_pattern_binding(
+                if let Some(pat) = arm.pat()
+                    && state.record_pattern_binding_with_scan(
                         pat.syntax(),
                         scrut.as_ref().map(AstNode::syntax),
                         pat.syntax().text_range(),
@@ -880,10 +921,10 @@ fn collect_live_borrow_aliases_before(
                             boundary: boundary.clone(),
                         },
                         var_ident,
+                        false,
                     ) == AliasScanOutcome::DepthExceeded
-                    {
-                        return CollectedBorrowAliases::DepthExceeded;
-                    }
+                {
+                    return CollectedBorrowAliases::DepthExceeded;
                 }
                 if let Some(cond) = arm.guard().and_then(|g| g.condition()) {
                     let max_end = (role == MatchArmRole::Guard).then_some(site_start_u32);
@@ -913,6 +954,7 @@ struct ScopedAliasEnv<'a> {
     outer: &'a mut BorrowAliasState,
     local: BorrowAliasState,
     local_bound: Vec<String>,
+    has_outer_state_ref: bool,
     active_var: Option<&'a str>,
     raii_mode: ScopedRaiiMode,
 }
@@ -944,27 +986,92 @@ impl<'a> ScopedAliasEnv<'a> {
             outer,
             local,
             local_bound: Vec::new(),
+            has_outer_state_ref: false,
             active_var: var_ident,
             raii_mode,
         }
     }
 
+    fn note_outer_state_ref(&mut self) {
+        if !self.has_outer_state_ref {
+            self.has_outer_state_ref = true;
+            if self
+                .local
+                .raii_borrow_guards
+                .iter()
+                .any(|g| matches!(g, RaiiBorrowGuard::StoredIn { .. }))
+            {
+                self.outer
+                    .raii_borrow_guards
+                    .push(RaiiBorrowGuard::Unaddressed);
+            }
+        }
+    }
+
+    fn propagate_local_updates(&mut self, prev_alias_len: usize, prev_raii_len: usize) {
+        for alias in self.local.borrow_aliases.iter().skip(prev_alias_len) {
+            if !self.local_bound.iter().any(|b| b == &alias.ident) {
+                self.outer
+                    .push_alias(alias.ident.clone(), None, alias.may_have_drop);
+            }
+        }
+        for guard in self.local.raii_borrow_guards.iter().skip(prev_raii_len) {
+            match guard {
+                RaiiBorrowGuard::Unaddressed => {
+                    self.outer
+                        .raii_borrow_guards
+                        .push(RaiiBorrowGuard::Unaddressed);
+                }
+                RaiiBorrowGuard::StoredIn { .. } if self.has_outer_state_ref => {
+                    self.outer
+                        .raii_borrow_guards
+                        .push(RaiiBorrowGuard::Unaddressed);
+                }
+                RaiiBorrowGuard::StoredIn { target }
+                    if !self.local_bound.iter().any(|b| b == target) =>
+                {
+                    self.outer
+                        .raii_borrow_guards
+                        .push(RaiiBorrowGuard::StoredIn {
+                            target: target.clone(),
+                        });
+                }
+                RaiiBorrowGuard::Named { .. } | RaiiBorrowGuard::StoredIn { .. } => {}
+            }
+        }
+    }
+
     fn scan_expr(&mut self, expr: &SyntaxNode, depth: usize) -> AliasScanOutcome {
-        let prev_len = self.local.borrow_aliases.len();
+        if !self.has_outer_state_ref
+            && expr_may_reference_outer_state(expr, self.active_var, &self.local_bound)
+        {
+            self.note_outer_state_ref();
+        }
+        let prev_alias_len = self.local.borrow_aliases.len();
+        let prev_raii_len = self.local.raii_borrow_guards.len();
         if collect_borrow_aliases_from_expr(expr, self.active_var, &mut self.local, depth)
             == AliasScanOutcome::DepthExceeded
         {
             return AliasScanOutcome::DepthExceeded;
         }
-        for alias in self.local.borrow_aliases.iter().skip(prev_len) {
-            if !self.local_bound.iter().any(|b| b == &alias.ident) {
-                self.outer.push_alias(alias.ident.clone(), None);
-            }
-        }
+        self.propagate_local_updates(prev_alias_len, prev_raii_len);
         AliasScanOutcome::Complete
     }
 
-    fn bind_pat(&mut self, pat: &SyntaxNode, borrows: bool) {
+    fn scan_macro_call(&mut self, mc: &ast::MacroCall, depth: usize) -> AliasScanOutcome {
+        self.note_outer_state_ref();
+        let prev_alias_len = self.local.borrow_aliases.len();
+        let prev_raii_len = self.local.raii_borrow_guards.len();
+        if collect_borrow_aliases_from_macro_call(mc, self.active_var, &mut self.local, depth)
+            == AliasScanOutcome::DepthExceeded
+        {
+            return AliasScanOutcome::DepthExceeded;
+        }
+        self.propagate_local_updates(prev_alias_len, prev_raii_len);
+        AliasScanOutcome::Complete
+    }
+
+    fn bind_pat(&mut self, pat: &SyntaxNode, borrows: bool, may_have_drop: bool) {
         if self.active_var.is_some_and(|v| pat_binds_ident(pat, v)) {
             self.active_var = None;
         }
@@ -975,12 +1082,34 @@ impl<'a> ScopedAliasEnv<'a> {
         collect_pat_bound_idents(pat, &mut new_bindings);
         for bound in new_bindings {
             if borrows {
-                self.local.push_alias(bound.clone(), None);
+                self.local.push_alias(bound.clone(), None, may_have_drop);
             }
             if !self.local_bound.iter().any(|b| b == &bound) {
                 self.local_bound.push(bound);
             }
         }
+    }
+
+    fn bind_scrutinee_pat(&mut self, pat: &SyntaxNode, scrut: Option<&ast::Expr>) {
+        if !self.has_outer_state_ref
+            && scrut.is_some_and(|s| {
+                expr_may_reference_outer_state(s.syntax(), self.active_var, &self.local_bound)
+            })
+        {
+            self.note_outer_state_ref();
+        }
+        let borrows = scrut.is_some_and(|s| {
+            pat_expr_borrows_or_propagates(
+                pat,
+                s.syntax(),
+                self.active_var,
+                &self.local.borrow_aliases,
+            )
+        });
+        let may_drop = borrows
+            && scrut
+                .is_some_and(|s| expr_may_carry_raii_guard(s.syntax(), &self.local.borrow_aliases));
+        self.bind_pat(pat, borrows, may_drop);
     }
 
     fn scan_pat_expr(
@@ -998,20 +1127,19 @@ impl<'a> ScopedAliasEnv<'a> {
         let borrows = expr.is_some_and(|e| {
             pat_expr_borrows_or_propagates(pat, e, self.active_var, &self.local.borrow_aliases)
         });
+        let may_drop = borrows
+            && expr.is_some_and(|e| expr_may_carry_raii_guard(e, &self.local.borrow_aliases));
         if let Some(eb) = else_block
             && self.scan_expr(eb, depth) == AliasScanOutcome::DepthExceeded
         {
             return AliasScanOutcome::DepthExceeded;
         }
-        if self.raii_mode == ScopedRaiiMode::RecordUnaddressedOnOuter
-            && borrows
-            && expr.is_some_and(expr_may_construct_raii_guard)
-        {
+        if self.raii_mode == ScopedRaiiMode::RecordUnaddressedOnOuter && may_drop {
             self.outer
                 .raii_borrow_guards
                 .push(RaiiBorrowGuard::Unaddressed);
         }
-        self.bind_pat(pat, borrows);
+        self.bind_pat(pat, borrows, may_drop);
         AliasScanOutcome::Complete
     }
 
@@ -1064,6 +1192,167 @@ fn collect_borrow_aliases_from_children(
     AliasScanOutcome::Complete
 }
 
+fn is_known_non_retaining_write_method(m_name: &str) -> bool {
+    matches!(
+        m_name,
+        "extend_from_slice" | "copy_from_slice" | "write_all" | "write_fmt" | "push_str"
+    )
+}
+
+fn expr_may_reference_outer_state(
+    expr: &SyntaxNode,
+    active_var: Option<&str>,
+    local_bound: &[String],
+) -> bool {
+    for desc in expr.descendants() {
+        match desc.kind() {
+            SyntaxKind::MACRO_EXPR | SyntaxKind::MACRO_CALL => return true,
+            SyntaxKind::PATH_EXPR => {
+                if ast_utils::is_self_path_expr(&desc) {
+                    return true;
+                }
+                let is_call_callee = desc
+                    .parent()
+                    .and_then(ast::CallExpr::cast)
+                    .and_then(|c| c.expr())
+                    .is_some_and(|e| e.syntax() == &desc);
+                let Some((leading_cc, segs)) = extract_path_segments(&desc) else {
+                    return true;
+                };
+                if !leading_cc && segs.len() == 1 {
+                    let name = segs[0].as_str();
+                    if Some(name) == active_var
+                        || local_bound.iter().any(|b| b == name)
+                        || name == "None"
+                    {
+                        continue;
+                    }
+                    if is_call_callee
+                        && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && desc.ancestors().any(|a| a.kind() == SyntaxKind::FN)
+                        && !ScopeTrail::empty().is_bound_as_local_value(name, &desc)
+                    {
+                        continue;
+                    }
+                    return true;
+                }
+                let seg_strs: Vec<&str> = segs.iter().map(String::as_str).collect();
+                if is_call_callee
+                    && matches!(
+                        seg_strs.as_slice(),
+                        [
+                            "Vec" | "VecDeque" | "String" | "Box" | "Option" | "Result",
+                            "new" | "with_capacity" | "default" | "Some" | "Ok" | "Err"
+                        ]
+                    )
+                {
+                    continue;
+                }
+                if matches!(
+                    seg_strs.as_slice(),
+                    ["Option", "None"] | ["core" | "std", "option", "Option", "None"]
+                ) {
+                    continue;
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn record_mut_arg_transfers(
+    callee_or_recv: Option<&SyntaxNode>,
+    arg_list: &ast::ArgList,
+    var_ident: Option<&str>,
+    non_retaining_method: bool,
+    state: &mut BorrowAliasState,
+    expr_borrows: &impl Fn(&SyntaxNode, &[BorrowAlias]) -> bool,
+) {
+    let callee_borrows = !non_retaining_method
+        && callee_or_recv.is_some_and(|node| expr_borrows(node, &state.borrow_aliases));
+    let mut mut_targets: Vec<(usize, bool, Option<String>)> = Vec::new();
+    let mut plain_targets: Vec<(usize, Option<String>)> = Vec::new();
+    let mut arg_borrows: Vec<bool> = Vec::new();
+    for (idx, arg) in arg_list.args().enumerate() {
+        let peeled_arg = strip_plain_parens(arg.syntax());
+        let mut saw_mut_ref = false;
+        for desc in arg.syntax().descendants() {
+            if let Some(re) = ast::RefExpr::cast(desc)
+                && re.mut_token().is_some()
+            {
+                saw_mut_ref = true;
+                let is_composite = re.syntax() != &peeled_arg;
+                match re
+                    .expr()
+                    .and_then(|inner| extract_place_root_ident(inner.syntax()))
+                {
+                    Some(root) if Some(root.as_str()) == var_ident => {}
+                    Some(root) => mut_targets.push((idx, is_composite, Some(root))),
+                    None => mut_targets.push((idx, is_composite, None)),
+                }
+            }
+        }
+        if !saw_mut_ref && peeled_arg.kind() != SyntaxKind::LITERAL {
+            let root_expr = ast::RefExpr::cast(peeled_arg.clone())
+                .and_then(|re| re.expr())
+                .map_or_else(|| peeled_arg.clone(), |inner| inner.syntax().clone());
+            match extract_place_root_ident(&root_expr) {
+                Some(root) if Some(root.as_str()) == var_ident => {}
+                Some(root) => plain_targets.push((idx, Some(root))),
+                None => plain_targets.push((idx, None)),
+            }
+        }
+        arg_borrows.push(expr_borrows(arg.syntax(), &state.borrow_aliases));
+    }
+    let record_target = |state: &mut BorrowAliasState, target: Option<String>| match target {
+        Some(root) => {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::StoredIn {
+                target: root.clone(),
+            });
+            state.push_alias(root, None, true);
+        }
+        None => {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+        }
+    };
+    for (idx, is_composite, target) in mut_targets {
+        let other_borrows = callee_borrows
+            || (is_composite && arg_borrows.get(idx).copied().unwrap_or(false))
+            || arg_borrows.iter().enumerate().any(|(j, &b)| j != idx && b);
+        if other_borrows {
+            record_target(state, target);
+        }
+    }
+    for (idx, target) in plain_targets {
+        let other_borrows = callee_borrows
+            || (!non_retaining_method
+                && arg_borrows.iter().enumerate().any(|(j, &b)| j != idx && b));
+        if other_borrows {
+            record_target(state, target);
+        }
+    }
+}
+
+fn call_callee_may_capture_outer_holder(callee: &SyntaxNode) -> bool {
+    let peeled = strip_plain_parens(callee);
+    if peeled.kind() != SyntaxKind::PATH_EXPR {
+        return true;
+    }
+    let Some((leading_cc, segs)) = extract_path_segments(&peeled) else {
+        return true;
+    };
+    if !leading_cc && segs.len() == 1 {
+        let name = segs[0].as_str();
+        if peeled.ancestors().any(|a| a.kind() == SyntaxKind::FN) {
+            return ScopeTrail::empty().is_bound_as_local_value(name, &peeled);
+        }
+        return !matches!(name, "Some" | "Ok" | "Err");
+    }
+    false
+}
+
 fn record_expr_side_effect_aliases(
     expr_syn: &SyntaxNode,
     var_ident: Option<&str>,
@@ -1078,52 +1367,289 @@ fn record_expr_side_effect_aliases(
     };
 
     if let Some(bin) = ast::BinExpr::cast(expr_syn.clone())
-        && bin.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+        && let Some(ast::BinaryOp::Assignment { op }) = bin.op_kind()
         && let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs())
-        && let Some(lhs_root) = extract_place_root_ident(lhs.syntax())
-        && Some(lhs_root.as_str()) != var_ident
         && expr_borrows(rhs.syntax(), &state.borrow_aliases)
     {
-        state.push_alias(lhs_root, None);
+        match extract_place_root_ident(lhs.syntax()) {
+            Some(lhs_root) if Some(lhs_root.as_str()) == var_ident => {}
+            Some(lhs_root) => {
+                let lhs_peeled = strip_plain_parens(lhs.syntax());
+                let lhs_is_projected = matches!(
+                    lhs_peeled.kind(),
+                    SyntaxKind::FIELD_EXPR | SyntaxKind::INDEX_EXPR | SyntaxKind::PREFIX_EXPR
+                );
+                let stores_raii = op.is_some()
+                    || lhs_is_projected
+                    || expr_may_carry_raii_guard(rhs.syntax(), &state.borrow_aliases);
+                if stores_raii {
+                    state.raii_borrow_guards.push(RaiiBorrowGuard::StoredIn {
+                        target: lhs_root.clone(),
+                    });
+                }
+                state.push_alias(lhs_root, None, stores_raii);
+            }
+            None => {
+                state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+            }
+        }
     }
 
     if let Some(mc) = ast::MethodCallExpr::cast(expr_syn.clone())
-        && let Some(recv) = mc.receiver()
-        && let Some(recv_root) = extract_place_root_ident(recv.syntax())
-        && Some(recv_root.as_str()) != var_ident
         && let Some(arg_list) = mc.arg_list()
-        && arg_list
-            .args()
-            .any(|arg| expr_borrows(arg.syntax(), &state.borrow_aliases))
     {
-        state.push_alias(recv_root, None);
+        let recv = mc.receiver();
+        let non_retaining = mc
+            .name_ref()
+            .and_then(|nr| nr.ident_token())
+            .is_some_and(|t| {
+                let m = strip_raw_ident(t.text());
+                is_known_non_retaining_write_method(m) || is_known_non_borrowing_method(m)
+            });
+        let mut borrowed_arg = false;
+        let mut borrowed_raii_arg = false;
+        for arg in arg_list.args() {
+            if expr_borrows(arg.syntax(), &state.borrow_aliases) {
+                borrowed_arg = true;
+                if expr_may_carry_raii_guard(arg.syntax(), &state.borrow_aliases) {
+                    borrowed_raii_arg = true;
+                }
+            }
+        }
+        if borrowed_arg {
+            let stores_raii = borrowed_raii_arg || !non_retaining;
+            match recv
+                .as_ref()
+                .and_then(|r| extract_place_root_ident(r.syntax()))
+            {
+                Some(recv_root) if Some(recv_root.as_str()) == var_ident => {}
+                Some(recv_root) => {
+                    if stores_raii {
+                        state.raii_borrow_guards.push(RaiiBorrowGuard::StoredIn {
+                            target: recv_root.clone(),
+                        });
+                    }
+                    state.push_alias(recv_root, None, stores_raii);
+                }
+                None if stores_raii => {
+                    state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+                }
+                None => {}
+            }
+        }
+        record_mut_arg_transfers(
+            recv.as_ref().map(AstNode::syntax),
+            &arg_list,
+            var_ident,
+            non_retaining,
+            state,
+            &expr_borrows,
+        );
     }
 
     if let Some(call) = ast::CallExpr::cast(expr_syn.clone())
         && let Some(arg_list) = call.arg_list()
-        && arg_list.args().nth(1).is_some()
     {
-        let mut mut_targets = Vec::new();
-        let mut has_borrowed_arg = false;
-        for arg in arg_list.args() {
-            let peeled = strip_plain_parens(arg.syntax());
-            if let Some(re) = ast::RefExpr::cast(peeled)
-                && re.mut_token().is_some()
-                && let Some(inner) = re.expr()
-                && let Some(root) = extract_place_root_ident(inner.syntax())
-                && Some(root.as_str()) != var_ident
-            {
-                mut_targets.push(root);
-            } else if expr_borrows(arg.syntax(), &state.borrow_aliases) {
-                has_borrowed_arg = true;
-            }
+        let callee = call.expr();
+        if let Some(callee_expr) = callee.as_ref()
+            && arg_list
+                .args()
+                .any(|arg| expr_borrows(arg.syntax(), &state.borrow_aliases))
+            && call_callee_may_capture_outer_holder(callee_expr.syntax())
+        {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
         }
-        if has_borrowed_arg {
-            for root in mut_targets {
-                state.push_alias(root, None);
+        record_mut_arg_transfers(
+            callee.as_ref().map(AstNode::syntax),
+            &arg_list,
+            var_ident,
+            false,
+            state,
+            &expr_borrows,
+        );
+    }
+}
+
+fn std_macro_leaf_name(mc: &ast::MacroCall) -> Option<String> {
+    let path = mc.path()?;
+    let (_lc, segs) = extract_path_segments(path.syntax())?;
+    match segs.as_slice() {
+        [only] => Some(only.clone()),
+        [root, leaf] if matches!(root.as_str(), "core" | "std" | "alloc") => Some(leaf.clone()),
+        _ => None,
+    }
+}
+
+fn macro_tt_mentions_tracked(
+    tt: &SyntaxNode,
+    var_ident: Option<&str>,
+    aliases: &[BorrowAlias],
+) -> bool {
+    var_ident.is_some_and(|v| ast_utils::mentions_ident(tt, v))
+        || aliases
+            .iter()
+            .any(|a| ast_utils::mentions_ident(tt, &a.ident))
+}
+
+fn is_known_std_expr_arg_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "assert"
+            | "debug_assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "dbg"
+            | "vec"
+            | "print"
+            | "println"
+            | "eprint"
+            | "eprintln"
+            | "write"
+            | "writeln"
+            | "format"
+            | "format_args"
+            | "matches"
+    )
+}
+
+fn is_known_non_borrowing_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "format"
+            | "stringify"
+            | "concat"
+            | "include_str"
+            | "include_bytes"
+            | "env"
+            | "option_env"
+            | "line"
+            | "column"
+            | "file"
+            | "module_path"
+            | "cfg"
+            | "matches"
+    )
+}
+
+fn strip_format_named_arg_prefix(trimmed: &str) -> &str {
+    let Some((lhs, rhs)) = trimmed.split_once('=') else {
+        return trimmed;
+    };
+    if rhs.starts_with('=') {
+        return trimmed;
+    }
+    let name = strip_raw_ident(lhs.trim());
+    let mut chars = name.chars();
+    let is_ident = chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric());
+    if is_ident { rhs.trim() } else { trimmed }
+}
+
+fn parse_macro_arg_expr(raw: &str, is_format_like: bool) -> Option<SyntaxNode> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if is_format_like {
+        strip_format_named_arg_prefix(trimmed)
+    } else {
+        trimmed
+    };
+    if candidate.is_empty() {
+        return None;
+    }
+    parse_snippet(
+        candidate,
+        FragmentEntryPoint::Expr,
+        RustEdition::Edition2024,
+    )
+    .ok()
+}
+
+fn collect_borrow_aliases_from_macro_call(
+    mc: &ast::MacroCall,
+    var_ident: Option<&str>,
+    state: &mut BorrowAliasState,
+    depth: usize,
+) -> AliasScanOutcome {
+    if depth > MAX_ALIAS_EXPR_DEPTH {
+        return AliasScanOutcome::DepthExceeded;
+    }
+    let Some(tt) = mc.token_tree() else {
+        return AliasScanOutcome::Complete;
+    };
+    if !macro_tt_mentions_tracked(tt.syntax(), var_ident, &state.borrow_aliases) {
+        return AliasScanOutcome::Complete;
+    }
+    let Some(name) = std_macro_leaf_name(mc) else {
+        state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+        return AliasScanOutcome::Complete;
+    };
+    if !is_known_std_expr_arg_macro(&name) {
+        state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+        return AliasScanOutcome::Complete;
+    }
+    let Some(interior) = ast_utils::macro_tt_interior(mc) else {
+        state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+        return AliasScanOutcome::Complete;
+    };
+    if name == "matches" {
+        let spans = ast_utils::split_top_level_comma_spans(&interior, RustEdition::Edition2024);
+        let (Some(&(s0, e0)), Some(&(s1, _))) = (spans.first(), spans.get(1)) else {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+            return AliasScanOutcome::Complete;
+        };
+        let (Some(scrut), Some(rest)) = (interior.get(s0..e0), interior.get(s1..)) else {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+            return AliasScanOutcome::Complete;
+        };
+        let rest_trimmed = rest.trim().trim_end_matches(',').trim();
+        let synthetic = format!("match ({scrut}) {{ {rest_trimmed} => true, _ => false }}");
+        let Ok(match_expr) = parse_snippet(
+            &synthetic,
+            FragmentEntryPoint::Expr,
+            RustEdition::Edition2024,
+        ) else {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
+            return AliasScanOutcome::Complete;
+        };
+        return collect_borrow_aliases_from_expr(&match_expr, var_ident, state, depth + 1);
+    }
+    let is_format_like = matches!(
+        name.as_str(),
+        "print"
+            | "println"
+            | "eprint"
+            | "eprintln"
+            | "write"
+            | "writeln"
+            | "format"
+            | "format_args"
+    );
+    let spans = ast_utils::split_top_level_comma_spans(&interior, RustEdition::Edition2024);
+    for (s, e) in spans {
+        let Some(arg_raw) = interior.get(s..e) else {
+            continue;
+        };
+        if let Some(arg_expr) = parse_macro_arg_expr(arg_raw, is_format_like) {
+            if collect_borrow_aliases_from_expr(&arg_expr, var_ident, state, depth + 1)
+                == AliasScanOutcome::DepthExceeded
+            {
+                return AliasScanOutcome::DepthExceeded;
             }
+        } else if !arg_raw.trim().is_empty()
+            && (var_ident.is_some_and(|v| arg_raw.contains(v))
+                || state
+                    .borrow_aliases
+                    .iter()
+                    .any(|a| arg_raw.contains(&a.ident)))
+        {
+            state.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
         }
     }
+    AliasScanOutcome::Complete
 }
 
 fn collect_borrow_aliases_from_expr(
@@ -1187,6 +1713,13 @@ fn collect_borrow_aliases_from_expr(
                                 return AliasScanOutcome::DepthExceeded;
                             }
                         }
+                        ast::Stmt::Item(ast::Item::MacroCall(mc)) => {
+                            if env.scan_macro_call(&mc, depth + 1)
+                                == AliasScanOutcome::DepthExceeded
+                            {
+                                return AliasScanOutcome::DepthExceeded;
+                            }
+                        }
                         ast::Stmt::Item(_) => {}
                     }
                 }
@@ -1201,10 +1734,11 @@ fn collect_borrow_aliases_from_expr(
         SyntaxKind::CLOSURE_EXPR => {
             if let Some(cl) = ast::ClosureExpr::cast(expr_syn) {
                 let mut env = ScopedAliasEnv::new(state, var_ident);
+                env.note_outer_state_ref();
                 if let Some(pl) = cl.param_list() {
                     for param in pl.params() {
                         if let Some(pat) = param.pat() {
-                            env.bind_pat(pat.syntax(), false);
+                            env.bind_pat(pat.syntax(), false, false);
                         }
                     }
                 }
@@ -1302,15 +1836,7 @@ fn collect_borrow_aliases_from_expr(
                     for arm in arm_list.arms() {
                         let mut env = ScopedAliasEnv::new(state, var_ident);
                         if let Some(pat) = arm.pat() {
-                            let borrows = scrut.as_ref().is_some_and(|s| {
-                                pat_expr_borrows_or_propagates(
-                                    pat.syntax(),
-                                    s.syntax(),
-                                    env.active_var,
-                                    &env.local.borrow_aliases,
-                                )
-                            });
-                            env.bind_pat(pat.syntax(), borrows);
+                            env.bind_scrutinee_pat(pat.syntax(), scrut.as_ref());
                         }
                         if let Some(gc) = arm.guard().and_then(|g| g.condition())
                             && env.scan_cond(gc.syntax(), depth + 1)
@@ -1326,6 +1852,12 @@ fn collect_borrow_aliases_from_expr(
                         }
                     }
                 }
+            }
+            AliasScanOutcome::Complete
+        }
+        SyntaxKind::MACRO_EXPR => {
+            if let Some(mc) = ast::MacroExpr::cast(expr_syn).and_then(|me| me.macro_call()) {
+                return collect_borrow_aliases_from_macro_call(&mc, var_ident, state, depth + 1);
             }
             AliasScanOutcome::Complete
         }
@@ -1401,7 +1933,9 @@ fn expr_may_construct_raii_guard(expr: &SyntaxNode) -> bool {
             | SyntaxKind::ARRAY_EXPR
             | SyntaxKind::BLOCK_EXPR
             | SyntaxKind::IF_EXPR
-            | SyntaxKind::MATCH_EXPR => return true,
+            | SyntaxKind::MATCH_EXPR
+            | SyntaxKind::LOOP_EXPR
+            | SyntaxKind::RANGE_EXPR => return true,
             _ => return false,
         }
     }
@@ -1413,6 +1947,14 @@ fn expr_contains_ref_to_raii_guard(expr: &SyntaxNode) -> bool {
             .and_then(|re| re.expr())
             .is_some_and(|inner| expr_may_construct_raii_guard(inner.syntax()))
     })
+}
+
+fn expr_may_carry_raii_guard(expr: &SyntaxNode, aliases: &[BorrowAlias]) -> bool {
+    expr_may_construct_raii_guard(expr)
+        || expr_contains_ref_to_raii_guard(expr)
+        || aliases
+            .iter()
+            .any(|a| a.may_have_drop && expr_may_propagate_borrow_alias(expr, &a.ident))
 }
 
 fn raii_guard_explicitly_dropped_before(
@@ -1452,6 +1994,14 @@ fn extract_place_root_ident(expr: &SyntaxNode) -> Option<String> {
                 let base = cur.children().find(|c| c.kind() != SyntaxKind::ATTR)?;
                 cur = strip_plain_parens(&base);
             }
+            SyntaxKind::PREFIX_EXPR => {
+                let pe = ast::PrefixExpr::cast(cur)?;
+                if pe.op_kind() != Some(ast::UnaryOp::Deref) {
+                    return None;
+                }
+                let inner = pe.expr()?;
+                cur = strip_plain_parens(inner.syntax());
+            }
             _ => return None,
         }
     }
@@ -1485,17 +2035,20 @@ impl BorrowAliasState {
         }
     }
 
-    fn push_alias(&mut self, ident: String, def_scope: Option<SyntaxNode>) {
+    fn push_alias(&mut self, ident: String, def_scope: Option<SyntaxNode>, may_have_drop: bool) {
         let check_from = AliasCheckFrom::Site(self.moved_site.clone());
-        if !self.borrow_aliases.iter().any(|existing| {
+        if let Some(existing) = self.borrow_aliases.iter_mut().find(|existing| {
             existing.ident == ident
                 && existing.def_scope == def_scope
                 && existing.check_from == check_from
         }) {
+            existing.may_have_drop |= may_have_drop;
+        } else {
             self.borrow_aliases.push(BorrowAlias {
                 ident,
                 check_from,
                 def_scope,
+                may_have_drop,
             });
         }
     }
@@ -1514,7 +2067,9 @@ impl BorrowAliasState {
                     true
                 }
             }
-            RaiiBorrowGuard::Named { .. } | RaiiBorrowGuard::Unaddressed => true,
+            RaiiBorrowGuard::Named { .. }
+            | RaiiBorrowGuard::StoredIn { .. }
+            | RaiiBorrowGuard::Unaddressed => true,
         });
     }
 
@@ -1556,12 +2111,25 @@ impl BorrowAliasState {
         pattern_scope: &PatternScope<'_>,
         var_ident: &str,
     ) -> AliasScanOutcome {
+        self.record_pattern_binding_with_scan(pat, expr, def_range, pattern_scope, var_ident, true)
+    }
+
+    fn record_pattern_binding_with_scan(
+        &mut self,
+        pat: &SyntaxNode,
+        expr: Option<&SyntaxNode>,
+        def_range: TextRange,
+        pattern_scope: &PatternScope<'_>,
+        var_ident: &str,
+        scan_expr: bool,
+    ) -> AliasScanOutcome {
         if pat_binds_ident(pat, var_ident) {
             self.borrow_aliases.clear();
             self.raii_borrow_guards.clear();
             return AliasScanOutcome::Complete;
         }
-        if let Some(e) = expr
+        if scan_expr
+            && let Some(e) = expr
             && collect_borrow_aliases_from_expr(e, Some(var_ident), self, 0)
                 == AliasScanOutcome::DepthExceeded
         {
@@ -1570,6 +2138,8 @@ impl BorrowAliasState {
         let borrows = expr.is_some_and(|e| {
             pat_expr_borrows_or_propagates(pat, e, Some(var_ident), &self.borrow_aliases)
         });
+        let may_drop =
+            borrows && expr.is_some_and(|e| expr_may_carry_raii_guard(e, &self.borrow_aliases));
         self.transition_shadowed_raii_guards(pat, u32::from(def_range.start()));
         self.update_shadowed_borrow_aliases(pat, pattern_scope);
         if !borrows {
@@ -1582,9 +2152,9 @@ impl BorrowAliasState {
             PatternScope::BranchScope { .. } => None,
         };
         for bound in &new_bindings {
-            self.push_alias(bound.clone(), def_scope.clone());
+            self.push_alias(bound.clone(), def_scope.clone(), may_drop);
         }
-        if expr.is_some_and(expr_may_construct_raii_guard) {
+        if may_drop {
             match pattern_scope {
                 PatternScope::BranchScope { .. } => {
                     self.raii_borrow_guards.push(RaiiBorrowGuard::Unaddressed);
@@ -1649,72 +2219,38 @@ impl BorrowAliasState {
     }
 }
 
-fn is_borrowing_method_name(m_name: &str) -> bool {
-    m_name.starts_with("as_")
-        || matches!(
-            m_name,
-            "iter"
-                | "iter_mut"
-                | "chunks"
-                | "chunks_mut"
-                | "chunks_exact"
-                | "chunks_exact_mut"
-                | "rchunks"
-                | "rchunks_mut"
-                | "rchunks_exact"
-                | "rchunks_exact_mut"
-                | "chunk_by"
-                | "chunk_by_mut"
-                | "windows"
-                | "split"
-                | "split_mut"
-                | "split_at"
-                | "split_at_mut"
-                | "split_at_checked"
-                | "split_at_mut_checked"
-                | "split_first"
-                | "split_first_mut"
-                | "split_last"
-                | "split_last_mut"
-                | "split_inclusive"
-                | "split_inclusive_mut"
-                | "splitn"
-                | "splitn_mut"
-                | "rsplit"
-                | "rsplit_mut"
-                | "rsplitn"
-                | "rsplitn_mut"
-                | "strip_prefix"
-                | "strip_suffix"
-                | "strip_circumfix"
-                | "trim_ascii"
-                | "trim_ascii_start"
-                | "trim_ascii_end"
-                | "get"
-                | "get_mut"
-                | "get_unchecked"
-                | "get_unchecked_mut"
-                | "get_disjoint_mut"
-                | "first"
-                | "first_mut"
-                | "first_chunk"
-                | "first_chunk_mut"
-                | "last"
-                | "last_mut"
-                | "last_chunk"
-                | "last_chunk_mut"
-                | "deref"
-                | "deref_mut"
-                | "borrow"
-                | "borrow_mut"
-                | "utf8_chunks"
-        )
+fn is_known_non_borrowing_method(m_name: &str) -> bool {
+    matches!(
+        m_name,
+        "len"
+            | "is_empty"
+            | "capacity"
+            | "is_ascii"
+            | "starts_with"
+            | "ends_with"
+            | "contains"
+            | "eq"
+            | "ne"
+            | "cmp"
+            | "partial_cmp"
+            | "to_string"
+            | "count"
+    )
 }
 
 fn expr_may_borrow_ident(expr: &SyntaxNode, var_ident: &str) -> bool {
-    for desc in expr.descendants() {
-        if desc.kind() == SyntaxKind::REF_EXPR && ast_utils::mentions_ident(&desc, var_ident) {
-            return true;
+    let mut preorder = expr.preorder();
+    while let Some(ev) = preorder.next() {
+        let WalkEvent::Enter(desc) = ev else {
+            continue;
+        };
+        if desc.kind() == SyntaxKind::BLOCK_EXPR
+            && desc
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::CONST_KW)
+        {
+            preorder.skip_subtree();
+            continue;
         }
         if let Some(cl) = ast::ClosureExpr::cast(desc.clone()) {
             let is_move = desc
@@ -1726,14 +2262,20 @@ fn expr_may_borrow_ident(expr: &SyntaxNode, var_ident: &str) -> bool {
                         .is_some_and(|pat| pat_binds_ident(pat.syntax(), var_ident))
                 })
             });
+            if param_shadows {
+                preorder.skip_subtree();
+                continue;
+            }
             if !is_move
-                && !param_shadows
                 && cl
                     .body()
                     .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), var_ident))
             {
                 return true;
             }
+        }
+        if desc.kind() == SyntaxKind::REF_EXPR && ast_utils::mentions_ident(&desc, var_ident) {
+            return true;
         }
         if desc.kind() == SyntaxKind::BLOCK_EXPR
             && desc
@@ -1746,11 +2288,18 @@ fn expr_may_borrow_ident(expr: &SyntaxNode, var_ident: &str) -> bool {
         {
             return true;
         }
-        if let Some(mc) = ast::MethodCallExpr::cast(desc)
+        if let Some(mc) = ast::MethodCallExpr::cast(desc.clone())
             && let Some(m_tok) = mc.name_ref().and_then(|nr| nr.ident_token())
-            && is_borrowing_method_name(strip_raw_ident(m_tok.text()))
+            && !is_known_non_borrowing_method(strip_raw_ident(m_tok.text()))
             && let Some(recv) = mc.receiver()
             && ast_utils::mentions_ident(recv.syntax(), var_ident)
+        {
+            return true;
+        }
+        if let Some(mc) = ast::MacroCall::cast(desc)
+            && let Some(tt) = mc.token_tree()
+            && ast_utils::mentions_ident(tt.syntax(), var_ident)
+            && !std_macro_leaf_name(&mc).is_some_and(|n| is_known_non_borrowing_macro(&n))
         {
             return true;
         }
@@ -1762,31 +2311,18 @@ fn expr_may_propagate_borrow_alias(expr: &SyntaxNode, alias: &str) -> bool {
     if !ast_utils::mentions_ident(expr, alias) {
         return false;
     }
+    let e = strip_plain_parens(expr);
+    if let Some(bin) = ast::BinExpr::cast(e.clone())
+        && matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+    {
+        return false;
+    }
     if expr_may_borrow_ident(expr, alias) {
         return true;
     }
-    let e = strip_plain_parens(expr);
     if let Some(mc) = ast::MethodCallExpr::cast(e.clone())
         && let Some(m) = mc.name_ref().and_then(|nr| nr.ident_token())
-        && matches!(
-            strip_raw_ident(m.text()),
-            "len"
-                | "is_empty"
-                | "capacity"
-                | "is_ascii"
-                | "starts_with"
-                | "ends_with"
-                | "contains"
-                | "eq"
-                | "ne"
-                | "cmp"
-                | "partial_cmp"
-                | "to_vec"
-                | "to_owned"
-                | "to_string"
-                | "into_owned"
-                | "count"
-        )
+        && is_known_non_borrowing_method(strip_raw_ident(m.text()))
     {
         return false;
     }
@@ -1912,19 +2448,11 @@ const KNOWN_READONLY_STR_METHODS: &[&str] = &[
 ];
 
 fn is_known_readonly_macro(mc: &ast::MacroCall) -> bool {
-    let Some(path) = mc.path() else {
+    let Some(leaf) = std_macro_leaf_name(mc) else {
         return false;
-    };
-    let Some((_lc, segs)) = extract_path_segments(path.syntax()) else {
-        return false;
-    };
-    let leaf = match segs.as_slice() {
-        [only] => only.as_str(),
-        [root, leaf] if root == "core" || root == "std" => leaf.as_str(),
-        _ => return false,
     };
     matches!(
-        leaf,
+        leaf.as_str(),
         "assert"
             | "assert_eq"
             | "assert_ne"
@@ -2499,18 +3027,16 @@ fn g() {
                 is_ident_unused_after("v", &site),
                 "alias test must reach borrow-alias analysis rather than failing in is_ident_unused_after: {src}"
             );
-            let CollectedBorrowAliases::Aliases {
-                raii_borrow_guards, ..
-            } = collect_live_borrow_aliases_before("v", &site)
+            let CollectedBorrowAliases::Aliases { borrow_aliases, .. } =
+                collect_live_borrow_aliases_before("v", &site)
             else {
                 panic!("alias test must not fail via DepthExceeded: {src}");
             };
             assert!(
-                !has_live_raii_borrow_guard(
-                    u32::from(site.text_range().start()),
-                    &raii_borrow_guards
-                ),
-                "alias test must not be masked by live RAII guards: {src}"
+                borrow_aliases
+                    .iter()
+                    .any(|alias| !is_alias_unused_after(alias)),
+                "expected live borrow alias (independently of RAII guards) to reject move: {src}"
             );
             assert!(
                 !is_safe_to_move_after("v", &site),
@@ -2656,6 +3182,711 @@ fn g() {
             assert!(
                 !is_safe_to_move_after("v", &site),
                 "deep scrutinee exceeding MAX_ALIAS_EXPR_DEPTH must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn move_liveness_tracks_prior_match_guards_side_effect_raii_macros_and_borrowing_methods() {
+        let unsafe_cases = [
+            (
+                "prior_match_arm_guard_store",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Holder::new();
+    match () {
+        () if h.store_false(&v) => (String::new(), 0),
+        () => {
+            let s = consume(&v);
+            (s, h.len())
+        }
+    }
+}
+"#,
+            ),
+            (
+                "raii_guard_assigned_via_stmt",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let _g;
+    _g = Guard(&v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "raii_guard_pushed_into_vec",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut guards = Vec::new();
+    guards.push(Guard(&v));
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "raii_guard_pushed_in_nested_block",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut guards = Vec::new();
+    {
+        guards.push(Guard(&v));
+    }
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "raii_guard_from_loop_break",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let _g = loop { break Guard(&v); };
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "raii_guard_in_range_expr",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let _r = ..Guard(&v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "vec_macro_borrow_alias",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let refs = vec![&v];
+    let s = consume(&v);
+    (s, refs.len())
+}
+"#,
+            ),
+            (
+                "assert_macro_side_effect_store",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Holder::new();
+    assert!(h.store(&v));
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "unknown_stmt_macro_mentioning_v",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    stash_macro!(v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "slice_split_once_and_split_first_chunk_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let chunk = v.split_first_chunk::<4>();
+    let s = consume(&v);
+    (s, chunk.map_or(0, |(c, _)| c.len()))
+}
+"#,
+            ),
+            (
+                "rust_1_101_slice_split_once_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let parts = v.split_once(|&b| b == b':');
+    let s = consume(&v);
+    (s, parts.map_or(0, |(a, _)| a.len()))
+}
+"#,
+            ),
+            (
+                "format_args_borrows_v_inline",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let args = format_args!("{v:?}");
+    let s = consume(&v);
+    let _ = args.to_string();
+    s
+}
+"#,
+            ),
+            (
+                "format_args_borrows_v_positional",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let args = format_args!("{:?}", v);
+    let s = consume(&v);
+    let _ = args.to_string();
+    s
+}
+"#,
+            ),
+            (
+                "matches_guard_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Vec::new();
+    let _ = matches!(0, _ if { h.push(&v); true });
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "matches_pat_and_guard_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Vec::new();
+    let _ = matches!(&v, x if { h.push(x); true });
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "qualified_user_format_macro_borrows",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let r = my_mod::format!(v);
+    let s = consume(&v);
+    (s, r.len())
+}
+"#,
+            ),
+            (
+                "qualified_user_assert_macro_side_effect",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Vec::new();
+    my_mod::assert!(h, v);
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "moved_local_raii_guard_pushed_into_outer_vec",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut guards = Vec::new();
+    {
+        let g = Guard(&v);
+        guards.push(g);
+    }
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "field_assignment_into_drop_holder",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut h = Holder(&[]);
+    h.0 = &v;
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "method_store_into_drop_holder",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut h = Holder::new();
+    h.store(&v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "mut_ref_helper_store_into_drop_holder",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut h = Holder::new();
+    store_into(&mut h, &v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "option_ref_to_owned_preserves_inner_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let r = Some(&v);
+    let r2 = r.to_owned();
+    let s = consume(&v);
+    (s, r2.unwrap().len())
+}
+"#,
+            ),
+            (
+                "slice_of_refs_to_vec_preserves_inner_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let refs = [&v[..]];
+    let refs2 = refs.to_vec();
+    let s = consume(&v);
+    (s, refs2[0].len())
+}
+"#,
+            ),
+            (
+                "cow_slice_of_refs_into_owned_preserves_inner_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let c = std::borrow::Cow::Borrowed(&[&v[..]][..]);
+    let refs2 = c.into_owned();
+    let s = consume(&v);
+    (s, refs2[0].len())
+}
+"#,
+            ),
+            (
+                "deref_box_borrow_assignment",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut slot: Box<&[u8]> = Box::new(&[]);
+    *slot = &v;
+    let s = consume(&v);
+    (s, slot.len())
+}
+"#,
+            ),
+            (
+                "deref_drop_holder_assignment",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut b = Box::new(Holder(&[]));
+    *b = Holder(&v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "deref_mut_receiver_push",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    let p = &mut holder;
+    (*p).push(&v);
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "mem_swap_two_mut_refs_transfers_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h: &[u8] = &[];
+    let mut r: &[u8] = &v;
+    std::mem::swap(&mut h, &mut r);
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "nested_block_local_mut_ref_pushes_into_outer_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    {
+        let p = &mut holder;
+        p.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "nested_block_deref_box_mut_ref_pushes_into_outer_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    let pp = Box::new(&mut holder);
+    {
+        let p = *pp;
+        p.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "nested_block_mutex_guard_pushes_into_outer_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let holder = std::sync::Mutex::new(Vec::new());
+    {
+        let mut g = holder.lock().unwrap();
+        g.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.lock().unwrap().len())
+}
+"#,
+            ),
+            (
+                "if_let_option_take_mut_ref_pushes_into_outer_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    let mut opt = Some(&mut holder);
+    if let Some(p) = opt.take() {
+        p.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "nested_block_shared_cell_ref_sets_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let slot = std::cell::Cell::new(&[][..]);
+    {
+        let p = &slot;
+        p.set(&v);
+    }
+    let s = consume(&v);
+    (s, slot.get().len())
+}
+"#,
+            ),
+            (
+                "nested_block_deferred_assign_mut_ref_pushes_into_outer_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    {
+        let p;
+        p = &mut holder;
+        p.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "closure_param_mut_ref_pushes_into_outer_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holders = vec![Vec::new()];
+    holders.iter_mut().for_each(|p| p.push(&v));
+    let s = consume(&v);
+    (s, holders[0].len())
+}
+"#,
+            ),
+            (
+                "method_call_mut_arg_stores_borrow_on_temp_receiver",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Vec::new();
+    Helper::new().store(&mut h, &v);
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "single_arg_borrowing_closure_mut_arg_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut h = Vec::new();
+    let stash = |dst: &mut Vec<&[u8]>| dst.push(&v);
+    stash(&mut h);
+    let s = consume(&v);
+    (s, h.len())
+}
+"#,
+            ),
+            (
+                "method_chain_mutex_lock_push_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let holder = std::sync::Mutex::new(Vec::new());
+    holder.lock().unwrap().push(&v);
+    let s = consume(&v);
+    (s, holder.lock().unwrap().len())
+}
+"#,
+            ),
+            (
+                "deref_refcell_borrow_mut_assignment",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let slot = std::cell::RefCell::new(&[][..]);
+    *slot.borrow_mut() = &v;
+    let s = consume(&v);
+    (s, slot.borrow().len())
+}
+"#,
+            ),
+            (
+                "mem_swap_deref_refcell_borrow_mut",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let slot = std::cell::RefCell::new(&[][..]);
+    let mut r: &[u8] = &v;
+    std::mem::swap(&mut *slot.borrow_mut(), &mut r);
+    let s = consume(&v);
+    (s, slot.borrow().len())
+}
+"#,
+            ),
+            (
+                "nested_mut_ref_in_option_arg",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    store_opt(Some(&mut holder), &v);
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "for_loop_over_vec_macro_mut_handles",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    for p in vec![&mut holder] {
+        p.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "scoped_handles_vec_push_mut_holder",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    {
+        let mut handles = Vec::new();
+        handles.push(&mut holder);
+        handles[0].push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "scoped_loop_back_edge_handle_transfer",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let holder = std::cell::Cell::new(&[][..]);
+    {
+        let d1 = std::cell::Cell::new(&[][..]);
+        let d2 = std::cell::Cell::new(&[][..]);
+        let mut p = &d1;
+        let mut q = &d2;
+        for _ in 0..2 {
+            p = q;
+            q = &holder;
+        }
+        p.set(&v);
+    }
+    let s = consume(&v);
+    (s, holder.get().len())
+}
+"#,
+            ),
+            (
+                "scoped_inner_shadowing_handle_transfer",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    {
+        let mut dummy = Vec::new();
+        let mut p = &mut dummy;
+        {
+            let dummy = &mut holder;
+            p = dummy;
+        }
+        p.push(&v);
+    }
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "cell_set_ufcs_shared_ref_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let slot = std::cell::Cell::new(&[][..]);
+    std::cell::Cell::set(&slot, &v);
+    let s = consume(&v);
+    (s, slot.get().len())
+}
+"#,
+            ),
+            (
+                "vec_push_ufcs_prebound_mut_handle_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    let dst = &mut holder;
+    Vec::push(dst, &v);
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "composite_tuple_arg_mut_ref_and_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    store_pair((&mut holder, &v));
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "local_closure_capturing_outer_holder_called_with_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Vec::new();
+    let mut stash = |x| holder.push(x);
+    stash(&v);
+    let s = consume(&v);
+    (s, holder.len())
+}
+"#,
+            ),
+            (
+                "uppercase_local_closure_smuggles_outer_cell_into_scoped_block",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let holder = std::cell::Cell::new(&[][..]);
+    let r = &holder;
+    let Get = || r;
+    {
+        let p = Get();
+        p.set(&v);
+    }
+    let s = consume(&v);
+    (s, holder.get().len())
+}
+"#,
+            ),
+            (
+                "compound_add_assign_stores_borrow",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let mut holder = Collector(Vec::new());
+    holder += &v;
+    let s = consume(&v);
+    (s, holder.0.len())
+}
+"#,
+            ),
+        ];
+        for (name, src) in unsafe_cases {
+            let site = find_consume_call(src);
+            assert!(
+                !is_safe_to_move_after("v", &site),
+                "case `{name}` must reject moving `v`"
+            );
+        }
+
+        let safe_cases = [
+            (
+                "local_block_raii_vec_drops_before_move",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    {
+        let mut local_guards = Vec::new();
+        let g = Guard(&v);
+        local_guards.push(g);
+    }
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "assert_read_only_len_before_move",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    assert!(!v.is_empty());
+    assert_eq!(&v, b"hi");
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "format_named_arg_colliding_with_outer_var_before_move",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let x = 1usize;
+    let _msg = format!("{x:?}", x = &v);
+    let s = consume(&v);
+    (s, x)
+}
+"#,
+            ),
+            (
+                "matches_without_guard_side_effects_before_move",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    if matches!(v.len(), 0 | 1) {
+        return String::new();
+    }
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "non_borrowing_len_alias_before_move",
+                r#"
+fn f(v: Vec<u8>) -> (String, usize) {
+    let n = v.len();
+    let s = consume(&v);
+    (s, n)
+}
+"#,
+            ),
+            (
+                "dead_slice_writer_before_move",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut dst = Vec::new();
+    dst.extend_from_slice(&v);
+    consume(&v)
+}
+"#,
+            ),
+            (
+                "mut_ref_to_dead_borrow_alias_with_non_borrowing_other_arg",
+                r#"
+fn f(v: Vec<u8>) -> String {
+    let mut r: &[u8] = &v;
+    advance(&mut r, 1);
+    consume(&v)
+}
+"#,
+            ),
+        ];
+        for (name, src) in safe_cases {
+            let site = find_consume_call(src);
+            assert!(
+                is_safe_to_move_after("v", &site),
+                "case `{name}` must remain safe to move `v`"
             );
         }
     }

@@ -119,8 +119,14 @@ OPTIONS:
 
     let mut checked_fixtures = 0usize;
     let mut compiled_count = 0usize;
-    let rustc_bin = find_best_rustc(inventory.max_rust_version);
-    let fixture_out_dir = TempDir::new("cargo-modernize-fixture-check")?;
+    let compile_env = compile_fixtures
+        .then(|| {
+            Ok::<_, String>((
+                find_best_rustc(inventory.max_rust_version),
+                TempDir::new("cargo-modernize-fixture-check")?,
+            ))
+        })
+        .transpose()?;
 
     for rule in selected_rules {
         let before_path = fixtures_dir.join(format!("{}.rs", rule.meta.id));
@@ -233,22 +239,24 @@ OPTIONS:
             }
         }
 
-        if compile_fixtures && !cfg.no_compile {
+        if let Some((rustc, out_dir)) = compile_env.as_ref()
+            && !cfg.no_compile
+        {
             compile_rust_fixture(
-                &rustc_bin,
+                rustc,
                 &before_path,
                 cfg.edition,
                 cfg.target_kind,
-                fixture_out_dir.path(),
+                out_dir.path(),
             )?;
             compiled_count += 1;
             if fixed_path.is_file() {
                 compile_rust_fixture(
-                    &rustc_bin,
+                    rustc,
                     &fixed_path,
                     cfg.edition,
                     cfg.target_kind,
-                    fixture_out_dir.path(),
+                    out_dir.path(),
                 )?;
                 compiled_count += 1;
             }
@@ -261,8 +269,12 @@ OPTIONS:
     for m in &metas {
         *by_class.entry(m.class.label()).or_insert(0) += 1;
     }
+    let compile_summary = match compile_env.as_ref() {
+        Some((rustc, _)) => format!("{compiled_count} rustc-compiled with `{rustc}`"),
+        None => "0 rustc-compiled (--no-compile)".to_string(),
+    };
     eprintln!(
-        "check-catalog PASS: {} entries ({:?}), {} rust-ast rules, {} manifest rules, {} text rules, {} triage records, {} fixtures verified ({} rustc-compiled with `{}`)",
+        "check-catalog PASS: {} entries ({:?}), {} rust-ast rules, {} manifest rules, {} text rules, {} triage records, {} fixtures verified ({compile_summary})",
         metas.len(),
         by_class,
         ast_rules.len(),
@@ -270,8 +282,6 @@ OPTIONS:
         text_rules.len(),
         triage.entries().len(),
         checked_fixtures,
-        compiled_count,
-        rustc_bin
     );
     Ok(())
 }

@@ -11,7 +11,10 @@ use crate::preds::{
     is_place_expr, same_pure_expr,
 };
 use crate::rule::VerifiedBy;
-use crate::scope::{LexicalBinding, ScopeTrail, extract_path_segments, with_path_segments};
+use crate::scope::{
+    LexicalBinding, ScopeTrail, extract_path_segments, use_tree_binds_value_ident,
+    with_path_segments,
+};
 use crate::sugg::{self, ReplacementKind};
 use crate::syntax_adapter::ast::{HasArgList, HasGenericArgs, HasLoopBody, HasName};
 use crate::syntax_adapter::{
@@ -1190,8 +1193,24 @@ impl MoveTarget {
     }
 }
 
+fn peel_paren_type(ty: &ast::Type) -> Option<ast::Type> {
+    let mut cur = ty.clone();
+    let mut depth = 0usize;
+    while let ast::Type::ParenType(pt) = cur {
+        depth += 1;
+        if depth > 64 {
+            return None;
+        }
+        cur = pt.ty()?;
+    }
+    Some(cur)
+}
+
 fn type_is_borrowed_or_shared(ty: &ast::Type) -> bool {
-    match ty {
+    let Some(cur) = peel_paren_type(ty) else {
+        return true;
+    };
+    match cur {
         ast::Type::RefType(_) | ast::Type::PtrType(_) => true,
         ast::Type::PathType(pt) => pt
             .path()
@@ -1362,19 +1381,8 @@ fn peel_field_base(owned: &SyntaxNode) -> Option<SyntaxNode> {
     Some(cur)
 }
 
-fn type_is_bare_self(mut ty: ast::Type) -> bool {
-    let mut depth = 0usize;
-    while let ast::Type::ParenType(pt) = ty {
-        depth += 1;
-        if depth > 64 {
-            return false;
-        }
-        let Some(inner) = pt.ty() else {
-            return false;
-        };
-        ty = inner;
-    }
-    let ast::Type::PathType(pt) = ty else {
+fn type_is_bare_ident(ty: &ast::Type, expected: &str) -> bool {
+    let Some(ast::Type::PathType(pt)) = peel_paren_type(ty) else {
         return false;
     };
     let Some(path) = pt.path() else {
@@ -1391,22 +1399,79 @@ fn type_is_bare_self(mut ty: ast::Type) -> bool {
         return false;
     }
     with_path_segments(path.syntax(), |leading_cc, segs| {
-        !leading_cc && segs == ["Self"]
+        !leading_cc && segs == [expected]
     })
     .unwrap_or(false)
 }
 
-fn self_receiver_is_owned_self(site: &SyntaxNode, trail: ScopeTrail<'_>) -> bool {
-    trail
-        .find_enclosing_fn_for_self(site)
-        .and_then(|fn_node| fn_node.param_list())
-        .and_then(|pl| pl.self_param())
-        .is_some_and(|sp| sp.amp_token().is_none() && sp.ty().is_none_or(type_is_bare_self))
+fn type_is_std_vec_u8_path(ctx: &RuleCtx<'_>, ty: &ast::Type, impl_trail: ScopeTrail<'_>) -> bool {
+    let Some(ast::Type::PathType(pt)) = peel_paren_type(ty) else {
+        return false;
+    };
+    let Some(path) = pt.path() else {
+        return false;
+    };
+    if ctx.resolves_to_in_trail(
+        path.syntax(),
+        &["alloc::vec::Vec", "std::vec::Vec"],
+        impl_trail,
+    ) != Tri::Yes
+    {
+        return false;
+    }
+    let Some(gal) = path.segment().and_then(|seg| seg.generic_arg_list()) else {
+        return false;
+    };
+    let mut args = gal.generic_args();
+    let Some(ast::GenericArg::TypeArg(ta)) = args.next() else {
+        return false;
+    };
+    args.next().is_none() && ta.ty().is_some_and(|elem| type_is_bare_ident(&elem, "u8"))
+}
+
+fn self_receiver_is_owned_self(
+    site: &SyntaxNode,
+    target: MoveTarget,
+    ctx: &RuleCtx<'_>,
+    trail: ScopeTrail<'_>,
+) -> bool {
+    let Some((fn_node, fn_trail)) = trail.find_enclosing_fn_for_self(site) else {
+        return false;
+    };
+    let Some(sp) = fn_node.param_list().and_then(|pl| pl.self_param()) else {
+        return false;
+    };
+    if sp.amp_token().is_some() || !sp.ty().is_none_or(|ty| type_is_bare_ident(&ty, "Self")) {
+        return false;
+    }
+    let Some(assoc_list) = fn_node
+        .syntax()
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST)
+    else {
+        return false;
+    };
+    let Some(imp) = assoc_list.parent().and_then(ast::Impl::cast) else {
+        return false;
+    };
+    let Some(self_ty) = imp.self_ty() else {
+        return false;
+    };
+    if type_is_borrowed_or_shared(&self_ty) {
+        return false;
+    }
+    if target.requires_vec_u8()
+        && (imp.trait_().is_none() || !type_is_std_vec_u8_path(ctx, &self_ty, fn_trail))
+    {
+        return false;
+    }
+    true
 }
 
 fn borrowed_field_root_reason(
     owned: &SyntaxNode,
     site: &SyntaxNode,
+    ctx: &RuleCtx<'_>,
     trail: ScopeTrail<'_>,
 ) -> Option<String> {
     let cur = peel_field_base(owned)?;
@@ -1417,7 +1482,7 @@ fn borrowed_field_root_reason(
         );
     }
     if ast_utils::is_self_path_expr(&cur) {
-        if !self_receiver_is_owned_self(site, trail) {
+        if !self_receiver_is_owned_self(site, MoveTarget::Field, ctx, trail) {
             return Some(
                 "cannot move field out of non-owned `self` receiver into `String::from_utf8_lossy_owned`"
                     .to_string(),
@@ -1497,7 +1562,10 @@ fn is_const_or_static_path(owned: &SyntaxNode) -> bool {
 }
 
 fn type_is_non_vec_u8(ty: &ast::Type) -> bool {
-    match ty {
+    let Some(cur) = peel_paren_type(ty) else {
+        return true;
+    };
+    match cur {
         ast::Type::RefType(_) | ast::Type::ArrayType(_) | ast::Type::SliceType(_) => true,
         ast::Type::PathType(pt) => pt
             .path()
@@ -1622,11 +1690,11 @@ fn non_vec_u8_expr_reason(
         );
     }
     let trail = ctx.lexical_scope(site);
-    if let Some(reason) = borrowed_field_root_reason(owned, site, trail) {
+    if let Some(reason) = borrowed_field_root_reason(owned, site, ctx, trail) {
         return Some(reason);
     }
     if ast_utils::is_self_path_expr(owned) {
-        if !self_receiver_is_owned_self(site, trail) {
+        if !self_receiver_is_owned_self(site, MoveTarget::WholeValue, ctx, trail) {
             return Some(
                 "cannot move non-owned `self` receiver into `String::from_utf8_lossy_owned`"
                     .to_string(),
@@ -2095,8 +2163,25 @@ fn parse_display_only_arg_flags(
 
 const MAX_CSTR_RESOLVE_DEPTH: u8 = 4;
 
-fn type_is_cstr(ty: &ast::Type) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CstrExpect {
+    Direct,
+    UnwrappedOptionOrResult,
+    IterElem,
+}
+
+fn first_type_arg(seg: &ast::PathSegment) -> Option<ast::Type> {
+    seg.generic_arg_list().and_then(|gal| {
+        gal.generic_args().find_map(|arg| match arg {
+            ast::GenericArg::TypeArg(ta) => ta.ty(),
+            _ => None,
+        })
+    })
+}
+
+fn type_matches_cstr(ty: &ast::Type, expect: CstrExpect) -> bool {
     let mut cur = ty.clone();
+    let mut mode = expect;
     loop {
         match cur {
             ast::Type::RefType(rt) => {
@@ -2111,6 +2196,20 @@ fn type_is_cstr(ty: &ast::Type) -> bool {
                 };
                 cur = inner;
             }
+            ast::Type::SliceType(st) if mode == CstrExpect::IterElem => {
+                let Some(inner) = st.ty() else {
+                    return false;
+                };
+                cur = inner;
+                mode = CstrExpect::Direct;
+            }
+            ast::Type::ArrayType(at) if mode == CstrExpect::IterElem => {
+                let Some(inner) = at.ty() else {
+                    return false;
+                };
+                cur = inner;
+                mode = CstrExpect::Direct;
+            }
             ast::Type::PathType(pt) => {
                 let Some(seg) = pt.path().and_then(|p| p.segment()) else {
                     return false;
@@ -2119,38 +2218,65 @@ fn type_is_cstr(ty: &ast::Type) -> bool {
                     return false;
                 };
                 let leaf = strip_raw_ident(leaf_tok.text());
-                if matches!(leaf, "CStr" | "CString") && seg.generic_arg_list().is_none() {
-                    return true;
-                }
-                let inner_ty = match leaf {
-                    "Box" | "Arc" | "Rc" => seg.generic_arg_list().and_then(|gal| {
-                        gal.generic_args().find_map(|arg| match arg {
-                            ast::GenericArg::TypeArg(ta) => ta.ty(),
+                match mode {
+                    CstrExpect::Direct => {
+                        if matches!(leaf, "CStr" | "CString") && seg.generic_arg_list().is_none() {
+                            return true;
+                        }
+                        let inner_ty = match leaf {
+                            "Box" | "Arc" | "Rc" | "Cow" => first_type_arg(&seg),
                             _ => None,
-                        })
-                    }),
-                    "Cow" => seg.generic_arg_list().and_then(|gal| {
-                        gal.generic_args()
-                            .filter_map(|arg| match arg {
-                                ast::GenericArg::TypeArg(ta) => ta.ty(),
-                                _ => None,
-                            })
-                            .last()
-                    }),
-                    _ => None,
-                };
-                let Some(next) = inner_ty else {
-                    return false;
-                };
-                cur = next;
+                        };
+                        let Some(next) = inner_ty else {
+                            return false;
+                        };
+                        cur = next;
+                    }
+                    CstrExpect::UnwrappedOptionOrResult => {
+                        if matches!(leaf, "Option" | "Result") {
+                            let Some(next) = first_type_arg(&seg) else {
+                                return false;
+                            };
+                            cur = next;
+                            mode = CstrExpect::Direct;
+                        } else {
+                            cur = ast::Type::PathType(pt);
+                            mode = CstrExpect::Direct;
+                        }
+                    }
+                    CstrExpect::IterElem => {
+                        let (next, next_mode) = match leaf {
+                            "Vec" | "VecDeque" | "Option" | "Result" => {
+                                (first_type_arg(&seg), CstrExpect::Direct)
+                            }
+                            "Box" | "Arc" | "Rc" | "Cow" => {
+                                (first_type_arg(&seg), CstrExpect::IterElem)
+                            }
+                            _ => (None, CstrExpect::Direct),
+                        };
+                        let Some(next) = next else {
+                            return false;
+                        };
+                        cur = next;
+                        mode = next_mode;
+                    }
+                }
             }
             _ => return false,
         }
     }
 }
 
-fn peel_cstr_expr(expr: &SyntaxNode) -> SyntaxNode {
+struct PeeledCstrExpr {
+    base: SyntaxNode,
+    unwrapped: bool,
+    fallback_is_cstr: bool,
+}
+
+fn peel_cstr_expr(expr: &SyntaxNode, depth: u8) -> PeeledCstrExpr {
     let mut cur = ast_utils::peel_parens(expr);
+    let mut unwrapped = false;
+    let mut fallback_is_cstr = false;
     loop {
         if cur.kind() == SyntaxKind::REF_EXPR
             && !cur
@@ -2161,9 +2287,17 @@ fn peel_cstr_expr(expr: &SyntaxNode) -> SyntaxNode {
             cur = ast_utils::peel_parens(&inner);
             continue;
         }
+        if let Some(pe) = ast::PrefixExpr::cast(cur.clone())
+            && pe.op_token().is_some_and(|t| t.kind() == SyntaxKind::STAR)
+            && let Some(inner) = pe.expr()
+        {
+            cur = ast_utils::peel_parens(inner.syntax());
+            continue;
+        }
         if let Some(te) = ast::TryExpr::cast(cur.clone())
             && let Some(inner) = te.expr()
         {
+            unwrapped = true;
             cur = ast_utils::peel_parens(inner.syntax());
             continue;
         }
@@ -2171,21 +2305,37 @@ fn peel_cstr_expr(expr: &SyntaxNode) -> SyntaxNode {
             cur = ast_utils::peel_parens(&tail);
             continue;
         }
-        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
-            && matches!(
-                (strip_raw_ident(m.text()), args.as_slice()),
-                (
-                    "unwrap" | "clone" | "to_owned" | "ok" | "unwrap_or_default",
-                    []
-                ) | ("expect", [_])
-            )
-        {
-            cur = ast_utils::peel_parens(&recv);
-            continue;
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur) {
+            match (strip_raw_ident(m.text()), args.as_slice()) {
+                ("clone" | "to_owned" | "as_deref", []) => {
+                    cur = ast_utils::peel_parens(&recv);
+                    continue;
+                }
+                ("unwrap" | "ok" | "unwrap_or_default", []) | ("expect", [_]) => {
+                    unwrapped = true;
+                    cur = ast_utils::peel_parens(&recv);
+                    continue;
+                }
+                ("unwrap_or", [fallback]) => {
+                    if let Some(next_depth) = depth.checked_sub(1)
+                        && expr_produces_cstr_depth(fallback, next_depth)
+                    {
+                        fallback_is_cstr = true;
+                    }
+                    unwrapped = true;
+                    cur = ast_utils::peel_parens(&recv);
+                    continue;
+                }
+                _ => {}
+            }
         }
         break;
     }
-    cur
+    PeeledCstrExpr {
+        base: cur,
+        unwrapped,
+        fallback_is_cstr,
+    }
 }
 
 fn expr_base_produces_cstr(base: &SyntaxNode) -> bool {
@@ -2225,8 +2375,13 @@ fn expr_base_produces_cstr(base: &SyntaxNode) -> bool {
     false
 }
 
+fn expr_produces_cstr_depth(expr: &SyntaxNode, depth: u8) -> bool {
+    let peeled = peel_cstr_expr(expr, depth);
+    peeled.fallback_is_cstr || expr_base_produces_cstr(&peeled.base)
+}
+
 fn expr_produces_cstr(expr: &SyntaxNode) -> bool {
-    expr_base_produces_cstr(&peel_cstr_expr(expr))
+    expr_produces_cstr_depth(expr, MAX_CSTR_RESOLVE_DEPTH)
 }
 
 fn pat_binds_ident_inside_err(pat: &SyntaxNode, ident: &str) -> bool {
@@ -2284,29 +2439,50 @@ enum ConstStaticSearch {
     NotFound,
 }
 
-fn find_const_or_static_cstr_in_tree(ident: &str, start: &SyntaxNode) -> ConstStaticSearch {
+fn find_const_or_static_cstr_in_tree(
+    ident: &str,
+    start: &SyntaxNode,
+    expect: CstrExpect,
+) -> ConstStaticSearch {
     for anc in start.ancestors() {
         match anc.kind() {
             SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE => {
+                let mut saw_shadowing_item = false;
                 for child in anc.children() {
                     if let Some(c) = ast::Const::cast(child.clone())
                         && c.name()
                             .and_then(|nm| nm.ident_token())
                             .is_some_and(|t| strip_raw_ident(t.text()) == ident)
                     {
-                        let is_cstr = c.ty().is_some_and(|ty| type_is_cstr(&ty))
-                            || c.body().is_some_and(|b| expr_produces_cstr(b.syntax()));
+                        let is_cstr = c.ty().is_some_and(|ty| type_matches_cstr(&ty, expect))
+                            || (expect != CstrExpect::IterElem
+                                && c.body().is_some_and(|b| expr_produces_cstr(b.syntax())));
                         return ConstStaticSearch::Found(is_cstr);
                     }
-                    if let Some(s) = ast::Static::cast(child)
+                    if let Some(s) = ast::Static::cast(child.clone())
                         && s.name()
                             .and_then(|nm| nm.ident_token())
                             .is_some_and(|t| strip_raw_ident(t.text()) == ident)
                     {
-                        let is_cstr = s.ty().is_some_and(|ty| type_is_cstr(&ty))
-                            || s.body().is_some_and(|b| expr_produces_cstr(b.syntax()));
+                        let is_cstr = s.ty().is_some_and(|ty| type_matches_cstr(&ty, expect))
+                            || (expect != CstrExpect::IterElem
+                                && s.body().is_some_and(|b| expr_produces_cstr(b.syntax())));
                         return ConstStaticSearch::Found(is_cstr);
                     }
+                    if let Some(u) = ast::Use::cast(child.clone())
+                        && u.use_tree()
+                            .is_some_and(|ut| use_tree_binds_value_ident(ut.syntax(), ident))
+                    {
+                        saw_shadowing_item = true;
+                    }
+                    if child.kind() == SyntaxKind::FN
+                        && ast_utils::child_name_ident(&child).as_deref() == Some(ident)
+                    {
+                        saw_shadowing_item = true;
+                    }
+                }
+                if saw_shadowing_item {
+                    return ConstStaticSearch::Found(false);
                 }
             }
             SyntaxKind::MODULE => return ConstStaticSearch::ModuleBarrier,
@@ -2316,9 +2492,14 @@ fn find_const_or_static_cstr_in_tree(ident: &str, start: &SyntaxNode) -> ConstSt
     ConstStaticSearch::NotFound
 }
 
-fn find_const_or_static_cstr(ident: &str, site: &SyntaxNode, trail: ScopeTrail<'_>) -> bool {
+fn find_const_or_static_cstr(
+    ident: &str,
+    site: &SyntaxNode,
+    expect: CstrExpect,
+    trail: ScopeTrail<'_>,
+) -> bool {
     for start in trail.iter_sites(site) {
-        match find_const_or_static_cstr_in_tree(ident, start) {
+        match find_const_or_static_cstr_in_tree(ident, start, expect) {
             ConstStaticSearch::Found(yes) => return yes,
             ConstStaticSearch::ModuleBarrier => return false,
             ConstStaticSearch::NotFound => {}
@@ -2327,15 +2508,43 @@ fn find_const_or_static_cstr(ident: &str, site: &SyntaxNode, trail: ScopeTrail<'
     false
 }
 
+fn peel_cstr_iterable_expr(expr: &SyntaxNode) -> SyntaxNode {
+    let mut cur = ast_utils::peel_parens(expr);
+    loop {
+        if cur.kind() == SyntaxKind::REF_EXPR
+            && !cur
+                .children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::RAW_KW)
+            && let Some(inner) = cur.last_child()
+        {
+            cur = ast_utils::peel_parens(&inner);
+            continue;
+        }
+        if let Some((recv, m, args)) = ast_utils::match_method_call(&cur)
+            && args.is_empty()
+            && matches!(
+                strip_raw_ident(m.text()),
+                "iter" | "iter_mut" | "into_iter" | "as_slice"
+            )
+        {
+            cur = ast_utils::peel_parens(&recv);
+            continue;
+        }
+        break;
+    }
+    cur
+}
+
 fn binding_is_cstr_at(
     binding: LexicalBinding,
     ident: &str,
+    expect: CstrExpect,
     trail: ScopeTrail<'_>,
     depth: u8,
 ) -> bool {
     match binding {
         LexicalBinding::LetStmt(ls) => {
-            if ls.ty().is_some_and(|ty| type_is_cstr(&ty)) {
+            if ls.ty().is_some_and(|ty| type_matches_cstr(&ty, expect)) {
                 return true;
             }
             let Some(init) = ls.initializer() else {
@@ -2347,20 +2556,31 @@ fn binding_is_cstr_at(
             {
                 return false;
             }
-            if expr_produces_cstr(init.syntax()) {
+            let init_expect = if ls.let_else().is_some() {
+                if expect == CstrExpect::IterElem {
+                    return false;
+                }
+                CstrExpect::UnwrappedOptionOrResult
+            } else {
+                expect
+            };
+            if init_expect != CstrExpect::IterElem && expr_produces_cstr(init.syntax()) {
                 return true;
             }
             let Some(next_depth) = depth.checked_sub(1) else {
                 return false;
             };
-            looks_like_cstr_expr_at(init.syntax(), ls.syntax(), trail, next_depth)
+            looks_like_cstr_expr_at(init.syntax(), ls.syntax(), init_expect, trail, next_depth)
         }
         LexicalBinding::ClosureParam(param) | LexicalBinding::FnParam(param) => {
-            param.ty().is_some_and(|ty| type_is_cstr(&ty))
+            param.ty().is_some_and(|ty| type_matches_cstr(&ty, expect))
         }
         LexicalBinding::IfLet(le)
         | LexicalBinding::WhileLet(le)
         | LexicalBinding::MatchGuardLet(le) => {
+            if expect == CstrExpect::IterElem {
+                return false;
+            }
             let Some(pat) = le.pat() else {
                 return false;
             };
@@ -2373,9 +2593,18 @@ fn binding_is_cstr_at(
             let Some(next_depth) = depth.checked_sub(1) else {
                 return false;
             };
-            looks_like_cstr_expr_at(scrut.syntax(), le.syntax(), trail, next_depth)
+            looks_like_cstr_expr_at(
+                scrut.syntax(),
+                le.syntax(),
+                CstrExpect::UnwrappedOptionOrResult,
+                trail,
+                next_depth,
+            )
         }
         LexicalBinding::MatchArm(ma) => {
+            if expect == CstrExpect::IterElem {
+                return false;
+            }
             let Some(pat) = ma.pat() else {
                 return false;
             };
@@ -2391,37 +2620,95 @@ fn binding_is_cstr_at(
             let Some(next_depth) = depth.checked_sub(1) else {
                 return false;
             };
-            looks_like_cstr_expr_at(scrut.syntax(), me.syntax(), trail, next_depth)
+            looks_like_cstr_expr_at(
+                scrut.syntax(),
+                me.syntax(),
+                CstrExpect::UnwrappedOptionOrResult,
+                trail,
+                next_depth,
+            )
         }
-        LexicalBinding::ForPat(_) | LexicalBinding::ItemBarrier => false,
+        LexicalBinding::ForPat(fe) => {
+            if expect == CstrExpect::IterElem {
+                return false;
+            }
+            let Some(iterable) = fe.iterable() else {
+                return false;
+            };
+            let Some(next_depth) = depth.checked_sub(1) else {
+                return false;
+            };
+            let peeled_iter = peel_cstr_iterable_expr(iterable.syntax());
+            looks_like_cstr_expr_at(
+                &peeled_iter,
+                fe.syntax(),
+                CstrExpect::IterElem,
+                trail,
+                next_depth,
+            )
+        }
+        LexicalBinding::ItemBarrier => false,
     }
 }
 
 fn looks_like_cstr_expr_at(
     expr: &SyntaxNode,
     site: &SyntaxNode,
+    expect: CstrExpect,
     trail: ScopeTrail<'_>,
     depth: u8,
 ) -> bool {
-    let base = peel_cstr_expr(expr);
-    if expr_base_produces_cstr(&base) {
+    if expect == CstrExpect::IterElem {
+        let base = peel_cstr_iterable_expr(expr);
+        if let Some(arr) = ast::ArrayExpr::cast(base.clone())
+            && arr.exprs().next().is_some()
+            && arr.exprs().all(|e| expr_produces_cstr(e.syntax()))
+        {
+            return true;
+        }
+        if let Some(ident) = extract_binding_ident_str(&base) {
+            return trail
+                .find_binding(&ident, site)
+                .is_some_and(|(binding, next_trail)| {
+                    binding_is_cstr_at(binding, &ident, CstrExpect::IterElem, next_trail, depth)
+                });
+        }
+        if let Some(const_ident) = extract_uppercase_single_path_ident(&base) {
+            return find_const_or_static_cstr(&const_ident, site, CstrExpect::IterElem, trail);
+        }
+        return false;
+    }
+
+    let peeled = peel_cstr_expr(expr, depth);
+    if peeled.fallback_is_cstr || expr_base_produces_cstr(&peeled.base) {
         return true;
     }
-    if let Some(ident) = extract_binding_ident_str(&base) {
+    let next_expect = if peeled.unwrapped {
+        CstrExpect::UnwrappedOptionOrResult
+    } else {
+        expect
+    };
+    if let Some(ident) = extract_binding_ident_str(&peeled.base) {
         return trail
             .find_binding(&ident, site)
             .is_some_and(|(binding, next_trail)| {
-                binding_is_cstr_at(binding, &ident, next_trail, depth)
+                binding_is_cstr_at(binding, &ident, next_expect, next_trail, depth)
             });
     }
-    if let Some(const_ident) = extract_uppercase_single_path_ident(&base) {
-        return find_const_or_static_cstr(&const_ident, site, trail);
+    if let Some(const_ident) = extract_uppercase_single_path_ident(&peeled.base) {
+        return find_const_or_static_cstr(&const_ident, site, next_expect, trail);
     }
     false
 }
 
 fn looks_like_cstr_receiver(recv: &SyntaxNode, site: &SyntaxNode, ctx: &RuleCtx<'_>) -> bool {
-    looks_like_cstr_expr_at(recv, site, ctx.lexical_scope(site), MAX_CSTR_RESOLVE_DEPTH)
+    looks_like_cstr_expr_at(
+        recv,
+        site,
+        CstrExpect::Direct,
+        ctx.lexical_scope(site),
+        MAX_CSTR_RESOLVE_DEPTH,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2685,17 +2972,18 @@ fn check_debug_builder_with(n: &SyntaxNode, ctx: &mut RuleCtx<'_>) {
     let Some((path, seg, leaf)) = ast_utils::match_path_expr_leaf(&callee_peeled) else {
         return;
     };
+    let res = ctx.resolves_to(&callee_peeled, &["core::fmt::from_fn", "std::fmt::from_fn"]);
+    if res == Tri::No {
+        return;
+    }
     if path.qualifier().is_none()
         && seg
             .syntax()
             .first_token()
             .is_none_or(|t| t.kind() != SyntaxKind::COLON2)
-        && ctx.is_shadowed_by_local_value(strip_raw_ident(leaf.text()), n)
+        && ctx.is_shadowed_by_local_value(strip_raw_ident(leaf.text()), &callee_peeled)
     {
-        return;
-    }
-    let res = ctx.resolves_to(&callee_peeled, &["core::fmt::from_fn", "std::fmt::from_fn"]);
-    if res == Tri::No {
+        ctx.reject(n, "local value shadows `fmt::from_fn`");
         return;
     }
     if is_mut_or_raw_ref {
@@ -4425,8 +4713,8 @@ pub fn outer(c: &CStr) {
             .filter_map(|p| p.ty());
         let cstr_ty = param_tys.next().expect("cstr param type");
         let os_ty = param_tys.next().expect("os param type");
-        assert!(type_is_cstr(&cstr_ty));
-        assert!(!type_is_cstr(&os_ty));
+        assert!(type_matches_cstr(&cstr_ty, CstrExpect::Direct));
+        assert!(!type_matches_cstr(&os_ty, CstrExpect::Direct));
     }
 
     #[test]
@@ -5619,6 +5907,372 @@ pub fn outer(from_fn: usize) {
             ],
             "outer `from_fn` param must suppress nested `fn inner` while inner `use` and nested `mod` still match: {:?}",
             out.findings
+        );
+    }
+
+    #[test]
+    fn from_utf8_lossy_owned_rejects_borrowed_impl_self_ty() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let src = r#"
+use std::ops::Deref;
+
+pub struct Wrapper(Vec<u8>);
+pub trait Ext {
+    fn lossy(self) -> String;
+}
+
+pub trait DefaultExt: Deref<Target = [u8]> + Sized {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+impl Ext for &Wrapper {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self.0).into_owned()
+    }
+}
+
+impl Ext for (&mut Wrapper) {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self.0).into_owned()
+    }
+}
+
+impl Ext for &Vec<u8> {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+impl Ext for [u8; 4] {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+impl Ext for ([u8; 4]) {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+pub trait BlanketExt {
+    fn lossy(self) -> String;
+}
+
+impl<T: Deref<Target = [u8]>> BlanketExt for T {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+pub struct MyBuf(Vec<u8>);
+impl MyBuf {
+    fn into_lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+impl Ext for MyBuf {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+impl Ext for heapless::Vec<u8, 64> {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+mod shadowed_vec {
+    pub struct Vec<T>(pub std::vec::Vec<T>);
+    impl Vec<u8> {
+        pub fn into_lossy(self) -> String {
+            String::from_utf8_lossy(&self).into_owned()
+        }
+    }
+    impl super::Ext for Vec<u8> {
+        fn lossy(self) -> String {
+            use std::vec::Vec;
+            let _ = Vec::<u8>::new();
+            std::format!("{}", String::from_utf8_lossy(&self).into_owned())
+        }
+    }
+}
+
+impl Ext for Vec<u8> {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self).into_owned()
+    }
+}
+
+impl Ext for Wrapper {
+    fn lossy(self) -> String {
+        String::from_utf8_lossy(&self.0).into_owned()
+    }
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        let hits: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "from-utf8-lossy-owned")
+            .collect();
+        assert_eq!(
+            hits.len(),
+            2,
+            "only `impl Ext for Vec<u8>` and field-move `impl Ext for Wrapper` may emit `from-utf8-lossy-owned`: {:?}",
+            hits
+        );
+        assert!(
+            hits.iter().all(|h| h.start.line >= 92),
+            "findings must be inside `impl Ext for Vec<u8>` and `impl Ext for Wrapper`: {:?}",
+            hits
+        );
+    }
+
+    #[test]
+    fn cstr_display_recognizes_deref_option_result_for_and_respects_const_use_shadowing() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc_100 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 100), RustEdition::Edition2024);
+        let fc_101 =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let cstr_src = r#"
+use std::ffi::{CStr, CString, NulError};
+
+pub fn cstr_shapes(
+    c: &CStr,
+    boxed: Box<CStr>,
+    opt_c: Option<&CStr>,
+    res_c: Result<CString, NulError>,
+    list: &[&CStr],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(format!("{}", (*boxed).to_string_lossy()));
+    out.push(format!("{}", (*c).to_string_lossy()));
+    if let Some(x) = opt_c {
+        out.push(format!("{}", x.to_string_lossy()));
+    }
+    if let Ok(x) = res_c {
+        out.push(format!("{}", x.to_string_lossy()));
+    }
+    out.push(format!("{}", opt_c.unwrap().to_string_lossy()));
+    out.push(format!("{}", opt_c.unwrap_or(c"").to_string_lossy()));
+    for item in list {
+        out.push(format!("{}", item.to_string_lossy()));
+    }
+    for item in list.iter() {
+        out.push(format!("{}", item.to_string_lossy()));
+    }
+    let Some(unwrapped_else) = opt_c else {
+        return out;
+    };
+    out.push(format!("{}", unwrapped_else.to_string_lossy()));
+    out
+}
+"#;
+        let out_100 = scan_file_default(cstr_src, &fc_100, &cat.ast_rules);
+        assert!(
+            !out_100
+                .findings
+                .iter()
+                .any(|f| matches!(f.rule_id.as_str(), "os-str-display" | "cstr-display")),
+            "no CStr shape may false-fire os-str-display at MSRV 1.100: {:?}",
+            out_100.findings
+        );
+        let out_101 = scan_file_default(cstr_src, &fc_101, &cat.ast_rules);
+        let cstr_hits: Vec<_> = out_101
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "cstr-display")
+            .collect();
+        let os_hits: Vec<_> = out_101
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "os-str-display")
+            .collect();
+        assert_eq!(
+            cstr_hits.len(),
+            9,
+            "all 9 CStr shapes must emit cstr-display at 1.101: {cstr_hits:?}"
+        );
+        assert!(
+            os_hits.is_empty(),
+            "0 os-str-display hits expected on CStr shapes: {os_hits:?}"
+        );
+
+        let shadowed_const_src = r#"
+use std::ffi::CStr;
+
+const CONST_NAME: &CStr = c"app";
+
+mod other_mod {
+    use std::ffi::OsString;
+    use std::sync::LazyLock;
+    pub static CONST_NAME: LazyLock<OsString> = LazyLock::new(|| OsString::from("os"));
+    pub mod SELF_ONLY_MOD {}
+    pub struct COEXIST_TYPE {}
+}
+
+const SELF_ONLY_MOD: &CStr = c"cstr";
+use other_mod::COEXIST_TYPE;
+const COEXIST_TYPE: &CStr = c"coexist";
+
+pub fn shadowed_const_by_use_static() -> String {
+    use other_mod::CONST_NAME;
+    format!("{}", CONST_NAME.to_string_lossy())
+}
+
+pub fn module_self_use_does_not_shadow_const() -> String {
+    use other_mod::SELF_ONLY_MOD::{self};
+    format!("{}", SELF_ONLY_MOD.to_string_lossy())
+}
+
+pub fn same_scope_type_use_before_cstr_const() -> (COEXIST_TYPE, String) {
+    (
+        COEXIST_TYPE {},
+        format!("{}", COEXIST_TYPE.to_string_lossy()),
+    )
+}
+"#;
+        let sh_100 = scan_file_default(shadowed_const_src, &fc_100, &cat.ast_rules);
+        assert_eq!(
+            sh_100
+                .findings
+                .iter()
+                .filter(|f| f.rule_id == "os-str-display")
+                .count(),
+            1,
+            "at MSRV 1.100 only value-shadowed OsString static fires os-str-display, not CStr consts: {:?}",
+            sh_100.findings
+        );
+        let sh_101 = scan_file_default(shadowed_const_src, &fc_101, &cat.ast_rules);
+        assert_eq!(
+            sh_101
+                .findings
+                .iter()
+                .filter(|f| f.rule_id == "cstr-display")
+                .count(),
+            2,
+            "module-only `use ...::{{self}}` and same-scope type `use` before `const` must preserve CStr consts while value `use` shadows `CONST_NAME`: {:?}",
+            sh_101.findings
+        );
+        assert_eq!(
+            sh_101
+                .findings
+                .iter()
+                .filter(|f| f.rule_id == "os-str-display")
+                .count(),
+            1,
+            "shadowed OsString static should still route to os-str-display: {:?}",
+            sh_101.findings
+        );
+    }
+
+    #[test]
+    fn debug_builder_with_records_why_rejection_for_local_shadow_and_tracks_use_self_import() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let db_rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "debug-builder-with")
+            .expect("debug-builder-with rule");
+
+        let shadow_src = r#"use core::fmt::{self, from_fn};
+
+pub fn demo(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let from_fn = |n: u32| n + 1;
+    let helper = |n: u32| n + 2;
+    f.debug_struct("S")
+        .field("a", &from_fn(41))
+        .field("b", &helper(41))
+        .finish()
+}
+"#;
+        let shadow_out = scan_file_default(shadow_src, &fc, &cat.ast_rules);
+        assert!(
+            shadow_out
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "debug-builder-with"),
+            "shadowed `from_fn` must not emit finding: {:?}",
+            shadow_out.findings
+        );
+        let parsed = crate::syntax_adapter::parse_source_file(shadow_src, fc.edition);
+        let sum = crate::syntax_adapter::scan_green_tree_summary(
+            &parsed.root,
+            false,
+            crate::rules::filter_ident_table(),
+        );
+        let li = crate::syntax_adapter::LineIndex::new(shadow_src);
+        let line_range = li.line_content_range(shadow_src, 7).expect("line 7 range");
+        let trace = crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+            root: &parsed.root,
+            bom: crate::syntax_adapter::Utf8BomText::new(shadow_src),
+            raw_text: shadow_src,
+            line_index: &li,
+            line_range: Some(&line_range),
+            fenced_doc_spans: &sum.fenced_doc_spans,
+            file_ctx: &fc,
+            rule: db_rule,
+            parent_loader: &(),
+        });
+        assert!(
+            trace
+                .rejects
+                .iter()
+                .any(|(_, msg)| msg.contains("local value shadows `fmt::from_fn`")),
+            "expected explicit why rejection for local shadowing: {:?}",
+            trace.rejects
+        );
+        let helper_range = li.line_content_range(shadow_src, 8).expect("line 8 range");
+        let helper_trace =
+            crate::engine::trace_rule_rejects_on_line(&crate::engine::LineTraceInput {
+                root: &parsed.root,
+                bom: crate::syntax_adapter::Utf8BomText::new(shadow_src),
+                raw_text: shadow_src,
+                line_index: &li,
+                line_range: Some(&helper_range),
+                fenced_doc_spans: &sum.fenced_doc_spans,
+                file_ctx: &fc,
+                rule: db_rule,
+                parent_loader: &(),
+            });
+        assert!(
+            helper_trace.rejects.is_empty(),
+            "unrelated local `helper` must not emit bogus `local value shadows` rejection: {:?}",
+            helper_trace.rejects
+        );
+
+        let use_self_src = r#"
+use core::fmt::self;
+
+pub fn demo(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.debug_struct("S")
+        .field("a", &fmt::from_fn(|w| w.write_str("ok")))
+        .finish()
+}
+"#;
+        let out = scan_file_default(use_self_src, &fc, &cat.ast_rules);
+        let hit = out
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "debug-builder-with")
+            .expect("debug-builder-with should fire");
+        assert!(
+            hit.check_condition
+                .as_deref()
+                .is_some_and(|c| c.contains("imported `fmt` unused")),
+            "`use core::fmt::self;` becoming unused after removing `fmt::from_fn` must attach unused-import note: {hit:?}"
         );
     }
 }

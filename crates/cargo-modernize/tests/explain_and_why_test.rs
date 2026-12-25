@@ -947,11 +947,13 @@ fn rust_1_101_guidelines_explain_and_why_cstr_display() {
         "https://doc.rust-lang.org/1.101.0/core/fmt/struct.DebugStruct.html#method.field_with",
         "Rule: cargo-trim-paths (track: guideline-only, class: C4, impact: high)",
         "trim-paths = \"object\"",
+        "(`\"none\"`, `\"object\"`, or `\"all\"`)",
         "relying on exact custom `--remap-path-prefix` string formats",
         "https://github.com/rust-lang/cargo/pull/17488",
         "Rule: optimize-attribute (track: guideline-only, class: C4, impact: medium)",
         "#[optimize(size)]",
-        "compiling under `-C opt-level=0` (where the attribute is a no-op)",
+        "using `#[optimize(size)]`/`#[optimize(speed)]` under `-C opt-level=0`",
+        "disables MIR optimizations, implies `#[inline(never)]`",
         "https://github.com/rust-lang/rust/issues/54882",
     ] {
         assert!(

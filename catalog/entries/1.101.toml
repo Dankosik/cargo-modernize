@@ -218,7 +218,7 @@ requires = ["1.101::note::cargo::pr17488"]
 confidence = "check"
 status = "stable"
 default = "on"
-check = "choose the trimming scope (`\"none\"`, `\"macro\"`, `\"diagnostics\"`, `\"object\"`, or `\"all\"`) and verify debugger/tooling compatibility: exact remapped path prefixes remain unspecified across Cargo releases, and with debuginfo enabled Cargo emits a `<artifact>.trim-paths.json` mapping file alongside the build artifact"
+check = "choose the trimming scope (`\"none\"`, `\"object\"`, or `\"all\"`) and verify debugger/tooling compatibility: exact remapped path prefixes remain unspecified across Cargo releases, and with debuginfo enabled Cargo emits a `<artifact>.trim-paths.json` mapping file alongside the build artifact"
 verified-by = "reading"
 behavior = "none"
 semver = "none"
@@ -246,11 +246,11 @@ const = true
 confidence = "check"
 status = "stable"
 default = "on"
-check = "measure binary size or runtime performance before keeping `#[optimize(...)]`: it is a compiler hint (not a guarantee), is a no-op under `-C opt-level=0`, and also applies to nested closures defined inside the annotated function"
+check = "measure binary size or runtime performance before keeping `#[optimize(...)]`: it is a compiler hint (not a guarantee) valid on functions, closures, and `async` blocks (inherited by nested closures and `async` blocks) and incompatible with `#[unsafe(naked)]`; `size`/`speed` do not enable LLVM optimizations under `-C opt-level=0`, whereas `#[optimize(none)]` disables MIR optimizations, implies `#[inline(never)]`, and conflicts with `#[inline]`/`#[inline(always)]` on the same function"
 verified-by = "reading"
 behavior = "none"
 semver = "none"
-keep-when = "supporting MSRV < 1.101, compiling under `-C opt-level=0` (where the attribute is a no-op), or crate-level profile `opt-level` settings already meet size and performance targets"
+keep-when = "supporting MSRV < 1.101, using `#[optimize(size)]`/`#[optimize(speed)]` under `-C opt-level=0` (where LLVM optimizations stay disabled), applying `#[optimize(...)]` to a `#[unsafe(naked)]` function, combining `#[optimize(none)]` with `#[inline]`/`#[inline(always)]`, or crate-level profile `opt-level` settings already meet size and performance targets"
 before-example = """
 // Relied on `#![feature(optimize_attribute)]` or crate-wide `opt-level = "s"`
 // even when only cold error-formatting paths needed size optimization:

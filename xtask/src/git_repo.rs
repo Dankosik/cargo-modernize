@@ -114,11 +114,16 @@ pub(crate) fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<String, Str
 
 /// Ensures `tests/ui`, `tests/rustdoc-ui`, and `tests/crashes` are added to the sparse-checkout
 /// cone of `cache_dir` and checks out `git_ref` (e.g. `"1.101.0"`).
-pub(crate) fn ensure_sparse_ui_suite(cache_dir: &Path, git_ref: &str) -> Result<String, String> {
+pub(crate) fn ensure_sparse_ui_suite(
+    cache_dir: &Path,
+    git_ref: &str,
+    default_seed_ver: RustMinorVersion,
+) -> Result<String, String> {
     validate_git_ref(git_ref)?;
     if !cache_dir.join(".git").exists() {
-        let seed_ver =
-            RustMinorVersion::parse_relaxed(git_ref).unwrap_or(RustMinorVersion::new(1, 101));
+        let seed_ver = git_ref
+            .parse::<RustMinorVersion>()
+            .unwrap_or(default_seed_ver);
         ensure_sparse_rust_repo(cache_dir, &[seed_ver], false)?;
     }
 
@@ -327,7 +332,8 @@ mod tests {
         let fake_repo = Path::new("/nonexistent/cargo-modernize-test-repo");
         let err1 = checkout_ref(fake_repo, "--detach").expect_err("leading dash must fail");
         assert!(err1.contains("leading `-`"), "got: {err1}");
-        let err2 = ensure_sparse_ui_suite(fake_repo, "--all").expect_err("leading dash must fail");
+        let err2 = ensure_sparse_ui_suite(fake_repo, "--all", RustMinorVersion::new(1, 101))
+            .expect_err("leading dash must fail");
         assert!(err2.contains("leading `-`"), "got: {err2}");
     }
 }

@@ -1791,14 +1791,7 @@ const SYNC_VIEW: RuleSpec = RuleSpec {
     ],
     filter: DetectorFilter::all_idents(&["SyncWrapper"]),
     dispatch: DispatchHints {
-        call_names: &[
-            "new",
-            "from_mut",
-            "from_pin_mut",
-            "into_inner",
-            "from",
-            "default",
-        ],
+        call_names: green_masks::SYNC_WRAPPER_CTOR_NAMES,
         kind_gates: &[
             KindGate::PathType(green_masks::PATH_TYPE_SYNC_WRAPPER),
             KindGate::PathExpr(green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR),
@@ -2210,6 +2203,62 @@ mod shadowed {
             ],
             "{:?}",
             out.findings
+        );
+    }
+
+    #[test]
+    fn sync_view_ctor_names_stay_in_parity_with_arity_and_green_mask() {
+        assert_eq!(
+            SYNC_VIEW.dispatch.call_names,
+            green_masks::SYNC_WRAPPER_CTOR_NAMES
+        );
+        for &name in green_masks::SYNC_WRAPPER_CTOR_NAMES {
+            assert!(
+                sync_wrapper_ctor_arity(name).is_some(),
+                "missing arity for `{name}` in sync_wrapper_ctor_arity"
+            );
+        }
+    }
+
+    #[test]
+    fn box_into_non_null_rejects_commaless_non_final_match_arm_unsafe_block() {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let rule = cat
+            .ast_rules
+            .iter()
+            .find(|r| r.id() == "box-into-non-null")
+            .expect("box-into-non-null rule");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+        let src = r#"
+use core::ptr::NonNull;
+
+pub fn commaless_non_final(flag: bool, b: Box<u32>, fallback: NonNull<u32>) -> NonNull<u32> {
+    match flag {
+        true => unsafe { NonNull::new_unchecked(Box::into_raw(b)) }
+        false => fallback,
+    }
+}
+
+pub fn comma_terminated(flag: bool, b: Box<u32>, fallback: NonNull<u32>) -> NonNull<u32> {
+    match flag {
+        true => unsafe { NonNull::new_unchecked(Box::into_raw(b)) },
+        false => fallback,
+    }
+}
+"#;
+        let out = scan_file_default(src, &fc, std::slice::from_ref(rule));
+        assert_eq!(
+            out.findings.len(),
+            1,
+            "only comma-terminated arm may emit box-into-non-null replacement: {:?}",
+            out.findings
+        );
+        assert!(
+            src[out.findings[0].byte_range.clone()].contains("NonNull::new_unchecked")
+                && out.findings[0].start.line >= 12,
+            "finding must be in comma_terminated, got {:?}",
+            out.findings[0]
         );
     }
 }

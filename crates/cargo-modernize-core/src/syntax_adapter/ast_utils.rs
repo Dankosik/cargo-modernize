@@ -91,6 +91,28 @@ pub(crate) fn child_name_ident(node: &SyntaxNode) -> Option<String> {
     child_name_token(node).map(|t| strip_raw_ident(t.text()).to_string())
 }
 
+/// Returns `true` when `n` is the nested `IF_EXPR` immediately following `else` (`else if ...`).
+pub(crate) fn is_else_if_branch(n: &SyntaxNode) -> bool {
+    n.parent().and_then(ast::IfExpr::cast).is_some_and(|outer| {
+        matches!(
+            outer.else_branch(),
+            Some(ast::ElseBranch::IfExpr(ref inner)) if inner.syntax() == n
+        )
+    })
+}
+
+/// Returns `true` when `n` is the body expression of a comma-less non-final `match` arm.
+pub(crate) fn is_commaless_non_final_match_arm(n: &SyntaxNode) -> bool {
+    n.parent().and_then(ast::MatchArm::cast).is_some_and(|arm| {
+        arm.expr().is_some_and(|e| e.syntax() == n)
+            && arm.comma_token().is_none()
+            && arm
+                .syntax()
+                .next_sibling()
+                .is_some_and(|s| s.kind() == SyntaxKind::MATCH_ARM)
+    })
+}
+
 /// Returns the `StmtList` of a modifier-free, label-free, attribute-free `BlockExpr` (allowing
 /// comments inside the block; callers decide whether comments would be dropped).
 pub(crate) fn plain_block_stmt_list(block: &ast::BlockExpr) -> Option<ast::StmtList> {
@@ -141,14 +163,10 @@ pub(crate) fn macro_tt_interior(mc: &ast::MacroCall) -> Option<String> {
     let tt_node = tt.syntax();
     let inner = token_tree_inner_range(tt_node)?;
     let tt_start = usize::from(tt_node.text_range().start());
-    let rel_start = u32::try_from(inner.start.checked_sub(tt_start)?).ok()?;
-    let rel_end = u32::try_from(inner.end.checked_sub(tt_start)?).ok()?;
-    Some(
-        tt_node
-            .text()
-            .slice(TextRange::new(rel_start.into(), rel_end.into()))
-            .to_string(),
-    )
+    let rel_start = inner.start.checked_sub(tt_start)?;
+    let rel_end = inner.end.checked_sub(tt_start)?;
+    let text = tt_node.text().to_string();
+    text.get(rel_start..rel_end).map(str::to_string)
 }
 
 /// Matches a qualified path expression `qual::leaf` (peeling outer plain parens), returning

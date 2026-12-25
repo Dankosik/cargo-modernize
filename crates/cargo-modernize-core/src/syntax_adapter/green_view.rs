@@ -1128,7 +1128,7 @@ impl<'g> GreenNodeView<'g> {
             return 0;
         }
         match green_path_leaf_ident(path) {
-            Some("new" | "from_mut" | "from_pin_mut" | "into_inner" | "from" | "default") => {
+            Some(leaf) if green_masks::SYNC_WRAPPER_CTOR_NAMES.contains(&leaf) => {
                 green_masks::PATH_EXPR_SYNC_WRAPPER_CTOR
             }
             _ => 0,

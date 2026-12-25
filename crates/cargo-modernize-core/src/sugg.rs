@@ -516,21 +516,23 @@ pub(crate) fn format_let_else(
 }
 
 fn is_plain_block_expr(node: &SyntaxNode) -> bool {
-    if node.kind() != SyntaxKind::BLOCK_EXPR {
-        return false;
+    node.kind() == SyntaxKind::BLOCK_EXPR
+        && !crate::syntax_adapter::block_expr_has_modifier_or_label(node)
+        && !node.children().any(|c| c.kind() == SyntaxKind::ATTR)
+}
+
+fn is_comma_optional_block_expr(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::IF_EXPR
+        | SyntaxKind::MATCH_EXPR
+        | SyntaxKind::LOOP_EXPR
+        | SyntaxKind::WHILE_EXPR
+        | SyntaxKind::FOR_EXPR => true,
+        SyntaxKind::BLOCK_EXPR => !node
+            .children_with_tokens()
+            .any(|el| matches!(el.kind(), SyntaxKind::ASYNC_KW | SyntaxKind::GEN_KW)),
+        _ => false,
     }
-    !node.children_with_tokens().any(|el| {
-        matches!(
-            el.kind(),
-            SyntaxKind::UNSAFE_KW
-                | SyntaxKind::ASYNC_KW
-                | SyntaxKind::TRY_KW
-                | SyntaxKind::CONST_KW
-                | SyntaxKind::GEN_KW
-                | SyntaxKind::LABEL
-                | SyntaxKind::ATTR
-        )
-    })
 }
 
 fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
@@ -553,6 +555,7 @@ fn scrut_ends_with_brace(scrut: &SyntaxNode, trimmed: &str) -> bool {
 pub(crate) struct ValidatedExpr {
     pub(crate) kind: SyntaxKind,
     pub(crate) is_plain_block: bool,
+    pub(crate) is_comma_optional_block: bool,
 }
 
 /// Outcome of step-1 replacement syntax validation.
@@ -579,6 +582,7 @@ pub(crate) fn parse_and_validate_replacement_step1(
             Some(ValidatedExpr {
                 kind: root.kind(),
                 is_plain_block: is_plain_block_expr(&root),
+                is_comma_optional_block: is_comma_optional_block_expr(&root),
             })
         }
         ReplacementKind::Stmts => {
@@ -971,6 +975,7 @@ mod tests {
                 expr: Some(ValidatedExpr {
                     kind: SyntaxKind::MACRO_EXPR,
                     is_plain_block: false,
+                    is_comma_optional_block: false,
                 }),
             })
         );
@@ -996,15 +1001,17 @@ mod tests {
                 expr: Some(ValidatedExpr {
                     kind: SyntaxKind::BLOCK_EXPR,
                     is_plain_block: true,
+                    is_comma_optional_block: true,
                 }),
             })
         );
-        for modified_block in [
-            "unsafe { 1 }",
-            "const { 1 }",
-            "async { 1 }",
-            "'lbl: { 1 }",
-            "#[allow(unused)] { 1 }",
+        for (modified_block, comma_optional) in [
+            ("unsafe { 1 }", true),
+            ("const { 1 }", true),
+            ("async { 1 }", false),
+            ("gen { yield 1 }", false),
+            ("'lbl: { 1 }", true),
+            ("#[allow(unused)] { 1 }", true),
         ] {
             assert_eq!(
                 parse_and_validate_replacement_step1(modified_block, ed, ReplacementKind::Expr),
@@ -1012,9 +1019,10 @@ mod tests {
                     expr: Some(ValidatedExpr {
                         kind: SyntaxKind::BLOCK_EXPR,
                         is_plain_block: false,
+                        is_comma_optional_block: comma_optional,
                     }),
                 }),
-                "modified block `{modified_block}` must not be marked plain"
+                "modified block `{modified_block}` validation mismatch"
             );
         }
 

@@ -6,7 +6,6 @@ use crate::syntax_adapter::ast::HasLoopBody;
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, ast, ast_utils, pat_green_introduces_ident,
 };
-use std::ops::ControlFlow;
 
 /// Innermost lexical binding (or item-scope barrier) resolved for an identifier at a syntax site.
 #[derive(Debug, Clone)]
@@ -113,26 +112,72 @@ impl<'a> ScopeTrail<'a> {
         false
     }
 
-    /// Value-capture lookup for `self`: returns the innermost enclosing `ast::Fn` across hosts,
-    /// stopping at `const {}` or any non-`FN`, non-macro `ast::Item` barrier.
-    pub(crate) fn find_enclosing_fn_for_self(&self, site: &SyntaxNode) -> Option<ast::Fn> {
-        for start in self.iter_sites(site) {
+    pub(crate) fn outer_anchor(&self) -> Option<&'a SyntaxNode> {
+        self.outer_anchor
+    }
+
+    pub(crate) fn intermediate_hosts(&self) -> &'a [SyntaxNode] {
+        self.intermediate_hosts
+    }
+
+    /// Value-capture lookup for `self`: returns the innermost enclosing `ast::Fn` across hosts
+    /// together with the remaining outer `ScopeTrail` for resolving items on that `fn`'s enclosing
+    /// `impl`, stopping at `const {}` or any non-`FN`, non-macro `ast::Item` barrier.
+    pub(crate) fn find_enclosing_fn_for_self(
+        &self,
+        site: &SyntaxNode,
+    ) -> Option<(ast::Fn, ScopeTrail<'a>)> {
+        enum FnLookup {
+            Found(ast::Fn),
+            Barrier,
+            NotFound,
+        }
+        fn walk_fn_in_tree(start: &SyntaxNode) -> FnLookup {
             for anc in start.ancestors() {
                 match anc.kind() {
-                    SyntaxKind::FN => return ast::Fn::cast(anc),
+                    SyntaxKind::FN => {
+                        return ast::Fn::cast(anc).map_or(FnLookup::Barrier, FnLookup::Found);
+                    }
                     SyntaxKind::BLOCK_EXPR
                         if anc
                             .children_with_tokens()
                             .any(|e| e.kind() == SyntaxKind::CONST_KW) =>
                     {
-                        return None;
+                        return FnLookup::Barrier;
                     }
                     kind if ast::Item::can_cast(kind) && kind != SyntaxKind::MACRO_CALL => {
-                        return None;
+                        return FnLookup::Barrier;
                     }
                     _ => {}
                 }
             }
+            FnLookup::NotFound
+        }
+
+        match walk_fn_in_tree(site) {
+            FnLookup::Found(f) => return Some((f, *self)),
+            FnLookup::Barrier => return None,
+            FnLookup::NotFound => {}
+        }
+        for (idx, host) in self.intermediate_hosts.iter().enumerate().rev() {
+            match walk_fn_in_tree(host) {
+                FnLookup::Found(f) => {
+                    return Some((
+                        f,
+                        ScopeTrail {
+                            intermediate_hosts: self.intermediate_hosts.get(..idx).unwrap_or(&[]),
+                            outer_anchor: self.outer_anchor,
+                        },
+                    ));
+                }
+                FnLookup::Barrier => return None,
+                FnLookup::NotFound => {}
+            }
+        }
+        if let Some(anchor) = self.outer_anchor
+            && let FnLookup::Found(f) = walk_fn_in_tree(anchor)
+        {
+            return Some((f, Self::empty()));
         }
         None
     }
@@ -276,15 +321,7 @@ fn stmt_list_declares_unconditional_value_item(stmt_list: &SyntaxNode, ident: &s
         match item.kind() {
             SyntaxKind::USE => {
                 if let Some(tree) = item.children().find(|c| c.kind() == SyntaxKind::USE_TREE)
-                    && super::visit_use_tree(&tree, false, &mut |event| match event {
-                        super::UseTreeEvent::Binding {
-                            visible,
-                            cfg_guarded: false,
-                            ..
-                        } if visible == ident => ControlFlow::Break(()),
-                        _ => ControlFlow::Continue(()),
-                    })
-                    .is_break()
+                    && super::use_tree_binds_unconditional_value_ident(&tree, ident)
                 {
                     return true;
                 }
@@ -882,7 +919,7 @@ impl Demo {
         assert!(
             trail
                 .find_enclosing_fn_for_self(&leaf_expr)
-                .and_then(|f| f.param_list())
+                .and_then(|(f, _)| f.param_list())
                 .and_then(|pl| pl.self_param())
                 .is_some(),
             "ScopeTrail must resolve enclosing `fn outer(self)` across macro hosts"
@@ -943,7 +980,7 @@ impl Demo {
         assert!(
             fn_mid_trail
                 .find_enclosing_fn_for_self(&leaf_expr)
-                .and_then(|f| f.param_list())
+                .and_then(|(f, _)| f.param_list())
                 .and_then(|pl| pl.self_param())
                 .is_none(),
             "nested `fn inner()` stops `self` lookup before outer `fn outer(self)`"
@@ -982,6 +1019,10 @@ fn outer(size_of: usize) {
         use crate::m::size_of::{self};
         probe_direct_self(size_of);
     }
+    fn inner_value_use() {
+        use crate::m::{size_of};
+        probe_value_use(size_of);
+    }
     fn inner_fn_item() {
         fn size_of() {}
         probe_fn_item(size_of);
@@ -995,7 +1036,7 @@ fn outer(size_of: usize) {
         fn size_of() {}
         probe_cfg_fn_item(size_of);
     }
-    let _ = (size_of, inner_sub_self, inner_direct_self, inner_fn_item, inner_const_item, inner_cfg_fn_item);
+    let _ = (size_of, inner_sub_self, inner_direct_self, inner_value_use, inner_fn_item, inner_const_item, inner_cfg_fn_item);
 }
 
 fn closures() {
@@ -1016,11 +1057,18 @@ fn closures() {
             "`use crate::m::size_of::{{sub::self}}` binds `sub`, not `size_of`, so outer local `size_of` still shadows"
         );
         assert!(
-            !empty.is_shadowed_by_local_value(
+            empty.is_shadowed_by_local_value(
                 "size_of",
                 &find_marker_call(&parsed.root, "probe_direct_self")
             ),
-            "`use crate::m::size_of::{{self}}` unconditionally binds `size_of`"
+            "`use crate::m::size_of::{{self}}` imports only a module (type namespace), so outer local `size_of` still shadows in the value namespace"
+        );
+        assert!(
+            !empty.is_shadowed_by_local_value(
+                "size_of",
+                &find_marker_call(&parsed.root, "probe_value_use")
+            ),
+            "unconditional `use crate::m::{{size_of}}` may import a value item and overrides outer local `size_of`"
         );
         assert!(
             !empty.is_shadowed_by_local_value(

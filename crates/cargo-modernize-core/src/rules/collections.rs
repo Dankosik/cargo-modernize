@@ -7,7 +7,9 @@ use super::{
     pat_introduces_ident, pred_captures_receiver_ident,
 };
 use crate::engine::subtree_has_escaping_control_flow;
-use crate::preds::{Tri, extract_binding_ident_str, is_unused_after_stmt_slice, same_pure_expr};
+use crate::preds::{
+    Tri, extract_binding_ident_str, is_place_expr, is_unused_after_stmt_slice, same_pure_expr,
+};
 use crate::rule::VerifiedBy;
 use crate::scope::extract_path_segments;
 use crate::sugg::{self, ReplacementKind};
@@ -1474,23 +1476,30 @@ fn emit_vec_try_remove_if_matched(
         return;
     };
     let rem_idx_peeled = ast_utils::peel_parens(rem_idx);
-    if let Some(lit) = parse_int_literal_node(&rem_idx_peeled) {
+    let idx_is_valid = if let Some(lit) = parse_int_literal_node(&rem_idx_peeled) {
         if lit.is_negative || !matches!(lit.suffix.as_deref(), None | Some("usize")) {
             ctx.reject(n, "index literal is not a non-negative `usize` literal");
             return;
         }
-    } else if rem_idx_peeled.kind() == SyntaxKind::LITERAL || is_float_literal_node(&rem_idx_peeled)
-    {
+        true
+    } else {
+        is_place_expr(&rem_idx_peeled)
+    };
+    if !idx_is_valid {
+        ctx.reject(
+            n,
+            "index expression is neither a place expression nor a non-negative `usize` literal",
+        );
         return;
     }
-    if !same_pure_expr(&bounds.vec_recv, &rem_recv) {
+    if !is_place_expr(&bounds.vec_recv) || !ast_utils::same_tokens(&bounds.vec_recv, &rem_recv) {
         ctx.reject(
             n,
             "receiver in `len()` check does not match pure receiver in `remove(...)`",
         );
         return;
     }
-    if !same_pure_expr(&bounds.idx_expr, rem_idx) {
+    if !ast_utils::same_tokens(&bounds.idx_expr, rem_idx) {
         ctx.reject(
             n,
             "index in bounds check does not match pure index in `remove(...)`",
@@ -2647,6 +2656,101 @@ impl VecHolder {
                 .iter()
                 .any(|f| matches!(f.rule_id.as_str(), "slice-split-once" | "vec-pop-if")),
             "predicates capturing `self` must suppress `slice-split-once` and `vec-pop-if`: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn uppercase_and_qualified_receiver_captures_and_non_usize_keys_and_shadowed_core_option_rejected()
+     {
+        let cat = CatalogBundle::builtin().expect("builtin catalog");
+        let fc =
+            FileContext::default_for_tests(RustMinorVersion::new(1, 101), RustEdition::Edition2024);
+
+        let src = r#"
+#[allow(non_snake_case)]
+pub fn split_upper<'a>(mut S: &'a [u8], other: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    S.iter()
+        .position(|&b| {
+            if b == b'!' {
+                S = other;
+            }
+            b == b':'
+        })
+        .map(|i| (&S[..i], &S[i + 1..]))
+}
+
+#[allow(non_snake_case)]
+pub fn pop_upper(V: &mut Vec<i32>) -> Option<i32> {
+    if V.last().is_some_and(|x| V.len() > 1 && *x > 0) {
+        V.pop()
+    } else {
+        None
+    }
+}
+
+pub fn pop_else_if_ref_dispatch(flag: bool, v: &mut Vec<String>) -> Option<String> {
+    if flag {
+        None
+    } else if v.last().is_some_and(|s| s.is_empty()) {
+        v.pop()
+    } else {
+        None
+    }
+}
+
+pub struct CustomKeyMap;
+impl CustomKeyMap {
+    pub fn len(&self) -> u32 { 10 }
+    pub fn remove(&mut self, _: u32) -> i32 { 0 }
+}
+
+pub struct TupleKeyMap;
+impl TupleKeyMap {
+    pub fn len(&self) -> (u8, u8) { (1, 1) }
+    pub fn remove(&mut self, _: (u8, u8)) -> i32 { 0 }
+}
+
+pub fn non_usize_index_exprs(m: &mut CustomKeyMap, t: &mut TupleKeyMap) -> (Option<i32>, Option<i32>) {
+    let a = if !0u32 < m.len() { Some(m.remove(!0u32)) } else { None };
+    let b = if (0, 0) < t.len() { Some(t.remove((0, 0))) } else { None };
+    (a, b)
+}
+
+mod shadowed_core {
+    mod core {
+        pub mod option {
+            pub enum Option<T> {
+                Some(T),
+                None,
+            }
+        }
+    }
+
+    pub fn vec_shadowed_core(v: &mut Vec<i32>, i: usize) -> core::option::Option<i32> {
+        if i < v.len() {
+            core::option::Option::Some(v.remove(i))
+        } else {
+            core::option::Option::None
+        }
+    }
+
+    pub fn slice_shadowed_core(s: &[u8]) -> core::option::Option<(&[u8], &[u8])> {
+        if let Some(i) = s.iter().position(|&b| b == b':') {
+            core::option::Option::Some((&s[..i], &s[i + 1..]))
+        } else {
+            core::option::Option::None
+        }
+    }
+}
+"#;
+        let out = scan_file_default(src, &fc, &cat.ast_rules);
+        assert!(
+            !out.findings.iter().any(|f| matches!(
+                f.rule_id.as_str(),
+                "slice-split-once" | "vec-pop-if" | "vec-try-remove"
+            )),
+            "expected 0 findings for uppercase capture, else-if ref dispatch, non-usize keys, and shadowed core::option::Option: {:?}",
             out.findings
         );
     }

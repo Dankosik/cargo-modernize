@@ -529,6 +529,43 @@ impl<'a> RuleCtx<'a> {
         )
     }
 
+    /// Resolves `path_or_expr` located in an enclosing host `trail` (for example an `impl` header
+    /// reached via `ScopeTrail::find_enclosing_fn_for_self` from inside a macro/doc fragment)
+    /// without inheriting the inner fragment's host anchor or method-body block scopes.
+    pub(crate) fn resolves_to_in_trail(
+        &self,
+        path_or_expr: &SyntaxNode,
+        targets: &[&str],
+        trail: ScopeTrail<'_>,
+    ) -> Tri {
+        let anchor_for_attrs = trail.outer_anchor().unwrap_or(path_or_expr);
+        let (effective_env_tier, effective_msrv) = self.coord.compute_env_and_msrv(
+            anchor_for_attrs,
+            self.file_ctx,
+            self.has_msrv_attr_in_tree,
+        );
+        let eval_cfg_test = || {
+            self.coord
+                .is_under_cfg_test(anchor_for_attrs, self.file_ctx)
+        };
+        let under_cfg_test = self.lazy_cfg_test(&eval_cfg_test);
+        let to_main = |n: &SyntaxNode| trail.outer_anchor().unwrap_or(n).clone();
+        let to_frag = |n: &SyntaxNode| trail.outer_anchor().map(|_| n.clone());
+        let pred_ctx = PredEvalContext {
+            file_scope: self.file_scope.get(),
+            block_cache: Some(self.file_scope.block_cache()),
+            effective_env_tier: &effective_env_tier,
+            effective_msrv,
+            file_ctx: self.file_ctx,
+            under_cfg_test: &under_cfg_test,
+            parent_loader: self.parent_loader,
+            to_main_node: &to_main,
+            to_fragment_node: &to_frag,
+            intermediate_hosts: trail.intermediate_hosts(),
+        };
+        eval_resolves_to_node(path_or_expr, targets, &pred_ctx)
+    }
+
     /// Resolves `path_or_expr` against canonical `targets` (`&["core::time::Duration", "std::time::Duration"]`).
     pub(crate) fn resolves_to(&self, path_or_expr: &SyntaxNode, targets: &[&str]) -> Tri {
         let (effective_env_tier, effective_msrv) = self.coord.compute_env_and_msrv(

@@ -185,6 +185,17 @@ pub(crate) mod green_masks {
     pub(crate) const PATH_EXPR_SYNC_WRAPPER_CTOR: u8 = 1 << 0;
     pub(crate) const PATH_EXPR_QUALIFIED_ONLY: u8 = PATH_EXPR_SYNC_WRAPPER_CTOR;
 
+    /// Associated constructor/helper names recognized on `sync_wrapper::SyncWrapper` in both
+    /// green `PATH_EXPR` prefiltering and `SYNC_VIEW.dispatch.call_names`.
+    pub(crate) const SYNC_WRAPPER_CTOR_NAMES: &[&str] = &[
+        "new",
+        "from_mut",
+        "from_pin_mut",
+        "into_inner",
+        "from",
+        "default",
+    ];
+
     pub(crate) const MATCH_RESULT_FLATTEN: u8 = 1 << 0;
     pub(crate) const MATCH_OPTION_AS_SLICE: u8 = 1 << 1;
     pub(crate) const MATCH_OPTION_UNZIP: u8 = 1 << 2;

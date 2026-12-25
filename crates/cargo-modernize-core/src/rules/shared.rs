@@ -1,17 +1,14 @@
 //! Shared AST, scope, import, and reusable rule-pattern helpers across Rust CST domains.
 
 use super::ctx::RuleCtx;
-use crate::preds::{Tri, extract_binding_ident_str, same_pure_expr};
+use crate::preds::{Tri, extract_binding_ident_str, is_pure_value_expr, same_pure_expr};
 use crate::rule::VerifiedBy;
-use crate::scope::extract_path_segments;
+use crate::scope::{extract_path_segments, use_tree_binds_ident};
 use crate::sugg::{self, ReplacementKind};
-use crate::syntax_adapter::ast::HasName;
 use crate::syntax_adapter::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast, ast_utils, strip_plain_parens,
     strip_raw_ident,
 };
-
-const MAX_USE_TREE_DEPTH: usize = 32;
 
 /// Returns `true` when `expr_node` (peeling outer parentheses) is the initializer or body of a
 /// `static`, `const`, or `let` binding whose explicit type annotation mentions a `PathType`
@@ -68,7 +65,7 @@ pub(crate) fn find_import_scope_root(site: &SyntaxNode, ident: &str) -> Option<S
         ) && anc.children().any(|c| {
             ast::Use::cast(c)
                 .and_then(|u| u.use_tree())
-                .is_some_and(|ut| use_tree_binds_ident(&ut, None, ident, 0))
+                .is_some_and(|ut| use_tree_binds_ident(ut.syntax(), ident))
         })
     })
 }
@@ -190,42 +187,6 @@ fn token_under_nested_mod_or_cfg(tok: &SyntaxToken, scope_root: &SyntaxNode) -> 
         }
     }
     false
-}
-
-fn use_tree_binds_ident(
-    ut: &ast::UseTree,
-    parent_last_seg: Option<&str>,
-    ident: &str,
-    depth: usize,
-) -> bool {
-    if depth >= MAX_USE_TREE_DEPTH {
-        return false;
-    }
-    let cur_last_owned: Option<String> = ut.path().and_then(|p| {
-        let seg = p.segment()?;
-        if seg.self_token().is_some() {
-            return parent_last_seg.map(str::to_string);
-        }
-        seg.name_ref()
-            .and_then(|nr| nr.ident_token())
-            .map(|t| strip_raw_ident(t.text()).to_string())
-    });
-    let cur_last = cur_last_owned.as_deref().or(parent_last_seg);
-    if let Some(list) = ut.use_tree_list() {
-        return list
-            .use_trees()
-            .any(|sub| use_tree_binds_ident(&sub, cur_last, ident, depth + 1));
-    }
-    if ut.star_token().is_some() {
-        return false;
-    }
-    if let Some(rename) = ut.rename() {
-        return rename
-            .name()
-            .and_then(|n| n.ident_token())
-            .is_some_and(|t| strip_raw_ident(t.text()) == ident);
-    }
-    cur_last == Some(ident)
 }
 
 /// Structural classification of a top-level `USE_TREE` matching one of `source_prefixes` and `target_items`.
@@ -448,8 +409,9 @@ fn closure_param_may_change_ref_dispatch(body: &SyntaxNode, param_name: &str) ->
     false
 }
 
-/// Returns `true` when `pred` captures the root receiver identifier of `recv` (peeling outer
-/// parentheses, field accesses, and `*` dereferences).
+/// Returns `true` when `pred` may capture or mutate the root receiver place of `recv` (peeling
+/// outer parentheses, field accesses, and `*` dereferences). Fails closed on unknown non-pure
+/// place roots while allowing pure value literals (e.g. `[1u8, 2, 3]`).
 pub(crate) fn pred_captures_receiver_ident(pred: &SyntaxNode, recv: &SyntaxNode) -> bool {
     let mut cur = strip_plain_parens(recv);
     loop {
@@ -468,26 +430,34 @@ pub(crate) fn pred_captures_receiver_ident(pred: &SyntaxNode, recv: &SyntaxNode)
     if ast_utils::is_self_path_expr(&cur) {
         return ast_utils::mentions_ident(pred, "self");
     }
-    let Some(root_ident) = extract_binding_ident_str(&cur) else {
+    if is_pure_value_expr(&cur) {
         return false;
-    };
-    let p = strip_plain_parens(pred);
-    if let Some(cl) = ast::ClosureExpr::cast(p) {
-        let shadowed = cl.param_list().is_some_and(|pl| {
-            pl.params().any(|param| {
-                param
-                    .pat()
-                    .is_some_and(|pat| pat_introduces_ident(pat.syntax(), &root_ident))
-            })
-        });
-        if shadowed {
-            return false;
-        }
-        return cl
-            .body()
-            .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), &root_ident));
     }
-    ast_utils::mentions_ident(pred, &root_ident)
+    let Some((leading_cc, segs)) = extract_path_segments(&cur) else {
+        return true;
+    };
+    let Some(root_ident) = segs.last() else {
+        return true;
+    };
+    if !leading_cc && segs.len() == 1 {
+        let p = strip_plain_parens(pred);
+        if let Some(cl) = ast::ClosureExpr::cast(p) {
+            let shadowed = cl.param_list().is_some_and(|pl| {
+                pl.params().any(|param| {
+                    param
+                        .pat()
+                        .is_some_and(|pat| pat_introduces_ident(pat.syntax(), root_ident))
+                })
+            });
+            if shadowed {
+                return false;
+            }
+            return cl
+                .body()
+                .is_some_and(|b| ast_utils::mentions_ident(b.syntax(), root_ident));
+        }
+    }
+    ast_utils::mentions_ident(pred, root_ident)
 }
 
 /// Extracts `(leading_ident, require_path_qualifier)` for a non-`::`-prefixed path whose leading
@@ -522,6 +492,36 @@ pub(crate) fn with_optional_semi(expr: String, needs_semi: bool) -> (String, Rep
     }
 }
 
+fn is_std_enum_variant_path(
+    path: &SyntaxNode,
+    at_node: &SyntaxNode,
+    enum_name: &str,
+    mod_name: &str,
+    variant: &str,
+    canonical_targets: &[&str],
+    ctx: &RuleCtx<'_>,
+) -> bool {
+    if ast_utils::path_eq_segments(path, &[variant]) {
+        return ctx.is_unshadowed_prelude(variant, at_node) != Tri::No;
+    }
+    if ast_utils::path_eq_segments(path, &[enum_name, variant]) {
+        return ctx.is_unshadowed_prelude(enum_name, at_node) != Tri::No;
+    }
+    let Some((_, segs)) = extract_path_segments(path) else {
+        return false;
+    };
+    if matches!(
+        segs.as_slice(),
+        [root, m, e, v] if matches!(root.as_str(), "core" | "std")
+            && m == mod_name
+            && e == enum_name
+            && v == variant
+    ) {
+        return ctx.resolves_to(path, canonical_targets) != Tri::No;
+    }
+    false
+}
+
 /// Returns `true` when `path` refers to `Option::{variant}` (`Some`/`None`, `Option::Some`/`None`,
 /// or `core`/`std::option::Option::...`) without shadowing at `at_node`.
 pub(crate) fn is_option_variant_path(
@@ -530,14 +530,12 @@ pub(crate) fn is_option_variant_path(
     at_node: &SyntaxNode,
     ctx: &RuleCtx<'_>,
 ) -> bool {
-    if ast_utils::path_eq_segments(path, &[variant]) {
-        return ctx.is_unshadowed_prelude(variant, at_node) != Tri::No;
-    }
-    if ast_utils::path_eq_segments(path, &["Option", variant]) {
-        return ctx.is_unshadowed_prelude("Option", at_node) != Tri::No;
-    }
-    ast_utils::path_eq_segments(path, &["core", "option", "Option", variant])
-        || ast_utils::path_eq_segments(path, &["std", "option", "Option", variant])
+    let targets: &[&str] = match variant {
+        "Some" => &["core::option::Option::Some", "std::option::Option::Some"],
+        "None" => &["core::option::Option::None", "std::option::Option::None"],
+        _ => return false,
+    };
+    is_std_enum_variant_path(path, at_node, "Option", "option", variant, targets, ctx)
 }
 
 /// Syntactic check for `Option::{variant}` (`Some`/`None`, `Option::...`, `core`/`std::option::Option::...`).
@@ -551,14 +549,12 @@ pub(crate) fn is_option_variant_path_syntactic(path: &SyntaxNode, variant: &str)
 /// Returns `true` when `path` refers to `Result::{variant}` (`Ok`/`Err`, `Result::Ok`/`Err`, or
 /// `core`/`std::result::Result::...`) without shadowing in the current lexical scope.
 pub(crate) fn is_result_variant_path(path: &SyntaxNode, variant: &str, ctx: &RuleCtx<'_>) -> bool {
-    if ast_utils::path_eq_segments(path, &[variant]) {
-        return ctx.is_unshadowed_prelude(variant, path) != Tri::No;
-    }
-    if ast_utils::path_eq_segments(path, &["Result", variant]) {
-        return ctx.is_unshadowed_prelude("Result", path) != Tri::No;
-    }
-    ast_utils::path_eq_segments(path, &["core", "result", "Result", variant])
-        || ast_utils::path_eq_segments(path, &["std", "result", "Result", variant])
+    let targets: &[&str] = match variant {
+        "Ok" => &["core::result::Result::Ok", "std::result::Result::Ok"],
+        "Err" => &["core::result::Result::Err", "std::result::Result::Err"],
+        _ => return false,
+    };
+    is_std_enum_variant_path(path, path, "Result", "result", variant, targets, ctx)
 }
 
 /// Lazy target module qualification strategy for `ModuleReexportMigration`.
@@ -762,6 +758,20 @@ pub(crate) fn check_conditional_pop_or_take(
         return;
     };
     if adapted_pred.may_change_ref_dispatch {
+        if ast_utils::is_else_if_branch(n) {
+            ctx.reject(
+                n,
+                "cannot replace an `else if` branch with a bare expression",
+            );
+            return;
+        }
+        if ast_utils::is_commaless_non_final_match_arm(n) {
+            ctx.reject(
+                n,
+                "cannot replace a comma-less non-final `match` arm with a bare expression",
+            );
+            return;
+        }
         ctx.emit(ast_utils::non_attr_range(n), None)
             .downgrade_to_check(format!(
                 "predicate parameter changes from `&T` to `&mut T`; verify no distinct `&mut T` trait impl changes dispatch before rewriting to `{type_label}::{target_method}`"
@@ -821,7 +831,7 @@ use futures::{future::ready};
     }
 
     #[test]
-    fn use_tree_binds_ident_enforces_depth_cap() {
+    fn use_tree_binds_ident_handles_self_imports_and_depth_cap() {
         let make_nested_use = |depth: usize| {
             let mut s = String::from("use ");
             for i in 0..depth {
@@ -841,16 +851,36 @@ use futures::{future::ready};
             .descendants()
             .find_map(ast::UseTree::cast)
             .expect("shallow use tree");
-        assert!(use_tree_binds_ident(&shallow_ut, None, "Target", 0));
+        assert!(use_tree_binds_ident(shallow_ut.syntax(), "Target"));
 
-        let deep_parsed = parse_source_file(&make_nested_use(40), RustEdition::Edition2024);
+        let direct_self = parse_source_file("use core::fmt::self;\n", RustEdition::Edition2024);
+        let direct_self_ut = direct_self
+            .root
+            .descendants()
+            .find_map(ast::UseTree::cast)
+            .expect("direct self use tree");
+        assert!(
+            use_tree_binds_ident(direct_self_ut.syntax(), "fmt"),
+            "`use core::fmt::self;` binds `fmt`"
+        );
+        assert!(!use_tree_binds_ident(direct_self_ut.syntax(), "self"));
+
+        let braced_self = parse_source_file("use core::fmt::{self};\n", RustEdition::Edition2024);
+        let braced_self_ut = braced_self
+            .root
+            .descendants()
+            .find_map(ast::UseTree::cast)
+            .expect("braced self use tree");
+        assert!(use_tree_binds_ident(braced_self_ut.syntax(), "fmt"));
+
+        let deep_parsed = parse_source_file(&make_nested_use(70), RustEdition::Edition2024);
         let deep_ut = deep_parsed
             .root
             .descendants()
             .find_map(ast::UseTree::cast)
             .expect("deep use tree");
         assert!(
-            !use_tree_binds_ident(&deep_ut, None, "Target", 0),
+            !use_tree_binds_ident(deep_ut.syntax(), "Target"),
             "nested use tree beyond MAX_USE_TREE_DEPTH must stop without recursing unboundedly"
         );
     }
@@ -896,10 +926,32 @@ use futures::{future::ready};
             &parse_expr("|x| self.is_ready() && *x > 0"),
             &parse_expr("self")
         ));
+        assert!(
+            pred_captures_receiver_ident(
+                &parse_expr("|&b| { if b == b'!' { S = other; } b == b':' }"),
+                &parse_expr("S")
+            ),
+            "uppercase local binding `S` captured in predicate must be detected"
+        );
+        assert!(
+            pred_captures_receiver_ident(
+                &parse_expr("|&b| { if b == b'!' { self::BUF = other; } b == b':' }"),
+                &parse_expr("self::BUF")
+            ),
+            "qualified path receiver `self::BUF` captured in predicate must be detected"
+        );
+        assert!(
+            pred_captures_receiver_ident(&parse_expr("|x| x > 0"), &parse_expr("!s")),
+            "unknown non-pure receiver expression must fail closed"
+        );
 
         assert!(!pred_captures_receiver_ident(
             &parse_expr("|s| s > 0"),
             &parse_expr("*s")
+        ));
+        assert!(!pred_captures_receiver_ident(
+            &parse_expr("|S| S > 0"),
+            &parse_expr("S")
         ));
         assert!(!pred_captures_receiver_ident(
             &parse_expr("|x| x > 0"),
@@ -910,8 +962,8 @@ use futures::{future::ready};
             &parse_expr("self.s")
         ));
         assert!(!pred_captures_receiver_ident(
-            &parse_expr("|x| x == s.len()"),
-            &parse_expr("!s")
+            &parse_expr("|&b| b == b':'"),
+            &parse_expr("[1u8, 2, 3]")
         ));
     }
 }

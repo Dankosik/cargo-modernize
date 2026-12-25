@@ -559,6 +559,7 @@ pub(super) enum UseTreeEvent<'a> {
         visible: &'a str,
         path: &'a [&'a str],
         cfg_guarded: bool,
+        is_self_module: bool,
     },
     Glob {
         leading_coloncolon: bool,
@@ -574,6 +575,49 @@ pub(super) fn visit_use_tree(
     f: &mut impl FnMut(UseTreeEvent<'_>) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     visit_use_tree_inner(tree, &[], false, outer_cfg_guarded, 0, f)
+}
+
+fn use_tree_matches_ident(
+    tree: &SyntaxNode,
+    ident: &str,
+    value_only: bool,
+    unconditional_only: bool,
+) -> bool {
+    visit_use_tree(tree, false, &mut |event| match event {
+        UseTreeEvent::Binding {
+            visible,
+            cfg_guarded,
+            is_self_module,
+            ..
+        } if visible == ident
+            && (!value_only || !is_self_module)
+            && (!unconditional_only || !cfg_guarded) =>
+        {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
+}
+
+/// Returns `true` when `tree` (`USE_TREE`) binds visible identifier `ident` (including `self`
+/// module imports such as `use core::fmt::self;` / `use core::fmt::{self};` and `as` renames),
+/// bounded by `MAX_USE_TREE_DEPTH`.
+pub(crate) fn use_tree_binds_ident(tree: &SyntaxNode, ident: &str) -> bool {
+    use_tree_matches_ident(tree, ident, false, false)
+}
+
+/// Returns `true` when `tree` (`USE_TREE`) binds visible value-namespace identifier `ident`
+/// (excluding module-only `self` imports such as `use m::foo::{self};` / `use m::foo::self;`),
+/// bounded by `MAX_USE_TREE_DEPTH`.
+pub(crate) fn use_tree_binds_value_ident(tree: &SyntaxNode, ident: &str) -> bool {
+    use_tree_matches_ident(tree, ident, true, false)
+}
+
+/// Returns `true` when `tree` (`USE_TREE`) unconditionally (without `#[cfg]`) binds visible
+/// value-namespace identifier `ident`, bounded by `MAX_USE_TREE_DEPTH`.
+pub(crate) fn use_tree_binds_unconditional_value_ident(tree: &SyntaxNode, ident: &str) -> bool {
+    use_tree_matches_ident(tree, ident, true, true)
 }
 
 fn visit_use_tree_inner(
@@ -616,9 +660,12 @@ fn visit_use_tree_inner(
             });
         }
 
-        if full.last() == Some(&"self") {
+        let is_self_module = if full.last() == Some(&"self") {
             full.pop();
-        }
+            true
+        } else {
+            false
+        };
         let rename = extract_rename(tree);
         let visible = rename.as_deref().or_else(|| full.last().copied());
         if let Some(vis) = visible
@@ -629,6 +676,7 @@ fn visit_use_tree_inner(
                 visible: vis,
                 path: &full,
                 cfg_guarded: is_cfg,
+                is_self_module,
             });
         }
         ControlFlow::Continue(())
@@ -684,6 +732,7 @@ impl ScopeCollector {
                     visible,
                     path,
                     cfg_guarded,
+                    ..
                 } => {
                     if let Some(&orig_leaf) = path.last()
                         && orig_leaf != visible

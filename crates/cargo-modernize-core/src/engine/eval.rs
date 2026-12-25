@@ -594,8 +594,8 @@ fn evaluate_emission(
             }
             Some(validated) => {
                 if em.replacement_kind == ReplacementKind::Expr
-                    && em.tree_range == ast_utils::non_attr_range(node)
-                    && let Some(slot_reject) = parent_slot_expr_rejection(node, validated.expr)
+                    && let Some(target) = find_replaced_expr_node(node, em.tree_range)
+                    && let Some(slot_reject) = parent_slot_expr_rejection(&target, validated.expr)
                 {
                     if let Some(rej) = why_rejects {
                         rej.push(WhyReject {
@@ -1171,47 +1171,37 @@ fn compute_applicability(input: &ApplicabilityInput<'_>) -> Applicability {
     }
 }
 
-fn is_else_if_branch(n: &SyntaxNode) -> bool {
-    n.parent().and_then(ast::IfExpr::cast).is_some_and(|outer| {
-        matches!(
-            outer.else_branch(),
-            Some(ast::ElseBranch::IfExpr(ref inner)) if inner.syntax() == n
-        )
-    })
-}
-
-fn is_commaless_non_final_match_arm(n: &SyntaxNode) -> bool {
-    n.parent().and_then(ast::MatchArm::cast).is_some_and(|arm| {
-        arm.expr().is_some_and(|e| e.syntax() == n)
-            && arm.comma_token().is_none()
-            && arm
-                .syntax()
-                .next_sibling()
-                .is_some_and(|s| s.kind() == SyntaxKind::MATCH_ARM)
-    })
+fn find_replaced_expr_node(
+    node: &SyntaxNode,
+    tree_range: crate::syntax_adapter::TextRange,
+) -> Option<SyntaxNode> {
+    let mut matched = None;
+    for anc in node.ancestors() {
+        let non_attr = ast_utils::non_attr_range(&anc);
+        if non_attr == tree_range {
+            if ast::Expr::can_cast(anc.kind()) {
+                matched = Some(anc);
+            }
+            continue;
+        }
+        if non_attr.start() < tree_range.start() || non_attr.end() > tree_range.end() {
+            break;
+        }
+    }
+    matched
 }
 
 fn parent_slot_expr_rejection(
     node: &SyntaxNode,
     parsed: Option<ValidatedExpr>,
 ) -> Option<&'static str> {
-    if is_else_if_branch(node)
+    if ast_utils::is_else_if_branch(node)
         && !parsed.is_some_and(|e| e.kind == SyntaxKind::IF_EXPR || e.is_plain_block)
     {
         return Some("cannot replace an `else if` branch with a bare expression");
     }
-    if is_commaless_non_final_match_arm(node)
-        && !parsed.is_some_and(|e| {
-            matches!(
-                e.kind,
-                SyntaxKind::BLOCK_EXPR
-                    | SyntaxKind::IF_EXPR
-                    | SyntaxKind::MATCH_EXPR
-                    | SyntaxKind::LOOP_EXPR
-                    | SyntaxKind::WHILE_EXPR
-                    | SyntaxKind::FOR_EXPR
-            )
-        })
+    if ast_utils::is_commaless_non_final_match_arm(node)
+        && !parsed.is_some_and(|e| e.is_comma_optional_block)
     {
         return Some("cannot replace a comma-less non-final `match` arm with a bare expression");
     }
@@ -1233,7 +1223,7 @@ mod tests {
             .filter(|n| n.kind() == SyntaxKind::IF_EXPR)
             .nth(1)
             .expect("expected nested `else if` node");
-        assert!(is_else_if_branch(&else_if_node));
+        assert!(ast_utils::is_else_if_branch(&else_if_node));
 
         assert_eq!(
             parent_slot_expr_rejection(
@@ -1241,6 +1231,7 @@ mod tests {
                 Some(ValidatedExpr {
                     kind: SyntaxKind::BLOCK_EXPR,
                     is_plain_block: false,
+                    is_comma_optional_block: true,
                 }),
             ),
             Some("cannot replace an `else if` branch with a bare expression"),
@@ -1252,6 +1243,7 @@ mod tests {
                 Some(ValidatedExpr {
                     kind: SyntaxKind::BLOCK_EXPR,
                     is_plain_block: true,
+                    is_comma_optional_block: true,
                 }),
             ),
             None,
@@ -1263,6 +1255,7 @@ mod tests {
                 Some(ValidatedExpr {
                     kind: SyntaxKind::IF_EXPR,
                     is_plain_block: false,
+                    is_comma_optional_block: true,
                 }),
             ),
             None,
@@ -1274,9 +1267,45 @@ mod tests {
                 Some(ValidatedExpr {
                     kind: SyntaxKind::METHOD_CALL_EXPR,
                     is_plain_block: false,
+                    is_comma_optional_block: false,
                 }),
             ),
             Some("cannot replace an `else if` branch with a bare expression")
+        );
+
+        let match_src = "fn g(x: bool) -> i32 { match x { true => { 1 } false => 2 } }";
+        let match_parsed = parse_source_file(match_src, RustEdition::Edition2024);
+        let arm_block = match_parsed
+            .root
+            .descendants()
+            .find_map(|n| ast::MatchArm::cast(n).and_then(|a| a.expr()))
+            .expect("expected first match arm expr")
+            .syntax()
+            .clone();
+        assert!(ast_utils::is_commaless_non_final_match_arm(&arm_block));
+        assert_eq!(
+            parent_slot_expr_rejection(
+                &arm_block,
+                Some(ValidatedExpr {
+                    kind: SyntaxKind::BLOCK_EXPR,
+                    is_plain_block: false,
+                    is_comma_optional_block: false,
+                }),
+            ),
+            Some("cannot replace a comma-less non-final `match` arm with a bare expression"),
+            "`async`/`gen` blocks are `ExpressionWithoutBlock` and must be rejected in comma-less non-final match arms"
+        );
+        assert_eq!(
+            parent_slot_expr_rejection(
+                &arm_block,
+                Some(ValidatedExpr {
+                    kind: SyntaxKind::BLOCK_EXPR,
+                    is_plain_block: false,
+                    is_comma_optional_block: true,
+                }),
+            ),
+            None,
+            "`unsafe`/`const`/labeled blocks remain valid without a trailing comma in match arms"
         );
     }
 }

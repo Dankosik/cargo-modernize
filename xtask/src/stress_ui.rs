@@ -67,7 +67,7 @@ OPTIONS:
         "Preparing sparse UI & crash suites in {} at `{git_ref}` ...",
         repo_dir.display()
     );
-    let sha = git_repo::ensure_sparse_ui_suite(&repo_dir, &git_ref)?;
+    let sha = git_repo::ensure_sparse_ui_suite(&repo_dir, &git_ref, msrv)?;
     eprintln!("Checked out rust-lang/rust@{sha}");
 
     let rules = Arc::new(build_stress_ruleset()?);
