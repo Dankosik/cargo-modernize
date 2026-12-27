@@ -2,6 +2,8 @@
 
 `cargo-modernize` is a standalone Rust workspace modernization knowledge catalog, AI agent skill, and fast read-only CLI scanner (Edition 2024, dual-licensed `MIT OR Apache-2.0`, English-only).
 
+**Think like a maintainer.** You are responsible for the code you write and the decisions you make. Exercise independent engineering judgment. Make choices as if you will be the one maintaining, debugging, and evolving this project for years to come.
+
 ## Mandatory Pre-Flight Triggers (READ BEFORE DECIDING OR EDITING)
 
 Before making a decision, read the matching profiles below, including during read-only review. Several triggers may apply to one file: a `--fix` change touches `rust-coder`, `rust-security`, and `rust-testing`. Give isolated subagents the relevant paths. The assigned phase still limits what each role may do.
